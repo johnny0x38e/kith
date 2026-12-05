@@ -13,11 +13,23 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// Reasoning text; kept in history only if the provider requires it for continuity.
-    Thinking { text: String },
-    ToolUse { id: ToolCallId, name: String, input: serde_json::Value },
-    ToolResult { tool_use_id: ToolCallId, content: String, is_error: bool },
+    Thinking {
+        text: String,
+    },
+    ToolUse {
+        id: ToolCallId,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: ToolCallId,
+        content: String,
+        is_error: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -54,11 +54,7 @@ impl CompactionPolicy {
     /// Stage 1. Replaces the content of all but the newest `keep_tool_results` tool results with a
     /// placeholder. Returns how many results were cleared.
     pub fn microcompact(&self, messages: &mut [Message]) -> usize {
-        let total: usize = messages
-            .iter()
-            .flat_map(|m| m.content.iter())
-            .filter(|b| matches!(b, ContentBlock::ToolResult { .. }))
-            .count();
+        let total: usize = messages.iter().flat_map(|m| m.content.iter()).filter(|b| matches!(b, ContentBlock::ToolResult { .. })).count();
         let mut to_clear = total.saturating_sub(self.keep_tool_results);
         let mut cleared = 0;
         for m in messages.iter_mut() {
@@ -82,9 +78,7 @@ impl CompactionPolicy {
     /// at most `keep_recent_tokens`... but never splits a tool_use/tool_result pair. Returns 0 when
     /// there is nothing worth summarising.
     pub fn split_point(&self, messages: &[Message]) -> usize {
-        let is_plain_user = |m: &Message| {
-            m.role == Role::User && !m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }))
-        };
+        let is_plain_user = |m: &Message| m.role == Role::User && !m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }));
         let mut tail = 0u64;
         let mut idx = messages.len();
         while idx > 0 {
@@ -146,7 +140,10 @@ mod tests {
         let id = ToolCallId::new(format!("c{i}"));
         [
             Message::assistant(vec![ContentBlock::ToolUse { id: id.clone(), name: "read".into(), input: serde_json::json!({}) }]),
-            Message { role: Role::User, content: vec![ContentBlock::ToolResult { tool_use_id: id, content: "x".repeat(size), is_error: false }] },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult { tool_use_id: id, content: "x".repeat(size), is_error: false }],
+            },
         ]
     }
 

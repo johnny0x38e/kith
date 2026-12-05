@@ -53,7 +53,10 @@ pub struct Entry {
 pub enum EntryKind {
     Message(Message),
     /// Replaces older messages in model context; originals stay in the tree.
-    Compaction { summary: String, first_kept: EntryId },
+    Compaction {
+        summary: String,
+        first_kept: EntryId,
+    },
     ModeChange(hestor_protocol::permission::PermissionMode),
 }
 

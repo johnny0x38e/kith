@@ -65,8 +65,13 @@ pub struct PermissionRequest {
 pub enum PermissionReply {
     AllowOnce,
     /// Allow and persist a rule (scope chosen by client: session/profile/user/workspace).
-    AllowAlways { rule_scope: RuleScope, pattern: String },
-    Deny { reason: Option<String> },
+    AllowAlways {
+        rule_scope: RuleScope,
+        pattern: String,
+    },
+    Deny {
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

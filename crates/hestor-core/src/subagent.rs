@@ -39,7 +39,8 @@ impl SubagentSpec {
     pub fn general() -> Self {
         Self {
             name: "general".into(),
-            system_prompt: "You are a focused sub-agent. Complete the task and reply with a short summary of what you did and found.".into(),
+            system_prompt: "You are a focused sub-agent. Complete the task and reply with a short summary of what you did and found."
+                .into(),
             tools: None,
             mode: None,
             max_steps: 40,

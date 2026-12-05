@@ -37,19 +37,21 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<(), StoreError> {
-        let have_table: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')",
-            [],
-            |r| r.get(0),
-        )?;
+        let have_table: bool =
+            self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')", [], |r| {
+                r.get(0)
+            })?;
         for (version, sql) in MIGRATIONS {
             if have_table {
-                let applied: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)", [version], |r| r.get(0))?;
+                let applied: bool =
+                    self.conn.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)", [version], |r| r.get(0))?;
                 if applied {
                     continue;
                 }
             }
-            self.conn.execute_batch(&format!("BEGIN;\n{sql}\nINSERT INTO schema_migrations(version, applied_at) VALUES ('{version}', 0);\nCOMMIT;"))?;
+            self.conn.execute_batch(&format!(
+                "BEGIN;\n{sql}\nINSERT INTO schema_migrations(version, applied_at) VALUES ('{version}', 0);\nCOMMIT;"
+            ))?;
         }
         Ok(())
     }

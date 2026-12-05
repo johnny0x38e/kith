@@ -18,7 +18,13 @@ pub trait MemoryProvider: Send + Sync {
     async fn recall(&self, ctx: &MemoryContext, query: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>, PluginError>;
 
     /// Persist a memory. Workspace-scope writes may be queued for approval by policy.
-    async fn remember(&self, ctx: &MemoryContext, scope: MemoryScope, content: String, tags: Vec<String>) -> Result<MemoryItem, PluginError>;
+    async fn remember(
+        &self,
+        ctx: &MemoryContext,
+        scope: MemoryScope,
+        content: String,
+        tags: Vec<String>,
+    ) -> Result<MemoryItem, PluginError>;
 
     async fn forget(&self, ctx: &MemoryContext, id: &str) -> Result<(), PluginError>;
 }

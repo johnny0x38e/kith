@@ -27,7 +27,11 @@ pub trait Transport {
     async fn send(&self, command: ClientCommand) -> Result<(), ClientError>;
 
     /// Subscribe to a session's events, resuming after `after_seq` (maps to SSE `Last-Event-ID`).
-    async fn subscribe(&self, session: &SessionId, after_seq: Option<u64>) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError>;
+    async fn subscribe(
+        &self,
+        session: &SessionId,
+        after_seq: Option<u64>,
+    ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError>;
 }
 
 /// Server location + credential. Local: loopback/UDS + token file. Remote: https URL + bearer token.

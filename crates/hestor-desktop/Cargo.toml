@@ -3,7 +3,8 @@ name = "hestor-desktop"
 description = "Hestor desktop client (GPUI Kit). The UI is behind the `gpui` feature, see below."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# GPUI dependency tree needs >= 1.92 (e.g. oo7 0.6); verified on 1.100.1
+rust-version = "1.92"
 license.workspace = true
 publish.workspace = true
 
@@ -13,8 +14,8 @@ path = "src/main.rs"
 
 [features]
 default = []
-# Real UI. Off by default so `cargo check --workspace` does not pull the GPUI tree (needs a recent
-# stable toolchain and, on Linux, system libs: wayland/xcb/xkbcommon/vulkan/fontconfig/alsa...).
+# Real UI. Off by default so `cargo check --workspace` stays light (GPUI pulls a large tree and, on Linux,
+# needs system libs: pkg-config, libxkbcommon(-x11), wayland, xcb, fontconfig, freetype, vulkan, alsa, ssl).
 # Build with: cargo check -p hestor-desktop --features gpui
 gpui = ["dep:gpui-kit"]
 

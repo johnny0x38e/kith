@@ -8,16 +8,40 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientCommand {
-    CreateSession { profile_id: ProfileId, cwd: Option<String>, model: Option<String> },
-    SendMessage { session_id: SessionId, text: String },
+    CreateSession {
+        profile_id: ProfileId,
+        cwd: Option<String>,
+        model: Option<String>,
+    },
+    SendMessage {
+        session_id: SessionId,
+        text: String,
+    },
     /// Steer: delivered at the next safe point between steps of the running turn.
-    Steer { session_id: SessionId, text: String },
-    Interrupt { session_id: SessionId },
-    SetMode { session_id: SessionId, mode: PermissionMode },
-    ResolvePermission { session_id: SessionId, request_id: PermissionRequestId, reply: PermissionReply },
-    Compact { session_id: SessionId },
+    Steer {
+        session_id: SessionId,
+        text: String,
+    },
+    Interrupt {
+        session_id: SessionId,
+    },
+    SetMode {
+        session_id: SessionId,
+        mode: PermissionMode,
+    },
+    ResolvePermission {
+        session_id: SessionId,
+        request_id: PermissionRequestId,
+        reply: PermissionReply,
+    },
+    Compact {
+        session_id: SessionId,
+    },
     /// Fork the entry tree at an earlier entry.
-    Fork { session_id: SessionId, from_entry: crate::ids::EntryId },
+    Fork {
+        session_id: SessionId,
+        from_entry: crate::ids::EntryId,
+    },
 }
 
 #[cfg(test)]
@@ -35,12 +59,7 @@ mod tests {
 
     #[test]
     fn event_roundtrip() {
-        let e = EventEnvelope {
-            session_id: SessionId::new("s1"),
-            seq: 7,
-            ts: 0,
-            event: AgentEvent::TextDelta { text: "x".into() },
-        };
+        let e = EventEnvelope { session_id: SessionId::new("s1"), seq: 7, ts: 0, event: AgentEvent::TextDelta { text: "x".into() } };
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<EventEnvelope>(&j).unwrap(), e);
     }

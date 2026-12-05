@@ -1,6 +1,7 @@
 [toolchain]
-channel = "stable"
-# Edition 2024 requires >= 1.85. gpui-kit 0.12 (edition 2024) may need a newer stable;
-# the `gpui` feature of hestor-desktop is verified separately (see docs/architecture.md §14).
+# Pinned so every machine/CI builds with the same compiler. gpui-kit 0.12.0 (GPUI `gpui-pre =0.3.15`)
+# needs a recent stable (its dependency tree includes crates with MSRV up to 1.92; verified building on 1.100.1).
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

@@ -24,9 +24,15 @@ pub enum Capability {
     Hooks,
     /// May start agent sessions on a timer / trigger.
     SpawnSessions,
-    FsRead { paths: Vec<String> },
-    FsWrite { paths: Vec<String> },
-    Network { hosts: Vec<String> },
+    FsRead {
+        paths: Vec<String>,
+    },
+    FsWrite {
+        paths: Vec<String>,
+    },
+    Network {
+        hosts: Vec<String>,
+    },
     /// Use OS-level automation (browser/desktop control). Always R3-gated per action.
     DesktopControl,
 }

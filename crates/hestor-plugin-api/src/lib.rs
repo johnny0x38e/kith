@@ -4,8 +4,8 @@
 //! tools, hooks and (optionally) a memory provider. *How* it runs (builtin, child process, WASM
 //! component) is a [`PluginRuntime`] detail hidden behind the [`Plugin`] trait; see docs §9.
 
-pub mod host;
 pub mod hooks;
+pub mod host;
 pub mod manifest;
 pub mod memory;
 
