@@ -8,7 +8,17 @@ use serde_json::{Map, Value, json};
 /// Tool names must match `[A-Za-z0-9_-]{1,128}` (DeepSeek, OpenAI). Hestor namespaces plugin tools as
 /// `plugin.tool`, so `.` is encoded as `__` on the way out and decoded on the way back.
 pub fn encode_tool_name(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_string() } else if c == '.' { "__".into() } else { "_".into() }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_string()
+            } else if c == '.' {
+                "__".into()
+            } else {
+                "_".into()
+            }
+        })
+        .collect()
 }
 
 pub fn decode_tool_name(name: &str) -> String {

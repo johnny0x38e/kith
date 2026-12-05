@@ -33,13 +33,33 @@ pub const MODEL_PRO: &str = "deepseek-v4-pro";
 
 pub fn models() -> Vec<ModelInfo> {
     vec![
-        ModelInfo { id: MODEL_FLASH.into(), context_window: 1_000_000, max_output: 393_216, supports_tools: true, supports_images: true, supports_thinking: true },
-        ModelInfo { id: MODEL_PRO.into(), context_window: 1_000_000, max_output: 393_216, supports_tools: true, supports_images: false, supports_thinking: true },
+        ModelInfo {
+            id: MODEL_FLASH.into(),
+            context_window: 1_000_000,
+            max_output: 393_216,
+            supports_tools: true,
+            supports_images: true,
+            supports_thinking: true,
+        },
+        ModelInfo {
+            id: MODEL_PRO.into(),
+            context_window: 1_000_000,
+            max_output: 393_216,
+            supports_tools: true,
+            supports_images: false,
+            supports_thinking: true,
+        },
     ]
 }
 
 pub fn config(api_key: Option<String>, base_url: Option<String>) -> CompatConfig {
-    CompatConfig { id: PROVIDER_ID.into(), base_url: base_url.unwrap_or_else(|| BASE_URL.into()), api_key, models: models(), quirks: Quirks::deepseek() }
+    CompatConfig {
+        id: PROVIDER_ID.into(),
+        base_url: base_url.unwrap_or_else(|| BASE_URL.into()),
+        api_key,
+        models: models(),
+        quirks: Quirks::deepseek(),
+    }
 }
 
 /// Build the provider from `DEEPSEEK_API_KEY` (required) and `DEEPSEEK_BASE_URL` (optional).

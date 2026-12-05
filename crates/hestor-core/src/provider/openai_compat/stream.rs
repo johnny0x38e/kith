@@ -122,7 +122,8 @@ impl StreamAccumulator {
         if self.done || data.is_empty() {
             return Ok(Vec::new());
         }
-        let chunk: Chunk = serde_json::from_str(data).map_err(|e| ProviderError::Other(format!("bad stream chunk: {e}: {}", truncate(data, 200))))?;
+        let chunk: Chunk =
+            serde_json::from_str(data).map_err(|e| ProviderError::Other(format!("bad stream chunk: {e}: {}", truncate(data, 200))))?;
         if let Some(err) = chunk.error {
             let msg = err.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| err.to_string());
             return Err(ProviderError::Other(format!("stream error: {msg}")));
@@ -201,7 +202,11 @@ impl StreamAccumulator {
                 }
             }
             "content_filter" => return Err(ProviderError::Other("response blocked by the provider's content filter".into())),
-            "insufficient_system_resource" => return Err(ProviderError::Transport("provider ran out of inference resources (insufficient_system_resource); retry".into())),
+            "insufficient_system_resource" => {
+                return Err(ProviderError::Transport(
+                    "provider ran out of inference resources (insufficient_system_resource); retry".into(),
+                ));
+            }
             "aborted" => return Err(ProviderError::Transport("provider aborted the generation".into())),
             _ => {
                 if has_calls {

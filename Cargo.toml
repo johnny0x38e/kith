@@ -27,7 +27,6 @@ hestor-tools = { path = "crates/hestor-tools" }
 hestor-plugin-api = { path = "crates/hestor-plugin-api" }
 hestor-core = { path = "crates/hestor-core" }
 hestor-store = { path = "crates/hestor-store" }
-hestor-i18n = { path = "crates/hestor-i18n" }
 hestor-client = { path = "crates/hestor-client" }
 
 # external

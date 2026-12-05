@@ -49,7 +49,9 @@ fn household(kind: WorkspaceKind) -> Home {
 }
 
 fn mem(h: &Home, p: &Principal, mid: &str, scope: MemoryScope, text: &str, source: MemorySource) -> hestor_protocol::memory::MemoryRecord {
-    h.store.add_memory(p, mid, scope, text, &["t".to_string()], source, Some(&SessionId::new("s")), Some("e1"), Some("told at dinner"), T).unwrap()
+    h.store
+        .add_memory(p, mid, scope, text, &["t".to_string()], source, Some(&SessionId::new("s")), Some("e1"), Some("told at dinner"), T)
+        .unwrap()
 }
 
 fn is_forbidden<V: std::fmt::Debug>(r: Result<V, StoreError>) -> bool {
@@ -117,7 +119,10 @@ fn schema_rejects_a_session_pointing_at_another_users_profile() {
     assert!(ins("mom", "kid-hw", "s-bad1").is_err(), "mom + kid's profile");
     assert!(ins("kid", "mom-daily", "s-bad2").is_err(), "kid + mom's profile");
     h.store.create_workspace_with_admin(&WorkspaceId::new("ws2"), WorkspaceKind::Team, "Shop", "en", &uid("boss"), "Boss", T).unwrap();
-    let r = h.store.conn.execute("INSERT INTO sessions(id, workspace_id, user_id, profile_id, created_at, updated_at) VALUES ('s-x','ws2','mom','mom-daily',0,0)", []);
+    let r = h.store.conn.execute(
+        "INSERT INTO sessions(id, workspace_id, user_id, profile_id, created_at, updated_at) VALUES ('s-x','ws2','mom','mom-daily',0,0)",
+        [],
+    );
     assert!(r.is_err(), "another workspace cannot reference these users/profiles");
 }
 
@@ -131,7 +136,10 @@ fn private_memory_is_never_visible_to_other_users_even_admins() {
         assert!(h.store.search_memories(other, "secret", None).unwrap().is_empty());
         assert!(h.store.list_pending_memories(other).unwrap().iter().all(|m| m.user_id.as_ref() != Some(&uid("mom"))));
     }
-    let pending = h.store.add_memory(&h.mom, "m-pend", MemoryScope::User, "agent guess about Mom", &[], MemorySource::Agent, None, None, None, T).unwrap();
+    let pending = h
+        .store
+        .add_memory(&h.mom, "m-pend", MemoryScope::User, "agent guess about Mom", &[], MemorySource::Agent, None, None, None, T)
+        .unwrap();
     assert_eq!(pending.status, MemoryStatus::PendingReview);
     assert!(is_not_found(h.store.confirm_memory(&h.admin, "m-pend", T)));
     assert!(is_not_found(h.store.confirm_memory(&h.kid, "m-pend", T)));
@@ -192,7 +200,9 @@ fn daily_template_disables_coding_and_kids_template_locks() {
     let (n, origin): (i64, String) = h
         .store
         .conn
-        .query_row("SELECT count(*), min(origin) FROM permission_rules WHERE scope = 'profile' AND owner_id = 'kid-hw'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT count(*), min(origin) FROM permission_rules WHERE scope = 'profile' AND owner_id = 'kid-hw'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
     assert_eq!((n, origin.as_str()), (1, "template"));
 }
@@ -331,7 +341,11 @@ fn agent_proposals_stay_pending_unless_the_profile_auto_adopts() {
     prof.config.memory.auto_adopt = true;
     h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
     assert_eq!(mem(&h, &h.mom, "a2", MemoryScope::User, "likes soy milk", MemorySource::Agent).status, MemoryStatus::Active);
-    assert_eq!(mem(&h, &h.mom, "a3", MemoryScope::Workspace, "milk is in the fridge", MemorySource::Agent).status, MemoryStatus::PendingReview, "never for the shared layer");
+    assert_eq!(
+        mem(&h, &h.mom, "a3", MemoryScope::Workspace, "milk is in the fridge", MemorySource::Agent).status,
+        MemoryStatus::PendingReview,
+        "never for the shared layer"
+    );
 }
 
 // ---- scheduled tasks ----------------------------------------------------------------------------
@@ -340,7 +354,19 @@ fn agent_proposals_stay_pending_unless_the_profile_auto_adopts() {
 fn scheduled_tasks_are_admin_only_and_belong_to_one_profile() {
     let h = household(WorkspaceKind::Household);
     let sched = Schedule::Cron { expr: "0 8 * * *".into(), tz: "Asia/Singapore".into() };
-    let mk = |p: &Principal, id: &str| h.store.create_scheduled_task(p, id, &pid("mom-daily"), "morning brief", "Summarise today", &sched, PermissionMode::DontAsk, Some(T + 10), T);
+    let mk = |p: &Principal, id: &str| {
+        h.store.create_scheduled_task(
+            p,
+            id,
+            &pid("mom-daily"),
+            "morning brief",
+            "Summarise today",
+            &sched,
+            PermissionMode::DontAsk,
+            Some(T + 10),
+            T,
+        )
+    };
     assert!(is_forbidden(mk(&h.mom, "t0")), "not even the owner of the profile");
     assert!(is_forbidden(mk(&h.kid, "t0")));
     let t = mk(&h.admin, "t1").unwrap();
@@ -392,7 +418,8 @@ fn every_tool_call_is_recorded_with_who_which_profile_and_what() {
     h.store.begin_tool_call(&h.mom, &record(&h.mom, "tc1", "s-mom")).unwrap();
     h.store.finish_tool_call(&h.mom, "tc1", ToolCallStatus::Ok, "wrote 42 bytes", T + 5).unwrap();
     let mut denied = record(&h.kid, "tc2", "s-kid");
-    (denied.decision, denied.decided_by, denied.tool, denied.action) = (AuditDecision::Deny, ResolvedBy::Rule, "bash".into(), "bash.exec".into());
+    (denied.decision, denied.decided_by, denied.tool, denied.action) =
+        (AuditDecision::Deny, ResolvedBy::Rule, "bash".into(), "bash.exec".into());
     h.store.begin_tool_call(&h.kid, &denied).unwrap();
     h.store.finish_tool_call(&h.kid, "tc2", ToolCallStatus::Denied, "permission denied: rule", T + 6).unwrap();
 
@@ -401,8 +428,14 @@ fn every_tool_call_is_recorded_with_who_which_profile_and_what() {
     let (kid_call, mom_call) = (&all[0], &all[1]); // newest first
     assert_eq!((kid_call.user_id.as_str(), kid_call.profile_id.as_str(), kid_call.tool.as_str()), ("kid", "kid-hw", "bash"));
     assert_eq!((kid_call.decision, kid_call.status), (AuditDecision::Deny, ToolCallStatus::Denied));
-    assert_eq!((mom_call.user_id.as_str(), mom_call.profile_id.as_str(), mom_call.action.as_str(), mom_call.resource.as_str()), ("mom", "mom-daily", "fs.write", "/home/x/notes.md"));
-    assert_eq!((mom_call.status, mom_call.finished_at, mom_call.output_summary.as_deref()), (ToolCallStatus::Ok, Some(T + 5), Some("wrote 42 bytes")));
+    assert_eq!(
+        (mom_call.user_id.as_str(), mom_call.profile_id.as_str(), mom_call.action.as_str(), mom_call.resource.as_str()),
+        ("mom", "mom-daily", "fs.write", "/home/x/notes.md")
+    );
+    assert_eq!(
+        (mom_call.status, mom_call.finished_at, mom_call.output_summary.as_deref()),
+        (ToolCallStatus::Ok, Some(T + 5), Some("wrote 42 bytes"))
+    );
     assert_eq!(mom_call.decided_by, ResolvedBy::Human);
     assert_eq!(h.store.list_tool_calls(&h.mom, Some(&uid("mom")), 10).unwrap().len(), 1);
     assert!(is_forbidden(h.store.list_tool_calls(&h.mom, None, 10)));
@@ -431,7 +464,13 @@ fn tool_call_records_are_append_only_and_complete_once() {
 fn tool_call_records_cannot_be_spoofed_across_users() {
     let h = household(WorkspaceKind::Household);
     assert!(matches!(h.store.begin_tool_call(&h.mom, &record(&h.kid, "x", "s")), Err(StoreError::Invalid(_))));
-    h.store.conn.execute("INSERT INTO sessions(id, workspace_id, user_id, profile_id, created_at, updated_at) VALUES ('s-kid','ws1','kid','kid-hw',0,0)", []).unwrap();
+    h.store
+        .conn
+        .execute(
+            "INSERT INTO sessions(id, workspace_id, user_id, profile_id, created_at, updated_at) VALUES ('s-kid','ws1','kid','kid-hw',0,0)",
+            [],
+        )
+        .unwrap();
     assert!(matches!(h.store.begin_tool_call(&h.mom, &record(&h.mom, "y", "s-kid")), Err(StoreError::Invalid(_))));
     h.store.begin_tool_call(&h.kid, &record(&h.kid, "k1", "s-kid")).unwrap();
     assert!(is_not_found(h.store.finish_tool_call(&h.mom, "k1", ToolCallStatus::Ok, "hijack", T)));
@@ -446,7 +485,10 @@ fn usage_is_counted_per_person() {
     h.store.record_usage(&h.kid, &SessionId::new("s2"), "deepseek/deepseek-flash", &u(40), T).unwrap();
     let all = h.store.usage_by_user(&h.admin, 0).unwrap();
     assert_eq!(all.len(), 2);
-    assert_eq!(all.iter().find(|(u, _)| u.as_str() == "mom").unwrap().1, Usage { input_tokens: 300, output_tokens: 150, cache_read_tokens: 75, reasoning_tokens: 2 });
+    assert_eq!(
+        all.iter().find(|(u, _)| u.as_str() == "mom").unwrap().1,
+        Usage { input_tokens: 300, output_tokens: 150, cache_read_tokens: 75, reasoning_tokens: 2 }
+    );
     let mine = h.store.usage_by_user(&h.kid, 0).unwrap();
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].0, uid("kid"));

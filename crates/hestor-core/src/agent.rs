@@ -7,7 +7,7 @@
 //! ```
 
 use crate::audit::{ToolAudit, now_ms};
-use crate::compaction::{CompactionPolicy, Summarizer, SummarizeError, compact, estimate_tokens};
+use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact, estimate_tokens};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop};
 use crate::session::SessionState;
@@ -116,12 +116,7 @@ impl Agent {
     }
 
     fn window(&self) -> u64 {
-        self.provider
-            .models()
-            .iter()
-            .find(|m| m.id == self.config.model)
-            .map(|m| m.context_window as u64)
-            .unwrap_or(200_000)
+        self.provider.models().iter().find(|m| m.id == self.config.model).map(|m| m.context_window as u64).unwrap_or(200_000)
     }
 
     fn commit(&self, session: &mut SessionState, message: Message) {
@@ -131,7 +126,12 @@ impl Agent {
     }
 
     /// Run one user turn to completion. Cancel-safe at step boundaries and while streaming.
-    pub async fn run_turn(&self, session: &mut SessionState, user_text: String, cancel: CancellationToken) -> Result<StopReason, AgentError> {
+    pub async fn run_turn(
+        &self,
+        session: &mut SessionState,
+        user_text: String,
+        cancel: CancellationToken,
+    ) -> Result<StopReason, AgentError> {
         session.turn += 1;
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
         self.commit(session, Message::user_text(user_text));
@@ -218,7 +218,11 @@ impl Agent {
                 if !calls.is_empty() {
                     let results = calls
                         .iter()
-                        .map(|(id, _, _)| ContentBlock::ToolResult { tool_use_id: ToolCallId::new(id.clone()), content: "interrupted by user".into(), is_error: true })
+                        .map(|(id, _, _)| ContentBlock::ToolResult {
+                            tool_use_id: ToolCallId::new(id.clone()),
+                            content: "interrupted by user".into(),
+                            is_error: true,
+                        })
                         .collect();
                     self.commit(session, Message { role: Role::User, content: results });
                 }
@@ -261,7 +265,14 @@ impl Agent {
     }
 
     /// Returns `(content_for_model, is_error)`.
-    async fn run_tool_call(&self, session: &mut SessionState, id: &ToolCallId, name: &str, input: &Value, cancel: &CancellationToken) -> (String, bool) {
+    async fn run_tool_call(
+        &self,
+        session: &mut SessionState,
+        id: &ToolCallId,
+        name: &str,
+        input: &Value,
+        cancel: &CancellationToken,
+    ) -> (String, bool) {
         self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name: name.to_string(), input: input.clone() });
         let (content, is_error) = self.execute(session, id, name, input, cancel).await;
         let summary: String = content.chars().take(200).collect();
@@ -269,7 +280,14 @@ impl Agent {
         (content, is_error)
     }
 
-    async fn execute(&self, session: &mut SessionState, id: &ToolCallId, name: &str, input: &Value, cancel: &CancellationToken) -> (String, bool) {
+    async fn execute(
+        &self,
+        session: &mut SessionState,
+        id: &ToolCallId,
+        name: &str,
+        input: &Value,
+        cancel: &CancellationToken,
+    ) -> (String, bool) {
         if name == TASK_TOOL {
             if session.depth >= MAX_SUBAGENT_DEPTH {
                 return ("subagents cannot spawn subagents".into(), true);
@@ -362,7 +380,12 @@ impl Agent {
         }
     }
 
-    async fn authorize(&self, session: &mut SessionState, req: PermissionRequest, cancel: &CancellationToken) -> Result<ResolvedBy, (String, ResolvedBy)> {
+    async fn authorize(
+        &self,
+        session: &mut SessionState,
+        req: PermissionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ResolvedBy, (String, ResolvedBy)> {
         match session.permissions.evaluate(&req) {
             Verdict::Allow(by) => Ok(by),
             Verdict::Deny(reason) => Err((reason, ResolvedBy::Rule)),
@@ -385,7 +408,12 @@ impl Agent {
         }
     }
 
-    async fn ask_human(&self, session: &mut SessionState, req: PermissionRequest, cancel: &CancellationToken) -> Result<ResolvedBy, (String, ResolvedBy)> {
+    async fn ask_human(
+        &self,
+        session: &mut SessionState,
+        req: PermissionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ResolvedBy, (String, ResolvedBy)> {
         self.sink.emit(AgentEvent::PermissionRequested { request: req.clone() });
         let reply = tokio::select! {
             _ = cancel.cancelled() => PermissionReply::Deny { reason: Some("interrupted".into()) },
@@ -405,7 +433,12 @@ impl Agent {
     }
 
     /// Spawn a child session, run it to completion, return its final assistant text.
-    fn run_subagent<'a>(&'a self, parent: &'a mut SessionState, input: &'a Value, cancel: &'a CancellationToken) -> BoxFuture<'a, Result<String, String>> {
+    fn run_subagent<'a>(
+        &'a self,
+        parent: &'a mut SessionState,
+        input: &'a Value,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
             let prompt = input.get("prompt").and_then(Value::as_str).ok_or("task: missing `prompt`")?.to_string();
             let wanted = input.get("agent").and_then(Value::as_str).unwrap_or("general");
@@ -545,7 +578,10 @@ mod tests {
         let recs = audit.0.lock().unwrap().clone();
         assert_eq!(recs.len(), 2);
         let read = &recs[0];
-        assert_eq!((read.user_id.as_str(), read.profile_id.as_str(), read.tool.as_str(), read.session_id.as_str()), ("mom", "mom-daily", "read", "s-audit"));
+        assert_eq!(
+            (read.user_id.as_str(), read.profile_id.as_str(), read.tool.as_str(), read.session_id.as_str()),
+            ("mom", "mom-daily", "read", "s-audit")
+        );
         assert_eq!((read.decision, read.decided_by, read.status), (AuditDecision::Allow, ResolvedBy::Mode, ToolCallStatus::Ok));
         assert!(read.resource.ends_with("a.txt") && read.finished_at.is_some());
         let write = &recs[1];
@@ -571,7 +607,8 @@ mod tests {
     #[tokio::test]
     async fn subagent_returns_only_summary() {
         // parent calls task -> child answers "found it" -> parent answers "final"
-        let (a, _) = agent(vec![tool_call("c1", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})), text("found it"), text("final")]);
+        let (a, _) =
+            agent(vec![tool_call("c1", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})), text("found it"), text("final")]);
         let mut s = SessionState::new("s4", std::env::temp_dir(), PermissionEngine::default());
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
         match &s.messages[2].content[0] {

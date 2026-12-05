@@ -65,7 +65,11 @@ async fn buffers_fragmented_parallel_tool_calls() {
         vec![
             ProviderEvent::ToolCall { id: "call_00_AAA".into(), name: "get_date".into(), input: json!({}) },
             // wire name `plugin__weather__get` is decoded back to the registry name
-            ProviderEvent::ToolCall { id: "call_01_BBB".into(), name: "plugin.weather.get".into(), input: json!({"location": "Hangzhou", "date": "2026-04-20"}) },
+            ProviderEvent::ToolCall {
+                id: "call_01_BBB".into(),
+                name: "plugin.weather.get".into(),
+                input: json!({"location": "Hangzhou", "date": "2026-04-20"})
+            },
         ]
     );
     // Tool calls are emitted only once complete: after all text/thinking, before Usage/Done.
@@ -78,7 +82,9 @@ async fn buffers_fragmented_parallel_tool_calls() {
 #[tokio::test]
 async fn invalid_tool_arguments_survive_as_raw_text_and_round_trip() {
     let evs = ok_events(replay(fixture("invalid_arguments.sse"), 50).await);
-    let ProviderEvent::ToolCall { input, .. } = evs.iter().find(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap() else { unreachable!() };
+    let ProviderEvent::ToolCall { input, .. } = evs.iter().find(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap() else {
+        unreachable!()
+    };
     assert_eq!(input, &Value::String("{\"path\": \"/tmp/a".into()));
     // Sent back verbatim (not re-quoted) so the history matches what the model produced.
     assert_eq!(request::arguments_string(input), "{\"path\": \"/tmp/a");
@@ -117,7 +123,10 @@ fn http_errors_map_to_normalised_errors() {
     assert!(matches!(m(402, None, "Insufficient Balance"), ProviderError::Auth(msg) if msg.contains("balance")));
     assert!(matches!(m(429, Some(3), ""), ProviderError::RateLimited(Some(3))));
     assert!(matches!(m(503, None, "overloaded"), ProviderError::Transport(_)));
-    assert!(matches!(m(400, None, r#"{"error":{"message":"This model's maximum context length is 1000000 tokens"}}"#), ProviderError::ContextOverflow));
+    assert!(matches!(
+        m(400, None, r#"{"error":{"message":"This model's maximum context length is 1000000 tokens"}}"#),
+        ProviderError::ContextOverflow
+    ));
     assert!(matches!(m(400, None, "Invalid format"), ProviderError::Other(_)));
 }
 
@@ -146,7 +155,10 @@ fn history() -> Vec<Message> {
             ContentBlock::Text { text: "checking".into() },
             ContentBlock::ToolUse { id: ToolCallId::new("c1"), name: "plugin.weather.get".into(), input: json!({"city": "Hangzhou"}) },
         ]),
-        Message { role: Role::User, content: vec![ContentBlock::ToolResult { tool_use_id: ToolCallId::new("c1"), content: "Cloudy".into(), is_error: false }] },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult { tool_use_id: ToolCallId::new("c1"), content: "Cloudy".into(), is_error: false }],
+        },
         // a turn that had no reasoning at all (e.g. produced by another provider)
         Message::assistant(vec![ContentBlock::Text { text: "Cloudy, 7-13C.".into() }]),
         Message::user_text("and tomorrow?"),
@@ -154,7 +166,16 @@ fn history() -> Vec<Message> {
 }
 
 fn req(tools: Vec<ToolSpec>, thinking: ThinkingMode) -> ChatRequest {
-    ChatRequest { model: "deepseek-flash".into(), system: "sys".into(), messages: history(), tools, max_tokens: 9_999_999, temperature: Some(0.3), thinking, end_user: Some("ws:1/user 7@x.com".into()) }
+    ChatRequest {
+        model: "deepseek-flash".into(),
+        system: "sys".into(),
+        messages: history(),
+        tools,
+        max_tokens: 9_999_999,
+        temperature: Some(0.3),
+        thinking,
+        end_user: Some("ws:1/user 7@x.com".into()),
+    }
 }
 
 fn ds_cfg() -> CompatConfig {
@@ -206,7 +227,13 @@ fn deepseek_effort_maps_to_thinking_and_reasoning_effort() {
 
 #[test]
 fn generic_openai_compat_never_sends_reasoning_or_thinking() {
-    let cfg = CompatConfig { id: "openai".into(), base_url: "https://api.openai.com/v1".into(), api_key: None, models: vec![], quirks: Quirks::generic() };
+    let cfg = CompatConfig {
+        id: "openai".into(),
+        base_url: "https://api.openai.com/v1".into(),
+        api_key: None,
+        models: vec![],
+        quirks: Quirks::generic(),
+    };
     let body = request::build_body(&cfg, &req(vec![tool_spec("read")], ThinkingMode::Effort(ReasoningEffort::Max)));
     assert!(body["messages"].as_array().unwrap().iter().all(|m| m.get("reasoning_content").is_none()));
     assert!(body.get("thinking").is_none());
@@ -263,7 +290,10 @@ async fn fake_server(replies: Vec<Reply>) -> (String, Captured) {
                     }
                 };
                 let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-                let len: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap()))
+                    .unwrap_or(0);
                 while buf.len() < header_end + len {
                     let n = sock.read(&mut tmp).await.unwrap();
                     buf.extend_from_slice(&tmp[..n]);
@@ -343,7 +373,11 @@ async fn agent_loop_sends_reasoning_back_on_the_follow_up_request() {
     let step2 = [
         sse_chunk(json!({"reasoning_content": "Got it."}), None, Value::Null),
         sse_chunk(json!({"content": "The file says hello."}), None, Value::Null),
-        sse_chunk(json!({}), Some("stop"), json!({"prompt_tokens": 80, "completion_tokens": 7, "prompt_cache_hit_tokens": 48, "prompt_cache_miss_tokens": 32})),
+        sse_chunk(
+            json!({}),
+            Some("stop"),
+            json!({"prompt_tokens": 80, "completion_tokens": 7, "prompt_cache_hit_tokens": 48, "prompt_cache_miss_tokens": 32}),
+        ),
         "data: [DONE]\n\n".into(),
     ]
     .concat();

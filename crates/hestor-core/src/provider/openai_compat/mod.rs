@@ -148,7 +148,14 @@ pub fn map_http_error(status: u16, retry_after: Option<u64>, body: &str) -> Prov
         401 | 403 => ProviderError::Auth(format!("HTTP {status}: {message}")),
         402 => ProviderError::Auth(format!("insufficient balance (HTTP 402): {message}")),
         429 => ProviderError::RateLimited(retry_after),
-        400 | 413 | 422 if lower.contains("context length") || lower.contains("context_length") || lower.contains("maximum context") || lower.contains("too many tokens") => ProviderError::ContextOverflow,
+        400 | 413 | 422
+            if lower.contains("context length")
+                || lower.contains("context_length")
+                || lower.contains("maximum context")
+                || lower.contains("too many tokens") =>
+        {
+            ProviderError::ContextOverflow
+        }
         500 | 502 | 503 | 504 => ProviderError::Transport(format!("HTTP {status}: {message}")),
         _ => ProviderError::Other(format!("HTTP {status}: {message}")),
     }
@@ -185,7 +192,13 @@ where
     B: AsRef<[u8]> + Send + 'static,
     E: fmt::Display + Send + 'static,
 {
-    let pump = Pump { bytes: Box::pin(bytes), sse: SseParser::new(), acc: stream::StreamAccumulator::new(), queue: VecDeque::new(), finished: false };
+    let pump = Pump {
+        bytes: Box::pin(bytes),
+        sse: SseParser::new(),
+        acc: stream::StreamAccumulator::new(),
+        queue: VecDeque::new(),
+        finished: false,
+    };
     Box::pin(futures::stream::unfold(pump, |mut p| async move {
         loop {
             if let Some(ev) = p.queue.pop_front() {

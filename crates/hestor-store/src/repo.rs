@@ -8,8 +8,8 @@ use crate::{Store, StoreError, layout::DataLayout};
 use hestor_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus, events};
 use hestor_protocol::authz::{Action, authorize};
 use hestor_protocol::event::{ResolvedBy, Usage};
-use hestor_protocol::locale::{LocaleSources, normalize_locale, resolve_content_locale, resolve_ui_locale};
 use hestor_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
+use hestor_protocol::locale::{LocaleSources, normalize_locale, resolve_content_locale, resolve_ui_locale};
 use hestor_protocol::memory::{MemoryProvenance, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
 use hestor_protocol::model::{Principal, Profile, Role, User, Workspace, WorkspaceKind, WorkspaceSettings};
 use hestor_protocol::permission::{Effect, PermissionMode, Risk};
@@ -49,7 +49,9 @@ fn from_json_enum<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
 
 /// Only shipped locales may be stored (normalised form).
 fn checked_locale(tag: &str) -> Result<&'static str> {
-    normalize_locale(tag).ok_or_else(|| StoreError::Invalid(format!("unsupported locale {tag:?} (supported: {:?})", hestor_protocol::locale::SUPPORTED_LOCALES)))
+    normalize_locale(tag).ok_or_else(|| {
+        StoreError::Invalid(format!("unsupported locale {tag:?} (supported: {:?})", hestor_protocol::locale::SUPPORTED_LOCALES))
+    })
 }
 
 pub fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
@@ -67,10 +69,25 @@ pub fn render_profile_config(cfg: &ProfileConfig) -> Result<String> {
     toml::to_string_pretty(cfg).map_err(|e| StoreError::Invalid(format!("config.toml: {e}")))
 }
 
+/// `(id, workspace_id, user_id, name, template_id, locked, config_toml, config_version)`.
+type ProfileRow = (String, String, String, String, Option<String>, bool, String, u32);
+/// `(event, actor_user_id, target_type, target_id)`.
+type AuditEventRow = (String, Option<String>, String, Option<String>);
+
 impl Store {
     // ---- audit helper ---------------------------------------------------------------------------
 
-    fn audit(&self, p: Option<&Principal>, ws: &WorkspaceId, event: &str, target_type: &str, target_id: &str, detail: serde_json::Value, now: i64) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn audit(
+        &self,
+        p: Option<&Principal>,
+        ws: &WorkspaceId,
+        event: &str,
+        target_type: &str,
+        target_id: &str,
+        detail: serde_json::Value,
+        now: i64,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO audit_log(workspace_id, actor_user_id, actor_profile_id, event, target_type, target_id, detail_json, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![ws.as_str(), p.map(|p| p.user_id.as_str()), p.map(|p| p.profile_id.as_str()), event, target_type, target_id, detail.to_string(), now],
@@ -81,13 +98,29 @@ impl Store {
     // ---- workspace / users ----------------------------------------------------------------------
 
     /// First-run setup (no principal exists yet): create the workspace and its first admin.
-    pub fn create_workspace_with_admin(&self, id: &WorkspaceId, kind: WorkspaceKind, name: &str, default_locale: &str, admin_id: &UserId, admin_name: &str, now: i64) -> Result<(Workspace, User)> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_workspace_with_admin(
+        &self,
+        id: &WorkspaceId,
+        kind: WorkspaceKind,
+        name: &str,
+        default_locale: &str,
+        admin_id: &UserId,
+        admin_name: &str,
+        now: i64,
+    ) -> Result<(Workspace, User)> {
         let mut settings = WorkspaceSettings::defaults_for(kind);
         settings.default_locale = checked_locale(default_locale)?.to_string();
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO workspaces(id, kind, name, settings_json, created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![id.as_str(), json_enum(&kind), name, serde_json::to_string(&settings).map_err(|e| StoreError::Invalid(e.to_string()))?, now],
+            params![
+                id.as_str(),
+                json_enum(&kind),
+                name,
+                serde_json::to_string(&settings).map_err(|e| StoreError::Invalid(e.to_string()))?,
+                now
+            ],
         )?;
         tx.execute(
             "INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1,?2,?3,'admin',?4)",
@@ -95,7 +128,14 @@ impl Store {
         )?;
         tx.commit()?;
         let ws = Workspace { id: id.clone(), kind, name: name.into(), settings };
-        let user = User { id: admin_id.clone(), workspace_id: id.clone(), display_name: admin_name.into(), role: Role::Admin, locale: None, disabled_at: None };
+        let user = User {
+            id: admin_id.clone(),
+            workspace_id: id.clone(),
+            display_name: admin_name.into(),
+            role: Role::Admin,
+            locale: None,
+            disabled_at: None,
+        };
         Ok((ws, user))
     }
 
@@ -122,7 +162,15 @@ impl Store {
         checked_locale(&settings.default_locale)?;
         let text = serde_json::to_string(settings).map_err(|e| StoreError::Invalid(e.to_string()))?;
         self.conn.execute("UPDATE workspaces SET settings_json = ?2 WHERE id = ?1", params![p.workspace_id.as_str(), text])?;
-        self.audit(Some(p), &p.workspace_id, events::WORKSPACE_SETTINGS_UPDATE, "workspace", p.workspace_id.as_str(), json!({"settings": settings}), now)
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::WORKSPACE_SETTINGS_UPDATE,
+            "workspace",
+            p.workspace_id.as_str(),
+            json!({"settings": settings}),
+            now,
+        )
     }
 
     pub fn create_user(&self, p: &Principal, id: &UserId, display_name: &str, role: Role, now: i64) -> Result<User> {
@@ -132,12 +180,22 @@ impl Store {
             params![id.as_str(), p.workspace_id.as_str(), display_name, role_str(role), now],
         )?;
         self.audit(Some(p), &p.workspace_id, events::USER_CREATE, "user", id.as_str(), json!({"role": role}), now)?;
-        Ok(User { id: id.clone(), workspace_id: p.workspace_id.clone(), display_name: display_name.into(), role, locale: None, disabled_at: None })
+        Ok(User {
+            id: id.clone(),
+            workspace_id: p.workspace_id.clone(),
+            display_name: display_name.into(),
+            role,
+            locale: None,
+            disabled_at: None,
+        })
     }
 
     pub fn set_user_role(&self, p: &Principal, user: &UserId, role: Role, now: i64) -> Result<()> {
         authorize(p, &Action::ManageUsers)?;
-        let n = self.conn.execute("UPDATE users SET role = ?3 WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), user.as_str(), role_str(role)])?;
+        let n = self.conn.execute(
+            "UPDATE users SET role = ?3 WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), user.as_str(), role_str(role)],
+        )?;
         if n == 0 {
             return Err(StoreError::NotFound("user"));
         }
@@ -148,7 +206,10 @@ impl Store {
     pub fn set_user_locale(&self, p: &Principal, user: &UserId, locale: Option<&str>, now: i64) -> Result<()> {
         authorize(p, &Action::EditUserPrefs { owner: user })?;
         let loc = locale.map(checked_locale).transpose()?;
-        let n = self.conn.execute("UPDATE users SET locale = ?3 WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), user.as_str(), loc])?;
+        let n = self.conn.execute(
+            "UPDATE users SET locale = ?3 WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), user.as_str(), loc],
+        )?;
         if n == 0 {
             return Err(StoreError::NotFound("user"));
         }
@@ -159,15 +220,27 @@ impl Store {
     /// per-request choice (`--lang`, `Accept-Language`). See `hestor_protocol::locale`.
     pub fn resolve_locales(&self, p: &Principal, requested: Option<&str>) -> Result<(&'static str, &'static str)> {
         let ws = self.get_workspace(p)?;
-        let user_locale: Option<String> = self.conn.query_row("SELECT locale FROM users WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), p.user_id.as_str()], |r| r.get(0))?;
+        let user_locale: Option<String> = self.conn.query_row(
+            "SELECT locale FROM users WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), p.user_id.as_str()],
+            |r| r.get(0),
+        )?;
         let profile = self.get_profile(p, &p.profile_id)?;
-        let src = LocaleSources { requested, profile: profile.config.locale.as_deref(), user: user_locale.as_deref(), workspace: Some(ws.settings.default_locale.as_str()) };
+        let src = LocaleSources {
+            requested,
+            profile: profile.config.locale.as_deref(),
+            user: user_locale.as_deref(),
+            workspace: Some(ws.settings.default_locale.as_str()),
+        };
         Ok((resolve_ui_locale(&src), resolve_content_locale(&src)))
     }
 
     pub fn disable_user(&self, p: &Principal, user: &UserId, now: i64) -> Result<()> {
         authorize(p, &Action::ManageUsers)?;
-        let n = self.conn.execute("UPDATE users SET disabled_at = ?3 WHERE workspace_id = ?1 AND id = ?2 AND disabled_at IS NULL", params![p.workspace_id.as_str(), user.as_str(), now])?;
+        let n = self.conn.execute(
+            "UPDATE users SET disabled_at = ?3 WHERE workspace_id = ?1 AND id = ?2 AND disabled_at IS NULL",
+            params![p.workspace_id.as_str(), user.as_str(), now],
+        )?;
         if n == 0 {
             return Err(StoreError::NotFound("active user"));
         }
@@ -175,11 +248,28 @@ impl Store {
     }
 
     pub fn list_users(&self, p: &Principal) -> Result<Vec<User>> {
-        let mut st = self.conn.prepare("SELECT id, display_name, role, locale, disabled_at FROM users WHERE workspace_id = ?1 ORDER BY created_at, id")?;
-        let rows = st.query_map([p.workspace_id.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?)))?;
+        let mut st = self
+            .conn
+            .prepare("SELECT id, display_name, role, locale, disabled_at FROM users WHERE workspace_id = ?1 ORDER BY created_at, id")?;
+        let rows = st.query_map([p.workspace_id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+            ))
+        })?;
         rows.map(|r| {
             let (id, display_name, role, locale, disabled_at) = r?;
-            Ok(User { id: UserId::new(id), workspace_id: p.workspace_id.clone(), display_name, role: parse_role(&role), locale, disabled_at })
+            Ok(User {
+                id: UserId::new(id),
+                workspace_id: p.workspace_id.clone(),
+                display_name,
+                role: parse_role(&role),
+                locale,
+                disabled_at,
+            })
         })
         .collect()
     }
@@ -202,7 +292,7 @@ impl Store {
 
     // ---- profiles -------------------------------------------------------------------------------
 
-    fn profile_from_row(r: &Row<'_>) -> rusqlite::Result<(String, String, String, String, Option<String>, bool, String, u32)> {
+    fn profile_from_row(r: &Row<'_>) -> rusqlite::Result<ProfileRow> {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? != 0, r.get(6)?, r.get(7)?))
     }
 
@@ -223,7 +313,15 @@ impl Store {
 
     /// Create a profile for `owner` from a template (config copied, template rules materialised as
     /// profile-scope permission rules). Members create their own; admins may create for anyone.
-    pub fn create_profile(&self, p: &Principal, owner: &UserId, id: &ProfileId, name: &str, template: &ProfileTemplate, now: i64) -> Result<Profile> {
+    pub fn create_profile(
+        &self,
+        p: &Principal,
+        owner: &UserId,
+        id: &ProfileId,
+        name: &str,
+        template: &ProfileTemplate,
+        now: i64,
+    ) -> Result<Profile> {
         authorize(p, &Action::CreateProfile { owner })?;
         let cfg_text = render_profile_config(&template.config)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -238,7 +336,15 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        self.audit(Some(p), &p.workspace_id, events::PROFILE_CREATE, "profile", id.as_str(), json!({"owner": owner, "template": template.id}), now)?;
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::PROFILE_CREATE,
+            "profile",
+            id.as_str(),
+            json!({"owner": owner, "template": template.id}),
+            now,
+        )?;
         self.get_profile(p, id)
     }
 
@@ -246,7 +352,11 @@ impl Store {
     pub fn get_profile(&self, p: &Principal, id: &ProfileId) -> Result<Profile> {
         let row = self
             .conn
-            .query_row(&format!("SELECT {} FROM profiles WHERE workspace_id = ?1 AND id = ?2", Self::PROFILE_COLS), params![p.workspace_id.as_str(), id.as_str()], Self::profile_from_row)
+            .query_row(
+                &format!("SELECT {} FROM profiles WHERE workspace_id = ?1 AND id = ?2", Self::PROFILE_COLS),
+                params![p.workspace_id.as_str(), id.as_str()],
+                Self::profile_from_row,
+            )
             .optional()?
             .ok_or(StoreError::NotFound("profile"))?;
         let profile = Self::build_profile(row)?;
@@ -260,16 +370,24 @@ impl Store {
         if *owner != p.user_id && !p.role.is_admin() {
             return Ok(vec![]);
         }
-        let mut st = self
-            .conn
-            .prepare(&format!("SELECT {} FROM profiles WHERE workspace_id = ?1 AND user_id = ?2 AND archived_at IS NULL ORDER BY created_at, id", Self::PROFILE_COLS))?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {} FROM profiles WHERE workspace_id = ?1 AND user_id = ?2 AND archived_at IS NULL ORDER BY created_at, id",
+            Self::PROFILE_COLS
+        ))?;
         let rows = st.query_map(params![p.workspace_id.as_str(), owner.as_str()], Self::profile_from_row)?;
         rows.map(|r| Self::build_profile(r?)).collect()
     }
 
     /// Replace a profile's config. Owner (unless locked) or admin. `expected_version` must match the
     /// stored `config_version` (optimistic concurrency); returns the updated profile.
-    pub fn update_profile_config(&self, p: &Principal, id: &ProfileId, cfg: &ProfileConfig, expected_version: u32, now: i64) -> Result<Profile> {
+    pub fn update_profile_config(
+        &self,
+        p: &Principal,
+        id: &ProfileId,
+        cfg: &ProfileConfig,
+        expected_version: u32,
+        now: i64,
+    ) -> Result<Profile> {
         let cur = self.get_profile(p, id)?;
         authorize(p, &Action::EditProfile { owner: &cur.user_id, locked: cur.locked })?;
         let text = render_profile_config(cfg)?;
@@ -280,13 +398,24 @@ impl Store {
         if n == 0 {
             return Err(StoreError::Conflict(format!("profile {id} changed (expected config_version {expected_version})")));
         }
-        self.audit(Some(p), &p.workspace_id, events::PROFILE_CONFIG_UPDATE, "profile", id.as_str(), json!({"owner": cur.user_id, "from_version": expected_version}), now)?;
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::PROFILE_CONFIG_UPDATE,
+            "profile",
+            id.as_str(),
+            json!({"owner": cur.user_id, "from_version": expected_version}),
+            now,
+        )?;
         self.get_profile(p, id)
     }
 
     pub fn set_profile_locked(&self, p: &Principal, id: &ProfileId, locked: bool, now: i64) -> Result<()> {
         authorize(p, &Action::LockProfile)?;
-        let n = self.conn.execute("UPDATE profiles SET locked = ?3, updated_at = ?4 WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), id.as_str(), locked as i64, now])?;
+        let n = self.conn.execute(
+            "UPDATE profiles SET locked = ?3, updated_at = ?4 WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), id.as_str(), locked as i64, now],
+        )?;
         if n == 0 {
             return Err(StoreError::NotFound("profile"));
         }
@@ -341,7 +470,11 @@ impl Store {
 
     fn get_memory(&self, ws: &WorkspaceId, id: &str) -> Result<MemoryRecord> {
         self.conn
-            .query_row(&format!("SELECT {} FROM memories m WHERE m.workspace_id = ?1 AND m.id = ?2", Self::MEM_COLS), params![ws.as_str(), id], |r| Ok(Self::memory_from_row(r)))
+            .query_row(
+                &format!("SELECT {} FROM memories m WHERE m.workspace_id = ?1 AND m.id = ?2", Self::MEM_COLS),
+                params![ws.as_str(), id],
+                |r| Ok(Self::memory_from_row(r)),
+            )
             .optional()?
             .ok_or(StoreError::NotFound("memory"))?
     }
@@ -354,7 +487,19 @@ impl Store {
     /// * `user` / `profile` scope: active immediately when the user wrote it themselves
     ///   (`MemorySource::User`) or the profile has `memory.auto_adopt`; otherwise `pending_review`.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_memory(&self, p: &Principal, id: &str, scope: MemoryScope, content: &str, tags: &[String], source: MemorySource, session: Option<&SessionId>, entry: Option<&str>, note: Option<&str>, now: i64) -> Result<MemoryRecord> {
+    pub fn add_memory(
+        &self,
+        p: &Principal,
+        id: &str,
+        scope: MemoryScope,
+        content: &str,
+        tags: &[String],
+        source: MemorySource,
+        session: Option<&SessionId>,
+        entry: Option<&str>,
+        note: Option<&str>,
+        now: i64,
+    ) -> Result<MemoryRecord> {
         if scope == MemoryScope::Workspace {
             authorize(p, &Action::ProposeWorkspaceMemory)?;
         }
@@ -404,7 +549,15 @@ impl Store {
             params![p.workspace_id.as_str(), id, p.user_id.as_str(), now],
         )?;
         if m.scope == MemoryScope::Workspace {
-            self.audit(Some(p), &p.workspace_id, events::WORKSPACE_MEMORY_CONFIRM, "memory", id, json!({"proposed_by": m.provenance.created_by_user}), now)?;
+            self.audit(
+                Some(p),
+                &p.workspace_id,
+                events::WORKSPACE_MEMORY_CONFIRM,
+                "memory",
+                id,
+                json!({"proposed_by": m.provenance.created_by_user}),
+                now,
+            )?;
         }
         self.get_memory(&p.workspace_id, id)
     }
@@ -423,7 +576,9 @@ impl Store {
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let m = Self::memory_from_row(r)?;
-            if m.scope != MemoryScope::Workspace || authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy }).is_ok() {
+            if m.scope != MemoryScope::Workspace
+                || authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy }).is_ok()
+            {
                 out.push(m);
             }
         }
@@ -442,7 +597,12 @@ impl Store {
             let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             (format!("%{escaped}%"), "memories m", "(m.content LIKE ?1 ESCAPE '\\' OR m.tags LIKE ?1 ESCAPE '\\')", "m.updated_at DESC")
         } else {
-            (format!("\"{}\"", query.replace('"', "\"\"")), "memories_fts f JOIN memories m ON m.rowid = f.rowid", "memories_fts MATCH ?1", "f.rank")
+            (
+                format!("\"{}\"", query.replace('"', "\"\"")),
+                "memories_fts f JOIN memories m ON m.rowid = f.rowid",
+                "memories_fts MATCH ?1",
+                "f.rank",
+            )
         };
         let sql = format!(
             "SELECT {} FROM {source}
@@ -452,7 +612,15 @@ impl Store {
             Self::MEM_COLS
         );
         let mut st = self.conn.prepare(&sql)?;
-        let mut rows = st.query(params![pattern, p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str(), prof.config.memory.use_workspace_memory, prof.config.memory.use_user_memory, limit as i64])?;
+        let mut rows = st.query(params![
+            pattern,
+            p.workspace_id.as_str(),
+            p.user_id.as_str(),
+            p.profile_id.as_str(),
+            prof.config.memory.use_workspace_memory,
+            prof.config.memory.use_user_memory,
+            limit as i64
+        ])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             out.push(Self::memory_from_row(r)?);
@@ -465,25 +633,49 @@ impl Store {
 
     fn profile_owner(&self, ws: &WorkspaceId, profile: &ProfileId) -> Result<UserId> {
         self.conn
-            .query_row("SELECT user_id FROM profiles WHERE workspace_id = ?1 AND id = ?2 AND archived_at IS NULL", params![ws.as_str(), profile.as_str()], |r| r.get::<_, String>(0))
+            .query_row(
+                "SELECT user_id FROM profiles WHERE workspace_id = ?1 AND id = ?2 AND archived_at IS NULL",
+                params![ws.as_str(), profile.as_str()],
+                |r| r.get::<_, String>(0),
+            )
             .optional()?
             .map(UserId::new)
             .ok_or(StoreError::NotFound("profile"))
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn create_scheduled_task(&self, p: &Principal, id: &str, profile: &ProfileId, name: &str, prompt: &str, schedule: &Schedule, permission_mode: PermissionMode, next_run_at: Option<i64>, now: i64) -> Result<ScheduledTask> {
+    pub fn create_scheduled_task(
+        &self,
+        p: &Principal,
+        id: &str,
+        profile: &ProfileId,
+        name: &str,
+        prompt: &str,
+        schedule: &Schedule,
+        permission_mode: PermissionMode,
+        next_run_at: Option<i64>,
+        now: i64,
+    ) -> Result<ScheduledTask> {
         let owner = self.profile_owner(&p.workspace_id, profile)?;
         authorize(p, &Action::WriteScheduledTask { owner: &owner })?;
         self.conn.execute(
             "INSERT INTO scheduled_tasks(id, workspace_id, user_id, profile_id, name, prompt, schedule_json, permission_mode, updated_by, next_run_at, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)",
             params![id, p.workspace_id.as_str(), owner.as_str(), profile.as_str(), name, prompt, serde_json::to_string(schedule).map_err(|e| StoreError::Invalid(e.to_string()))?, json_enum(&permission_mode), p.user_id.as_str(), next_run_at, now],
         )?;
-        self.audit(Some(p), &p.workspace_id, events::SCHEDULED_TASK_CREATE, "scheduled_task", id, json!({"profile": profile, "owner": owner, "name": name}), now)?;
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::SCHEDULED_TASK_CREATE,
+            "scheduled_task",
+            id,
+            json!({"profile": profile, "owner": owner, "name": name}),
+            now,
+        )?;
         self.get_scheduled_task(p, id)
     }
 
-    const TASK_COLS: &'static str = "id, user_id, profile_id, name, prompt, schedule_json, enabled, permission_mode, updated_by, next_run_at, last_run_at";
+    const TASK_COLS: &'static str =
+        "id, user_id, profile_id, name, prompt, schedule_json, enabled, permission_mode, updated_by, next_run_at, last_run_at";
 
     fn task_from_row(ws: &WorkspaceId, r: &Row<'_>) -> Result<ScheduledTask> {
         Ok(ScheduledTask {
@@ -505,7 +697,11 @@ impl Store {
     /// Visible to the owning user and to admins.
     pub fn get_scheduled_task(&self, p: &Principal, id: &str) -> Result<ScheduledTask> {
         let sql = format!("SELECT {} FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2", Self::TASK_COLS);
-        let t = self.conn.query_row(&sql, params![p.workspace_id.as_str(), id], |r| Ok(Self::task_from_row(&p.workspace_id, r))).optional()?.ok_or(StoreError::NotFound("scheduled task"))??;
+        let t = self
+            .conn
+            .query_row(&sql, params![p.workspace_id.as_str(), id], |r| Ok(Self::task_from_row(&p.workspace_id, r)))
+            .optional()?
+            .ok_or(StoreError::NotFound("scheduled task"))??;
         if authorize(p, &Action::ReadScheduledTask { owner: &t.user_id }).is_err() {
             return Err(StoreError::NotFound("scheduled task"));
         }
@@ -513,7 +709,10 @@ impl Store {
     }
 
     pub fn list_scheduled_tasks(&self, p: &Principal) -> Result<Vec<ScheduledTask>> {
-        let sql = format!("SELECT {} FROM scheduled_tasks WHERE workspace_id = ?1 AND (?3 OR user_id = ?2) ORDER BY created_at, id", Self::TASK_COLS);
+        let sql = format!(
+            "SELECT {} FROM scheduled_tasks WHERE workspace_id = ?1 AND (?3 OR user_id = ?2) ORDER BY created_at, id",
+            Self::TASK_COLS
+        );
         let mut st = self.conn.prepare(&sql)?;
         let mut rows = st.query(params![p.workspace_id.as_str(), p.user_id.as_str(), p.role.is_admin()])?;
         let mut out = Vec::new();
@@ -523,7 +722,17 @@ impl Store {
         Ok(out)
     }
 
-    pub fn update_scheduled_task(&self, p: &Principal, id: &str, prompt: &str, schedule: &Schedule, enabled: bool, next_run_at: Option<i64>, now: i64) -> Result<ScheduledTask> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_scheduled_task(
+        &self,
+        p: &Principal,
+        id: &str,
+        prompt: &str,
+        schedule: &Schedule,
+        enabled: bool,
+        next_run_at: Option<i64>,
+        now: i64,
+    ) -> Result<ScheduledTask> {
         let cur = self.get_scheduled_task(p, id)?;
         authorize(p, &Action::WriteScheduledTask { owner: &cur.user_id })?;
         self.conn.execute(
@@ -538,7 +747,15 @@ impl Store {
         let cur = self.get_scheduled_task(p, id)?;
         authorize(p, &Action::WriteScheduledTask { owner: &cur.user_id })?;
         self.conn.execute("DELETE FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), id])?;
-        self.audit(Some(p), &p.workspace_id, events::SCHEDULED_TASK_DELETE, "scheduled_task", id, json!({"owner": cur.user_id, "name": cur.name}), now)
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::SCHEDULED_TASK_DELETE,
+            "scheduled_task",
+            id,
+            json!({"owner": cur.user_id, "name": cur.name}),
+            now,
+        )
     }
 
     // ---- tool-call audit ------------------------------------------------------------------------
@@ -551,7 +768,11 @@ impl Store {
         }
         let owner: Option<(String, String)> = self
             .conn
-            .query_row("SELECT user_id, profile_id FROM sessions WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), rec.session_id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT user_id, profile_id FROM sessions WHERE workspace_id = ?1 AND id = ?2",
+                params![p.workspace_id.as_str(), rec.session_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
         if let Some((u, pr)) = owner
             && (u != p.user_id.as_str() || pr != p.profile_id.as_str())
@@ -624,7 +845,7 @@ impl Store {
     }
 
     /// Admin-only: newest administrative events.
-    pub fn list_audit_events(&self, p: &Principal, limit: usize) -> Result<Vec<(String, Option<String>, String, Option<String>)>> {
+    pub fn list_audit_events(&self, p: &Principal, limit: usize) -> Result<Vec<AuditEventRow>> {
         authorize(p, &Action::ReadAudit { subject: None })?;
         let mut st = self.conn.prepare("SELECT event, actor_user_id, COALESCE(target_type,''), target_id FROM audit_log WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
         let rows = st.query_map(params![p.workspace_id.as_str(), limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
@@ -648,7 +869,15 @@ impl Store {
              WHERE workspace_id = ?1 AND created_at >= ?2 AND (?4 OR user_id = ?3) GROUP BY user_id ORDER BY user_id",
         )?;
         let rows = st.query_map(params![p.workspace_id.as_str(), since, p.user_id.as_str(), p.role.is_admin()], |r| {
-            Ok((UserId::new(r.get::<_, String>(0)?), Usage { input_tokens: r.get::<_, i64>(1)? as u64, output_tokens: r.get::<_, i64>(2)? as u64, cache_read_tokens: r.get::<_, i64>(3)? as u64, reasoning_tokens: r.get::<_, i64>(4)? as u64 }))
+            Ok((
+                UserId::new(r.get::<_, String>(0)?),
+                Usage {
+                    input_tokens: r.get::<_, i64>(1)? as u64,
+                    output_tokens: r.get::<_, i64>(2)? as u64,
+                    cache_read_tokens: r.get::<_, i64>(3)? as u64,
+                    reasoning_tokens: r.get::<_, i64>(4)? as u64,
+                },
+            ))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }

@@ -17,22 +17,40 @@ pub enum Action<'a> {
     /// Create users, change roles, disable users.
     ManageUsers,
     /// Create/edit/delete scheduled tasks (they belong to a profile of `owner`).
-    WriteScheduledTask { owner: &'a UserId },
-    ReadScheduledTask { owner: &'a UserId },
-    CreateProfile { owner: &'a UserId },
-    EditProfile { owner: &'a UserId, locked: bool },
+    WriteScheduledTask {
+        owner: &'a UserId,
+    },
+    ReadScheduledTask {
+        owner: &'a UserId,
+    },
+    CreateProfile {
+        owner: &'a UserId,
+    },
+    EditProfile {
+        owner: &'a UserId,
+        locked: bool,
+    },
     /// Change a user's own preferences (display name, locale).
-    EditUserPrefs { owner: &'a UserId },
+    EditUserPrefs {
+        owner: &'a UserId,
+    },
     /// Lock/unlock a profile.
     LockProfile,
     /// Sessions, user-scope and profile-scope memory, usage details of `owner`.
-    ReadUserData { owner: &'a UserId },
+    ReadUserData {
+        owner: &'a UserId,
+    },
     /// Propose a write to the shared workspace memory (needs confirmation before it is active).
     ProposeWorkspaceMemory,
     /// Confirm a pending workspace-memory proposal made by `proposer`.
-    ConfirmWorkspaceMemory { proposer: &'a UserId, policy: SharedMemoryConfirmation },
+    ConfirmWorkspaceMemory {
+        proposer: &'a UserId,
+        policy: SharedMemoryConfirmation,
+    },
     /// Read tool-call / audit rows about `subject` (`None` = the whole workspace).
-    ReadAudit { subject: Option<&'a UserId> },
+    ReadAudit {
+        subject: Option<&'a UserId>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,8 +149,12 @@ mod tests {
     fn shared_memory_confirmation_policy() {
         let (admin, mom, dad) = (p("a", Role::Admin), p("mom", Role::Member), p("dad", Role::Member));
         let proposer = UserId::new("mom");
-        let author = |pr: &Principal| authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Author });
-        let admin_only = |pr: &Principal| authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Admin });
+        let author = |pr: &Principal| {
+            authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Author })
+        };
+        let admin_only = |pr: &Principal| {
+            authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Admin })
+        };
         assert!(author(&mom).is_ok() && author(&admin).is_ok() && author(&dad).is_err());
         assert!(admin_only(&admin).is_ok() && admin_only(&mom).is_err());
     }

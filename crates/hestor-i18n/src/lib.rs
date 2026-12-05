@@ -149,7 +149,8 @@ impl I18n {
     pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
         let loc = normalize_locale(content_locale).unwrap_or(DEFAULT_LOCALE);
         let language = self.t(loc, &format!("language-name-{loc}"));
-        let mut parts = vec![self.t(loc, "prompt-core-system"), self.t_args(loc, "prompt-language", &[("language", FluentValue::from(language))])];
+        let mut parts =
+            vec![self.t(loc, "prompt-core-system"), self.t_args(loc, "prompt-language", &[("language", FluentValue::from(language))])];
         if !persona.trim().is_empty() {
             parts.push(persona.trim().to_string());
         }
@@ -180,7 +181,14 @@ mod tests {
         let t = |loc, n: i64| i18n().t_args(loc, "items-count", &[("n", n.into())]);
         assert_eq!((t("en", 1).as_str(), t("en", 3).as_str()), ("1 item", "3 items"));
         assert_eq!(t("zh-CN", 3), "3 项");
-        assert_eq!(i18n().t_args("zh-CN", "permission-summary", &[("tool", "bash".into()), ("action", "bash.exec".into()), ("resource", "ls".into())]), "bash 想要对 ls 执行 bash.exec");
+        assert_eq!(
+            i18n().t_args(
+                "zh-CN",
+                "permission-summary",
+                &[("tool", "bash".into()), ("action", "bash.exec".into()), ("resource", "ls".into())]
+            ),
+            "bash 想要对 ls 执行 bash.exec"
+        );
         assert_eq!(i18n().t_args("en", "error-rate-limited", &[("seconds", 7.into())]), "Too many requests. Try again in 7 seconds.");
     }
 
