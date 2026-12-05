@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hestor-protocol",
+    "crates/hestor-tools",
+    "crates/hestor-plugin-api",
+    "crates/hestor-core",
+    "crates/hestor-store",
+    "crates/hestor-client",
+    "crates/hestd",
+    "crates/hest",
+    "crates/hestor-desktop",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# internal
+hestor-protocol = { path = "crates/hestor-protocol" }
+hestor-tools = { path = "crates/hestor-tools" }
+hestor-plugin-api = { path = "crates/hestor-plugin-api" }
+hestor-core = { path = "crates/hestor-core" }
+hestor-store = { path = "crates/hestor-store" }
+hestor-client = { path = "crates/hestor-client" }
+
+# external
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "io-util", "net", "signal"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = "0.8"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

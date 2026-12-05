@@ -1,0 +1,640 @@
+# Hestor 架构文档（v0.1 草案）
+
+> 状态：初版草案，供 Johnny 评审。日期：2026-12-06。
+> 范围：整体架构 + MVP 路线；代码骨架见 `crates/`，本文中的 trait / 枚举名与骨架一致。
+> 说明：对 Pi / Claude Code / Codex / OpenCode / Goose 的要点来自其公开文档与第三方分析（见 §17），具体实现细节以各项目当前源码为准；GPUI Kit 的事实来自 crates.io 与仓库源码（见 §14）。
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+1. **通用 agent 应用**：办公 + 编码为主，也能当家人日常助手，未来可用于小企业内部（Workspace `kind = household | team`）。
+2. **纯 Rust**：core、CLI、客户端、插件宿主全是 Rust；客户端 UI 用 GPUI Kit（桌面 + WASM Web）。不引入 Node / Python 运行时依赖。
+3. **core 作为独立服务 `hestd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、定时任务、多端接力）。
+4. **core 从零自写**，借鉴 Pi（极简 loop + 会话树）、Claude Code（权限模式 + auto 分类器 + subagent 隔离上下文）、Codex（线程/轮次/item 协议、审批 + 沙箱）、OpenCode（C/S + SSE + SQLite + 通配规则）、Goose（inspector 链、MCP 化扩展）。**不使用 ACP**。
+5. core 只含：主循环、上下文压缩、subagent、自动权限、常用编码工具（read/write/edit/glob/grep/bash…）。其余能力（文档、记忆、浏览器/桌面控制、定时任务）为**热插拔插件**。
+6. 数据模型三层：**Workspace → User → Profile**；记忆三层：**Profile / User / Workspace**。
+7. 默认安全：本机默认只监听 loopback；任何会改变外部世界的动作（R3）不会被自动放行。
+
+### 1.2 非目标（至少 M3 之前）
+
+- 不做原生移动端（iOS/Android）；Web/PWA 先顶上。
+- 不做 SaaS 多租户云服务（team 模式是「一个团队自建一个 hestd」）。
+- 不兼容 ACP；MCP 仅作为**可选适配**（见 §9、开放问题 Q1），不是内部协议。
+- 不自研模型、不做模型微调、不做向量数据库产品（记忆检索先 FTS5，向量可选）。
+- 不追求在 M0–M2 提供强隔离的 OS 沙箱（先用权限模型 + 风险分级；沙箱列入 M3，见 Q7）。
+- 不做 IDE 级功能（LSP 全量、调试器）；代码智能以后以插件形式提供。
+
+---
+
+## 2. 进程拓扑与协议
+
+### 2.1 拓扑
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    CLI["hest (CLI)"]
+    DESK["hestor-desktop<br/>(GPUI, macOS/Win/Linux)"]
+    WEB["Web client<br/>(GPUI WASM / PWA)"]
+  end
+  subgraph Host["同一台机器或自建服务器"]
+    HESTD["hestd<br/>(hestor-core + store + plugin host)"]
+    DB[("SQLite<br/>hestor.db")]
+    subgraph Plugins
+      P1["plugin: docs (process)"]
+      P2["plugin: browser/desktop (process)"]
+      P3["plugin: memory (builtin)"]
+      P4["plugin: scheduler (builtin)"]
+    end
+  end
+  LLM[("LLM providers<br/>Anthropic / OpenAI-compat / Ollama ...")]
+
+  CLI -- "HTTP + SSE (loopback / UDS)" --> HESTD
+  DESK -- "HTTP + SSE" --> HESTD
+  WEB -- "HTTPS fetch + SSE (WS 可选)" --> HESTD
+  HESTD --- DB
+  HESTD -- "stdio JSON-RPC" --> P1
+  HESTD -- "stdio JSON-RPC" --> P2
+  HESTD -. "in-process trait" .- P3
+  HESTD -. "in-process trait" .- P4
+  HESTD -- "HTTPS streaming" --> LLM
+```
+
+要点：
+
+- **hestd 是唯一有状态进程**；`hest` / desktop / web 都不跑 agent loop。`hest --in-process` 作为调试/嵌入模式（直接嵌入 `hestor-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）。
+- 桌面端首次启动：探测 `hestd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
+- 工具在 **hestd 所在机器** 上执行（read/write/bash 作用于 hestd 主机的文件系统）。Web 端因此只能操作 hestd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.3）。
+
+### 2.2 传输选型
+
+| 方案 | 优点 | 缺点 | 结论 |
+|---|---|---|---|
+| **HTTP/JSON + SSE** | 浏览器/WASM 原生可用（`fetch` 流式读取）；穿透代理/CDN 简单；可 `curl` 调试；`Last-Event-ID` 天然断点续传；OpenCode 同款 | 单向流（客户端→服务端靠 POST）；EventSource 不能带自定义 header | **默认，M0 起** |
+| WebSocket（JSON 帧） | 双向低延迟；Codex app-server 采用；适合终端 PTY 流 | 代理/鉴权/重连要自己做；WASM 需 `web-sys::WebSocket` | 作为**可选升级**，M2 视需要加（同一 `ClientCommand`/`EventEnvelope` 帧） |
+| gRPC | 强类型、流式 | 浏览器要 grpc-web；调试差；依赖重 | 否决 |
+| Unix socket / named pipe 上的 HTTP | 本机免端口、靠文件权限鉴权 | Windows/WASM 差异；非必需 | 作为本机**附加监听**（M1），协议仍是 HTTP |
+
+**推荐**：REST 风格的 HTTP/JSON（命令）+ SSE（事件）；事件体与命令体全部是 `hestor-protocol` 里的 serde 类型，单一事实来源。可选用 `schemars` 导出 JSON Schema / OpenAPI，给第三方客户端和插件用。
+
+事件流语义：
+
+- `EventEnvelope { session_id, seq, ts, event }`，`seq` 在 session 内**无空洞单调递增**，同时落库为 `entries.seq`；SSE 的 `id:` = `seq`，客户端断线重连带 `Last-Event-ID` 即可补发。
+- 流式增量（`TextDelta`、`ToolCallOutput`）**不落库**，只落库 `MessageCommitted` 等稳定事件；重连时客户端拿到最新已提交状态 + 之后的增量。
+- 反压：每个订阅者有有界队列，慢订阅者被丢弃增量并收到 `resync` 提示（客户端重新 GET 会话快照）。
+
+### 2.3 API 草案（M0 子集加粗）
+
+```
+GET    /healthz                               **
+GET    /v1/version                            **  { protocol, plugin_api, version }
+POST   /v1/sessions                           **  CreateSession
+GET    /v1/sessions                               列表（按 user/profile 过滤）
+GET    /v1/sessions/{id}                      **  快照（active branch 消息 + 状态）
+POST   /v1/sessions/{id}/messages             **  SendMessage → 202，事件走 SSE
+GET    /v1/sessions/{id}/events               **  SSE，Last-Event-ID = seq
+POST   /v1/sessions/{id}/steer                    Steer（下个安全点插入）
+POST   /v1/sessions/{id}/interrupt            **
+POST   /v1/sessions/{id}/permissions/{pid}    **  ResolvePermission
+PUT    /v1/sessions/{id}/mode                     SetMode
+POST   /v1/sessions/{id}/compact                  手动压缩
+POST   /v1/sessions/{id}/fork                     从某 entry 分叉
+GET/PUT /v1/profiles/{id}, /v1/rules, /v1/memory/*, /v1/plugins/*, /v1/admin/*
+```
+
+### 2.4 WASM 客户端可用的传输
+
+- 浏览器端只用 `fetch`（POST + 流式 `ReadableStream` 解析 SSE）。不用 `EventSource`（无法带 `Authorization`；同源可用 cookie 时可退而求其次）。
+- `hestor-client` 的 `Transport` trait 是 `?Send`，原生实现（reqwest）与 WASM 实现（`web-sys` fetch）共用；`hestor-protocol` 无任何 IO 依赖，可编到 `wasm32-unknown-unknown`。
+- Web 客户端由 `hestd` 作为静态资源托管（同源，免 CORS）；跨域部署需显式配置 CORS allow-list。
+- 鉴权：同源用 `HttpOnly; SameSite=Strict` cookie；CLI/桌面用 bearer token。
+
+---
+
+## 3. Crate 划分
+
+```mermaid
+flowchart TD
+  proto["hestor-protocol<br/>(纯数据, wasm OK)"]
+  tools["hestor-tools<br/>(Tool trait + 内置工具)"]
+  papi["hestor-plugin-api<br/>(Plugin/Hook/Memory trait, manifest)"]
+  core["hestor-core<br/>(loop, provider, permission,<br/>compaction, subagent)"]
+  store["hestor-store<br/>(SQLite, migrations)"]
+  client["hestor-client<br/>(Transport trait, wasm OK)"]
+  hestd["hestd (bin)"]
+  hest["hest (bin)"]
+  desk["hestor-desktop (bin, GPUI)"]
+  web["hestor-web (M2, cdylib wasm)"]
+
+  tools --> proto
+  papi --> proto
+  papi --> tools
+  core --> proto
+  core --> tools
+  core --> papi
+  store --> proto
+  store --> core
+  client --> proto
+  hestd --> core
+  hestd --> store
+  hestd --> papi
+  hest --> client
+  desk --> client
+  web --> client
+```
+
+| Crate | 职责 | 备注 |
+|---|---|---|
+| `hestor-protocol` | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`Workspace/User/Profile/Principal`、`MemoryScope` | 只依赖 serde；**必须保持 wasm 可编译** |
+| `hestor-tools` | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash | glob/grep 在骨架中为 stub（M0 实现） |
+| `hestor-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi` | 与运行时无关；子进程/WASM 适配器在 hestd 内实现 |
+| `hestor-core` | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测 |
+| `hestor-store` | SQLite 迁移（见 §11）、后续的 Repository 实现 | 骨架含迁移并有单测 |
+| `hestor-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
+| `hestd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
+| `hest` | CLI（clap） | 骨架：命令解析 + stub |
+| `hestor-desktop` | GPUI Kit 桌面端 | `gpui` feature 默认关闭，原因见 §14 |
+
+后续新增：`hestor-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`hestor-web`（WASM 入口，M2）、`hestor-plugin-*`（官方插件）。
+
+依赖方向原则：**UI 层只依赖 `hestor-client` + `hestor-protocol`**，永远不依赖 core；这样 WASM 构建不会拖入 tokio/sqlite/进程 API。
+
+---
+
+## 4. Core 主循环与事件流
+
+### 4.1 循环（`hestor_core::agent::Agent::run_turn`）
+
+一个 *turn* = 一次用户输入到模型不再调用工具为止；一个 *step* = 一次模型请求 + 它发起的所有工具调用。
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant D as hestd
+  participant L as Agent loop
+  participant P as Provider
+  participant PE as PermissionEngine
+  participant T as Tool
+  C->>D: POST /messages
+  D->>L: run_turn(session, text)
+  L->>L: commit user msg (MessageCommitted)
+  loop 每个 step (<= max_steps)
+    L->>L: compaction check (§6)
+    L->>P: stream(ChatRequest{system, messages, tool specs snapshot})
+    P-->>L: TextDelta / ToolCall / Usage / Done
+    L-->>C: (SSE) TextDelta ...
+    L->>L: commit assistant msg
+    alt 有 tool calls
+      L->>T: assess(input) → ActionAssessment
+      L->>PE: evaluate(PermissionRequest)
+      alt Ask
+        L-->>C: PermissionRequested
+        C->>D: POST /permissions/{id}
+        D-->>L: PermissionReply
+      else Classify (auto)
+        L->>L: AutoApprover.review(...)
+      end
+      L->>T: call(input)
+      T-->>L: ToolOutput
+      L->>L: commit tool_result msg
+    else 无 tool call
+      L-->>C: TurnFinished(EndTurn)
+    end
+  end
+```
+
+关键设计点（对应骨架实现）：
+
+- **assess 与 call 分离**：`Tool::assess` 是纯函数，返回 `{action, resource, risk, summary}`，先于权限判断；权限引擎与工具实现解耦，插件工具同样走它。
+- **tool_use / tool_result 配对不变量**：任何中断/拒绝/错误路径都必须产生 `tool_result`（骨架里中断时写 "interrupted by user"），否则下一次请求会被 provider 拒绝。压缩切分也遵守该不变量（§6）。
+- **Steering 与 follow-up**（Pi/OpenCode）：`Steer` 在当前 step 结束后的安全点插入；普通 `SendMessage` 在 session 空闲时才开新 turn，忙时入队。
+- **取消**：`CancellationToken` 贯穿 provider 流、权限等待与工具执行（bash 用 `kill_on_drop`）。
+- **工具快照**：每个 turn 开始取 `ToolRegistry::snapshot()`，插件热插拔不影响进行中的 turn（OpenCode 的 tool snapshot 思路）。
+- **并发**：同一 step 内连续的只读工具可并发，写类工具串行（骨架当前全串行，TODO M1）。
+- **重试**：429/5xx/网络错误指数退避（provider 层）；`ContextOverflow` 触发一次强制压缩后重试，二次失败则终止（OpenCode 同策略）。
+
+### 4.2 事件模型
+
+`AgentEvent`（见 `hestor-protocol::event`）：`TurnStarted` · `MessageCommitted` · `TextDelta` · `ThinkingDelta` · `ToolCallStarted/Output/Finished` · `PermissionRequested/Resolved` · `CompactionStarted/Finished` · `SubagentStarted/Finished` · `UsageUpdated` · `TurnFinished(StopReason)` · `Error`。
+
+`EventSink` 由 hestd 实现：加 `seq` → 稳定事件落库 → 广播给订阅者。这使 loop 本身对传输层一无所知，也便于测试（`VecSink`）。
+
+### 4.3 System prompt 组成
+
+`base instructions` + 项目指令文件（`HESTOR.md`，兼容读取 `AGENTS.md`/`CLAUDE.md`；按目录层级合并）+ **三层记忆注入块**（§12）+ 工具 spec + skill 描述（按需加载全文，Pi 做法）。每段按内容 hash 记录，变更时发增量更新而非整段重发（利于 prompt cache）。
+
+---
+
+## 5. Subagent 模型
+
+**定义**：subagent = 一个**子 session**（`sessions.parent_session_id` 非空），拥有独立上下文窗口、收窄的工具集、不会比父更宽松的权限；只有它的**最终消息**回到父上下文（Claude Code / OpenCode / Goose 共识）。
+
+实现（`hestor_core::subagent` + `Agent::run_subagent`）：
+
+- 触发：模型调用 loop 内置工具 `task { agent, prompt }`（由 loop 拦截，不是普通 `Tool`）。
+- `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep，`Plan` 模式，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，按 profile/workspace 加载。
+- **权限只能收紧**：子 mode = `tighten(parent, requested)`（严格度 Plan < DontAsk < Manual < AcceptEdits < Auto 中取更严者）；规则集继承父的全部 deny；子不能获得父没有的工具。
+- **深度**：MVP 限 1（`MAX_SUBAGENT_DEPTH = 1`，subagent 不能再起 subagent，与 Goose 一致；OpenCode 为可配深度）。放开需先解决预算与审批归属问题。
+- **审批冒泡**：子 session 的 `PermissionRequested` 事件转发给父会话的客户端，并带 `subagent` 名字做归属；不转发子的文本流（只发 `SubagentStarted/Finished`，UI 可展开查看子会话）。
+- **预算**：`max_steps`、token 上限、墙钟超时；超限返回已有结果 + 说明。
+- **并行**：同一 step 里多个 `task` 调用可并行（上限 `max_parallel_subagents = 4`），M1 实现。
+- **自动审批的递归**：参考 Claude Code：委派时与返回时各过一次检查（委派时可拒绝，返回时仅警告，防止子 agent 输出里的注入）。M2 随分类器一起做。
+
+---
+
+## 6. 上下文压缩策略
+
+参考：Claude Code（多阶段：预算裁剪 → snip → microcompact → context collapse → 自动摘要）、OpenCode（窗口 − max(15%, 16k) 触发，保留最近 ~15k tokens，溢出时压一次重试）、Goose（80% 阈值，摘要 + 隐藏旧消息）、Pi（压缩 = 在树里插入 summary entry，原文保留）。
+
+**Hestor 采用「由便宜到昂贵」的阶段式策略**（`hestor_core::compaction`）：
+
+| 阶段 | 触发 | 动作 | 有损? |
+|---|---|---|---|
+| 0. 入口限流 | 每次工具返回 | 工具自带输出上限（bash 30k 字符，read 默认 2000 行），超出落临时文件并给出路径提示 | 否（可再读） |
+| 1. Microcompact | `used ≥ threshold` | 除最近 `keep_tool_results`（默认 6）条外，旧 `tool_result` 内容替换为 `[cleared old tool result: N chars]`，保留 `tool_use` 与配对 | 轻（可重新执行工具） |
+| 2. 摘要压缩 | 阶段 1 后仍 `≥ threshold`，或用户 `/compact` | LLM 生成结构化摘要替换头部，保留尾部约 `keep_recent_tokens`（默认 20k）原文 | 有损 |
+| 3. 溢出恢复 | provider 返回 `ContextOverflow` | 强制执行 1→2，重试同一 step 一次；再失败则终止并提示 | 有损 |
+
+- `threshold = window − max(window × 15%, 16k)`（窗口 < 32k 时只用比例）。`window` 取自 `ModelInfo.context_window`；未知窗口时骨架暂按 200k 处理，TODO：改为保守值（如 64k）并提示用户配置。
+- **切分点规则**：尾部起点必须是「普通 user 消息」（不含 `tool_result`），保证不拆开 `tool_use/tool_result`；找不到合法切点则不压缩（骨架里有单测）。
+- **摘要模板**（固定小节，便于二次压缩时「滚动更新」而非摘要套摘要）：`Goal / Constraints & preferences / Progress & decisions / Files & artifacts touched / Open TODOs / Next step`。二次压缩时把上一份摘要作为 `prior_summary` 传入。
+- **用便宜模型做摘要**（profile 可配 `compaction_model`）；摘要请求本身不得再触发压缩。
+- **不丢原文**：持久化是追加式 entry 树（§11）。压缩 = 追加 `kind='compaction'` entry（含 `summary` 与 `first_kept_entry_id`），模型上下文由「摘要 + first_kept 之后」重建；UI 仍可展示全部历史，用户可从压缩前分叉。
+- **压缩前钩子**：触发 `HookEvent::PreCompact`，让记忆插件把值得长期保存的事实写入记忆（Profile/User/Workspace），避免摘要里丢失。
+- **Prompt cache 友好**：只改 messages 头部，system 与工具 spec 保持稳定。
+- 度量：每次压缩记录 `tokens_before/after`、耗时、是否触发溢出恢复，用于调参。
+
+---
+
+## 7. 权限模型
+
+### 7.1 风险分级（`Risk`）
+
+| 级别 | 含义 | 例子 |
+|---|---|---|
+| **R0 ReadOnly** | 只读、在允许根目录内 | read/glob/grep；`git status/diff/log` |
+| **R1 LocalWrite** | 项目内可撤销的修改 | write/edit；`mkdir/mv/cp` |
+| **R2 Exec** | 任意命令执行、联网出站、项目外写入、装包 | 一般 bash、`curl`、`cargo install`、插件的浏览器点击 |
+| **R3 Critical** | 破坏性或对外可见/不可撤销 | `rm -rf`、`git push --force`、发消息/邮件、付款、修改凭据、删除记忆/工作区数据 |
+
+工具的 `assess()` 给出初始风险，**权限引擎只能抬高、不能压低**。插件工具必须在 manifest 里声明默认风险。
+
+### 7.2 评估顺序（`PermissionEngine::evaluate`）
+
+规则：`Rule { effect: allow|ask|deny, action(glob), resource(glob), scope }`，`action` 形如 `fs.read` / `fs.write` / `bash.exec` / `net.fetch` / `plugin.<id>.<tool>`；`resource` 为路径、命令行、URL 等。分层：**workspace < user < profile < session**。
+
+```mermaid
+flowchart TD
+  A["PermissionRequest<br/>(action, resource, risk)"] --> B{"任意层有匹配的<br/>deny 规则?"}
+  B -- 是 --> DENY["Deny"]
+  B -- 否 --> C{"mode = Plan<br/>且 risk > R0?"}
+  C -- 是 --> DENY
+  C -- 否 --> D{"有匹配的<br/>allow/ask 规则?<br/>(层级高者后写, last-match-wins)"}
+  D -- allow --> ALLOW["Allow"]
+  D -- ask --> ASK["Ask human"]
+  D -- 无 --> E{"mode 默认策略"}
+  E -- "R0" --> ALLOW
+  E -- "Manual: R1+" --> ASK
+  E -- "AcceptEdits: R1" --> ALLOW
+  E -- "AcceptEdits: R2+" --> ASK
+  E -- "Auto: R3" --> ASK
+  E -- "Auto: R1/R2" --> CLS["Classify<br/>(规则→静态分析→LLM)"]
+  E -- "DontAsk" --> DENY
+  CLS -- allow --> ALLOW
+  CLS -- block --> DENY
+  CLS -- unsure --> ASK
+```
+
+- **deny 绝对优先**（跨层、任何 mode，包括 Auto），借鉴 Claude Code「deny 规则在所有模式下生效」。
+- workspace 层规则由 Admin/Owner 写；household 默认带一个「Restricted 用户地板」规则集（如禁止 R2 以上、禁止网络写）。
+- 受保护路径（`.git/`、`~/.ssh`、`~/.hestor`、shell rc 文件、浏览器 profile）写入永远 `Ask`，除非 workspace 级显式 allow。
+- 「Always allow」产生规则：客户端选择 scope（session/profile/user/workspace）与 pattern；**hestd 必须校验调用者是否有权写该 scope**（Workspace 需 Admin）。
+- 所有判决写入 `audit_log`（谁/什么/为什么/由谁决定：rule|mode|classifier|human）。
+
+模式（`PermissionMode`）：`Plan`（只读探索）· `Manual`（默认）· `AcceptEdits` · `Auto` · `DontAsk`（无头/定时任务：未预批准即拒绝，不卡死）。**没有 bypass 模式**（Claude Code 的 `bypassPermissions` 仅限隔离容器；Hestor 若要加，只能在 CLI 且需沙箱存在，见 Q7）。
+
+### 7.3 Bash 命令分析（M1）
+
+- 用 `tree-sitter-bash` 解析成命令 AST，拆出所有子命令（管道、`&&`、`;`、`$(...)`、重定向）；**每个子命令都要过规则**，任一不通过则整体不通过（避免 `ls && rm -rf /` 绕过前缀规则）。
+- 白名单只读命令集（`ls/cat/rg/git status|diff|log|show/...`）→ R0；带重定向写入 → R1（目标路径用 fs 规则判断）；`rm -r`、`git push`、`sudo`、`chmod -R`、`curl|sh` 等 → R3；无法解析 → 至少 R2。
+- 骨架里的 `BashTool::assess` 目前只是字符串黑名单占位（有单测），**不可作为安全边界**。
+
+### 7.4 自动审批（Auto 模式）
+
+三级流水线，越便宜越先：
+
+1. **规则**（allow/deny/ask）。
+2. **静态分析**（§7.3；路径是否在项目根内；URL 是否在白名单域）。
+3. **LLM 分类器**（`AutoApprover`）：参考 Claude Code auto mode ——
+   - 两阶段：先单 token 快判（偏召回、允许高误报），仅被标记时再走带推理的二阶段复核；
+   - **reasoning-blind**：分类器只看「用户消息 + agent 的工具调用」，**看不到 agent 自己的文字和工具输出**，以降低被提示词注入带偏的概率；
+   - 输入层另有**注入探针**：工具输出（网页、文件、shell 输出）进入上下文前扫描，可疑则附加警告（M2，可选，见 Q8）；
+   - 公开数据表明它不是银弹（其「真实越权」漏报率仍有两位数百分比），所以 **R3 永不由分类器放行**，必须有用户在本会话中的明确授权信号或人工确认；
+   - 连续 N 次 block / unsure 后升级为人工确认（避免死循环）；无头场景降级为 deny + 通知。
+4. 分类器模型独立配置（便宜、快），不可用时回退到 `Ask`。
+
+### 7.5 其他场景
+
+- **无头/定时任务**：只允许 `DontAsk`（或 Auto 且无 R3），任务创建时由用户一次性批准其规则集（类似「任务级授权」）。
+- **household**：`Restricted` 角色（如孩子）默认 `Plan`/`Manual`，workspace 规则对其更严。
+- **team**：权限变更、插件安装、workspace 规则变更均写 audit_log；敏感目录/凭据文件通过 workspace deny 规则统一封禁。
+- 与 **OS 沙箱** 的关系：Codex 把「沙箱策略 × 审批策略」正交组合；Hestor 先做审批，沙箱（seatbelt / Landlock / Job Object）作为 M3 的 bash/插件进程加固（Q7）。
+
+---
+
+## 8. 工具接口
+
+```rust
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn spec(&self) -> ToolSpec;                       // name, description, JSON Schema, read_only
+    fn assess(&self, input: &Value, ctx: &ToolContext)
+        -> Result<ActionAssessment, ToolError>;       // 纯函数: action/resource/risk/summary
+    async fn call(&self, input: Value, ctx: &ToolContext)
+        -> Result<ToolOutput, ToolError>;             // 可恢复错误用 Ok(ToolOutput::err)
+}
+```
+
+- `ToolContext { session_id, cwd, cancel }`；后续补 `emit_progress`（`ToolCallOutput` 流式输出）、`fs` 抽象（便于沙箱/远程）、`principal`。
+- 命名：内置工具无前缀（`read`、`write`…）；插件工具由 registry 加命名空间 `plugin_id.tool`（避免冲突，Goose 同做法）。
+- **内置工具集**（先小而锋利，Pi 只有 4 个）：`read`、`write`、`edit`（精确替换，歧义即报错）、`glob`、`grep`（进程内 ripgrep 引擎）、`bash`；M1 追加 `web_fetch`、`todo`、`task`（subagent）、`ask_user`；`apply_patch` 视模型表现再定。
+- 输出约束：每个工具有输出上限与截断提示；二进制/大文件拒绝并建议用法。
+- `read` 之前不得 `edit/write` 已存在文件（记录 mtime，写前校验，防止覆盖用户期间的修改）——M0 实现。
+- 工具结果 = 对模型的字符串 + 可选结构化 `details`（供 UI 渲染 diff、表格），后者不进模型上下文。
+
+---
+
+## 9. 插件系统（热插拔）
+
+### 9.1 插件能做什么
+
+通过 `Plugin::activate() -> Contributions` 贡献：**工具**、**hooks**（`SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/PreCompact/SessionEnd`；只能收紧权限，不能放宽）、**MemoryProvider**。宿主通过 `HostApi` 向插件暴露受控能力（KV 存储、发起 session 等），一切受 `Capability` 授权约束（`FsRead{paths}`、`Network{hosts}`、`SpawnSessions`、`DesktopControl`…）。
+
+### 9.2 实现方案对比
+
+| 维度 | A. WASM component（wasmtime + WIT） | B. 子进程 RPC（stdio JSON-RPC） | C. 动态库（cdylib / libloading） |
+|---|---|---|---|
+| 隔离 | **强**（线性内存隔离 + WASI 能力模型，默认无 fs/net） | 中（OS 进程隔离；权限靠 OS/沙箱） | **无**（同进程，崩溃/内存破坏拖垮 hestd） |
+| 热插拔 | 好（实例化/丢弃实例，毫秒级） | 好（启停进程，百毫秒级；崩溃自动重启） | **差**（Rust 无稳定 ABI；`dlclose` 卸载不安全；需 abi_stable/C ABI） |
+| 能否用 OS 能力（浏览器/桌面控制、截屏、辅助功能 API） | **不能**直接用，只能经宿主导入函数 | **能**（它就是普通进程，权限由用户授予） | 能 |
+| 开发体验 | WIT 工具链新；`wasm32-wasip2` 生态仍在成熟，很多 crate 不能编 | **最简单**：任何 Rust 二进制；可 `cargo run` 调试 | 版本耦合、需同编译器版本 |
+| 性能 | 近原生，调用有拷贝开销 | IPC 开销（对 LLM 工具调用可忽略） | 最快 |
+| 分发 | 单个 `.wasm`，跨平台一份 | 每平台一个二进制（需签名/公证） | 每平台一个库 |
+| 跨平台/macOS 签名 | 无问题 | 需签名/公证 | 更麻烦 |
+| 生态 | WIT / component model | 可适配 MCP（stdio）生态 | — |
+
+### 9.3 推荐：同一 `Plugin` trait 下的三种 runtime，按阶段落地
+
+1. **`Builtin`（M1，官方插件）**：编进 hestd 的 Rust crate，走与第三方完全相同的 `Plugin` trait / manifest / 权限路径（吃自己的狗粮）。记忆、定时任务先走这种，避免过早引入 IPC。
+2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `hestor-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。附带一个 **MCP 适配器**（把 MCP server 当作 `Process` 插件接入），拿到现成生态（Q1）。
+3. **`Wasm`（M3，沙箱化的纯逻辑插件）**：wasmtime + WIT world `hestor:plugin`，默认零权限，能力由 manifest 授权并映射到宿主导入。适合第三方不可信代码、纯计算/文本处理类插件。
+
+**不选动态库**：无稳定 ABI、无法安全卸载（与「热插拔」目标相冲）、无隔离、与 macOS 签名/公证冲突。
+
+### 9.4 热插拔机制
+
+```mermaid
+stateDiagram-v2
+  [*] --> Installed: install (校验 manifest + api_version)
+  Installed --> Active: enable (授予 capabilities, activate())
+  Active --> Active: reload (新实例 activate 成功后原子替换)
+  Active --> Disabled: disable (drain 在途调用, deactivate())
+  Disabled --> Active: enable
+  Active --> Failed: 崩溃/超时 (退避重启 N 次)
+  Failed --> Active: 重启成功
+  Disabled --> [*]: uninstall
+```
+
+- 插件目录 `~/.hestor/plugins/<id>/plugin.toml`（Team：`<workspace>/plugins`）；`notify` 监听变更或 `hest plugin reload <id>`。
+- **原子替换**：新实例 `activate` 成功 → 生成新的 `ToolRegistry` generation → 原子切换；进行中的 turn 持有旧 snapshot，旧实例在在途调用排空或超时后才 `deactivate`。
+- 按作用域启用：workspace 默认 → user/profile 可收窄（表 `plugin_enablement`）。
+- 崩溃隔离：进程插件崩溃只让其工具返回 `Unavailable`；指数退避重启；超过阈值标 `Failed` 并通知。
+- 安全：manifest 声明 `capabilities`，安装时由 Admin（team）/ 用户（household）逐项授权；进程插件首版依赖「权限引擎 + 审批」，M3 再叠加 OS 沙箱。
+
+---
+
+## 10. LLM Provider 抽象
+
+```rust
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn id(&self) -> &str;                       // "anthropic" | "openai" | "ollama" ...
+    fn models(&self) -> Vec<ModelInfo>;         // context_window, max_output, tools/images/thinking 能力
+    async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError>;
+}
+// ProviderEvent: TextDelta | ThinkingDelta | ToolCall{id,name,input} | Usage | Done(EndTurn|ToolUse|MaxTokens)
+```
+
+- **core 只认归一化的流**：适配器负责把各家 SSE（含工具调用 JSON 分片）缓冲成完整 `ToolCall`；core 不感知厂商差异。
+- 模型标识 `provider/model`，在 Profile 里配置默认值，subagent / 压缩 / 分类器可各配独立模型。
+- 能力协商：`supports_tools=false` 的模型不下发工具；`supports_thinking` 决定是否保留 `Thinking` 块（跨 provider 切换时丢弃，Pi 的 context handoff 思路）。
+- 错误归一：`ContextOverflow`（触发压缩恢复）、`RateLimited(retry_after)`、`Auth`、`Transport`。
+- 计费/用量：`Usage` 事件累计到 `sessions` 与 profile 维度（用于预算与展示）。
+- 首批适配（建议）：**Anthropic Messages** + **OpenAI-compatible Chat/Responses**（覆盖 OpenAI、OpenRouter、vLLM、Ollama、国内兼容端点）；后续 Gemini。（Q2）
+- 密钥存放：系统钥匙串（macOS Keychain / Windows Credential Manager / libsecret）；hestd 无钥匙串环境时退化为 `0600` 文件。**密钥不进 SQLite**。
+- `MockProvider`（已在骨架）用于单测与离线 demo。
+
+---
+
+## 11. 数据模型与存储
+
+### 11.1 选型
+
+**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5；与「household 一台机器、team 一台小服务器」的规模匹配。迁移由 `hestor-store::MIGRATIONS` 顺序管理（只追加）。未来 team 需要多实例/HA 再评估 Postgres，仓库层用 trait 隔离。
+
+### 11.2 实体关系
+
+```mermaid
+erDiagram
+  WORKSPACES ||--o{ USERS : has
+  USERS ||--o{ PROFILES : has
+  USERS ||--o{ CREDENTIALS : authenticates
+  WORKSPACES ||--o{ SESSIONS : scopes
+  PROFILES ||--o{ SESSIONS : runs_as
+  SESSIONS ||--o{ SESSIONS : "subagent child"
+  SESSIONS ||--o{ ENTRIES : "tree (parent_id)"
+  WORKSPACES ||--o{ PERMISSION_RULES : has
+  WORKSPACES ||--o{ AUDIT_LOG : records
+  WORKSPACES ||--o{ MEMORIES : "scope=workspace"
+  USERS ||--o{ MEMORIES : "scope=user"
+  PROFILES ||--o{ MEMORIES : "scope=profile"
+  WORKSPACES ||--o{ PLUGINS : installs
+  PLUGINS ||--o{ PLUGIN_ENABLEMENT : "enabled at scope"
+```
+
+### 11.3 表结构草案（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，已通过单测在 SQLite 中实际执行）
+
+| 表 | 关键列 | 说明 |
+|---|---|---|
+| `workspaces` | `id, kind CHECK('household','team'), name, settings_json` | 租户根 |
+| `users` | `id, workspace_id, display_name, role('owner','admin','member','restricted'), disabled_at` | 用户只属于一个 workspace（MVP，见 Q6） |
+| `profiles` | `id, workspace_id, user_id, name, default_model, system_prompt, settings_json` | 人格/配置包；`UNIQUE(user_id,name)` |
+| `credentials` | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at` | 只存哈希（argon2id / sha256 token） |
+| `sessions` | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, status` | 子 agent = 带 `parent_session_id` 的 session |
+| `entries` | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON` | **追加式树**（Pi）；`seq` 无空洞，兼作 SSE event id；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
+| `permission_rules` | `scope('workspace','user','profile','session'), owner_id, effect, action, resource, position` | 分层规则；同层 `position` 大者后写 |
+| `audit_log` | `workspace_id, user_id, session_id, tool, action, resource, risk, decision, decided_by` | 每个权限判决 |
+| `memories` | `scope('workspace','user','profile'), user_id, profile_id, content, tags, source, status('active','pending_review','archived')` | `CHECK` 约束保证 scope 与 owner 列一致（已有单测） |
+| `plugins` / `plugin_enablement` / `plugin_kv` | manifest、已授予能力、按 scope 启用、插件私有 KV | |
+| `schema_migrations` | `version` | |
+
+约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.hestor/hestor.db`（可 `HESTOR_HOME` 覆盖），定期 `VACUUM INTO` 备份。
+
+---
+
+## 12. 三层记忆
+
+```mermaid
+flowchart BT
+  W["Workspace 记忆<br/>(全员共享: 家庭备忘 / 团队约定、术语)"]
+  U["User 记忆<br/>(个人私有, 跨 Profile: 姓名、家人、习惯)"]
+  P["Profile 记忆<br/>(单一人格私有: 工作风格、项目笔记)"]
+  W --> M["合并: Profile > User > Workspace<br/>(窄层覆盖宽层)"]
+  U --> M
+  P --> M
+  M --> S["system prompt 记忆块<br/>+ memory.* 工具按需检索"]
+```
+
+| 层 | 谁可读 | 谁可写 | 典型内容 |
+|---|---|---|---|
+| **Workspace** | 工作区全员 | household：成年成员；team：Admin，或成员「提议」→ `pending_review` 待审 | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
+| **User** | 仅本人（**连 Admin 也不可读**，只能删号） | 本人 / 该用户的 agent | 偏好、家庭成员生日、常用地点 |
+| **Profile** | 仅该 profile（用户可显式标记「与其他 profile 共享」） | 该 profile 的 agent | 「coding」里的项目约定；「家庭助手」的日程习惯 |
+
+- **记忆是插件**：core 只提供注入点——会话开始调用 `MemoryProvider::recall(ctx, query, limit)` 把结果放进 system prompt 的记忆块；`remember/forget` 由插件暴露为 `memory.*` 工具。`MemoryContext{workspace,user,profile}` 由宿主按鉴权主体填充，**插件无法自选身份**，从机制上避免越权读他人记忆。
+- 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（Workspace 写入属 R2 并走审批）；② `PreCompact` / `SessionEnd` 钩子自动抽取候选记忆，**默认进 `pending_review`**，用户确认后生效（避免模型把错误事实固化）。
+- 检索：M1 用 FTS5 + 标签；向量检索（sqlite-vec 或外置）为可选升级。每条记忆有来源（user/agent/import）与时间，可审计、可一键清除。
+- 与项目指令文件区分：`HESTOR.md` / `AGENTS.md` 是**随代码仓库走**的指令；记忆是**随人/工作区走**的事实。
+- 隐私：记忆块注入前由宿主按当前 principal 过滤；team 模式下 Workspace 记忆变更写 audit_log。
+
+---
+
+## 13. 多用户与鉴权
+
+**请求管线**：提取凭据（`Authorization: Bearer` / cookie）→ 解析为 `Principal{workspace, user, profile, role}` → 注入 handler → 仓库层每个调用都显式带 principal，查询自动加 `workspace_id`（及私有资源的 `user_id`）。把「忘记加租户过滤」变成编译期可见的接口约束（仓库方法签名必须收 `&Principal`）。
+
+| 场景 | 方案 |
+|---|---|
+| **本机单用户（默认）** | 首次启动自动创建 `household` workspace + 1 个 owner + 1 个默认 profile；hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
+| **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；Restricted 角色（孩子）受 workspace 规则地板约束。 |
+| **团队（Team）** | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。 |
+| **远程访问** | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。 |
+
+授权 = **角色（Owner/Admin/Member/Restricted）管「谁能管理什么」**，**权限规则（§7）管「agent 能做什么」**，两者独立。
+
+团队模式的执行隔离风险（重要）：bash/文件工具在 hestd 主机上以 hestd 进程身份运行。**多用户共享同一 hestd 时，没有 OS 沙箱就不应对非 Admin 开放 R2+ 工具**（默认策略），每用户独立工作目录；真正隔离靠 M3 的沙箱/每用户子进程（Q9）。
+
+---
+
+## 14. 客户端与 GPUI Kit
+
+### 14.1 GPUI Kit 核实结果（2026-12-06，来自 crates.io / GitHub 源码）
+
+| 项 | 结论 |
+|---|---|
+| 仓库 | <https://github.com/longbridge/gpui-kit>（Longbridge）；Apache-2.0；GitHub 页面抓取显示 0 star / 0 fork（数值可能不准，但说明**社区验证很少**） |
+| 是否「一个 crate」 | 是：**`gpui-kit`** 为唯一对外依赖，聚合 `gpui-base`（无样式的行为/状态基础设施）+ `gpui-component`（样式化组件，75+）+ 默认图标资源，并 **re-export GPUI**；应用只写一行依赖 |
+| 当前版本 | `gpui-kit = "0.12.0"`（crates.io，2026-11-30 发布；crate 创建于 2026-09-03，已发 18 个版本，下载量很高，说明迭代快） |
+| GPUI 来源 | 不是 Zed 仓库里的 `gpui`，而是 **`gpui-pre`（`package = "gpui-pre"`）快照，精确锁定 `=0.3.15`**（`gpui-pre-platform / -web / -apple` 同版本）。官方在 Cargo.toml 注释里明说「快照间可能改 API，必须整体精确 bump」 → **我们只依赖 `gpui-kit`，绝不直接依赖 `gpui`** |
+| 可选引擎 | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.1.20）。 |
+| 依赖方式 | crates.io：`gpui-kit = "0.12"`（建议 `=0.12.x` 精确 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads` |
+| **WASM** | **支持**：README 标明 `wasm32-unknown-unknown`；仓库含 `crates/story-web`、`crates/base/examples/wasm`（`wasm-bindgen`、`console_error_panic_hook`、`gpui_web`）。**坑**：默认 feature `web-threads`（Web Worker 多线程）**需要 nightly + `build-std` + atomics**；要在 stable 上编 wasm，需 `default-features = false, features = ["gpui-pre","component","assets"]` |
+| Rust 版本 | workspace `edition = "2024"`（≥1.85）。实测在 Rust 1.85.1 下解析依赖树，**GPUI 依赖链中有 crate 要求 rustc 1.87–1.92（例如 `oo7 0.6.0` 需 1.92）**；crates.io 上 gpui-kit 未声明 `rust-version`。**结论：需要较新的 stable（建议 ≥ 1.92，以 CI 实测为准）** |
+| 其他能力 | 虚拟列表/数据表（几十万行）、代码编辑器（tree-sitter）、Markdown/HTML 渲染、Dock 布局、AccessKit 无障碍、UI 集成测试（headless）。对 agent 聊天 UI（长消息列表、Markdown、diff、终端输出）很合适 |
+| 不建议用的部分 | `gpui-shell`（JS 扩展运行时）——与「不用 Node/JS」冲突，插件走 §9 |
+| Linux 系统依赖 | wayland / xcb / xkbcommon / fontconfig / vulkan 等开发库（`gpui_platform` 的 `wayland`、`x11` feature） |
+
+最小代码（来自其 `hello_world` 示例，已放进 `crates/hestor-desktop/src/ui.rs`）：
+
+```rust
+gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::init(cx);
+    gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Shell)).unwrap();
+});
+```
+
+### 14.2 本骨架里 GPUI 的状态（如实说明）
+
+- `hestor-desktop` 已声明 `gpui-kit = "=0.12.0"`（optional）和一个最小窗口 `ui.rs`，由 `gpui` feature 控制，**默认关闭**，所以 `cargo check --workspace` 不拉 GPUI。
+- **在本 box 上未能编译验证 `--features gpui`**：box 的 Rust 是 1.85.1，Cargo 依赖解析即报 60 条「requires rustc 1.87+/1.92」；此外 box 无 `pkg-config`/Wayland/X11 开发库。升级工具链需要安装 rustup（本次未获批准，未安装）。因此 `ui.rs` 是**对照上游 0.12.0 示例写的、未编译验证**的代码。验证步骤：装较新 stable → `cargo check -p hestor-desktop --features gpui`。
+
+### 14.3 UI 代码组织建议
+
+- M1 起新增 **`hestor-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`hestor-desktop` 与 `hestor-web` 只是各自的薄入口。UI 状态只依赖 `hestor-client::Transport`。
+- Web 构建链用 Rust 工具（`wasm-bindgen-cli` / `trunk`），不引入 Node；具体可照抄 `gpui-kit/crates/story-web`（**其构建脚本未逐行核实**）。
+- **Web 端局限**：工具在 hestd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
+- 风险管控（Q3）：对 gpui-kit 加一层薄的 `hestor-ui` 抽象，固定 `=0.12.x`，升级走专门分支；保留回退方案（桌面端 Web 视图、或改用别的 UI）的可能性。
+
+---
+
+## 15. MVP 里程碑路线图
+
+```mermaid
+flowchart LR
+  M0["M0 骨架走通<br/>(本文骨架 → 可对话)"] --> M1["M1 可日用的单机版"] --> M2["M2 多端 + 多用户 + 插件"] --> M3["M3 加固与扩展"]
+```
+
+**M0 — Walking skeleton（约 2–3 周）**：单用户本机。
+- `hestor-provider`：Anthropic + OpenAI-compatible 流式适配（含工具调用）。
+- 工具：`glob`/`grep` 实现；`read`-before-`write` 校验；输出截断。
+- 权限：`Manual` + 规则（session/profile）+ 审批 round-trip。
+- `hestor-store`：`SessionStore` 实现（entries 树、seq）、会话恢复。
+- `hestd`：HTTP + SSE（§2.3 加粗子集）、loopback + token 文件；`hest run "<prompt>"` 与简易 `hest chat`。
+- 验收：`hest run "把 README 里的拼写错误改掉"` 完整走通读→改→审批→完成；断线重连事件不丢。
+
+**M1 — 可日用的单机版（约 4–6 周）**
+- 压缩（microcompact + 摘要 + 溢出恢复）、subagent（explore/general，并行）、`Plan/AcceptEdits` 模式、bash AST 分析、`web_fetch`/`todo`/`ask_user`。
+- 插件：`Builtin` runtime + **记忆插件**（Profile/User/Workspace 三层，FTS5）+ **Process runtime** 初版 + `hest plugin *`。
+- `hestor-ui` + 桌面端（macOS/Linux 先行，Windows 随后）：聊天、Markdown、权限弹窗、会话列表。
+- UDS/named pipe 本机监听；服务托管（launchd/systemd --user）。
+
+**M2 — 多端 + 多用户 + 插件生态（约 6–8 周）**
+- Web 客户端（GPUI WASM）+ 静态托管 + PWA；`Transport` 的 WASM 实现；可选 WebSocket。
+- 多用户：登录、角色、workspace 规则、audit_log UI；household 家庭模式；Restricted 地板规则。
+- 插件热插拔（目录监听、原子替换、崩溃恢复）；**文档插件**（docx/pdf/xlsx 读写）、**定时任务插件**（含任务级授权、DontAsk 无头运行）；MCP 适配器。
+- **Auto 模式**：规则 + 静态分析 + LLM 分类器；注入探针（可选）。
+
+**M3 — 加固与扩展（约 8 周+）**
+- 浏览器/桌面控制插件（进程插件，R3 逐动作审批）。
+- `Wasm` runtime（wasmtime + WIT）。
+- OS 沙箱（seatbelt / Landlock / Job Object）；Team：OIDC/passkey、审计导出、每用户隔离。
+- 打包签名与自动更新（macOS 公证、Windows 签名、Linux AppImage/deb）。
+- 之后：原生移动端评估。
+
+---
+
+## 16. 开放问题（需 Johnny 决策；每条附推荐）
+
+| # | 问题 | 选项 | **推荐** |
+|---|---|---|---|
+| **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `hestor-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
+| **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | **Anthropic + OpenAI-compatible**（覆盖面最广），M2 再加 Gemini。 |
+| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | **B**：`hestor-ui` 薄层 + `=0.12.x` + `Cargo.lock`；M1 前先做 1–2 天 spike（聊天列表 + Markdown + 流式输出）验证性能/输入法/WASM，不行再回退。 |
+| **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
+| **Q5** | 本机 hestd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
+| **Q6** | 一个人能否同时属于多个 workspace（家庭 + 公司）？ | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。 |
+| **Q7** | OS 沙箱何时做？是否提供 bypass 模式？ | M1 / M3；有 / 无 bypass | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。 |
+| **Q8** | Auto 模式的分类器与注入探针？ | 用主模型 / 独立便宜模型；要不要探针 | **独立便宜模型**（profile 可配，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。 |
+| **Q9** | Team 模式多人共享 hestd 的执行隔离？ | 无沙箱时对 Member 开放 bash? | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。 |
+| **Q10** | 记忆自动写入策略？ | 自动生效 / 默认待审 | **默认 `pending_review`**，用户可对某 profile 开启「自动采纳」；Workspace 层始终需审。 |
+| **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。 |
+| **Q12** | 项目指令文件命名？ | `HESTOR.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | **`HESTOR.md` 为主，同时读取 `AGENTS.md`、`CLAUDE.md`**，减少迁移成本。 |
+| **Q13** | 许可证与可见性？ | Apache-2.0 / MIT / 闭源 | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。 |
+| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **固定到 GPUI Kit 能编的最低 stable（预计 ≥1.92）**，写进 `rust-toolchain.toml` 与 CI；非 UI crate 的 MSRV 保持 1.85。 |
+| **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |
+| **Q16** | 数据库静态加密？ | 无 / SQLCipher / 文件系统加密 | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。 |
+
+---
+
+## 17. 参考资料（本次调研用到）
+
+- Claude Code：How Claude Code works（agentic loop）；Permission modes（default/acceptEdits/plan/auto/dontAsk/bypass，deny 规则全模式生效）；*How we built Claude Code auto mode*（Anthropic：两阶段 transcript 分类器、reasoning-blind、注入探针、17% 漏报等数据）；Custom subagents（独立上下文窗口、只回摘要）；论文 *Dive into Claude Code*（arXiv 2604.14228，五阶段压缩流水线）。
+- Codex：codex-rs 的 app-server（JSON-RPC 风格，thread/turn/item；in-process / 本地 daemon / remote 三种放置），`AskForApproval {Never, OnRequest, Granular, UnlessTrusted}` × 沙箱策略，execpolicy amendment。
+- Pi：minimal core（read/write/edit/bash 四工具）、agent loop + steering/follow-up、JSONL 会话树（`id/parentId/leafId`）、compaction 插入 summary entry、TS 扩展 API。
+- OpenCode：本地 HTTP server + SSE、SQLite、通配符 `allow|ask|deny` 规则（last-match-wins）、subagent = 子 session（有深度限制）、compaction（窗口 − max(15%,16k)；保留 ~15k；溢出压一次）、tool snapshot。
+- Goose：MCP-native 扩展、模式 `Auto/Approve/SmartApprove/Chat`、inspector 链（security/egress/adversary/permission/repetition）、80% 阈值压缩、`summon` subagent 不可嵌套。
+- GPUI Kit：crates.io `gpui-kit` 0.12.0 元数据；`github.com/longbridge/gpui-kit` 的 `Cargo.toml`、`crates/kit/Cargo.toml`（features）、`crates/base/examples/wasm`、`examples/hello_world`、README。

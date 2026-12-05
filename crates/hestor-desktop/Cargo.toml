@@ -1,0 +1,31 @@
+[package]
+name = "hestor-desktop"
+description = "Hestor desktop client (GPUI Kit). The UI is behind the `gpui` feature, see below."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hestor-desktop"
+path = "src/main.rs"
+
+[features]
+default = []
+# Real UI. Off by default so `cargo check --workspace` does not pull the GPUI tree (needs a recent
+# stable toolchain and, on Linux, system libs: wayland/xcb/xkbcommon/vulkan/fontconfig/alsa...).
+# Build with: cargo check -p hestor-desktop --features gpui
+gpui = ["dep:gpui-kit"]
+
+[dependencies]
+hestor-protocol.workspace = true
+hestor-client.workspace = true
+# gpui-kit pins its exact GPUI snapshot (gpui-pre =0.3.15) and re-exports it: depend on gpui-kit ONLY,
+# never on `gpui` directly. For the WASM web client use:
+#   gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# (the default `web-threads` feature needs nightly + build-std + atomics).
+gpui-kit = { version = "=0.12.0", optional = true }
+
+[lints]
+workspace = true

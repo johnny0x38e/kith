@@ -1,0 +1,20 @@
+[package]
+name = "hestor-client"
+description = "Client SDK shared by hest, hestor-desktop and the WASM web client. Transport-agnostic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hestor-protocol.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+thiserror.workspace = true
+
+# Native HTTP+SSE transport: M0 (reqwest). WASM transport (web-sys fetch + streaming reader): M2.
+# Both are added behind `cfg(target_arch)` / features so this crate keeps compiling for wasm32.
+
+[lints]
+workspace = true

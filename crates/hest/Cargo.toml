@@ -1,0 +1,22 @@
+[package]
+name = "hest"
+description = "Hestor CLI: a thin client of hestd (plus daemon lifecycle helpers)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hest"
+path = "src/main.rs"
+
+[dependencies]
+hestor-protocol.workspace = true
+hestor-client.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
