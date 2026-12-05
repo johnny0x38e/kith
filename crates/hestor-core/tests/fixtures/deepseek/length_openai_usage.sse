@@ -1,0 +1,6 @@
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": "cut off"}, "logprobs": null, "finish_reason": "length"}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "model": "x", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7, "prompt_tokens_details": {"cached_tokens": 3}}}
+
+data: [DONE]
+

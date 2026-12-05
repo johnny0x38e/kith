@@ -26,9 +26,15 @@ pub enum StopReason {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
+    /// Total prompt tokens of the request, **including** `cache_read_tokens`.
     pub input_tokens: u64,
+    /// Total generated tokens, **including** `reasoning_tokens` when the vendor reports them.
     pub output_tokens: u64,
+    /// Subset of `input_tokens` served from the provider's prompt cache (billed cheaper).
     pub cache_read_tokens: u64,
+    /// Subset of `output_tokens` spent on hidden reasoning (0 if not reported).
+    #[serde(default)]
+    pub reasoning_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

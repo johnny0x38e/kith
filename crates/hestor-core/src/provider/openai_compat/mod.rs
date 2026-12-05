@@ -1,0 +1,225 @@
+//! OpenAI-compatible `/chat/completions` provider (OpenAI, OpenRouter, vLLM, Ollama, DeepSeek, ...).
+//!
+//! One implementation, vendor differences expressed as [`Quirks`]:
+//! see [`Quirks::generic`] and [`Quirks::deepseek`]. The adapter is split into
+//! * [`request`]: `ChatRequest` -> JSON body (pure, unit-tested),
+//! * [`stream`]: SSE `data` payloads -> [`ProviderEvent`]s (pure, unit-tested),
+//! * this module: HTTP transport, error mapping, and gluing bytes to events.
+
+pub mod request;
+pub mod stream;
+
+use super::sse::SseParser;
+use super::{ChatRequest, ModelInfo, Provider, ProviderError, ProviderEvent, ProviderStream};
+use async_trait::async_trait;
+use futures::{Stream, StreamExt};
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::fmt;
+use std::pin::Pin;
+
+/// How earlier assistant `reasoning` is sent back to the vendor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningReplay {
+    /// Never send it (OpenAI-style servers ignore or reject unknown fields).
+    Never,
+    /// DeepSeek: required on every assistant message iff the request carries `tools` (and thinking is on).
+    WhenToolsPresent,
+}
+
+/// Vendor-specific behaviour switches.
+#[derive(Debug, Clone, Copy)]
+pub struct Quirks {
+    pub reasoning_replay: ReasoningReplay,
+    /// Vendor takes a `thinking: {type: enabled|disabled}` parameter (DeepSeek).
+    pub thinking_param: bool,
+    /// Thinking is on when the request does not say (DeepSeek: yes).
+    pub thinking_default_on: bool,
+    /// Body field carrying the opaque end-user id (`user` for OpenAI, `user_id` for DeepSeek).
+    pub end_user_field: Option<&'static str>,
+    /// `max_tokens` or `max_completion_tokens`.
+    pub max_tokens_field: &'static str,
+    /// Send `stream_options.include_usage`.
+    pub stream_usage_option: bool,
+}
+
+impl Quirks {
+    pub const fn generic() -> Self {
+        Self {
+            reasoning_replay: ReasoningReplay::Never,
+            thinking_param: false,
+            thinking_default_on: false,
+            end_user_field: Some("user"),
+            max_tokens_field: "max_tokens",
+            stream_usage_option: true,
+        }
+    }
+
+    pub const fn deepseek() -> Self {
+        Self {
+            reasoning_replay: ReasoningReplay::WhenToolsPresent,
+            thinking_param: true,
+            thinking_default_on: true,
+            end_user_field: Some("user_id"),
+            max_tokens_field: "max_tokens",
+            stream_usage_option: true,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CompatConfig {
+    /// Provider id used in `provider/model` strings.
+    pub id: String,
+    /// e.g. `https://api.deepseek.com` (no trailing `/chat/completions`).
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub quirks: Quirks,
+}
+
+impl fmt::Debug for CompatConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompatConfig")
+            .field("id", &self.id)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("models", &self.models)
+            .field("quirks", &self.quirks)
+            .finish()
+    }
+}
+
+pub struct OpenAiCompatProvider {
+    cfg: CompatConfig,
+    client: reqwest::Client,
+}
+
+impl OpenAiCompatProvider {
+    pub fn new(cfg: CompatConfig) -> Self {
+        Self { cfg, client: reqwest::Client::new() }
+    }
+
+    pub fn config(&self) -> &CompatConfig {
+        &self.cfg
+    }
+
+    fn url(&self) -> String {
+        format!("{}/chat/completions", self.cfg.base_url.trim_end_matches('/'))
+    }
+}
+
+#[async_trait]
+impl Provider for OpenAiCompatProvider {
+    fn id(&self) -> &str {
+        &self.cfg.id
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.cfg.models.clone()
+    }
+
+    async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        let body = request::build_body(&self.cfg, &req);
+        let mut http = self.client.post(self.url()).json(&body);
+        if let Some(key) = &self.cfg.api_key {
+            http = http.bearer_auth(key);
+        }
+        let resp = http.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let text = resp.text().await.unwrap_or_default();
+            return Err(map_http_error(status.as_u16(), retry_after, &text));
+        }
+        Ok(normalise_stream(resp.bytes_stream()))
+    }
+}
+
+/// Map a non-2xx response to the normalised error (DeepSeek codes: 400/422 format, 401 key, 402
+/// balance, 429 rate, 500/503 server; see <https://api-docs.deepseek.com/quick_start/error_codes>).
+pub fn map_http_error(status: u16, retry_after: Option<u64>, body: &str) -> ProviderError {
+    let message = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| body.trim().chars().take(300).collect());
+    let lower = message.to_lowercase();
+    match status {
+        401 | 403 => ProviderError::Auth(format!("HTTP {status}: {message}")),
+        402 => ProviderError::Auth(format!("insufficient balance (HTTP 402): {message}")),
+        429 => ProviderError::RateLimited(retry_after),
+        400 | 413 | 422 if lower.contains("context length") || lower.contains("context_length") || lower.contains("maximum context") || lower.contains("too many tokens") => ProviderError::ContextOverflow,
+        500 | 502 | 503 | 504 => ProviderError::Transport(format!("HTTP {status}: {message}")),
+        _ => ProviderError::Other(format!("HTTP {status}: {message}")),
+    }
+}
+
+struct Pump<S> {
+    bytes: Pin<Box<S>>,
+    sse: SseParser,
+    acc: stream::StreamAccumulator,
+    queue: VecDeque<Result<ProviderEvent, ProviderError>>,
+    finished: bool,
+}
+
+impl<S> Pump<S> {
+    fn handle(&mut self, data: &str) {
+        match self.acc.push_data(data) {
+            Ok(evs) => self.queue.extend(evs.into_iter().map(Ok)),
+            Err(e) => {
+                self.queue.push_back(Err(e));
+                self.finished = true;
+            }
+        }
+        if self.acc.is_done() {
+            self.finished = true;
+        }
+    }
+}
+
+/// Turn a raw HTTP body stream into normalised events. Public so recorded/faked byte streams can be
+/// replayed in tests exactly like a live response.
+pub fn normalise_stream<S, B, E>(bytes: S) -> ProviderStream
+where
+    S: Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: fmt::Display + Send + 'static,
+{
+    let pump = Pump { bytes: Box::pin(bytes), sse: SseParser::new(), acc: stream::StreamAccumulator::new(), queue: VecDeque::new(), finished: false };
+    Box::pin(futures::stream::unfold(pump, |mut p| async move {
+        loop {
+            if let Some(ev) = p.queue.pop_front() {
+                return Some((ev, p));
+            }
+            if p.finished {
+                return None;
+            }
+            match p.bytes.next().await {
+                Some(Ok(chunk)) => {
+                    for data in p.sse.push(chunk.as_ref()) {
+                        p.handle(&data);
+                        if p.finished {
+                            break;
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    p.queue.push_back(Err(ProviderError::Transport(e.to_string())));
+                    p.finished = true;
+                }
+                None => {
+                    for data in p.sse.finish() {
+                        p.handle(&data);
+                    }
+                    if !p.acc.is_done() {
+                        match p.acc.finish() {
+                            Ok(evs) => p.queue.extend(evs.into_iter().map(Ok)),
+                            Err(e) => p.queue.push_back(Err(e)),
+                        }
+                    }
+                    p.finished = true;
+                }
+            }
+        }
+    }))
+}

@@ -153,6 +153,8 @@ impl Agent {
                 tools,
                 max_tokens: self.config.max_tokens,
                 temperature: None,
+                thinking: Default::default(),
+                end_user: None,
             };
             let mut stream = match self.provider.stream(req).await {
                 Ok(s) => s,
@@ -166,6 +168,7 @@ impl Agent {
             step += 1;
 
             let mut text = String::new();
+            let mut thinking = String::new();
             let mut calls: Vec<(String, String, Value)> = Vec::new();
             let mut interrupted = false;
             let mut stop = ProviderStop::EndTurn;
@@ -179,7 +182,10 @@ impl Agent {
                             self.sink.emit(AgentEvent::TextDelta { text: t.clone() });
                             text.push_str(&t);
                         }
-                        Some(Ok(ProviderEvent::ThinkingDelta(t))) => self.sink.emit(AgentEvent::ThinkingDelta { text: t }),
+                        Some(Ok(ProviderEvent::ThinkingDelta(t))) => {
+                            self.sink.emit(AgentEvent::ThinkingDelta { text: t.clone() });
+                            thinking.push_str(&t);
+                        }
                         Some(Ok(ProviderEvent::ToolCall { id, name, input })) => calls.push((id, name, input)),
                         Some(Ok(ProviderEvent::Usage(u))) => self.sink.emit(AgentEvent::UsageUpdated { usage: u }),
                         Some(Ok(ProviderEvent::Done(s))) => { stop = s; break; }
@@ -188,6 +194,11 @@ impl Agent {
             }
 
             let mut blocks = Vec::new();
+            // Keep the reasoning in history: DeepSeek (thinking + tools) 400s if it is not sent back.
+            // Adapters drop it again when the target provider does not want it.
+            if !thinking.is_empty() {
+                blocks.push(ContentBlock::Thinking { text: thinking });
+            }
             if !text.is_empty() {
                 blocks.push(ContentBlock::Text { text });
             }
