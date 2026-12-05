@@ -25,5 +25,5 @@
 cargo check --workspace
 cargo test --workspace
 cargo run -p hestd            # 127.0.0.1:7433 ; curl localhost:7433/v1/version
-cargo check -p hestor-desktop --features gpui   # 需要较新 stable (>=1.92?) + Linux 图形系统库
+cargo check -p hestor-desktop --features gpui   # 工具链固定 1.100.1；Linux 需图形系统库，见 docs §14.2
 ```

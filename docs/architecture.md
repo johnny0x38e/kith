@@ -543,7 +543,7 @@ flowchart BT
 | 可选引擎 | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.1.20）。 |
 | 依赖方式 | crates.io：`gpui-kit = "0.12"`（建议 `=0.12.x` 精确 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads` |
 | **WASM** | **支持**：README 标明 `wasm32-unknown-unknown`；仓库含 `crates/story-web`、`crates/base/examples/wasm`（`wasm-bindgen`、`console_error_panic_hook`、`gpui_web`）。**坑**：默认 feature `web-threads`（Web Worker 多线程）**需要 nightly + `build-std` + atomics**；要在 stable 上编 wasm，需 `default-features = false, features = ["gpui-pre","component","assets"]` |
-| Rust 版本 | workspace `edition = "2024"`（≥1.85）。实测在 Rust 1.85.1 下解析依赖树，**GPUI 依赖链中有 crate 要求 rustc 1.87–1.92（例如 `oo7 0.6.0` 需 1.92）**；crates.io 上 gpui-kit 未声明 `rust-version`。**结论：需要较新的 stable（建议 ≥ 1.92，以 CI 实测为准）** |
+| Rust 版本 | workspace `edition = "2024"`（≥1.85）。在 Rust 1.85.1 下解析依赖树时，**GPUI 依赖链中有 crate 要求 rustc 1.87–1.92（例如 `oo7 0.6.0` 需 1.92）**；crates.io 上 gpui-kit 未声明 `rust-version`。**实测在 1.100.1 上 native 与 wasm32 均可编；最低可用版本推定 ≥1.92（未在 1.92–1.99 之间逐版验证）** |
 | 其他能力 | 虚拟列表/数据表（几十万行）、代码编辑器（tree-sitter）、Markdown/HTML 渲染、Dock 布局、AccessKit 无障碍、UI 集成测试（headless）。对 agent 聊天 UI（长消息列表、Markdown、diff、终端输出）很合适 |
 | 不建议用的部分 | `gpui-shell`（JS 扩展运行时）——与「不用 Node/JS」冲突，插件走 §9 |
 | Linux 系统依赖 | wayland / xcb / xkbcommon / fontconfig / vulkan 等开发库（`gpui_platform` 的 `wayland`、`x11` feature） |
@@ -557,10 +557,14 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 });
 ```
 
-### 14.2 本骨架里 GPUI 的状态（如实说明）
+### 14.2 本骨架里 GPUI 的状态（已在 box 上验证，2026-12-06）
 
-- `hestor-desktop` 已声明 `gpui-kit = "=0.12.0"`（optional）和一个最小窗口 `ui.rs`，由 `gpui` feature 控制，**默认关闭**，所以 `cargo check --workspace` 不拉 GPUI。
-- **在本 box 上未能编译验证 `--features gpui`**：box 的 Rust 是 1.85.1，Cargo 依赖解析即报 60 条「requires rustc 1.87+/1.92」；此外 box 无 `pkg-config`/Wayland/X11 开发库。升级工具链需要安装 rustup（本次未获批准，未安装）。因此 `ui.rs` 是**对照上游 0.12.0 示例写的、未编译验证**的代码。验证步骤：装较新 stable → `cargo check -p hestor-desktop --features gpui`。
+- 工具链：rustup 装 stable **1.100.1**（`rust-toolchain.toml` 已固定该版本，含 clippy / rustfmt / `wasm32-unknown-unknown`）。
+- `cargo check -p hestor-desktop --features gpui`：**通过**（Debian 13，首次 42 秒；`cargo build` 约 1 分 07 秒，debug 二进制 ~770MB）。`ui.rs` 无需改动即编过。
+- **能跑**：在独立 Xvfb 上用 lavapipe（软件 Vulkan）启动，窗口正常渲染（标签 "Hestor" + 按钮 "Connect to hestd"），截图 `/workspace/hestor-research/desktop-hello-window.png`。
+- Linux 需要的系统包（Debian/Ubuntu）：`pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake`（是否全部必需未逐个剔除验证）。
+- `gpui` feature 仍默认关闭，保证 `cargo check --workspace` 不依赖图形库。
+- **WASM 探针**：scratch crate 依赖 `gpui-kit = { default-features = false, features = ["gpui-pre","component","assets"] }`，`cargo check --target wasm32-unknown-unknown` 在 **stable 1.100.1 上通过**（渲染经 `gpui-pre-wgpu`/`gpui-pre-web`，即 wgpu；浏览器里实际运行与性能尚未验证）。`hestor-protocol`、`hestor-client` 的 wasm32 check 也通过。
 
 ### 14.3 UI 代码组织建议
 
@@ -624,7 +628,7 @@ flowchart LR
 | **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。 |
 | **Q12** | 项目指令文件命名？ | `HESTOR.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | **`HESTOR.md` 为主，同时读取 `AGENTS.md`、`CLAUDE.md`**，减少迁移成本。 |
 | **Q13** | 许可证与可见性？ | Apache-2.0 / MIT / 闭源 | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。 |
-| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **固定到 GPUI Kit 能编的最低 stable（预计 ≥1.92）**，写进 `rust-toolchain.toml` 与 CI；非 UI crate 的 MSRV 保持 1.85。 |
+| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **已决（待确认）**：`rust-toolchain.toml` 固定 **1.100.1**（已验证 GPUI native + wasm 可编）；`hestor-desktop` 声明 `rust-version = "1.92"`（推定最低值），其余 crate MSRV 1.85。升级工具链走单独提交 + CI。 |
 | **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |
 | **Q16** | 数据库静态加密？ | 无 / SQLCipher / 文件系统加密 | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。 |
 
