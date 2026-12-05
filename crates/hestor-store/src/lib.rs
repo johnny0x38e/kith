@@ -1,7 +1,11 @@
 //! hestor-store: SQLite persistence for hestd.
 //!
-//! Skeleton scope: ordered migrations + `open`. Repositories implementing
-//! `hestor_core::session::SessionStore`, rule loading and memory CRUD land in M0/M1.
+//! Ordered migrations + `open`, the tenancy repositories in [`repo`] (workspaces, users, profiles,
+//! memory, scheduled tasks, tool-call audit, usage) and the on-disk layout in [`layout`]
+//! (docs/data-model.md). `SessionStore`/rule loading land in M0/M1.
+
+pub mod layout;
+pub mod repo;
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -13,6 +17,17 @@ pub const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("../migrati
 pub enum StoreError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Forbidden(#[from] hestor_protocol::authz::Denied),
+    /// Also returned for rows that exist but belong to someone else (no existence leak).
+    #[error("{0} not found")]
+    NotFound(&'static str),
+    #[error("invalid: {0}")]
+    Invalid(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error(transparent)]
+    Layout(#[from] layout::LayoutError),
 }
 
 pub struct Store {
@@ -72,15 +87,21 @@ mod tests {
     #[test]
     fn memory_scope_constraint_enforced() {
         let s = Store::open_in_memory().unwrap();
-        s.conn.execute_batch("INSERT INTO workspaces VALUES ('w','household','Home','{}',0);").unwrap();
+        s.conn
+            .execute_batch(
+                "INSERT INTO workspaces VALUES ('w','household','Home','{}',0);
+                 INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES ('u','w','U','admin',0);
+                 INSERT INTO profiles(id, workspace_id, user_id, name, config_toml, created_at, updated_at) VALUES ('p','w','u','p','',0,0);",
+            )
+            .unwrap();
         // workspace-scope memory must not carry a user_id
         let bad = s.conn.execute(
-            "INSERT INTO memories(id,workspace_id,scope,user_id,content,created_at,updated_at) VALUES ('m','w','workspace','u','x',0,0)",
+            "INSERT INTO memories(id,workspace_id,scope,user_id,content,created_by_user_id,created_by_profile_id,created_at,updated_at) VALUES ('m','w','workspace','u','x','u','p',0,0)",
             [],
         );
         assert!(bad.is_err());
         s.conn
-            .execute("INSERT INTO memories(id,workspace_id,scope,content,created_at,updated_at) VALUES ('m','w','workspace','x',0,0)", [])
+            .execute("INSERT INTO memories(id,workspace_id,scope,content,created_by_user_id,created_by_profile_id,created_at,updated_at) VALUES ('m','w','workspace','x','u','p',0,0)", [])
             .unwrap();
     }
 }
