@@ -1,0 +1,20 @@
+: keep-alive
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null, "reasoning_content": ""}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "reasoning_content": "用户在问 "}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "reasoning_content": "9.11 和 9.8 谁更大。"}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "reasoning_content": "9.8 = 9.80 > 9.11。"}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+: keep-alive
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": "9.8 "}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": "更大。👍"}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": ""}, "logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1200, "completion_tokens": 58, "total_tokens": 1258, "prompt_tokens_details": {"cached_tokens": 1024}, "prompt_cache_hit_tokens": 1024, "prompt_cache_miss_tokens": 176, "completion_tokens_details": {"reasoning_tokens": 40}}}
+
+data: [DONE]
+

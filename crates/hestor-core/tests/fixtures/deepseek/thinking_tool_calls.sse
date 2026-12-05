@@ -1,0 +1,26 @@
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "reasoning_content": ""}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "reasoning_content": "Need the date "}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "reasoning_content": "and the weather."}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": "Let me check."}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 0, "id": "call_00_AAA", "type": "function", "function": {"name": "get_date", "arguments": ""}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 1, "id": "call_01_BBB", "type": "function", "function": {"name": "plugin__weather__get", "arguments": ""}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 1, "function": {"arguments": "{\"loc"}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 1, "function": {"arguments": "ation\": \"Hang"}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 1, "function": {"arguments": "zhou\", \"date\""}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": null, "tool_calls": [{"index": 1, "function": {"arguments": ": \"2026-04-20\"}"}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": ""}, "logprobs": null, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 300, "completion_tokens": 80, "total_tokens": 380, "prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 300, "completion_tokens_details": {"reasoning_tokens": 30}}}
+
+data: [DONE]
+

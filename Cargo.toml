@@ -6,6 +6,7 @@ members = [
     "crates/hestor-plugin-api",
     "crates/hestor-core",
     "crates/hestor-store",
+    "crates/hestor-i18n",
     "crates/hestor-client",
     "crates/hestd",
     "crates/hest",
@@ -41,6 +42,12 @@ tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+toml = "0.8"
+tempfile = "3"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+unic-langid = "0.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

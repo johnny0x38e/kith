@@ -1,0 +1,4 @@
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "par"}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": "tial"}, "logprobs": null, "finish_reason": null}], "usage": null}
+

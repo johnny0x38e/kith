@@ -1,0 +1,6 @@
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null, "tool_calls": [{"index": 0, "id": "call_x", "type": "function", "function": {"name": "read", "arguments": "{\"path\": \"/tmp/a"}}]}, "logprobs": null, "finish_reason": null}], "usage": null}
+
+data: {"id": "fx-1", "object": "chat.completion.chunk", "created": 1793084907, "model": "deepseek-flash", "system_fingerprint": "fp_fixture", "choices": [{"index": 0, "delta": {"content": ""}, "logprobs": null, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 10}}
+
+data: [DONE]
+

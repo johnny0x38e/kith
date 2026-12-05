@@ -1,5 +1,11 @@
-//! LLM provider abstraction. Adapters (Anthropic, OpenAI-compatible, Gemini, Ollama...) live in
-//! separate crates/modules later; core only sees this trait. Streaming-first, tool-call aware.
+//! LLM provider abstraction. Core only sees the [`Provider`] trait. Streaming-first, tool-call aware.
+//!
+//! Adapters: [`openai_compat`] (generic OpenAI-style `/chat/completions`), [`deepseek`] (the same
+//! implementation plus DeepSeek quirks). Anthropic Messages / Gemini / Ollama are not written yet.
+
+pub mod deepseek;
+pub mod openai_compat;
+pub mod sse;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -20,6 +26,25 @@ pub struct ModelInfo {
     pub supports_thinking: bool,
 }
 
+/// Reasoning effort requested from the model. Adapters map it onto what the vendor accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Low,
+    High,
+    Max,
+}
+
+/// Whether (and how hard) the model should think. Not every model supports it; unsupported
+/// settings are ignored by the adapter rather than rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThinkingMode {
+    /// Send nothing; the vendor default applies (DeepSeek: thinking on, effort `high`).
+    #[default]
+    ProviderDefault,
+    Off,
+    Effort(ReasoningEffort),
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub model: String,
@@ -28,6 +53,10 @@ pub struct ChatRequest {
     pub tools: Vec<ToolSpec>,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
+    pub thinking: ThinkingMode,
+    /// Opaque, privacy-free id of the end user (use the Hestor `UserId`, never a name or email).
+    /// Adapters that support it forward it for per-user cache/scheduling isolation (DeepSeek `user_id`).
+    pub end_user: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

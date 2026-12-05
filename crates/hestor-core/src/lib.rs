@@ -3,6 +3,7 @@
 //! hestd embeds this crate; tests and `hest --in-process` can embed it too.
 
 pub mod agent;
+pub mod audit;
 pub mod compaction;
 pub mod permission;
 pub mod provider;

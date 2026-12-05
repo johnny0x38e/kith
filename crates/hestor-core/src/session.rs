@@ -2,6 +2,7 @@ use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use hestor_protocol::ids::{EntryId, SessionId};
 use hestor_protocol::message::Message;
+use hestor_protocol::model::Principal;
 use std::path::PathBuf;
 
 /// In-memory working state of one session (what the loop mutates). Persistence is append-only via
@@ -16,6 +17,8 @@ pub struct SessionState {
     pub cwd: PathBuf,
     pub messages: Vec<Message>,
     pub permissions: PermissionEngine,
+    /// Who this session runs as (set by hestd). Needed for tool-call auditing; inherited by subagents.
+    pub identity: Option<Principal>,
     pub turn: u32,
     pub(crate) next_id: u64,
 }
@@ -30,6 +33,7 @@ impl SessionState {
             cwd: cwd.into(),
             messages: Vec::new(),
             permissions,
+            identity: None,
             turn: 0,
             next_id: 0,
         }
