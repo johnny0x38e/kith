@@ -105,7 +105,7 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 - 共享层写入永远先是 `pending_review`，确认后才 `active`（`CHECK` 保证：workspace 层 active 必有确认人/时间）。**确认策略**由 `WorkspaceSettings.shared_memory_confirmation` 决定：household 默认 `author`（提议者自己确认即可，管理员也可确认），team 默认 `admin`（只有管理员确认）。
 - 来源 `MemoryProvenance`：`source`（user_said/agent_proposed/import…）、提议者 user/profile/session、时间、确认人、确认时间。
 - 私有层：agent 的提议默认 `pending_review`，profile 开启 `auto_adopt` 后直接 active（私有层只能由所有者本人写，`CHECK` 保证）。
-- 检索顺序：Profile > User > Workspace（窄层覆盖宽层）；FTS5 `trigram` 分词使中文可检索，**查询串需 ≥3 个字符**，更短的退化为 LIKE（决定项 D7）。
+- 检索顺序：Profile > User > Workspace（窄层覆盖宽层）；FTS5 `trigram` 分词使中文可检索，**FTS 查询需 ≥3 个字符**，更短的（如两字中文词）自动退化为 `LIKE`（通配符按字面处理）（决定项 D7）。
 
 ## 6. 模板（`hestor_protocol::profile::builtin_templates`）
 
@@ -113,10 +113,10 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 
 | id | 名称 | 插件 | 权限 | 其他 |
 |---|---|---|---|---|
-| `daily_assistant` | 日常助手 | `builtin.memory`、`builtin.scheduler`；**不含** `builtin.coding`、`builtin.shell` | Manual | 家庭默认 |
-| `coding_assistant` | 编码助手 | `builtin.coding`、`builtin.shell`、`builtin.memory` | Manual | 编码工具是**每 profile 的插件** |
+| `daily_assistant` | 日常助手 | 仅 `builtin.memory`；**`builtin.coding`、`builtin.shell`、`builtin.scheduler` 均关闭** | Manual | 家庭默认 |
+| `coding_assistant` | 编码助手 | `builtin.coding`、`builtin.shell`、`builtin.memory`（scheduler 关） | Manual | 编码工具是**每 profile 的插件** |
 | `office_assistant` | 办公助手 | `builtin.memory`、`builtin.scheduler` | Manual | |
-| `kids_homework` | 儿童作业辅导 | 无工具 | Plan；deny `net.*` | `locked=true`，仅管理员可改 |
+| `kids_homework` | 儿童作业辅导 | 全部关闭（含记忆） | Plan；deny `net.*` | `locked=true`，仅管理员可改；不读 User/Workspace 记忆 |
 
 模板的名称/描述/人设文本由 `hestor-i18n` 按语言提供（见 architecture.md §18）；行为部分（插件、权限、锁）不随语言变化。内置工具到插件的映射：`plugin_for_builtin_tool`（read/write/edit/glob/grep → `builtin.coding`，bash → `builtin.shell` 等）；`ProfileConfig::allows_tool` 在下发工具列表时过滤。
 

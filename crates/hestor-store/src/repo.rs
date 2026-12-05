@@ -436,16 +436,23 @@ impl Store {
     pub fn search_memories(&self, p: &Principal, query: &str, limit: Option<usize>) -> Result<Vec<MemoryRecord>> {
         let prof = self.get_profile(p, &p.profile_id)?;
         let limit = limit.unwrap_or(prof.config.memory.recall_limit as usize).max(1);
-        let fts_query = format!("\"{}\"", query.replace('"', "\"\""));
+        // FTS5 `trigram` needs >= 3 characters; shorter queries (common in Chinese: "密码") use LIKE.
+        let short = query.chars().count() < 3;
+        let (pattern, source, matcher, order) = if short {
+            let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            (format!("%{escaped}%"), "memories m", "(m.content LIKE ?1 ESCAPE '\\' OR m.tags LIKE ?1 ESCAPE '\\')", "m.updated_at DESC")
+        } else {
+            (format!("\"{}\"", query.replace('"', "\"\"")), "memories_fts f JOIN memories m ON m.rowid = f.rowid", "memories_fts MATCH ?1", "f.rank")
+        };
         let sql = format!(
-            "SELECT {} FROM memories_fts f JOIN memories m ON m.rowid = f.rowid
-             WHERE memories_fts MATCH ?1 AND m.workspace_id = ?2 AND m.status = 'active'
+            "SELECT {} FROM {source}
+             WHERE {matcher} AND m.workspace_id = ?2 AND m.status = 'active'
                AND ((m.scope = 'workspace' AND ?5) OR (m.scope = 'user' AND m.user_id = ?3 AND ?6) OR (m.scope = 'profile' AND m.user_id = ?3 AND m.profile_id = ?4))
-             ORDER BY f.rank LIMIT ?7",
+             ORDER BY {order} LIMIT ?7",
             Self::MEM_COLS
         );
         let mut st = self.conn.prepare(&sql)?;
-        let mut rows = st.query(params![fts_query, p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str(), prof.config.memory.use_workspace_memory, prof.config.memory.use_user_memory, limit as i64])?;
+        let mut rows = st.query(params![pattern, p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str(), prof.config.memory.use_workspace_memory, prof.config.memory.use_user_memory, limit as i64])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             out.push(Self::memory_from_row(r)?);

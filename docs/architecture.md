@@ -123,6 +123,7 @@ flowchart TD
   papi["hestor-plugin-api<br/>(Plugin/Hook/Memory trait, manifest)"]
   core["hestor-core<br/>(loop, provider, permission,<br/>compaction, subagent)"]
   store["hestor-store<br/>(SQLite, migrations)"]
+  i18n["hestor-i18n<br/>(Fluent, en + zh-CN, wasm OK)"]
   client["hestor-client<br/>(Transport trait, wasm OK)"]
   hestd["hestd (bin)"]
   hest["hest (bin)"]
@@ -138,6 +139,11 @@ flowchart TD
   store --> proto
   store --> core
   client --> proto
+  i18n --> proto
+  hestd --> i18n
+  hest --> i18n
+  desk --> i18n
+  web --> i18n
   hestd --> core
   hestd --> store
   hestd --> papi
@@ -152,7 +158,8 @@ flowchart TD
 | `hestor-tools` | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash | glob/grep 在骨架中为 stub（M0 实现） |
 | `hestor-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi` | 与运行时无关；子进程/WASM 适配器在 hestd 内实现 |
 | `hestor-core` | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测 |
-| `hestor-store` | SQLite 迁移（见 §11）、后续的 Repository 实现 | 骨架含迁移并有单测 |
+| `hestor-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
+| `hestor-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
 | `hestor-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
 | `hestd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
 | `hest` | CLI（clap） | 骨架：命令解析 + stub |
@@ -434,7 +441,10 @@ pub trait Provider: Send + Sync {
 - 能力协商：`supports_tools=false` 的模型不下发工具；`supports_thinking` 决定是否保留 `Thinking` 块（跨 provider 切换时丢弃，Pi 的 context handoff 思路）。
 - 错误归一：`ContextOverflow`（触发压缩恢复）、`RateLimited(retry_after)`、`Auth`、`Transport`。
 - 计费/用量：`Usage` 事件累计到 `sessions` 与 profile 维度（用于预算与展示）。
-- 首批适配（建议）：**Anthropic Messages** + **OpenAI-compatible Chat/Responses**（覆盖 OpenAI、OpenRouter、vLLM、Ollama、国内兼容端点）；后续 Gemini。（Q2）
+- 首批适配（**已决定，Q2**）：**Anthropic Messages**、**OpenAI-compatible Chat Completions**、**DeepSeek**；后续 Gemini。
+  - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
+  - **未实现：Anthropic Messages**（仅决定要做，尚无代码）。
+  - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
 - 密钥存放：系统钥匙串（macOS Keychain / Windows Credential Manager / libsecret）；hestd 无钥匙串环境时退化为 `0600` 文件。**密钥不进 SQLite**。
 - `MockProvider`（已在骨架）用于单测与离线 demo。
 
@@ -466,23 +476,28 @@ erDiagram
   PLUGINS ||--o{ PLUGIN_ENABLEMENT : "enabled at scope"
 ```
 
-### 11.3 表结构草案（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，已通过单测在 SQLite 中实际执行）
+> **已决定。** 本节为概览；完整设计、授权矩阵、目录布局、SQLite 与文件的分工见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。核心是 **Workspace(household|team) → User(admin|member，安全边界) → Profile(由模板创建)**；所有数据带 `workspace_id` 与 `user_id` 并严格隔离，隔离由复合外键 + 仓库层 `&Principal` 双重保证。
+
+### 11.3 表结构概览（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，由 27 个集成测试覆盖）
 
 | 表 | 关键列 | 说明 |
 |---|---|---|
 | `workspaces` | `id, kind CHECK('household','team'), name, settings_json` | 租户根 |
-| `users` | `id, workspace_id, display_name, role('owner','admin','member','restricted'), disabled_at` | 用户只属于一个 workspace（MVP，见 Q6） |
-| `profiles` | `id, workspace_id, user_id, name, default_model, system_prompt, settings_json` | 人格/配置包；`UNIQUE(user_id,name)` |
+| `users` | `id, workspace_id, display_name, role('admin','member'), locale, disabled_at` | 用户只属于一个 workspace（MVP，见 Q6）；触发器保证至少留一个启用的 admin |
+| `profiles` | `id, workspace_id, user_id, name, template_id, locked, config_toml, config_version, archived_at` | 配置为 TOML 文本（人格、插件 allow-list、权限、模型、记忆偏好、语言覆盖），磁盘 `config.toml` 为镜像 |
 | `credentials` | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at` | 只存哈希（argon2id / sha256 token） |
 | `sessions` | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, status` | 子 agent = 带 `parent_session_id` 的 session |
 | `entries` | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON` | **追加式树**（Pi）；`seq` 无空洞，兼作 SSE event id；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
 | `permission_rules` | `scope('workspace','user','profile','session'), owner_id, effect, action, resource, position` | 分层规则；同层 `position` 大者后写 |
-| `audit_log` | `workspace_id, user_id, session_id, tool, action, resource, risk, decision, decided_by` | 每个权限判决 |
-| `memories` | `scope('workspace','user','profile'), user_id, profile_id, content, tags, source, status('active','pending_review','archived')` | `CHECK` 约束保证 scope 与 owner 列一致（已有单测） |
+| `tool_calls` | `workspace_id, user_id, profile_id, session_id, tool, action, resource, risk, decision, decided_by, status, output_summary` | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改 |
+| `audit_log` | `workspace_id, actor_user_id, event, target_type, target_id, detail_json` | 管理/安全事件；追加式，无外键，删人后仍保留 |
+| `usage_records` | `workspace_id, user_id, profile_id, session_id, model, input/output/cache_read/reasoning_tokens` | 按用户记录用量（暂无价格/配额） |
+| `scheduled_tasks` | `workspace_id, user_id, profile_id, schedule_json, permission_mode, next_run_at` | 属于某个 profile；仅 admin 可改 |
+| `memories` | `scope, user_id, profile_id, content, tags, status, 来源/提议者/确认人列` + `memories_fts`（FTS5 trigram） | `CHECK` 保证 scope 与 owner 一致、共享层 active 必经确认 |
 | `plugins` / `plugin_enablement` / `plugin_kv` | manifest、已授予能力、按 scope 启用、插件私有 KV | |
 | `schema_migrations` | `version` | |
 
-约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.hestor/hestor.db`（可 `HESTOR_HOME` 覆盖），定期 `VACUUM INTO` 备份。
+约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.hestor/hestor.db`（可 `HESTOR_HOME` 覆盖），用户文件在 `~/.hestor/data/`（见 data-model.md §4），定期 `VACUUM INTO` 备份。
 
 ---
 
@@ -501,7 +516,7 @@ flowchart BT
 
 | 层 | 谁可读 | 谁可写 | 典型内容 |
 |---|---|---|---|
-| **Workspace** | 工作区全员 | household：成年成员；team：Admin，或成员「提议」→ `pending_review` 待审 | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
+| **Workspace** | 工作区全员 | **显式写入 + 用户确认 + 记录来源，按需检索**：写入先 `pending_review`；household 由提议者确认，team 由 Admin 确认（`shared_memory_confirmation`） | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
 | **User** | 仅本人（**连 Admin 也不可读**，只能删号） | 本人 / 该用户的 agent | 偏好、家庭成员生日、常用地点 |
 | **Profile** | 仅该 profile（用户可显式标记「与其他 profile 共享」） | 该 profile 的 agent | 「coding」里的项目约定；「家庭助手」的日程习惯 |
 
@@ -509,7 +524,8 @@ flowchart BT
 - 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（Workspace 写入属 R2 并走审批）；② `PreCompact` / `SessionEnd` 钩子自动抽取候选记忆，**默认进 `pending_review`**，用户确认后生效（避免模型把错误事实固化）。
 - 检索：M1 用 FTS5 + 标签；向量检索（sqlite-vec 或外置）为可选升级。每条记忆有来源（user/agent/import）与时间，可审计、可一键清除。
 - 与项目指令文件区分：`HESTOR.md` / `AGENTS.md` 是**随代码仓库走**的指令；记忆是**随人/工作区走**的事实。
-- 隐私：记忆块注入前由宿主按当前 principal 过滤；team 模式下 Workspace 记忆变更写 audit_log。
+- 隐私：记忆块注入前由宿主按当前 principal 过滤；Workspace 记忆的提议与确认写 audit_log。
+- 已决定的实现细节（来源列、确认策略、中文检索）见 `docs/data-model.md` §5。
 
 ---
 
@@ -519,12 +535,12 @@ flowchart BT
 
 | 场景 | 方案 |
 |---|---|
-| **本机单用户（默认）** | 首次启动自动创建 `household` workspace + 1 个 owner + 1 个默认 profile；hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
-| **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；Restricted 角色（孩子）受 workspace 规则地板约束。 |
+| **本机单用户（默认）** | 首次启动自动创建 `household` workspace + 1 个 admin + 1 个默认 profile（`daily_assistant` 模板）；hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
+| **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；孩子用 `kids_homework` 模板 + 管理员锁定（`profiles.locked`）。 |
 | **团队（Team）** | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。 |
 | **远程访问** | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。 |
 
-授权 = **角色（Owner/Admin/Member/Restricted）管「谁能管理什么」**，**权限规则（§7）管「agent 能做什么」**，两者独立。
+授权 = **角色（Admin/Member）管「谁能管理什么」**（纯函数 `hestor_protocol::authz`，矩阵见 data-model.md §2；家庭级配置与定时任务仅 Admin 可改，Admin 也读不了他人的会话与私有记忆），**权限规则（§7）管「agent 能做什么」**，两者独立。
 
 团队模式的执行隔离风险（重要）：bash/文件工具在 hestd 主机上以 hestd 进程身份运行。**多用户共享同一 hestd 时，没有 OS 沙箱就不应对非 Admin 开放 R2+ 工具**（默认策略），每用户独立工作目录；真正隔离靠 M3 的沙箱/每用户子进程（Q9）。
 
@@ -616,7 +632,7 @@ flowchart LR
 | # | 问题 | 选项 | **推荐** |
 |---|---|---|---|
 | **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `hestor-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
-| **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | **Anthropic + OpenAI-compatible**（覆盖面最广），M2 再加 Gemini。 |
+| **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
 | **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | **B**：`hestor-ui` 薄层 + `=0.12.x` + `Cargo.lock`；M1 前先做 1–2 天 spike（聊天列表 + Markdown + 流式输出）验证性能/输入法/WASM，不行再回退。 |
 | **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
 | **Q5** | 本机 hestd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
@@ -631,6 +647,7 @@ flowchart LR
 | **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **已决（待确认）**：`rust-toolchain.toml` 固定 **1.100.1**（已验证 GPUI native + wasm 可编）；`hestor-desktop` 声明 `rust-version = "1.92"`（推定最低值），其余 crate MSRV 1.85。升级工具链走单独提交 + CI。 |
 | **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |
 | **Q16** | 数据库静态加密？ | 无 / SQLCipher / 文件系统加密 | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。 |
+| **Q17** | 国际化（i18n）？ | Fluent / rust-i18n / 自写 | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`hestor-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。 |
 
 ---
 
@@ -642,3 +659,64 @@ flowchart LR
 - OpenCode：本地 HTTP server + SSE、SQLite、通配符 `allow|ask|deny` 规则（last-match-wins）、subagent = 子 session（有深度限制）、compaction（窗口 − max(15%,16k)；保留 ~15k；溢出压一次）、tool snapshot。
 - Goose：MCP-native 扩展、模式 `Auto/Approve/SmartApprove/Chat`、inspector 链（security/egress/adversary/permission/repetition）、80% 阈值压缩、`summon` subagent 不可嵌套。
 - GPUI Kit：crates.io `gpui-kit` 0.12.0 元数据；`github.com/longbridge/gpui-kit` 的 `Cargo.toml`、`crates/kit/Cargo.toml`（features）、`crates/base/examples/wasm`、`examples/hello_world`、README。
+
+---
+
+## 18. 国际化（i18n）设计（已决定：首批 zh-CN + en）
+
+### 18.1 调研结论（2026-12-06 核实）
+
+| 方案 | 版本 / 状态 | wasm32 | 评价 |
+|---|---|---|---|
+| **`fluent-bundle`**（Project Fluent，fluent-rs） | **0.16.0**（2025-05-22；MSRV 1.67；纯 Rust；依赖 `unic-langid`、`fluent-langneg`、`intl_pluralrules`） | **可**：纯计算、无 IO；项目 issue #151 有人在 wasm 中直接使用；本仓库实测 `cargo check -p hestor-i18n --target wasm32-unknown-unknown` 通过 | 复数/性别/语法变体写在翻译文件里（译者可控）；**每次调用显式传 locale**（无全局状态）；可嵌入 `include_str!` |
+| `rust-i18n` | **4.2.4**（2026-09-29） | 可（编译期内嵌） | `t!()` 宏好用，但**依赖全局当前 locale（`set_locale`）**，与「同一个 hestd 同时服务多个语言不同的用户」冲突；复数能力弱于 Fluent |
+| `fluent-templates` 0.15.1 / `i18n-embed` 0.16.0 | 活跃 | 部分（含文件系统/系统 locale 探测的特性需关闭） | 只是 fluent-bundle 上的封装，对我们收益小，且多出依赖 |
+| **gpui-kit 自带 i18n** | gpui-kit 文档 <https://gpui-kit.com/docs/i18n/>：**组件内置文案（日期选择器、分页等）基于 `rust-i18n` ≥ 4.2**，内置 en、zh-CN、zh-HK、zh-TW、it 等；应用用 `rust_i18n::extend!(gpui_component)` 叠加自己的 `ui.yml`；`gpui_kit::component::set_locale("zh-CN")` 切换（**全局状态，切换后需手动通知视图重绘**） | — | 只覆盖**组件自带字符串**，不提供应用文案/系统提示词/服务端消息的方案；应用文案需自己选 |
+
+### 18.2 推荐：**Fluent（`hestor-i18n` crate）为主；桌面端仅为 gpui-kit 组件字符串另挂 rust-i18n**
+
+理由：
+1. **多用户并发、各自语言**：hestd 的错误消息、模板、系统提示词都是「每个请求/每个用户」的语言，需要显式传 locale；`rust-i18n` 的全局 locale 在服务端是隐患，Fluent 的 bundle 不可变、`Sync`，天然合适。
+2. **一套资源，所有端共用**：CLI、hestd、桌面、Web（wasm）都能用同一份 `.ftl` 与同一个 crate（`hestor-i18n` 只依赖 `hestor-protocol` 的 locale 解析，wasm 可编）。
+3. **语言学表达力**：复数（en 有单复数，zh 无）、变量位置（「{ $tool } 想要对 { $resource } 执行 { $action }」）由译者在 `.ftl` 里决定，不在 Rust 里拼字符串。
+4. **纯 Rust、无系统依赖**，符合「不引入 Node/Python」的约束。
+5. 代价：Fluent 比 `t!()` 啰嗦、`.ftl` 语法需要学一下；用测试（en/zh-CN 键集一致、缺 key 回退）弥补。桌面端会同时有两个 i18n 系统：只有 gpui-kit 组件内部字符串走 rust-i18n，且其 locale 由我们的「界面语言」解析结果驱动（`set_locale`），应用文案仍走 Fluent。
+
+### 18.3 locale 字段与解析
+
+见 `docs/data-model.md` §3：`workspaces.settings.default_locale`（默认）、`users.locale`（偏好）、`profiles.config.locale`（覆盖）。**内容语言**：请求显式 > Profile > User > Workspace > `en`；**界面语言**：请求显式 > User > Workspace > `en`。HTTP 请求可用 `Accept-Language` 作为「请求显式」的来源（`from_accept_language`）。支持集合 `SUPPORTED_LOCALES = [en, zh-CN]`，输入统一归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` → 受支持的标签）。
+
+### 18.4 各表面的策略
+
+| 表面 | 策略 |
+|---|---|
+| **CLI（hest）** | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。 |
+| **桌面（GPUI）** | 应用文案走 Fluent；组件字符串走 gpui-kit 的 rust-i18n，登录后/切换语言时同时调用 `set_locale` 并触发重绘。字体回退（中文）需在 UI 层配置（见 §14）。 |
+| **Web（wasm）** | 与桌面同一 `hestor-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。 |
+| **hestd 错误信息** | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 hestd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
+| **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ Profile 人设（用户/模板写的原文，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。 |
+| **模板** | 内置模板的行为（插件、权限、锁）与语言无关，只有 `name / description / persona prompt` 三段文本走 `template-<id>-{name,description,prompt}`；**创建 profile 时按创建者的内容语言拷贝一份文本**，之后属于用户自己的数据，不会因语言切换而改变。`I18n::localize_template` 已实现并有测试。 |
+| **工具与记忆内容** | 用户数据原样保存，不翻译。工具描述（给模型看的 schema 描述）保持英文（模型对英文工具描述更稳），仅人类可见的权限确认文案本地化。 |
+
+### 18.5 资源位置与约定
+
+```
+crates/hestor-i18n/
+  locales/<locale>/main.ftl        界面、CLI、hestd 错误（键：<区域>-<名称>，如 chat-send、error-forbidden）
+  locales/<locale>/templates.ftl   内置模板文本（template-<id>-name|description|prompt）
+  locales/<locale>/prompts.ftl     agent 系统提示词片段、语言名称
+  src/lib.rs                       I18n（内嵌 include_str!，全局单例，t / t_args / lookup / localize_template / system_prompt）
+```
+
+- 回退链：请求的 locale → `en` → **键名本身**（不 panic、不返回空串）。`lookup()` 同时返回实际命中的 locale，便于监控「缺翻译」。
+- `en` 是参考语言：新增键必须先加到 `en`；单测强制 **zh-CN 与 en 键集完全一致**，且每个内置模板在每种语言都有翻译。
+- 新增语言步骤：加 `locales/<tag>/` 三个文件 → `SUPPORTED_LOCALES` 与归一化表 → DB `locale` 的 CHECK（新迁移）→ gpui-kit 若无该语言的组件翻译，用 `ui.yml` 补。
+- 不使用 Fluent 的 bidi 隔离符（当前均为 LTR）；加入 RTL 语言时再启用。
+- 日期、数字、货币格式：本期不做（Fluent 的 `NUMBER` 已有，`DATETIME` 未实现）；需要时由客户端用平台能力或 `icu` 家族处理。
+- **本期范围**：只建好 crate 骨架、示例资源、解析规则与测试；**实际改造 UI/CLI/hestd 的文案以后做**。
+
+### 18.6 参考
+
+- <https://projectfluent.org>、<https://crates.io/crates/fluent-bundle>（0.16.0）、<https://github.com/projectfluent/fluent-rs/issues/151>（wasm 使用）
+- <https://crates.io/crates/rust-i18n>（4.2.4）
+- gpui-kit i18n：<https://gpui-kit.com/docs/i18n/>、<https://deepwiki.com/longbridge/gpui-kit/8.2-internationalization-and-fonts>

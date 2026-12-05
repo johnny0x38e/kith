@@ -316,6 +316,9 @@ fn recall_prefers_narrow_scopes_honours_profile_switches_and_handles_chinese() {
     h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
     assert!(h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().iter().all(|m| m.scope != MemoryScope::Workspace));
     assert!(h.store.search_memories(&h.mom, "\" OR *", None).unwrap().is_empty(), "query syntax is quoted, not interpreted");
+    // trigram FTS needs 3+ chars; 2-char Chinese words fall back to LIKE (still scoped, wildcards are literal)
+    assert_eq!(h.store.search_memories(&h.mom, "买菜", None).unwrap().len(), 1);
+    assert!(h.store.search_memories(&h.mom, "%", None).unwrap().is_empty());
 }
 
 #[test]
