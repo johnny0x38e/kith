@@ -6,10 +6,12 @@
 ## 1. 一句话概括
 
 ```
-Workspace (kind: household | team)          租户根；默认语言、共享记忆确认策略
- └─ User (role: admin | member)             安全边界；用量按人；工具运行按人隔离
-     └─ Profile (由模板创建)                 人格/提示词、启用的插件、权限、模型、记忆偏好、语言覆盖
+Workspace (kind: personal | household | team)  租户根；默认语言、共享记忆确认策略
+ └─ User (role: admin | member)                安全边界；用量按人；工具运行按人隔离
+     └─ Profile (由模板创建)                    人格/提示词、启用的插件、权限、模型、记忆偏好、语言覆盖
 ```
+
+**首次启动默认 `kind = personal`**（`WorkspaceKind::DEFAULT`）：恰好一个用户，且必须是 admin。需要加人时，由 admin 原地升级为 household（不迁移数据）。
 
 - 所有业务行都带 `workspace_id`，用户私有的行再带 `user_id`；仓库层每个方法都收 `&Principal`，查询强制过滤。
 - **隔离不只靠应用层 `WHERE`**：外键是复合的（`sessions → profiles` 用 `(workspace_id,user_id,profile_id)`，`scheduled_tasks`、`memories` 同理），数据库本身拒绝「别人的 profile 挂到我的 session」这类跨租户/跨用户写入。
@@ -34,6 +36,18 @@ Workspace (kind: household | team)          租户根；默认语言、共享记
 | 读工具调用审计 | 全员 | 仅自己 |
 
 「家庭级配置与定时任务只有管理员能改」= 上表第 1、4 行。管理员可以管配置、看审计元数据，但**读不了别人的会话和私有记忆**（决定项 D2）。
+
+### 2.1 个人模式（`kind = personal`，已决定，2026-12-06）
+
+单用户工作区，语义如下：
+
+- **恰好一个用户，角色必须是 admin。** 仓库层拒绝第二个用户和 `member` 角色；schema 触发器同样拒绝（即使绕过仓库、直接写 SQL）。
+- **Workspace 记忆层照常保留**，写入仍由本人确认（与 household 相同，`shared_memory_confirmation = author`）。以后升级为家庭时，这些共享条目无需迁移即可被新成员检索。
+- **成员管理对 UI/API 隐藏**：纯函数 `WorkspaceKind::capabilities()` 返回 `{ manage_members: false, upgrade_to_household: true }`。授权（`authz`）仍按角色判断；仓库在 `create_user` / `set_user_role` 上再按 kind 拦截。
+- **原地升级为 household**：仅 admin 可操作（`Action::UpgradeWorkspaceKind`），写审计事件 `workspace.kind_upgrade`（from/to），**不迁移数据、不改 settings**（确认策略保持 `author`，与新建 household 的默认一致）。升级后 `capabilities.manage_members` 变为 true，即可添加成员。
+- **不允许直接升级为 team，也不支持任何降级**（个人 ↛ team、household ↛ personal、team ↛ household 等）。schema 触发器只允许 `personal → household` 这一条 kind 变更。理由见 §9 的建议。
+- 首次启动默认创建 personal workspace。
+
 
 ## 3. 语言（locale）与解析优先级
 
@@ -102,7 +116,7 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 | User | 仅本人 | 同上 |
 | Workspace（共享） | 工作区全员 | **显式写入 + 用户确认 + 记录来源**；按需检索（`search_memories`），不整体塞进提示词 |
 
-- 共享层写入永远先是 `pending_review`，确认后才 `active`（`CHECK` 保证：workspace 层 active 必有确认人/时间）。**确认策略**由 `WorkspaceSettings.shared_memory_confirmation` 决定：household 默认 `author`（提议者自己确认即可，管理员也可确认），team 默认 `admin`（只有管理员确认）。
+- 共享层写入永远先是 `pending_review`，确认后才 `active`（`CHECK` 保证：workspace 层 active 必有确认人/时间）。**确认策略**由 `WorkspaceSettings.shared_memory_confirmation` 决定：personal 与 household 默认 `author`（提议者自己确认即可，管理员也可确认），team 默认 `admin`（只有管理员确认）。
 - 来源 `MemoryProvenance`：`source`（user_said/agent_proposed/import…）、提议者 user/profile/session、时间、确认人、确认时间。
 - 私有层：agent 的提议默认 `pending_review`，profile 开启 `auto_adopt` 后直接 active（私有层只能由所有者本人写，`CHECK` 保证）。
 - 检索顺序：Profile > User > Workspace（窄层覆盖宽层）；FTS5 `trigram` 分词使中文可检索，**FTS 查询需 ≥3 个字符**，更短的（如两字中文词）自动退化为 `LIKE`（通配符按字面处理）（决定项 D7）。
@@ -131,16 +145,32 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 - 接入：`hestor_core::audit::ToolAudit`（`begin`/`finish`）由 agent 在 `execute` 内调用（allow 与 deny 都记录）；`SessionState.identity` 为空（单机 demo）则不记。子 agent 继承父会话身份。**目前只有内存实现（`MemoryAudit`）；Store 版适配器未写**（`rusqlite::Connection` 非 `Sync`，需要一个专用写线程/通道，列入 M1）。
 - 可升级为正式审计日志：保留期、导出、哈希链可在不改表结构的前提下追加。
 
-## 9. 需要 Johnny 拍板的决定
+## 9. 决定记录
+
+### 已决定（2026-12-06，Johnny）
+
+| # | 决定 | 落地 |
+|---|---|---|
+| D1 | 角色只有 admin / member，「孩子」用模板 + 锁定表达 | 已实现。如以后需要「受限成员」作为一等角色再加。 |
+| D2 | 管理员**不能**读成员的会话与私有记忆（只能管配置/看审计元数据） | 已实现。若 team 场景需要合规可读，应走显式「审计导出」而不是默认。 |
+| D3 | household（及 personal）的共享记忆由**提议者自己确认**，team 由**管理员确认** | 已实现，可按 workspace 调整 `shared_memory_confirmation`。 |
+| D4 | Profile 配置：库为准 + 磁盘镜像，手改文件需显式 import | 见 §4。 |
+| D5 | 文件隔离目前是规则级纵深防御，真正的隔离是 M3 沙箱 | 沙箱前，多用户 team 不应给非 admin 开放 shell。 |
+| D10 | 新增 `personal` 工作区；首次启动默认；可原地升级为 household；不支持降级 | 见 §2.1。 |
+
+### 建议（待确认）与未决项
+
+**不建议允许 personal 直接升级为 team。** 只开放 `personal → household`：
+
+1. Team 的默认确认策略是 `admin`，与 personal/household 的 `author` 不同。原地升级「不迁移数据、不改 settings」会让一个 team 工作区带着 household 的确认策略；若升级时偷偷改 settings，又是一次静默的策略变更。两种都不干净。
+2. Team 意味着多用户隔离与更严的插件/shell 策略（Q9）。从「只有我」一步跨到 team，跳过了「先加人」这个家庭场景，安全姿态变化过大。
+3. 需要 team 策略的用户可以先升级为 household（一键、无数据搬迁），再走以后单独提供的 `household → team` 升级（那次可以明确提示「确认策略将变为管理员确认」等差异）。本期不实现 household → team。
+
+其余未决：
 
 | # | 决定 | 当前实现 / 推荐 |
 |---|---|---|
-| D1 | 角色只有 admin / member，「孩子」用模板 + 锁定表达 | 已按此实现；如需要「受限成员」作为一等角色再加 |
-| D2 | 管理员**不能**读成员的会话与私有记忆（只能管配置/看审计元数据） | 已实现；若 team 场景需要合规可读，应走显式「审计导出」而不是默认 |
-| D3 | household 的共享记忆由**提议者自己确认**，team 由**管理员确认** | 可按 workspace 调整 |
-| D4 | Profile 配置：库为准 + 磁盘镜像，手改文件需显式 import | 见 §4 |
-| D5 | 文件隔离目前是规则级纵深防御，真正的隔离是 M3 沙箱 | 沙箱前，多用户 team 不应给非 admin 开放 shell |
-| D6 | 定时任务无头模式用 `dont_ask` | |
+| D6 | 定时任务无头模式用 `dont_ask` | 已按此实现 |
 | D7 | 记忆 FTS 用 `trigram`（中文友好），短查询退化为 LIKE | 未来可换 jieba 类分词 |
 | D8 | `0001_init.sql` 已原地修改（未发布）；首个发布版起只追加迁移 | |
 | D9 | 一人多 workspace（Q6）仍不支持；表结构可后加 `accounts` | |

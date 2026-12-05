@@ -2,7 +2,7 @@
 //! Fine-grained tool permissions are the permission engine's job (hestor-core); this decides who may
 //! touch which *data and configuration*.
 //!
-//! Policy in one paragraph: admins manage the household/team (settings, users, plugins, workspace
+//! Policy in one paragraph: admins manage the workspace (settings, users, plugins, workspace
 //! rules, scheduled tasks) and may edit anyone's profile config, but **user data (sessions, private
 //! memory) is only ever readable by its owner** - admins included. Members manage their own profiles
 //! unless an admin locked them.
@@ -14,8 +14,11 @@ use crate::model::{Principal, Role, SharedMemoryConfirmation};
 pub enum Action<'a> {
     /// Workspace settings, installed plugins, workspace-scope permission rules.
     ManageWorkspace,
-    /// Create users, change roles, disable users.
+    /// Create users, change roles, disable users. Hidden in personal mode (see
+    /// [`crate::model::WorkspaceKind::capabilities`]); the repository also rejects it.
     ManageUsers,
+    /// In-place kind change (currently only personal → household). Admin only; no downgrade.
+    UpgradeWorkspaceKind,
     /// Create/edit/delete scheduled tasks (they belong to a profile of `owner`).
     WriteScheduledTask {
         owner: &'a UserId,
@@ -69,7 +72,7 @@ pub fn authorize(p: &Principal, action: &Action<'_>) -> Result<(), Denied> {
     let admin = p.role == Role::Admin;
     let me = |owner: &UserId| *owner == p.user_id;
     let ok = match action {
-        Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile => admin,
+        Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile | Action::UpgradeWorkspaceKind => admin,
         Action::WriteScheduledTask { .. } => admin,
         Action::ReadScheduledTask { owner } => admin || me(owner),
         Action::CreateProfile { owner } => admin || me(owner),
@@ -90,6 +93,7 @@ fn reason(a: &Action<'_>) -> &'static str {
     match a {
         Action::ManageWorkspace => "workspace settings, plugins and workspace rules need an admin",
         Action::ManageUsers => "managing users needs an admin",
+        Action::UpgradeWorkspaceKind => "upgrading a workspace needs an admin",
         Action::LockProfile => "locking profiles needs an admin",
         Action::WriteScheduledTask { .. } => "scheduled tasks can only be changed by an admin",
         Action::ReadScheduledTask { .. } => "not your scheduled task",
@@ -166,5 +170,12 @@ mod tests {
         assert!(authorize(&member, &Action::ReadAudit { subject: Some(&m) }).is_ok());
         assert!(authorize(&member, &Action::ReadAudit { subject: None }).is_err());
         assert!(authorize(&admin, &Action::ReadAudit { subject: None }).is_ok());
+    }
+
+    #[test]
+    fn only_an_admin_can_upgrade_workspace_kind() {
+        let (admin, member) = (p("a", Role::Admin), p("m", Role::Member));
+        assert!(authorize(&admin, &Action::UpgradeWorkspaceKind).is_ok());
+        assert!(authorize(&member, &Action::UpgradeWorkspaceKind).is_err());
     }
 }

@@ -12,7 +12,7 @@
 
 CREATE TABLE workspaces (
   id            TEXT PRIMARY KEY,
-  kind          TEXT NOT NULL CHECK (kind IN ('household','team')),
+  kind          TEXT NOT NULL CHECK (kind IN ('personal','household','team')),
   name          TEXT NOT NULL,
   settings_json TEXT NOT NULL DEFAULT '{}',   -- WorkspaceSettings (admin-only; includes default_locale)
   created_at    INTEGER NOT NULL
@@ -41,6 +41,28 @@ WHEN OLD.role = 'admin' AND OLD.disabled_at IS NULL
  AND (SELECT count(*) FROM workspaces WHERE id = OLD.workspace_id) > 0
  AND (SELECT count(*) FROM users WHERE workspace_id = OLD.workspace_id AND role = 'admin' AND disabled_at IS NULL AND id <> OLD.id) = 0
 BEGIN SELECT RAISE(ABORT, 'workspace must keep at least one active admin'); END;
+
+-- Personal workspaces have exactly one user, and that user must be an admin. Enforced here so a
+-- raw SQL insert cannot add a second person or a member role. Kind may only move personal →
+-- household (no downgrade, no skip to team).
+CREATE TRIGGER users_personal_no_second BEFORE INSERT ON users
+WHEN (SELECT kind FROM workspaces WHERE id = NEW.workspace_id) = 'personal'
+ AND (SELECT count(*) FROM users WHERE workspace_id = NEW.workspace_id) > 0
+BEGIN SELECT RAISE(ABORT, 'a personal workspace has exactly one user'); END;
+
+CREATE TRIGGER users_personal_admin_only_insert BEFORE INSERT ON users
+WHEN (SELECT kind FROM workspaces WHERE id = NEW.workspace_id) = 'personal'
+ AND NEW.role <> 'admin'
+BEGIN SELECT RAISE(ABORT, 'a personal workspace user must be an admin'); END;
+
+CREATE TRIGGER users_personal_admin_only_update BEFORE UPDATE OF role ON users
+WHEN (SELECT kind FROM workspaces WHERE id = NEW.workspace_id) = 'personal'
+ AND NEW.role <> 'admin'
+BEGIN SELECT RAISE(ABORT, 'a personal workspace user must be an admin'); END;
+
+CREATE TRIGGER workspaces_kind_upgrade_only BEFORE UPDATE OF kind ON workspaces
+WHEN NOT (OLD.kind = NEW.kind OR (OLD.kind = 'personal' AND NEW.kind = 'household'))
+BEGIN SELECT RAISE(ABORT, 'workspace kind can only be upgraded from personal to household'); END;
 
 -- Profiles belong to exactly one user. Config is TOML text (the same format as the on-disk mirror
 -- data/users/<user>/profiles/<profile>/config.toml); see docs/data-model.md §4 for the source-of-truth rule.

@@ -10,7 +10,7 @@
 
 ### 1.1 目标
 
-1. **通用 agent 应用**：办公 + 编码为主，也能当家人日常助手，未来可用于小企业内部（Workspace `kind = household | team`）。
+1. **通用 agent 应用**：办公 + 编码为主，也能当家人日常助手，未来可用于小企业内部（Workspace `kind = personal | household | team`；首次启动默认 `personal`）。
 2. **纯 Rust**：core、CLI、客户端、插件宿主全是 Rust；客户端 UI 用 GPUI Kit（桌面 + WASM Web）。不引入 Node / Python 运行时依赖。
 3. **core 作为独立服务 `hestd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、定时任务、多端接力）。
 4. **core 从零自写**，借鉴 Pi（极简 loop + 会话树）、Claude Code（权限模式 + auto 分类器 + subagent 隔离上下文）、Codex（线程/轮次/item 协议、审批 + 沙箱）、OpenCode（C/S + SSE + SQLite + 通配规则）、Goose（inspector 链、MCP 化扩展）。**不使用 ACP**。
@@ -476,13 +476,13 @@ erDiagram
   PLUGINS ||--o{ PLUGIN_ENABLEMENT : "enabled at scope"
 ```
 
-> **已决定。** 本节为概览；完整设计、授权矩阵、目录布局、SQLite 与文件的分工见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。核心是 **Workspace(household|team) → User(admin|member，安全边界) → Profile(由模板创建)**；所有数据带 `workspace_id` 与 `user_id` 并严格隔离，隔离由复合外键 + 仓库层 `&Principal` 双重保证。
+> **已决定。** 本节为概览；完整设计、授权矩阵、目录布局、SQLite 与文件的分工见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。核心是 **Workspace(personal/household/team) → User(admin/member，安全边界) → Profile(由模板创建)**；所有数据带 `workspace_id` 与 `user_id` 并严格隔离，隔离由复合外键 + 仓库层 `&Principal` 双重保证。首次启动默认 `personal`（恰好一个 admin；可原地升级为 household，见 `docs/data-model.md` §2.1）。D1–D5 已于 2026-12-06 由 Johnny 确认。
 
-### 11.3 表结构概览（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，由 27 个集成测试覆盖）
+### 11.3 表结构概览（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，由集成测试覆盖）
 
 | 表 | 关键列 | 说明 |
 |---|---|---|
-| `workspaces` | `id, kind CHECK('household','team'), name, settings_json` | 租户根 |
+| `workspaces` | `id, kind CHECK('personal','household','team'), name, settings_json` | 租户根；首次启动默认 `personal`；只允许 `personal → household` 原地升级 |
 | `users` | `id, workspace_id, display_name, role('admin','member'), locale, disabled_at` | 用户只属于一个 workspace（MVP，见 Q6）；触发器保证至少留一个启用的 admin |
 | `profiles` | `id, workspace_id, user_id, name, template_id, locked, config_toml, config_version, archived_at` | 配置为 TOML 文本（人格、插件 allow-list、权限、模型、记忆偏好、语言覆盖），磁盘 `config.toml` 为镜像 |
 | `credentials` | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at` | 只存哈希（argon2id / sha256 token） |
@@ -516,7 +516,7 @@ flowchart BT
 
 | 层 | 谁可读 | 谁可写 | 典型内容 |
 |---|---|---|---|
-| **Workspace** | 工作区全员 | **显式写入 + 用户确认 + 记录来源，按需检索**：写入先 `pending_review`；household 由提议者确认，team 由 Admin 确认（`shared_memory_confirmation`） | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
+| **Workspace** | 工作区全员 | **显式写入 + 用户确认 + 记录来源，按需检索**：写入先 `pending_review`；personal 与 household 由提议者确认，team 由 Admin 确认（`shared_memory_confirmation`） | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
 | **User** | 仅本人（**连 Admin 也不可读**，只能删号） | 本人 / 该用户的 agent | 偏好、家庭成员生日、常用地点 |
 | **Profile** | 仅该 profile（用户可显式标记「与其他 profile 共享」） | 该 profile 的 agent | 「coding」里的项目约定；「家庭助手」的日程习惯 |
 
@@ -535,7 +535,7 @@ flowchart BT
 
 | 场景 | 方案 |
 |---|---|
-| **本机单用户（默认）** | 首次启动自动创建 `household` workspace + 1 个 admin + 1 个默认 profile（`daily_assistant` 模板）；hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
+| **本机单用户（默认）** | 首次启动自动创建 `personal` workspace（恰好一个 admin）+ 1 个默认 profile（`daily_assistant` 模板）；需要加人时由 admin 原地升级为 `household`（不迁移数据）。hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
 | **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；孩子用 `kids_homework` 模板 + 管理员锁定（`profiles.locked`）。 |
 | **团队（Team）** | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。 |
 | **远程访问** | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。 |

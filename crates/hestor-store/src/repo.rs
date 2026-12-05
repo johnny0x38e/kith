@@ -98,6 +98,7 @@ impl Store {
     // ---- workspace / users ----------------------------------------------------------------------
 
     /// First-run setup (no principal exists yet): create the workspace and its first admin.
+    /// Callers should pass [`WorkspaceKind::DEFAULT`] (`personal`) unless the user picked another kind.
     #[allow(clippy::too_many_arguments)]
     pub fn create_workspace_with_admin(
         &self,
@@ -173,8 +174,37 @@ impl Store {
         )
     }
 
+    /// In-place kind change (currently only `personal → household`). Admin-only, no data migration,
+    /// settings (including shared-memory confirmation) are left as they are. There is no downgrade
+    /// and no skip to `team`.
+    pub fn upgrade_workspace_kind(&self, p: &Principal, to: WorkspaceKind, now: i64) -> Result<Workspace> {
+        authorize(p, &Action::UpgradeWorkspaceKind)?;
+        let ws = self.get_workspace(p)?;
+        if !ws.kind.can_upgrade_to(to) {
+            return Err(StoreError::Invalid(format!("cannot upgrade a {} workspace to {}", json_enum(&ws.kind), json_enum(&to))));
+        }
+        self.conn.execute("UPDATE workspaces SET kind = ?2 WHERE id = ?1", params![p.workspace_id.as_str(), json_enum(&to)])?;
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::WORKSPACE_KIND_UPGRADE,
+            "workspace",
+            p.workspace_id.as_str(),
+            json!({"from": ws.kind, "to": to}),
+            now,
+        )?;
+        self.get_workspace(p)
+    }
+
     pub fn create_user(&self, p: &Principal, id: &UserId, display_name: &str, role: Role, now: i64) -> Result<User> {
         authorize(p, &Action::ManageUsers)?;
+        let kind = self.get_workspace(p)?.kind;
+        if !kind.allows_multiple_users() {
+            return Err(StoreError::Invalid("a personal workspace has exactly one user".into()));
+        }
+        if role == Role::Member && !kind.allows_member_role() {
+            return Err(StoreError::Invalid("a personal workspace user must be an admin".into()));
+        }
         self.conn.execute(
             "INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1,?2,?3,?4,?5)",
             params![id.as_str(), p.workspace_id.as_str(), display_name, role_str(role), now],
@@ -192,6 +222,10 @@ impl Store {
 
     pub fn set_user_role(&self, p: &Principal, user: &UserId, role: Role, now: i64) -> Result<()> {
         authorize(p, &Action::ManageUsers)?;
+        let kind = self.get_workspace(p)?.kind;
+        if role == Role::Member && !kind.allows_member_role() {
+            return Err(StoreError::Invalid("a personal workspace user must be an admin".into()));
+        }
         let n = self.conn.execute(
             "UPDATE users SET role = ?3 WHERE workspace_id = ?1 AND id = ?2",
             params![p.workspace_id.as_str(), user.as_str(), role_str(role)],

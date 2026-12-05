@@ -20,7 +20,7 @@ macro_rules! id_type {
 }
 
 id_type!(
-    /// Top of the tenancy tree (household / team).
+    /// Top of the tenancy tree (personal / household / team).
     WorkspaceId,
     /// A person inside a workspace.
     UserId,
