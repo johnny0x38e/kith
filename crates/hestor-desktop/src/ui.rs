@@ -1,29 +1,40 @@
-//! Minimal GPUI Kit window (adapted from gpui-kit's `hello_world` example, 0.12.0).
-//! Real UI plan: chat view (virtual list + markdown), permission dialogs, session sidebar, settings.
+//! Hestor desktop UI prototype (GPUI Kit 0.12.0). Fake data only: nothing connects to hestd yet.
+//!
+//! Layout: left sidebar (profile switch + sessions) | conversation | right activity drawer
+//! (tool activity / approvals / memory). Everything is stock gpui-kit components and the stock
+//! light/dark themes; the only app-level styling is spacing and a few semantic theme tokens.
+//!
+//! Screenshot/debug overrides (env): `HESTOR_PROTO_THEME=dark|light`, `HESTOR_PROTO_PROFILE=coding|daily`,
+//! `HESTOR_PROTO_DRAWER=open|closed`, `HESTOR_PROTO_TAB=0|1|2`, `HESTOR_PROTO_OPEN_TOOLS=id,id`,
+//! `HESTOR_PROTO_APPROVAL=pending|allowed|denied`.
 
-use gpui_kit::component::button::*;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
+mod app;
+mod chat;
+mod data;
+mod drawer;
+mod i18n;
+mod sidebar;
+
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
-
-pub struct Shell;
-
-impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .v_flex()
-            .gap_2()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .child(Label::new("Hestor"))
-            .child(Button::new("connect").primary().label("Connect to hestd"))
-    }
-}
 
 pub fn run() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Shell)).expect("Failed to open window");
+        let mode = match std::env::var("HESTOR_PROTO_THEME").as_deref() {
+            Ok("dark") => ThemeMode::Dark,
+            Ok("light") => ThemeMode::Light,
+            _ => ThemeMode::Light,
+        };
+        Theme::change(mode, None, cx);
+
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some(i18n::t("app.name")), ..Default::default() }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::AppView::new(window, cx))).expect("Failed to open window");
+        cx.activate(true);
     });
 }
