@@ -8,7 +8,8 @@
 use crate::{Store, StoreError};
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
-use kith_core::session::{Entry, SessionStore};
+use kith_core::session::{Entry, MessageQueue, QueuedMessage, SessionStore};
+use kith_protocol::command::QueuedKind;
 use kith_protocol::ids::{EntryId, SessionId};
 use kith_protocol::message::Message;
 use std::path::Path;
@@ -83,5 +84,29 @@ impl SessionStore for StoreHandle {
         let session = session.clone();
         let leaf = leaf.clone();
         self.call(move |store| store.load_branch(&session, &leaf)).await.map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait]
+impl MessageQueue for StoreHandle {
+    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String> {
+        let session = session.clone();
+        let now = now_ms();
+        self.call(move |store| store.enqueue_message(&session, kind, &text, now)).await.map_err(|e| e.to_string())
+    }
+
+    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>, String> {
+        let session = session.clone();
+        self.call(move |store| store.drain_steer(&session)).await.map_err(|e| e.to_string())
+    }
+
+    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>, String> {
+        let session = session.clone();
+        self.call(move |store| store.pop_follow_up(&session)).await.map_err(|e| e.to_string())
+    }
+
+    async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String> {
+        let session = session.clone();
+        self.call(move |store| store.list_queued(&session)).await.map_err(|e| e.to_string())
     }
 }

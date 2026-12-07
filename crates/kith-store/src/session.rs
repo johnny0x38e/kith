@@ -1,8 +1,9 @@
 //! SQLite persistence for sessions and their append-only entry trees (`entries` table).
 
 use crate::{Store, StoreError};
-use kith_core::session::{Entry, EntryKind, rebuild_branch};
+use kith_core::session::{Entry, EntryKind, QueuedMessage, rebuild_branch};
 use kith_protocol::authz::{Action, authorize};
+use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, ProfileId, SessionId, UserId, WorkspaceId};
 use kith_protocol::message::Message;
@@ -385,6 +386,77 @@ impl Store {
             let event: AgentEvent =
                 serde_json::from_str(&payload).map_err(|e| StoreError::Invalid(format!("bad session event: {e}")))?;
             out.push(EventEnvelope { session_id: session.clone(), seq: seq as u64, ts, event });
+        }
+        Ok(out)
+    }
+
+    // ---- persistent steer / follow-up queues (L4) -----------------------------------------------
+
+    /// Enqueue a `steer` or `follow_up` message for `session`. Survives daemon restarts.
+    pub fn enqueue_message(&self, session: &SessionId, kind: QueuedKind, text: &str, now: i64) -> Result<i64> {
+        let exists: bool =
+            self.conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", [session.as_str()], |r| r.get(0))?;
+        if !exists {
+            return Err(StoreError::NotFound("session"));
+        }
+        self.conn.execute(
+            "INSERT INTO session_queue(session_id, kind, text, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![session.as_str(), json_enum(&kind), text, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Atomically pop all queued `steer` messages for `session` in FIFO order (L4: `all`).
+    pub fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut texts = Vec::new();
+        {
+            let mut st =
+                tx.prepare("SELECT text FROM session_queue WHERE session_id = ?1 AND kind = 'steer' ORDER BY id ASC")?;
+            let rows = st.query_map([session.as_str()], |r| r.get::<_, String>(0))?;
+            for row in rows {
+                texts.push(row?);
+            }
+        }
+        if !texts.is_empty() {
+            tx.execute("DELETE FROM session_queue WHERE session_id = ?1 AND kind = 'steer'", [session.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(texts)
+    }
+
+    /// Atomically pop the oldest queued `follow_up` message for `session` (L4: `one-at-a-time`).
+    pub fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, text FROM session_queue WHERE session_id = ?1 AND kind = 'follow_up' ORDER BY id ASC LIMIT 1",
+                [session.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let out = if let Some((id, text)) = row {
+            tx.execute("DELETE FROM session_queue WHERE id = ?1", [id])?;
+            Some(text)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// List all pending queued messages for `session` without consuming them.
+    pub fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>> {
+        let mut st =
+            self.conn.prepare("SELECT id, kind, text FROM session_queue WHERE session_id = ?1 ORDER BY id ASC")?;
+        let rows = st.query_map([session.as_str()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, kind, text) = row?;
+            out.push(QueuedMessage { id, kind: from_json_enum(&kind)?, text });
         }
         Ok(out)
     }

@@ -5,6 +5,16 @@ use crate::ids::{PermissionRequestId, ProfileId, SessionId};
 use crate::permission::{PermissionMode, PermissionReply};
 use serde::{Deserialize, Serialize};
 
+/// Which per-session input queue a pending message belongs to (L4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedKind {
+    /// Delivered all-at-once at the next step boundary within the running turn.
+    Steer,
+    /// Delivered one-at-a-time, each starting a new turn after the current turn ends.
+    FollowUp,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientCommand {
@@ -17,8 +27,13 @@ pub enum ClientCommand {
         session_id: SessionId,
         text: String,
     },
-    /// Steer: delivered at the next safe point between steps of the running turn.
+    /// Steer: delivered at the next safe point between steps of the running turn (all queued at once).
     Steer {
+        session_id: SessionId,
+        text: String,
+    },
+    /// Interrupt the running turn and deliver `text` immediately ("send now", L4).
+    SendNow {
         session_id: SessionId,
         text: String,
     },

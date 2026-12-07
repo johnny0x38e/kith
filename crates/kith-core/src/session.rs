@@ -1,11 +1,14 @@
 use crate::compaction::SUMMARY_PREFIX;
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
+use kith_protocol::command::QueuedKind;
 use kith_protocol::event::Usage;
 use kith_protocol::ids::{EntryId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::Principal;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// In-memory working state of one session (what the loop mutates). Persistence is append-only via
 /// [`SessionStore`]; the in-memory `messages` is the *active branch*, post-compaction.
@@ -84,6 +87,82 @@ pub trait SessionStore: Send + Sync {
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String>;
     /// Walk from `leaf` to the root and rebuild the active-branch message list (honouring compactions).
     async fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>, String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: i64,
+    pub kind: QueuedKind,
+    pub text: String,
+}
+
+/// Persistent per-session input queues for `steer` (drain all) and `follow_up` (one per turn) (L4).
+#[async_trait]
+pub trait MessageQueue: Send + Sync {
+    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String>;
+    /// Atomically pop all queued `steer` messages in FIFO order.
+    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>, String>;
+    /// Atomically pop the oldest queued `follow_up` message.
+    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>, String>;
+    /// Inspect pending messages without consuming them.
+    async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String>;
+}
+
+/// In-memory [`MessageQueue`] for unit tests.
+#[derive(Default)]
+pub struct MemoryMessageQueue {
+    inner: Mutex<MemoryQueueInner>,
+}
+
+#[derive(Default)]
+struct MemoryQueueInner {
+    next_id: i64,
+    by_session: HashMap<SessionId, VecDeque<QueuedMessage>>,
+}
+
+#[async_trait]
+impl MessageQueue for MemoryMessageQueue {
+    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String> {
+        let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
+        g.next_id += 1;
+        let id = g.next_id;
+        g.by_session.entry(session.clone()).or_default().push_back(QueuedMessage { id, kind, text });
+        Ok(id)
+    }
+
+    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>, String> {
+        let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
+        let Some(q) = g.by_session.get_mut(session) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut keep = VecDeque::with_capacity(q.len());
+        while let Some(item) = q.pop_front() {
+            if item.kind == QueuedKind::Steer {
+                out.push(item.text);
+            } else {
+                keep.push_back(item);
+            }
+        }
+        *q = keep;
+        Ok(out)
+    }
+
+    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>, String> {
+        let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
+        let Some(q) = g.by_session.get_mut(session) else {
+            return Ok(None);
+        };
+        if let Some(pos) = q.iter().position(|m| m.kind == QueuedKind::FollowUp) {
+            return Ok(q.remove(pos).map(|m| m.text));
+        }
+        Ok(None)
+    }
+
+    async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String> {
+        let g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
+        Ok(g.by_session.get(session).map(|q| q.iter().cloned().collect()).unwrap_or_default())
+    }
 }
 
 /// Rebuild the active-branch model messages from a root-to-leaf entry slice.

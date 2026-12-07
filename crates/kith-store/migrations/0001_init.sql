@@ -143,6 +143,16 @@ CREATE TABLE session_events (
   PRIMARY KEY (session_id, seq)
 );
 
+-- Persistent per-session steer & follow-up queues (L4): survives kithd restarts.
+CREATE TABLE session_queue (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('steer','follow_up')),
+  text        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX session_queue_lookup ON session_queue(session_id, kind, id);
+
 -- Permission rules, layered. owner_id = workspace_id | user_id | profile_id | session_id by scope
 -- (polymorphic, so no FK; the repo layer validates ownership). Workspace-scope rows: admin-only writes.
 -- Profile config.toml deliberately holds only the baseline *mode*, never rules, so rules have a single home.

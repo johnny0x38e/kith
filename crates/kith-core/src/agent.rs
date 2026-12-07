@@ -10,14 +10,15 @@ use crate::audit::{ToolAudit, now_ms};
 use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact, estimate_tokens};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
-use crate::session::{Entry, EntryKind, SessionState, SessionStore};
+use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use crate::subagent::{MAX_SUBAGENT_DEPTH, SubagentSpec, TASK_TOOL, task_tool_spec, tighten};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
+use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage};
-use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, ToolCallId};
+use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
@@ -167,6 +168,8 @@ pub struct Agent {
     /// Optional append-only store; when set, every committed message and tool result is persisted
     /// as soon as it completes (L9).
     pub store: Option<Arc<dyn SessionStore>>,
+    /// Optional persistent input queue for `steer` and `follow_up` messages (L4).
+    pub queue: Option<Arc<dyn MessageQueue>>,
     /// Receives one record per tool call when the session has an `identity`.
     pub audit: Option<Arc<dyn ToolAudit>>,
     pub compaction: CompactionPolicy,
@@ -190,6 +193,7 @@ impl Agent {
             summarizer: None,
             sink,
             store: None,
+            queue: None,
             audit: None,
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
@@ -309,7 +313,13 @@ impl Agent {
                 continue;
             }
             if sample.calls.is_empty() {
-                break if sample.stop == ProviderStop::MaxTokens { StopReason::MaxTokens } else { StopReason::EndTurn };
+                if sample.stop == ProviderStop::MaxTokens {
+                    break StopReason::MaxTokens;
+                }
+                if self.drain_steer(session).await? > 0 {
+                    continue;
+                }
+                break StopReason::EndTurn;
             }
 
             // Tool execution has started for this step: the model request must not be replayed.
@@ -325,8 +335,69 @@ impl Agent {
         Ok(reason)
     }
 
+    /// Enqueue a "send now" message (L4): persists `text` in the steer queue (prioritized ahead of
+    /// follow-up messages) and immediately interrupts the active turn.
+    pub async fn send_now(
+        &self,
+        session: &SessionId,
+        text: String,
+        active_cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
+        let queue = self.queue.as_ref().ok_or_else(|| AgentError::Store("message queue is not configured".into()))?;
+        queue.enqueue(session, QueuedKind::Steer, text).await.map_err(AgentError::Store)?;
+        active_cancel.cancel();
+        Ok(())
+    }
+
+    /// Run one turn and then drain any queued messages (L4):
+    /// - remaining `steer` messages (e.g. from [`Self::send_now`]) run first;
+    /// - `follow_up` messages run one-at-a-time, each in its own turn;
+    /// - an interrupted turn immediately proceeds to any queued messages with a fresh cancel token.
+    pub async fn run_turn_with_queue(
+        &self,
+        session: &mut SessionState,
+        user_text: String,
+        mut next_cancel: impl FnMut() -> CancellationToken,
+    ) -> Result<Vec<StopReason>, AgentError> {
+        let first = self.run_turn(session, user_text, next_cancel()).await?;
+        let mut reasons = vec![first];
+        if matches!(first, StopReason::EndTurn | StopReason::Interrupted) {
+            reasons.extend(self.drain_queued_turns(session, next_cancel).await?);
+        }
+        Ok(reasons)
+    }
+
+    /// Drain pending queued messages for `session`, running each as a turn until empty or stopped
+    /// by `Denied` / `BudgetExceeded` / `MaxSteps` / `MaxTokens`.
+    pub async fn drain_queued_turns(
+        &self,
+        session: &mut SessionState,
+        mut next_cancel: impl FnMut() -> CancellationToken,
+    ) -> Result<Vec<StopReason>, AgentError> {
+        let Some(queue) = self.queue.clone() else {
+            return Ok(Vec::new());
+        };
+        let mut reasons = Vec::new();
+        loop {
+            let steers = queue.drain_steer(&session.id).await.map_err(AgentError::Store)?;
+            let next_prompt = if !steers.is_empty() {
+                steers.join("\n\n")
+            } else if let Some(follow_up) = queue.pop_follow_up(&session.id).await.map_err(AgentError::Store)? {
+                follow_up
+            } else {
+                break;
+            };
+            let reason = self.run_turn(session, next_prompt, next_cancel()).await?;
+            reasons.push(reason);
+            if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
+                break;
+            }
+        }
+        Ok(reasons)
+    }
+
     /// Fixed step-boundary sequence (L1):
-    /// 1. cancel check and drain steer queue (K-023)
+    /// 1. cancel check and drain steer queue (L4)
     /// 2. step cap and token/cost budget checks
     /// 3. context compaction check
     /// 4. `PreStep` hooks (K-024)
@@ -341,7 +412,7 @@ impl Agent {
         if cancel.is_cancelled() {
             return Ok(Some(StopReason::Interrupted));
         }
-        self.drain_steer(session).await?;
+        let _ = self.drain_steer(session).await?;
         if step >= self.config.max_steps {
             return self.finish_with_summary(session, StopReason::MaxSteps, cancel).await.map(Some);
         }
@@ -353,8 +424,16 @@ impl Agent {
         Ok(None)
     }
 
-    async fn drain_steer(&self, _session: &mut SessionState) -> Result<(), AgentError> {
-        Ok(())
+    async fn drain_steer(&self, session: &mut SessionState) -> Result<usize, AgentError> {
+        let Some(queue) = &self.queue else {
+            return Ok(0);
+        };
+        let steers = queue.drain_steer(&session.id).await.map_err(AgentError::Store)?;
+        let count = steers.len();
+        for text in steers {
+            self.commit(session, Message::user_text(text)).await?;
+        }
+        Ok(count)
     }
 
     async fn run_pre_step_hooks(&self, _session: &mut SessionState) -> Result<(), AgentError> {
@@ -1024,6 +1103,7 @@ impl Agent {
             child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
             // Subagent child sessions are not yet registered in SQLite (deferred to K-028 / kithd).
             child.store = None;
+            child.queue = None;
             child.config.system_prompt = spec.system_prompt.clone();
             child.config.max_steps = match self.config.subagent_max_steps {
                 Some(cap) => spec.max_steps.min(cap),

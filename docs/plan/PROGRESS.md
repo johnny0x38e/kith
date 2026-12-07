@@ -5,7 +5,7 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 3：`K-023` Steering 三种形态与队列落库、`K-024` hooks 接入主循环、`K-025` `PreToolUse` 改写参数。
+1. 继续 M1 批次 3：`K-024` hooks 接入主循环（含 `Stop`、`PostToolBatch`）、`K-025` `PreToolUse` 改写参数（`updatedInput`）。
 2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
@@ -13,7 +13,14 @@
 
 ## 2026-12-07
 
-### K-022：拆分 `entries.seq` 与会话事件序号（本提交）
+### K-023：Steering 三种形态与 SQLite 队列（本提交）
+
+- `kith-protocol` 新增 `QueuedKind`（`Steer` / `FollowUp`）与 `ClientCommand::SendNow`（「立即发送」）。
+- `kith-core::session` 定义 `MessageQueue` trait 与内存实现 `MemoryMessageQueue`；`0001_init.sql` 新增 `session_queue` 表，`kith-store`（`Store` 与 `StoreHandle`）实现事务化的 `enqueue`、`drain_steer`（一次取出全部）、`pop_follow_up`（一次一条）与 `list_queued`。
+- `Agent` 接入 `queue`，在 `between_steps()` 阶段 1 和 `EndTurn` 前注入全部 `steer`；新增 `send_now`、`run_turn_with_queue`、`drain_queued_turns`，使 `follow_up` 一条一个 turn、被中断的 turn 紧接着跑排队消息、「立即发送」先中断再优先执行。
+- 新增 `crates/kith-store/tests/steering_queue.rs` 覆盖 5 类场景（含落盘重启恢复）；下一步 `K-024` hooks 接入主循环。
+
+### K-022：拆分 `entries.seq` 与会话事件序号（`9c379b2`）
 
 - `0001_init.sql` 新增 `sessions.last_event_seq` 与 `session_events(session_id, seq, ts, payload)` 表，使状态树序号（`entries.seq`）与 SSE 事件序号彻底拆分。
 - `kith-store` 新增 `EventSequencer`、`last_event_seq`、`record_event`、`list_events_after`：`ItemDelta` 占用会话事件序号但不写入 `session_events`，仅持久事件落库并支持 `Last-Event-ID` 补发，重启后按 `last_event_seq` 续编。
