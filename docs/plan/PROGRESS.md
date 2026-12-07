@@ -5,14 +5,19 @@
 
 ## 下一步（next up）
 
-1. M1 非阻塞任务（`K-014`–`K-033`、`K-036`）已全部完成；进入 M2 服务与 CLI 端到端，第一项为 `K-037` kithd 会话管理器。
-2. 等待 Johnny 提供 DeepSeek API key 后补做 `K-034`（真实 SSE 录制样本）与 `K-035`（真实任务评测基线）。
+1. 完成 `K-035` 真实任务评测（eval）基线并在 DeepSeek 上运行记录数据。
+2. 之后进入 M2 服务与 CLI 端到端，第一项为 `K-037` kithd 会话管理器。
 
 ---
 
 ## 2026-12-07
 
-### K-036：文档同步（L 编号与 architecture）（本提交）
+### K-034：用真实 DeepSeek 录制替换手写 SSE 样本（本提交）
+
+- 向 `https://api.deepseek.com/chat/completions`（`deepseek-flash`）抓取三份真实 SSE 流，替换 `tests/fixtures/deepseek/thinking_text.sse`、`thinking_tool_calls.sse` 并新增 `length_stop.sse`（样本中不含任何密钥；故障注入和 OpenAI 尾部 usage 边缘样本保留并在 `README.md` 标明来源）。
+- 同步更新 `crates/kith-core/tests/deepseek_provider.rs`，新增 `live_deepseek_length_stop_maps_to_max_tokens` 测试，验证 `normalise_stream` 对真实字节流按任意分片解析正常；下一步 `K-035` 真实任务评测基线。
+
+### K-036：文档同步（L 编号与 architecture）（`2b3bb46`）
 
 - `docs/research/agent-loop.md` §6–§7 将主循环决策点编号由 D1–D11 统一改为 L1–L11，并在 §6 开头保留与旧编号 D1–D11 的对照说明。
 - `docs/architecture.md` 更新 §4.1（补充 `between_steps()`、`max_steps = 200` 与无工具总结、只读 R0 与 `task` 并发、两层重试）、§4.2（item 生命周期事件与瞬时/持久区分）、§15（开头指向 `docs/plan/ROADMAP.md` 与 `TASKS.md`）和 §17（补充指向 `docs/research/agent-loop.md`）。

@@ -76,9 +76,9 @@
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
 | K-033 | 录制 / 回放 provider 流量 | done | K-013 | kith-core | 环境变量打开录制，样本里过滤掉 key；CI 只回放；有一个样本测试 | `c7676de`；`KITH_RECORD_PROVIDER=1` 开启录制 |
-| K-034 | 用真实录制替换手写的 DeepSeek SSE 样本 | blocked | K-033 | kith-core | `tests/fixtures/deepseek/` 里有真实抓取的流；测试全部通过 | 卡在 DeepSeek API key |
-| K-035 | 真实任务评测（eval）基线 | blocked | K-030, K-031, K-014 | 待定（新 crate 或 `kith-core` 的 examples） | 一小组任务在 DeepSeek 上运行，输出成功率、步数、token；结果记进 `PROGRESS.md` | 卡在 DeepSeek API key；放哪里待定 |
-| K-036 | 文档同步：L 编号与 architecture | done | - | docs | 调研文档的 D1–D11 改成 L1–L11（保留对照说明）；architecture §4.1 改成两层重试、200 步、并发；§17 加一行指向调研文档；§15 指向 `ROADMAP.md` | 本提交；纯文档 |
+| K-034 | 用真实录制替换手写的 DeepSeek SSE 样本 | done | K-033 | kith-core | `tests/fixtures/deepseek/` 里有真实抓取的流；测试全部通过 | 本提交；替换 `thinking_text.sse`、`thinking_tool_calls.sse` 并新增 `length_stop.sse` |
+| K-035 | 真实任务评测（eval）基线 | doing | K-030, K-031, K-014 | kith-core | 一小组任务在 DeepSeek 上运行，输出成功率、步数、token；结果记进 `PROGRESS.md` | 放在 `kith-core/examples/eval_deepseek.rs` |
+| K-036 | 文档同步：L 编号与 architecture | done | - | docs | 调研文档的 D1–D11 改成 L1–L11（保留对照说明）；architecture §4.1 改成两层重试、200 步、并发；§17 加一行指向调研文档；§15 指向 `ROADMAP.md` | `2b3bb46`；纯文档 |
 
 ## M2 服务与 CLI 端到端 — 14 个
 

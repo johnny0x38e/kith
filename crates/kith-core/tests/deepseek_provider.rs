@@ -1,6 +1,6 @@
-//! DeepSeek / OpenAI-compatible adapter tests. No API key and no network: SSE bodies are replayed
-//! from `tests/fixtures/deepseek/*.sse` (hand-constructed from the official docs, see the README
-//! there) and a loopback fake HTTP server stands in for api.deepseek.com.
+//! DeepSeek / OpenAI-compatible adapter tests. No API key and no network: live-captured DeepSeek
+//! SSE bodies and edge-case fixtures in `tests/fixtures/deepseek/*.sse` (see the README there) are
+//! replayed offline, and a loopback fake HTTP server stands in for api.deepseek.com.
 
 use futures::StreamExt;
 use kith_core::agent::{Agent, VecSink};
@@ -45,34 +45,38 @@ fn thinking_of(evs: &[ProviderEvent]) -> String {
 
 #[tokio::test]
 async fn streams_reasoning_text_and_cache_usage() {
-    // Same result regardless of how the network chunks the bytes.
+    // Same result regardless of how the network chunks the bytes (live deepseek-flash capture).
     for chunk in [1, 7, 64, 100_000] {
         let evs = ok_events(replay(fixture("thinking_text.sse"), chunk).await);
-        assert_eq!(thinking_of(&evs), "用户在问 9.11 和 9.8 谁更大。9.8 = 9.80 > 9.11。", "chunk={chunk}");
-        assert_eq!(text_of(&evs), "9.8 更大。👍", "chunk={chunk}");
+        let thinking = thinking_of(&evs);
+        assert!(thinking.starts_with("我们需要回答中文问题。"), "chunk={chunk} got={thinking}");
+        assert!(thinking.contains("9.11") && thinking.contains("9.8"), "chunk={chunk}");
+        assert_eq!(text_of(&evs), "9.8 更大，因为 9.8 = 9.80 > 9.11。", "chunk={chunk}");
         let usage =
             evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-        assert_eq!(
-            usage,
-            Usage { input_tokens: 1200, output_tokens: 58, cache_read_tokens: 1024, reasoning_tokens: 40 }
-        );
+        assert_eq!(usage, Usage { input_tokens: 49, output_tokens: 106, cache_read_tokens: 0, reasoning_tokens: 83 });
         assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
     }
 }
 
 #[tokio::test]
 async fn buffers_fragmented_parallel_tool_calls() {
+    // Live deepseek-flash capture with two parallel tool calls and token-by-token argument chunks.
     let evs = ok_events(replay(fixture("thinking_tool_calls.sse"), 11).await);
-    assert_eq!(thinking_of(&evs), "Need the date and the weather.");
-    assert_eq!(text_of(&evs), "Let me check.");
+    assert!(thinking_of(&evs).contains("parallel"));
+    assert_eq!(text_of(&evs), "");
     let calls: Vec<_> = evs.iter().filter(|e| matches!(e, ProviderEvent::ToolCall { .. })).cloned().collect();
     assert_eq!(
         calls,
         vec![
-            ProviderEvent::ToolCall { id: "call_00_AAA".into(), name: "get_date".into(), input: json!({}) },
+            ProviderEvent::ToolCall {
+                id: "call_00_pdrt88hg7VM9V0NxI0sS0284".into(),
+                name: "get_date".into(),
+                input: json!({})
+            },
             // wire name `plugin__weather__get` is decoded back to the registry name
             ProviderEvent::ToolCall {
-                id: "call_01_BBB".into(),
+                id: "call_01_K3xiBphdJOA9b9yoB9bQ9289".into(),
                 name: "plugin.weather.get".into(),
                 input: json!({"location": "Hangzhou", "date": "2026-04-20"})
             },
@@ -81,8 +85,19 @@ async fn buffers_fragmented_parallel_tool_calls() {
     // Tool calls are emitted only once complete: after all text/thinking, before Usage/Done.
     let first_call = evs.iter().position(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap();
     assert!(evs[..first_call].iter().all(|e| !matches!(e, ProviderEvent::Usage(_) | ProviderEvent::Done(_))));
+    let usage = evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
+    assert_eq!(usage, Usage { input_tokens: 365, output_tokens: 109, cache_read_tokens: 0, reasoning_tokens: 33 });
     assert!(matches!(evs[evs.len() - 2], ProviderEvent::Usage(_)));
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::ToolUse)));
+}
+
+#[tokio::test]
+async fn live_deepseek_length_stop_maps_to_max_tokens() {
+    let evs = ok_events(replay(fixture("length_stop.sse"), 9).await);
+    assert_eq!(text_of(&evs), "1, 2, 3,");
+    let usage = evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
+    assert_eq!(usage, Usage { input_tokens: 15, output_tokens: 8, cache_read_tokens: 0, reasoning_tokens: 0 });
+    assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::MaxTokens)));
 }
 
 #[tokio::test]
@@ -365,7 +380,7 @@ async fn http_round_trip_sends_auth_and_body_and_parses_stream() {
     let (base, cap) = fake_server(vec![sse(fixture("thinking_text.sse"))]).await;
     let p = OpenAiCompatProvider::new(deepseek::config(Some("sk-test".into()), Some(base)));
     let evs = collect(&p, req(vec![], ThinkingMode::ProviderDefault)).await.unwrap();
-    assert_eq!(text_of(&evs), "9.8 更大。👍");
+    assert_eq!(text_of(&evs), "9.8 更大，因为 9.8 = 9.80 > 9.11。");
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
     let (head, body) = cap.lock().unwrap()[0].clone();
     assert!(head.starts_with("POST /chat/completions "), "{head}");
