@@ -248,16 +248,9 @@ impl Agent {
         let mut overflow_retried = false;
         let mut step = 0u32;
         let reason = loop {
-            if cancel.is_cancelled() {
-                break StopReason::Interrupted;
+            if let Some(stop) = self.between_steps(session, step, &cancel).await? {
+                break stop;
             }
-            if step >= self.config.max_steps {
-                break self.finish_with_summary(session, StopReason::MaxSteps, &cancel).await?;
-            }
-            if self.budget_exceeded(session) {
-                break self.finish_with_summary(session, StopReason::BudgetExceeded, &cancel).await?;
-            }
-            self.maybe_compact(session, false).await?;
 
             let req = self.chat_request(session, self.step_tools(session));
             let sample = match self.sample(&req, &cancel).await {
@@ -303,6 +296,42 @@ impl Agent {
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
+    }
+
+    /// Fixed step-boundary sequence (L1):
+    /// 1. cancel check and drain steer queue (K-023)
+    /// 2. step cap and token/cost budget checks
+    /// 3. context compaction check
+    /// 4. `PreStep` hooks (K-024)
+    ///
+    /// Returns `Ok(Some(reason))` when the turn must stop before the next model request.
+    async fn between_steps(
+        &self,
+        session: &mut SessionState,
+        step: u32,
+        cancel: &CancellationToken,
+    ) -> Result<Option<StopReason>, AgentError> {
+        if cancel.is_cancelled() {
+            return Ok(Some(StopReason::Interrupted));
+        }
+        self.drain_steer(session).await?;
+        if step >= self.config.max_steps {
+            return self.finish_with_summary(session, StopReason::MaxSteps, cancel).await.map(Some);
+        }
+        if self.budget_exceeded(session) {
+            return self.finish_with_summary(session, StopReason::BudgetExceeded, cancel).await.map(Some);
+        }
+        self.maybe_compact(session, false).await?;
+        self.run_pre_step_hooks(session).await?;
+        Ok(None)
+    }
+
+    async fn drain_steer(&self, _session: &mut SessionState) -> Result<(), AgentError> {
+        Ok(())
+    }
+
+    async fn run_pre_step_hooks(&self, _session: &mut SessionState) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn step_tools(&self, session: &SessionState) -> Vec<ToolSpec> {

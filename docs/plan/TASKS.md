@@ -40,13 +40,13 @@
 | K-015 | `SessionStore` 的 SQLite 实现 | done | K-004 | kith-store, kith-core | `append` / `load_branch` 按 entries 树工作，尊重压缩；集成测试覆盖分叉和压缩 | `38fd018`；专用写线程 `StoreHandle` 实现 `SessionStore` |
 | K-016 | 工具结果逐条落盘（L9） | done | K-014, K-015 | kith-core, kith-store | 每个工具完成就写一条 entry；发给模型时合并成一条 user 消息并按 tool_use 顺序排列；测试：中途 kill 后已完成的结果还在 | `739a7f1` |
 | K-017 | 加载时补齐未配对的 tool_use，启动时标记中断的 turn（L9） | done | K-015 | kith-core, kith-store | 加载会话时 `repair_dangling_tool_uses()` 补 "interrupted" 结果；kithd 启动时把运行中的 turn 标成 `Interrupted`；历史对 provider 合法 | `4fa8d55` |
-| K-018 | Store 版 `ToolAudit` | done | K-015 | kith-core, kith-store | 审计写入 `tool_calls` 表；`reconcile_abandoned_tool_calls` 在启动时调用；allow 与 deny 都记录 | 本提交；来自 `docs/data-model.md` §8 |
+| K-018 | Store 版 `ToolAudit` | done | K-015 | kith-core, kith-store | 审计写入 `tool_calls` 表；`reconcile_abandoned_tool_calls` 在启动时调用；allow 与 deny 都记录 | `6e185c3`；来自 `docs/data-model.md` §8 |
 
 ### 批次 3：steering、hooks、事件
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-019 | `between_steps()` 固定顺序（L1） | todo | K-012 | kith-core | step 之间按固定顺序：取 steer → 预算和步数 → 压缩 → `PreStep` hooks；原有测试不变 | 先重构，不改行为；后面的任务往里插 |
+| K-019 | `between_steps()` 固定顺序（L1） | done | K-012 | kith-core | step 之间按固定顺序：取 steer → 预算和步数 → 压缩 → `PreStep` hooks；原有测试不变 | 本提交 |
 | K-020 | 拒绝语义（L3） | todo | K-012 | kith-protocol, kith-core | `Deny { reason: None }` 结束 turn 并发 `StopReason::Denied`；有理由的拒绝作为 tool_result 继续；规则 deny 与分类器 block 行为不变 | 排在批次 3 是建议，待定 |
 | K-021 | item 生命周期事件（L5） | todo | K-019 | kith-protocol, kith-core | 消息、工具调用、压缩、subagent 有 `item_id`；`ItemStarted` / `ItemDelta` / `ItemCompleted`；持久事件和瞬时事件分类 | 兼容现有事件消费者要有迁移方案 |
 | K-022 | 拆分 `entries.seq` 与事件序号 | todo | K-015, K-021 | kith-protocol, kith-store | 新增会话级事件序号，SSE `Last-Event-ID` 用它；delta 占序号但不落库；更新 architecture §2.2 和 §11.3 | 如果动了表结构：`0001_init.sql` 发布前可原地改（data-model D8） |

@@ -5,7 +5,7 @@
 
 ## 下一步（next up）
 
-1. M1 批次 2（`K-014`–`K-018`）已全部完成；进入 M1 批次 3：`K-019` `between_steps()` 固定顺序重构，随后 `K-020`–`K-025`。
+1. 继续 M1 批次 3：`K-020` 拒绝语义（L3），然后 `K-021`–`K-025`。
 2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
@@ -13,7 +13,12 @@
 
 ## 2026-12-07
 
-### K-018：Store 版 `ToolAudit`（本提交）
+### K-019：`between_steps()` 固定顺序重构（本提交）
+
+- `kith-core` 将 `Agent::run_turn` 的 step 边界检查抽出为 `between_steps()`，按 L1 固定顺序执行：取消检查与 steer 排空占位 → 步数与费用/token 预算检查 → 压缩检查 → `PreStep` hooks 占位。
+- 不改变现有行为，所有测试原样通过；下一步 `K-020` 拒绝语义（L3）。
+
+### K-018：Store 版 `ToolAudit`（`6e185c3`）
 
 - `kith-store` 新增 `StoreToolAudit`（基于 `StoreHandle` 专用写线程的 FIFO 通道），实现 `kith_core::audit::ToolAudit`，将每次工具调用（allow 与 deny）写入 SQLite `tool_calls` 表。
 - `kithd` 启动初始化流程接入 `reconcile_abandoned_tool_calls`，将上次崩溃遗留为 `started` 的记录标为 `abandoned`。
