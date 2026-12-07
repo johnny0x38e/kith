@@ -7,7 +7,7 @@
 //! ```
 
 use crate::audit::{ToolAudit, now_ms};
-use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact, estimate_tokens};
+use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
@@ -296,6 +296,7 @@ impl Agent {
                 break stop;
             }
 
+            let req_msg_count = session.messages.len();
             let req = self.chat_request(session, self.step_tools(session));
             let sample = match self.sample(session, &req, &cancel).await {
                 Err(AgentError::Provider(ProviderError::ContextOverflow)) if !overflow_retried => {
@@ -307,8 +308,18 @@ impl Agent {
                 Ok(s) => s,
             };
 
+            // Detect silent overflow: provider succeeded but reported usage exceeding the window (L8).
+            if !sample.interrupted
+                && !overflow_retried
+                && sample.usage.as_ref().is_some_and(|u| u.input_tokens > self.window())
+            {
+                overflow_retried = true;
+                self.maybe_compact(session, true).await?;
+                continue;
+            }
+
             if sample.interrupted {
-                self.commit_sample(session, &sample).await?;
+                self.commit_sample(session, &sample, req_msg_count).await?;
                 if !sample.calls.is_empty() {
                     self.commit_tool_errors(&sample.calls, session, "interrupted by user").await?;
                 }
@@ -316,7 +327,7 @@ impl Agent {
             }
 
             step += 1;
-            self.commit_sample(session, &sample).await?;
+            self.commit_sample(session, &sample, req_msg_count).await?;
 
             if sample.stop == ProviderStop::MaxTokens && !sample.calls.is_empty() {
                 // Truncated tool-call JSON is unsafe to execute.
@@ -362,6 +373,8 @@ impl Agent {
             for ctx in batch_contexts {
                 self.commit(session, Message::user_text(ctx)).await?;
             }
+            // Mid-turn compaction check after tool results are appended (L8).
+            self.maybe_compact(session, false).await?;
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
@@ -553,9 +566,17 @@ impl Agent {
         self.sink.emit(AgentEvent::UsageUpdated { usage: usage.clone() });
     }
 
-    async fn commit_sample(&self, session: &mut SessionState, sample: &Sample) -> Result<(), AgentError> {
+    async fn commit_sample(
+        &self,
+        session: &mut SessionState,
+        sample: &Sample,
+        req_msg_count: usize,
+    ) -> Result<(), AgentError> {
         if let Some(u) = &sample.usage {
             self.apply_usage(session, u);
+            if u.input_tokens > 0 {
+                session.last_input_tokens = Some((u.input_tokens, req_msg_count));
+            }
         }
         let mut blocks = Vec::new();
         // Keep the reasoning in history: DeepSeek (thinking + tools) 400s if it is not sent back.
@@ -620,16 +641,17 @@ impl Agent {
             return Ok(StopReason::Interrupted);
         }
         self.commit(session, Message::user_text(LIMIT_SUMMARY_PROMPT)).await?;
+        let req_msg_count = session.messages.len();
         let req = self.chat_request(session, Vec::new());
         match self.sample(session, &req, cancel).await {
             Ok(mut sample) if sample.interrupted => {
                 sample.calls.clear();
-                self.commit_sample(session, &sample).await?;
+                self.commit_sample(session, &sample, req_msg_count).await?;
                 Ok(StopReason::Interrupted)
             }
             Ok(mut sample) => {
                 sample.calls.clear();
-                self.commit_sample(session, &sample).await?;
+                self.commit_sample(session, &sample, req_msg_count).await?;
                 Ok(reason)
             }
             Err(e) => {
@@ -738,11 +760,16 @@ impl Agent {
 
     async fn maybe_compact(&self, session: &mut SessionState, force: bool) -> Result<(), AgentError> {
         let window = self.window();
-        if !force && !self.compaction.should_compact(estimate_tokens(&session.messages), window) {
+        if !force && !self.compaction.should_compact(session.estimated_context_tokens(), window) {
             return Ok(());
         }
-        self.compaction.microcompact(&mut session.messages);
-        if !force && !self.compaction.should_compact(estimate_tokens(&session.messages), window) {
+        let (cleared, freed_tokens) = self.compaction.microcompact_measured(&mut session.messages);
+        if cleared > 0
+            && let Some((base, _)) = &mut session.last_input_tokens
+        {
+            *base = base.saturating_sub(freed_tokens);
+        }
+        if !force && !self.compaction.should_compact(session.estimated_context_tokens(), window) {
             return Ok(());
         }
         if let Some(s) = &self.summarizer
@@ -753,6 +780,7 @@ impl Agent {
             self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
             if let Some((msgs, before, after)) = compact(&self.compaction, &session.messages, s.as_ref()).await? {
                 session.messages = msgs;
+                session.last_input_tokens = None;
                 self.sink.emit(AgentEvent::ItemCompleted {
                     item_id,
                     item: ItemDone::Compaction { tokens_before: before, tokens_after: after },

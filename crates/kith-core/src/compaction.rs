@@ -54,6 +54,11 @@ impl CompactionPolicy {
     /// Stage 1. Replaces the content of all but the newest `keep_tool_results` tool results with a
     /// placeholder. Returns how many results were cleared.
     pub fn microcompact(&self, messages: &mut [Message]) -> usize {
+        self.microcompact_measured(messages).0
+    }
+
+    /// Same as [`Self::microcompact`], returning `(cleared_count, estimated_tokens_freed)`.
+    pub fn microcompact_measured(&self, messages: &mut [Message]) -> (usize, u64) {
         let total: usize = messages
             .iter()
             .flat_map(|m| m.content.iter())
@@ -61,21 +66,25 @@ impl CompactionPolicy {
             .count();
         let mut to_clear = total.saturating_sub(self.keep_tool_results);
         let mut cleared = 0;
+        let mut freed_chars = 0usize;
         for m in messages.iter_mut() {
             for b in m.content.iter_mut() {
                 if to_clear == 0 {
-                    return cleared;
+                    return (cleared, (freed_chars as u64).div_ceil(4));
                 }
                 if let ContentBlock::ToolResult { content, .. } = b {
                     if !content.starts_with("[cleared") {
-                        *content = format!("[cleared old tool result: {} chars]", content.len());
+                        let old_len = content.len();
+                        let replacement = format!("[cleared old tool result: {old_len} chars]");
+                        freed_chars = freed_chars.saturating_add(old_len.saturating_sub(replacement.len()));
+                        *content = replacement;
                         cleared += 1;
                     }
                     to_clear -= 1;
                 }
             }
         }
-        cleared
+        (cleared, (freed_chars as u64).div_ceil(4))
     }
 
     /// Index where the verbatim tail starts: the earliest *plain user message* such that the tail is

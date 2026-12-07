@@ -52,13 +52,13 @@
 | K-022 | 拆分 `entries.seq` 与事件序号 | done | K-015, K-021 | kith-protocol, kith-store | 新增会话级事件序号，SSE `Last-Event-ID` 用它；delta 占序号但不落库；更新 architecture §2.2 和 §11.3 | `9c379b2`；`0001_init.sql` 新增 `session_events` 与 `sessions.last_event_seq` |
 | K-023 | Steering 三种形态与队列落库（L4） | done | K-019, K-015 | kith-protocol, kith-core, kith-store | `Interrupt`、`Steer`（全部一次注入）、`SendMessage`（忙时排队，一条一个 turn）、「立即发送」；队列在 SQLite，重启不丢；被中断的 turn 里排队消息紧接着发 | `0b18aeb` |
 | K-024 | hooks 接入主循环，新增 `Stop`、`PostToolBatch` | done | K-019 | kith-plugin-api, kith-core | `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `PreCompact` / `Stop` / `PostToolBatch` 都在循环里被调用；hook 只能收紧权限；`Stop` hook 可以阻止结束 | `bcebd3c`；同步接入 `PreStep` |
-| K-025 | `PreToolUse` 改写参数（`updatedInput`） | done | K-024 | kith-plugin-api, kith-core | hook 改写参数后重新 `assess` 与 `evaluate`；deny 优先；hook 返回 allow 也不跳过 deny / ask；测试覆盖 | 本提交 |
+| K-025 | `PreToolUse` 改写参数（`updatedInput`） | done | K-024 | kith-plugin-api, kith-core | hook 改写参数后重新 `assess` 与 `evaluate`；deny 优先；hook 返回 allow 也不跳过 deny / ask；测试覆盖 | `993fd26` |
 
 ### 压缩、subagent、thinking
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-026 | 压缩使用真实 usage，增加 mid-turn 检查（L8） | todo | K-019 | kith-core | 用上一次响应的 `usage.input_tokens` 加新增消息估算；工具结果追加后再检查；usage 超过窗口时识别为静默溢出 | |
+| K-026 | 压缩使用真实 usage，增加 mid-turn 检查（L8） | done | K-019 | kith-core | 用上一次响应的 `usage.input_tokens` 加新增消息估算；工具结果追加后再检查；usage 超过窗口时识别为静默溢出 | 本提交 |
 | K-027 | 压缩的窗口、上限与自身溢出处理（L8） | todo | K-026 | kith-core, kith-protocol | 窗口未知按 64k；profile 可配 `compact_cap_tokens`（默认不设）；压缩请求溢出时从最旧条目开始删后重试 | |
 | K-028 | Subagent 并发与结构化返回（L10） | todo | K-014 | kith-core | 同一 step 的多个 `task` 并发，上限 4；返回最终文字、`child_session_id`、steps、tokens、`stop_reason`；子会话有 token 和墙钟预算；被截断时先拿总结；深度仍为 1 | `resume` 在 K-090 |
 | K-029 | Thinking 记录来源，只回放给同一模型（L11） | todo | K-003 | kith-protocol, kith-core | `Thinking` 增加 `origin { provider, model }` 与可选 `signature` / `encrypted`；换模型时丢弃；压缩摘要不含 thinking；DeepSeek 回放仍通过 | 为 K-046 打底 |

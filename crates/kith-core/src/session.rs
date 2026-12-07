@@ -1,4 +1,4 @@
-use crate::compaction::SUMMARY_PREFIX;
+use crate::compaction::{SUMMARY_PREFIX, estimate_tokens};
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::command::QueuedKind;
@@ -31,6 +31,8 @@ pub struct SessionState {
     pub turn_usage: Usage,
     /// Provider-reported usage across the whole session, including subagents folded back in.
     pub session_usage: Usage,
+    /// `(input_tokens, covered_messages)` from the most recent provider response (L8).
+    pub last_input_tokens: Option<(u64, usize)>,
     pub turn_cost_usd: f64,
     pub session_cost_usd: f64,
     pub(crate) next_id: u64,
@@ -51,6 +53,7 @@ impl SessionState {
             turn: 0,
             turn_usage: Usage::default(),
             session_usage: Usage::default(),
+            last_input_tokens: None,
             turn_cost_usd: 0.0,
             session_cost_usd: 0.0,
             next_id: 0,
@@ -60,6 +63,18 @@ impl SessionState {
     pub(crate) fn fresh_id(&mut self, prefix: &str) -> String {
         self.next_id += 1;
         format!("{prefix}-{}-{}", self.id, self.next_id)
+    }
+
+    /// Current context size in tokens: last provider-reported `input_tokens` plus an estimate of
+    /// messages appended since that request, falling back to full-history estimation when no
+    /// provider usage is anchored (L8).
+    pub fn estimated_context_tokens(&self) -> u64 {
+        match self.last_input_tokens {
+            Some((base, covered)) if covered <= self.messages.len() => {
+                base.saturating_add(estimate_tokens(&self.messages[covered..]))
+            }
+            _ => estimate_tokens(&self.messages),
+        }
     }
 }
 

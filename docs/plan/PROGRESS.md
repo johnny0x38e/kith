@@ -5,14 +5,20 @@
 
 ## 下一步（next up）
 
-1. M1 批次 3（`K-019`–`K-025`）已全部完成；继续 M1 其余项：`K-026`–`K-029`（L8 压缩、L10 subagent 并发与结构化返回、L11 thinking 来源回放）、`K-030`–`K-032`（`glob` / `grep` / read-before-write 与截断）、`K-033` 流量录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-027` 压缩的窗口/上限与自身溢出处理、`K-028` Subagent 并发与结构化返回、`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-025：`PreToolUse` 改写参数与重评估（本提交）
+### K-026：压缩使用真实 usage 与 mid-turn 检查（本提交）
+
+- `SessionState` 记录最近一次响应的 `last_input_tokens: Option<(u64, usize)>` 并提供 `estimated_context_tokens()`（真实 `input_tokens` 加新增消息估算）；`microcompact_measured` 同步扣减清理释放的估算 token，摘要压缩后重置锚点。
+- 工具结果追加后增加 mid-turn 压缩检查；响应 `usage.input_tokens > window` 时识别为静默溢出，丢弃该次响应、强制压缩并重试一次。
+- 新增 `crates/kith-core/tests/compaction_loop.rs` 覆盖 3 类场景；下一步 `K-027` 压缩窗口、上限与自身溢出重试。
+
+### K-025：`PreToolUse` 改写参数与重评估（`993fd26`）
 
 - `kith-plugin-api` 新增 `HookDecision::UpdateInput(Value)`；`kith-core` 在 `PreToolUse` 链路中按注册顺序传递改写后的参数，任一 hook 返回 `Block` 均优先拒绝。
 - 参数被改写后强制重新执行 `Tool::assess` 与 `PermissionEngine::evaluate`（不跳过 `Deny` 或 `Ask`）；若原本可并发的只读工具在改写后风险升至非 R0，会先排空已准备的并发批再独占审批与执行；审计记录同步记录改写后的资源。
