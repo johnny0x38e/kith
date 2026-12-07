@@ -77,7 +77,15 @@ pub enum ProviderStop {
 pub enum ProviderEvent {
     TextDelta(String),
     ThinkingDelta(String),
-    ToolCall { id: String, name: String, input: Value },
+    /// Vendor signature attached to the current turn's thinking block (e.g. Anthropic).
+    ThinkingSignature(String),
+    /// Encrypted reasoning payload attached to the current turn's thinking block (e.g. OpenAI).
+    ThinkingEncrypted(String),
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
     Usage(Usage),
     Done(ProviderStop),
 }

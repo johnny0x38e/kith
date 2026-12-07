@@ -261,3 +261,45 @@ async fn compaction_overflow_drops_oldest_entries_keeping_tool_pairs_and_retries
     assert!(compacted[0].text().contains("summarized 2 msgs"));
     assert_eq!(compacted[1].text(), "tail");
 }
+
+#[tokio::test]
+async fn compaction_strips_thinking_blocks_before_summarizing() {
+    use kith_protocol::message::ThinkingOrigin;
+
+    struct InspectSummarizer {
+        saw_thinking: std::sync::Mutex<bool>,
+        seen_count: std::sync::Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl Summarizer for InspectSummarizer {
+        async fn summarize(&self, head: &[Message], _prior: Option<&str>) -> Result<String, SummarizeError> {
+            *self.seen_count.lock().unwrap() = head.len();
+            let has_thinking =
+                head.iter().flat_map(|m| m.content.iter()).any(|b| matches!(b, ContentBlock::Thinking { .. }));
+            *self.saw_thinking.lock().unwrap() = has_thinking;
+            Ok("clean summary".into())
+        }
+    }
+
+    let policy = CompactionPolicy { keep_recent_tokens: 5, ..CompactionPolicy::default() };
+    let origin = ThinkingOrigin::new("deepseek", "deepseek-flash");
+    let msgs = vec![
+        Message::user_text("u1 ".repeat(20)),
+        Message::assistant(vec![
+            ContentBlock::thinking("secret chain of thought", origin.clone()),
+            ContentBlock::Text { text: "visible answer".into() },
+        ]),
+        // Thinking-only message should be omitted entirely from summarizer input.
+        Message::assistant(vec![ContentBlock::thinking("only thinking", origin)]),
+        Message::user_text("tail"),
+    ];
+
+    let summarizer =
+        InspectSummarizer { saw_thinking: std::sync::Mutex::new(false), seen_count: std::sync::Mutex::new(0) };
+    let (compacted, _, _) = compact(&policy, &msgs, &summarizer).await.unwrap().unwrap();
+    assert!(!*summarizer.saw_thinking.lock().unwrap(), "thinking blocks must be stripped before summarization");
+    assert_eq!(*summarizer.seen_count.lock().unwrap(), 2, "thinking-only message should be dropped");
+    assert!(!compacted[0].content.iter().any(|b| matches!(b, ContentBlock::Thinking { .. })));
+    assert_eq!(compacted[1].text(), "tail");
+}

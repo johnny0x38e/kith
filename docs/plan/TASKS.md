@@ -60,8 +60,8 @@
 |---|---|---|---|---|---|---|
 | K-026 | 压缩使用真实 usage，增加 mid-turn 检查（L8） | done | K-019 | kith-core | 用上一次响应的 `usage.input_tokens` 加新增消息估算；工具结果追加后再检查；usage 超过窗口时识别为静默溢出 | `75c289e` |
 | K-027 | 压缩的窗口、上限与自身溢出处理（L8） | done | K-026 | kith-core, kith-protocol | 窗口未知按 64k；profile 可配 `compact_cap_tokens`（默认不设）；压缩请求溢出时从最旧条目开始删后重试 | `d1c6c73` |
-| K-028 | Subagent 并发与结构化返回（L10） | done | K-014 | kith-core | 同一 step 的多个 `task` 并发，上限 4；返回最终文字、`child_session_id`、steps、tokens、`stop_reason`；子会话有 token 和墙钟预算；被截断时先拿总结；深度仍为 1 | 本提交；`resume` 在 K-090 |
-| K-029 | Thinking 记录来源，只回放给同一模型（L11） | todo | K-003 | kith-protocol, kith-core | `Thinking` 增加 `origin { provider, model }` 与可选 `signature` / `encrypted`；换模型时丢弃；压缩摘要不含 thinking；DeepSeek 回放仍通过 | 为 K-046 打底 |
+| K-028 | Subagent 并发与结构化返回（L10） | done | K-014 | kith-core | 同一 step 的多个 `task` 并发，上限 4；返回最终文字、`child_session_id`、steps、tokens、`stop_reason`；子会话有 token 和墙钟预算；被截断时先拿总结；深度仍为 1 | `bb9b297`；`resume` 在 K-090 |
+| K-029 | Thinking 记录来源，只回放给同一模型（L11） | done | K-003 | kith-protocol, kith-core | `Thinking` 增加 `origin { provider, model }` 与可选 `signature` / `encrypted`；换模型时丢弃；压缩摘要不含 thinking；DeepSeek 回放仍通过 | 本提交；为 K-046 打底 |
 
 ### 工具
 

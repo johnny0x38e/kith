@@ -22,7 +22,7 @@ use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage};
 use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
-use kith_protocol::message::{ContentBlock, Message, Role};
+use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
 use serde_json::Value;
@@ -37,6 +37,8 @@ struct Sample {
     started_emitted: bool,
     text: String,
     thinking: String,
+    thinking_signature: Option<String>,
+    thinking_encrypted: Option<String>,
     calls: Vec<(String, String, Value)>,
     stop: ProviderStop,
     usage: Option<Usage>,
@@ -645,10 +647,15 @@ impl Agent {
             }
         }
         let mut blocks = Vec::new();
-        // Keep the reasoning in history: DeepSeek (thinking + tools) 400s if it is not sent back.
-        // Adapters drop it again when the target provider does not want it.
-        if !sample.thinking.is_empty() {
-            blocks.push(ContentBlock::Thinking { text: sample.thinking.clone() });
+        // Keep reasoning with its origin so adapters replay it only to the same (provider, model)
+        // and drop it when switching models (L11).
+        if !sample.thinking.is_empty() || sample.thinking_encrypted.is_some() {
+            blocks.push(ContentBlock::Thinking {
+                text: sample.thinking.clone(),
+                origin: Some(ThinkingOrigin::new(self.provider.id(), self.config.model.clone())),
+                signature: sample.thinking_signature.clone(),
+                encrypted: sample.thinking_encrypted.clone(),
+            });
         }
         if !sample.text.is_empty() {
             blocks.push(ContentBlock::Text { text: sample.text.clone() });
@@ -811,6 +818,12 @@ impl Agent {
                             delta: ItemDelta::Thinking { text: t.clone() },
                         });
                         sample.thinking.push_str(&t);
+                    }
+                    Some(Ok(ProviderEvent::ThinkingSignature(sig))) => {
+                        sample.thinking_signature = Some(sig);
+                    }
+                    Some(Ok(ProviderEvent::ThinkingEncrypted(enc))) => {
+                        sample.thinking_encrypted = Some(enc);
                     }
                     Some(Ok(ProviderEvent::ToolCall { id, name, input })) => sample.calls.push((id, name, input)),
                     Some(Ok(ProviderEvent::Usage(u))) => sample.usage = Some(u),

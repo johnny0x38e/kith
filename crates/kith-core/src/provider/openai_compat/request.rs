@@ -62,7 +62,7 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
         messages.push(json!({"role": "system", "content": req.system}));
     }
     for m in &req.messages {
-        convert_message(m, replay_reasoning, &mut messages);
+        convert_message(m, replay_reasoning.then_some((cfg.id.as_str(), req.model.as_str())), &mut messages);
     }
 
     let max_tokens = cfg
@@ -119,7 +119,7 @@ fn effort_str(e: ReasoningEffort) -> &'static str {
     }
 }
 
-fn convert_message(m: &Message, replay_reasoning: bool, out: &mut Vec<Value>) {
+fn convert_message(m: &Message, replay_origin: Option<(&str, &str)>, out: &mut Vec<Value>) {
     match m.role {
         Role::User => {
             // Tool results become `role: tool` messages that must directly follow the assistant
@@ -145,7 +145,14 @@ fn convert_message(m: &Message, replay_reasoning: bool, out: &mut Vec<Value>) {
             for b in &m.content {
                 match b {
                     ContentBlock::Text { text: t } => text.push_str(t),
-                    ContentBlock::Thinking { text: t } => thinking.push_str(t),
+                    ContentBlock::Thinking { text: t, origin, .. } => {
+                        // Replay reasoning only when it came from the exact same (provider, model) (L11).
+                        if let Some((provider, model)) = replay_origin
+                            && origin.as_ref().is_some_and(|o| o.matches(provider, model))
+                        {
+                            thinking.push_str(t);
+                        }
+                    }
                     ContentBlock::ToolUse { id, name, input } => calls.push(json!({
                         "id": id.as_str(),
                         "type": "function",
@@ -160,9 +167,9 @@ fn convert_message(m: &Message, replay_reasoning: bool, out: &mut Vec<Value>) {
             if !calls.is_empty() {
                 msg.insert("tool_calls".into(), Value::Array(calls));
             }
-            if replay_reasoning {
-                // Present even when empty (turn produced no reasoning, e.g. history from another
-                // provider): the API requires the field on every assistant turn in this mode.
+            if replay_origin.is_some() {
+                // Present even when empty (turn produced no matching reasoning, e.g. history from
+                // another model): DeepSeek requires the field on every assistant turn in this mode.
                 msg.insert("reasoning_content".into(), json!(thinking));
             }
             out.push(Value::Object(msg));

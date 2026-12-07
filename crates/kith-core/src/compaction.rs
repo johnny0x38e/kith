@@ -42,7 +42,7 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
         .iter()
         .flat_map(|m| m.content.iter())
         .map(|b| match b {
-            ContentBlock::Text { text } | ContentBlock::Thinking { text } => text.len(),
+            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
             ContentBlock::ToolUse { name, input, .. } => name.len() + input.to_string().len(),
             ContentBlock::ToolResult { content, .. } => content.len(),
         })
@@ -159,11 +159,24 @@ fn drop_oldest_unit(head: &[Message]) -> &[Message] {
     &head[skip..]
 }
 
+fn strip_thinking(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter_map(|m| {
+            let content: Vec<ContentBlock> =
+                m.content.iter().filter(|b| !matches!(b, ContentBlock::Thinking { .. })).cloned().collect();
+            if content.is_empty() { None } else { Some(Message { role: m.role, content }) }
+        })
+        .collect()
+}
+
 /// Stage 2. Replaces `messages[..split]` with one summary user message. Returns the new list and
 /// `(tokens_before, tokens_after)`.
 ///
-/// If the summarization request itself returns [`SummarizeError::ContextOverflow`], drops the
-/// oldest entries from `head` (without stranding a `ToolResult`) and retries (L8).
+/// Thinking blocks are stripped before summarization so summaries never retain model-specific
+/// chains of thought (L11). If the summarization request itself returns
+/// [`SummarizeError::ContextOverflow`], drops the oldest entries from `head` (without stranding a
+/// `ToolResult`) and retries (L8).
 pub async fn compact(
     policy: &CompactionPolicy,
     messages: &[Message],
@@ -175,8 +188,9 @@ pub async fn compact(
     }
     let before = estimate_tokens(messages);
     let (head, tail) = messages.split_at(split);
-    let prior = head.first().filter(|m| m.text().starts_with(SUMMARY_PREFIX)).map(|m| m.text());
-    let mut current = head;
+    let sanitized_head = strip_thinking(head);
+    let prior = sanitized_head.first().filter(|m| m.text().starts_with(SUMMARY_PREFIX)).map(|m| m.text());
+    let mut current = sanitized_head.as_slice();
     let summary = loop {
         match summarizer.summarize(current, prior.as_deref()).await {
             Ok(s) => break s,

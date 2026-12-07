@@ -5,14 +5,21 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-028：Subagent 并发与结构化返回（本提交）
+### K-029：Thinking 来源记录与跨模型过滤（本提交）
+
+- `kith-protocol::message` 新增 `ThinkingOrigin { provider, model }`，为 `ContentBlock::Thinking` 增加可选的 `origin`、`signature`、`encrypted` 字段（默认缺省且兼容旧 JSON 反序列化）。
+- `kith-core` 在 `ProviderEvent` 增加 `ThinkingSignature` / `ThinkingEncrypted`，`Agent::commit_sample` 自动写入当前 `(provider, model)` 来源；`openai_compat::request` 仅在来源与目标 `(provider, model)` 完全一致时回放 `reasoning_content`，换模型或来源缺失时丢弃（DeepSeek 带工具场景仍按接口要求发送空字符串）。
+- `compaction::compact` 在调用 `Summarizer` 前剥离 `Thinking` 块并跳过纯 thinking 消息，确保压缩摘要不混入 thinking。
+- 补充序列化、跨模型过滤和压缩剥离测试，DeepSeek 回放测试全部通过；下一步 `K-030` 实现 `glob` 工具。
+
+### K-028：Subagent 并发与结构化返回（`bb9b297`）
 
 - `kith-core::subagent` 新增 `MAX_CONCURRENT_SUBAGENTS`（4）、`SubagentResult` 结构化返回类型（`child_session_id`、`summary`、`steps`、`tokens`、`stop_reason`），并在 `SubagentSpec` 增加可选 `max_tokens` 与 `max_wall_time`。
 - `Agent` 支持同一 step 内多个 `task` 调用并发执行（受并发上限 4 约束，结果按模型顺序提交），为子会话传递步数、token 与墙钟预算；达到 token 或墙钟上限时先无工具总结再返回，且保持深度上限 1。

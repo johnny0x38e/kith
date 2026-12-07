@@ -13,7 +13,7 @@ use kith_core::provider::{
 use kith_core::session::SessionState;
 use kith_protocol::event::{StopReason, Usage};
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::message::{ContentBlock, Message, Role};
+use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_tools::{ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -173,7 +173,7 @@ fn history() -> Vec<Message> {
     vec![
         Message::user_text("weather in Hangzhou?"),
         Message::assistant(vec![
-            ContentBlock::Thinking { text: "need the date".into() },
+            ContentBlock::thinking("need the date", ThinkingOrigin::new(deepseek::PROVIDER_ID, deepseek::MODEL_FLASH)),
             ContentBlock::Text { text: "checking".into() },
             ContentBlock::ToolUse {
                 id: ToolCallId::new("c1"),
@@ -423,9 +423,13 @@ async fn agent_loop_sends_reasoning_back_on_the_follow_up_request() {
     let reason = agent.run_turn(&mut session, "what is in a.txt?".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::EndTurn);
 
-    // The reasoning was kept in history (Thinking block first)...
-    assert!(
-        matches!(&session.messages[1].content[0], ContentBlock::Thinking { text } if text == "I should read a.txt.")
+    // The reasoning was kept in history (Thinking block first) with its (provider, model) origin...
+    assert_eq!(
+        &session.messages[1].content[0],
+        &ContentBlock::thinking(
+            "I should read a.txt.",
+            ThinkingOrigin::new(deepseek::PROVIDER_ID, deepseek::MODEL_FLASH),
+        )
     );
     // ...and the second request carries it back on that assistant message, followed by the tool result.
     let reqs = cap.lock().unwrap();
@@ -439,4 +443,53 @@ async fn agent_loop_sends_reasoning_back_on_the_follow_up_request() {
     assert_eq!(tool_msg["tool_call_id"], "call_1");
     assert!(tool_msg["content"].as_str().unwrap().contains("hello from a.txt"));
     assert_eq!(session.messages.last().unwrap().text(), "The file says hello.");
+}
+
+#[test]
+fn deepseek_replays_thinking_only_for_exact_same_provider_and_model() {
+    let msgs = vec![
+        Message::user_text("hi"),
+        // Same provider + same model -> replayed
+        Message::assistant(vec![
+            ContentBlock::thinking(
+                "same-model reasoning",
+                ThinkingOrigin::new(deepseek::PROVIDER_ID, deepseek::MODEL_FLASH),
+            ),
+            ContentBlock::Text { text: "a1".into() },
+        ]),
+        Message::user_text("next"),
+        // Same provider, different model -> dropped
+        Message::assistant(vec![
+            ContentBlock::thinking("pro reasoning", ThinkingOrigin::new(deepseek::PROVIDER_ID, deepseek::MODEL_PRO)),
+            ContentBlock::Text { text: "a2".into() },
+        ]),
+        Message::user_text("next2"),
+        // Different provider -> dropped
+        Message::assistant(vec![
+            ContentBlock::Thinking {
+                text: "anthropic reasoning".into(),
+                origin: Some(ThinkingOrigin::new("anthropic", "claude-sonnet-4")),
+                signature: Some("sig_abc".into()),
+                encrypted: None,
+            },
+            ContentBlock::Text { text: "a3".into() },
+        ]),
+        Message::user_text("next3"),
+        // Missing origin (legacy) -> dropped
+        Message::assistant(vec![
+            ContentBlock::Thinking { text: "unknown origin".into(), origin: None, signature: None, encrypted: None },
+            ContentBlock::Text { text: "a4".into() },
+        ]),
+        Message::user_text("go"),
+    ];
+    let mut r = req(vec![tool_spec("read")], ThinkingMode::ProviderDefault);
+    r.messages = msgs;
+    let body = request::build_body(&ds_cfg(), &r);
+    let assistants: Vec<&Value> =
+        body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").collect();
+    assert_eq!(assistants.len(), 4);
+    assert_eq!(assistants[0]["reasoning_content"], "same-model reasoning");
+    assert_eq!(assistants[1]["reasoning_content"], "");
+    assert_eq!(assistants[2]["reasoning_content"], "");
+    assert_eq!(assistants[3]["reasoning_content"], "");
 }
