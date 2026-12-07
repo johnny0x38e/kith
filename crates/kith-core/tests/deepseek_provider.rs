@@ -7,7 +7,9 @@ use kith_core::agent::{Agent, VecSink};
 use kith_core::permission::{DenyAll, PermissionEngine};
 use kith_core::provider::deepseek;
 use kith_core::provider::openai_compat::{CompatConfig, OpenAiCompatProvider, Quirks, normalise_stream, request};
-use kith_core::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, ReasoningEffort, ThinkingMode};
+use kith_core::provider::{
+    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, ReasoningEffort, ThinkingMode,
+};
 use kith_core::session::SessionState;
 use kith_protocol::event::{StopReason, Usage};
 use kith_protocol::ids::ToolCallId;
@@ -48,8 +50,12 @@ async fn streams_reasoning_text_and_cache_usage() {
         let evs = ok_events(replay(fixture("thinking_text.sse"), chunk).await);
         assert_eq!(thinking_of(&evs), "用户在问 9.11 和 9.8 谁更大。9.8 = 9.80 > 9.11。", "chunk={chunk}");
         assert_eq!(text_of(&evs), "9.8 更大。👍", "chunk={chunk}");
-        let usage = evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-        assert_eq!(usage, Usage { input_tokens: 1200, output_tokens: 58, cache_read_tokens: 1024, reasoning_tokens: 40 });
+        let usage =
+            evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
+        assert_eq!(
+            usage,
+            Usage { input_tokens: 1200, output_tokens: 58, cache_read_tokens: 1024, reasoning_tokens: 40 }
+        );
         assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
     }
 }
@@ -82,7 +88,9 @@ async fn buffers_fragmented_parallel_tool_calls() {
 #[tokio::test]
 async fn invalid_tool_arguments_survive_as_raw_text_and_round_trip() {
     let evs = ok_events(replay(fixture("invalid_arguments.sse"), 50).await);
-    let ProviderEvent::ToolCall { input, .. } = evs.iter().find(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap() else {
+    let ProviderEvent::ToolCall { input, .. } =
+        evs.iter().find(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap()
+    else {
         unreachable!()
     };
     assert_eq!(input, &Value::String("{\"path\": \"/tmp/a".into()));
@@ -101,13 +109,20 @@ async fn truncated_stream_is_a_transport_error_after_partial_text() {
 #[tokio::test]
 async fn length_stop_and_trailing_openai_usage_chunk() {
     let evs = ok_events(replay(fixture("length_openai_usage.sse"), 13).await);
-    assert!(evs.contains(&ProviderEvent::Usage(Usage { input_tokens: 5, output_tokens: 2, cache_read_tokens: 3, reasoning_tokens: 0 })));
+    assert!(evs.contains(&ProviderEvent::Usage(Usage {
+        input_tokens: 5,
+        output_tokens: 2,
+        cache_read_tokens: 3,
+        reasoning_tokens: 0
+    })));
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::MaxTokens)));
 }
 
 #[tokio::test]
 async fn special_finish_reasons_and_mid_stream_errors_are_errors() {
-    let body = |s: &str| format!("data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{s}\"}}]}}\n\ndata: [DONE]\n\n").into_bytes();
+    let body = |s: &str| {
+        format!("data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{s}\"}}]}}\n\ndata: [DONE]\n\n").into_bytes()
+    };
     for reason in ["content_filter", "insufficient_system_resource", "aborted"] {
         let r = replay(body(reason), 100).await;
         assert!(r.last().unwrap().is_err(), "{reason}");
@@ -144,7 +159,12 @@ fn from_values_requires_a_key_and_never_prints_it() {
 // ---- request construction ---------------------------------------------------------------------
 
 fn tool_spec(name: &str) -> ToolSpec {
-    ToolSpec { name: name.into(), description: "d".into(), input_schema: json!({"type": "object", "properties": {}}), read_only: true }
+    ToolSpec {
+        name: name.into(),
+        description: "d".into(),
+        input_schema: json!({"type": "object", "properties": {}}),
+        read_only: true,
+    }
 }
 
 fn history() -> Vec<Message> {
@@ -153,11 +173,19 @@ fn history() -> Vec<Message> {
         Message::assistant(vec![
             ContentBlock::Thinking { text: "need the date".into() },
             ContentBlock::Text { text: "checking".into() },
-            ContentBlock::ToolUse { id: ToolCallId::new("c1"), name: "plugin.weather.get".into(), input: json!({"city": "Hangzhou"}) },
+            ContentBlock::ToolUse {
+                id: ToolCallId::new("c1"),
+                name: "plugin.weather.get".into(),
+                input: json!({"city": "Hangzhou"}),
+            },
         ]),
         Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult { tool_use_id: ToolCallId::new("c1"), content: "Cloudy".into(), is_error: false }],
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("c1"),
+                content: "Cloudy".into(),
+                is_error: false,
+            }],
         },
         // a turn that had no reasoning at all (e.g. produced by another provider)
         Message::assistant(vec![ContentBlock::Text { text: "Cloudy, 7-13C.".into() }]),
@@ -184,7 +212,8 @@ fn ds_cfg() -> CompatConfig {
 
 #[test]
 fn deepseek_replays_reasoning_on_every_assistant_turn_when_tools_present() {
-    let body = request::build_body(&ds_cfg(), &req(vec![tool_spec("plugin.weather.get")], ThinkingMode::ProviderDefault));
+    let body =
+        request::build_body(&ds_cfg(), &req(vec![tool_spec("plugin.weather.get")], ThinkingMode::ProviderDefault));
     let msgs = body["messages"].as_array().unwrap();
     let roles: Vec<_> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant", "user"]);
@@ -219,7 +248,8 @@ fn deepseek_does_not_send_reasoning_without_tools_or_with_thinking_off() {
 
 #[test]
 fn deepseek_effort_maps_to_thinking_and_reasoning_effort() {
-    let body = request::build_body(&ds_cfg(), &req(vec![tool_spec("read")], ThinkingMode::Effort(ReasoningEffort::Max)));
+    let body =
+        request::build_body(&ds_cfg(), &req(vec![tool_spec("read")], ThinkingMode::Effort(ReasoningEffort::Max)));
     assert_eq!(body["thinking"], json!({"type": "enabled"}));
     assert_eq!(body["reasoning_effort"], "max");
     assert_eq!(body["messages"][2]["reasoning_content"], "need the date");
@@ -392,7 +422,9 @@ async fn agent_loop_sends_reasoning_back_on_the_follow_up_request() {
     assert_eq!(reason, StopReason::EndTurn);
 
     // The reasoning was kept in history (Thinking block first)...
-    assert!(matches!(&session.messages[1].content[0], ContentBlock::Thinking { text } if text == "I should read a.txt."));
+    assert!(
+        matches!(&session.messages[1].content[0], ContentBlock::Thinking { text } if text == "I should read a.txt.")
+    );
     // ...and the second request carries it back on that assistant message, followed by the tool result.
     let reqs = cap.lock().unwrap();
     assert_eq!(reqs.len(), 2);

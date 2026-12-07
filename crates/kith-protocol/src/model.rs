@@ -53,7 +53,10 @@ impl WorkspaceKind {
     }
 
     pub fn capabilities(self) -> WorkspaceCapabilities {
-        WorkspaceCapabilities { manage_members: self.allows_multiple_users(), upgrade_to_household: self.can_upgrade_to(Self::Household) }
+        WorkspaceCapabilities {
+            manage_members: self.allows_multiple_users(),
+            upgrade_to_household: self.can_upgrade_to(Self::Household),
+        }
     }
 }
 
@@ -175,6 +178,9 @@ mod tests {
         assert!(!WorkspaceKind::Household.can_upgrade_to(WorkspaceKind::Personal));
         assert!(!WorkspaceKind::Household.can_upgrade_to(WorkspaceKind::Team));
         assert!(!WorkspaceKind::Team.can_upgrade_to(WorkspaceKind::Household));
-        assert_eq!(WorkspaceSettings::defaults_for(WorkspaceKind::Personal).shared_memory_confirmation, SharedMemoryConfirmation::Author);
+        assert_eq!(
+            WorkspaceSettings::defaults_for(WorkspaceKind::Personal).shared_memory_confirmation,
+            SharedMemoryConfirmation::Author
+        );
     }
 }

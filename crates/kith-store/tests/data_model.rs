@@ -36,21 +36,46 @@ fn household(kind: WorkspaceKind) -> Home {
     let store = Store::open_in_memory().unwrap();
     let ws = WorkspaceId::new("ws1");
     store.create_workspace_with_admin(&ws, kind, "Home", "zh-CN", &uid("dad"), "Dad", T).unwrap();
-    let boot = Principal { workspace_id: ws.clone(), user_id: uid("dad"), profile_id: pid("bootstrap"), role: Role::Admin };
-    store.create_profile(&boot, &uid("dad"), &pid("dad-coding"), "coding", &template_by_id(TEMPLATE_CODING).unwrap(), T).unwrap();
+    let boot =
+        Principal { workspace_id: ws.clone(), user_id: uid("dad"), profile_id: pid("bootstrap"), role: Role::Admin };
+    store
+        .create_profile(&boot, &uid("dad"), &pid("dad-coding"), "coding", &template_by_id(TEMPLATE_CODING).unwrap(), T)
+        .unwrap();
     let admin = store.principal(&ws, &uid("dad"), &pid("dad-coding")).unwrap();
     store.create_user(&admin, &uid("mom"), "Mom", Role::Member, T).unwrap();
     store.create_user(&admin, &uid("kid"), "Kid", Role::Member, T).unwrap();
-    store.create_profile(&admin, &uid("mom"), &pid("mom-daily"), "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
-    store.create_profile(&admin, &uid("kid"), &pid("kid-hw"), "homework", &template_by_id(TEMPLATE_KIDS).unwrap(), T).unwrap();
+    store
+        .create_profile(&admin, &uid("mom"), &pid("mom-daily"), "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T)
+        .unwrap();
+    store
+        .create_profile(&admin, &uid("kid"), &pid("kid-hw"), "homework", &template_by_id(TEMPLATE_KIDS).unwrap(), T)
+        .unwrap();
     let mom = store.principal(&ws, &uid("mom"), &pid("mom-daily")).unwrap();
     let kid = store.principal(&ws, &uid("kid"), &pid("kid-hw")).unwrap();
     Home { store, ws, admin, mom, kid }
 }
 
-fn mem(h: &Home, p: &Principal, mid: &str, scope: MemoryScope, text: &str, source: MemorySource) -> kith_protocol::memory::MemoryRecord {
+fn mem(
+    h: &Home,
+    p: &Principal,
+    mid: &str,
+    scope: MemoryScope,
+    text: &str,
+    source: MemorySource,
+) -> kith_protocol::memory::MemoryRecord {
     h.store
-        .add_memory(p, mid, scope, text, &["t".to_string()], source, Some(&SessionId::new("s")), Some("e1"), Some("told at dinner"), T)
+        .add_memory(
+            p,
+            mid,
+            scope,
+            text,
+            &["t".to_string()],
+            source,
+            Some(&SessionId::new("s")),
+            Some("e1"),
+            Some("told at dinner"),
+            T,
+        )
         .unwrap()
 }
 
@@ -69,8 +94,11 @@ fn personal() -> (Store, Principal) {
     let store = Store::open_in_memory().unwrap();
     let ws = WorkspaceId::new("solo");
     store.create_workspace_with_admin(&ws, WorkspaceKind::DEFAULT, "Me", "en", &uid("me"), "Me", T).unwrap();
-    let boot = Principal { workspace_id: ws.clone(), user_id: uid("me"), profile_id: pid("bootstrap"), role: Role::Admin };
-    store.create_profile(&boot, &uid("me"), &pid("me-daily"), "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
+    let boot =
+        Principal { workspace_id: ws.clone(), user_id: uid("me"), profile_id: pid("bootstrap"), role: Role::Admin };
+    store
+        .create_profile(&boot, &uid("me"), &pid("me-daily"), "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T)
+        .unwrap();
     let me = store.principal(&ws, &uid("me"), &pid("me-daily")).unwrap();
     (store, me)
 }
@@ -82,7 +110,11 @@ fn only_admins_manage_users_and_workspace_settings() {
     let h = household(WorkspaceKind::Household);
     assert!(is_forbidden(h.store.create_user(&h.mom, &uid("x"), "X", Role::Member, T)));
     assert!(is_forbidden(h.store.set_user_role(&h.mom, &uid("kid"), Role::Admin, T)));
-    assert!(is_forbidden(h.store.update_workspace_settings(&h.kid, &WorkspaceSettings::defaults_for(WorkspaceKind::Team), T)));
+    assert!(is_forbidden(h.store.update_workspace_settings(
+        &h.kid,
+        &WorkspaceSettings::defaults_for(WorkspaceKind::Team),
+        T
+    )));
     h.store.set_user_role(&h.admin, &uid("mom"), Role::Admin, T).unwrap();
     assert_eq!(h.store.list_users(&h.admin).unwrap().iter().filter(|u| u.role == Role::Admin).count(), 2);
 }
@@ -125,7 +157,10 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
     assert!(
         store
             .conn
-            .execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES ('x','solo','X','admin',0)", [],)
+            .execute(
+                "INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES ('x','solo','X','admin',0)",
+                [],
+            )
             .is_err()
     );
     assert!(store.conn.execute("UPDATE users SET role = 'member' WHERE id = 'me'", []).is_err());
@@ -136,7 +171,9 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
 fn admin_upgrades_personal_to_household_and_writes_an_audit_event() {
     let (store, me) = personal();
     // workspace-layer memory still works in personal mode, confirmed by the author
-    store.add_memory(&me, "note", MemoryScope::Workspace, "dentist Friday", &[], MemorySource::User, None, None, None, T).unwrap();
+    store
+        .add_memory(&me, "note", MemoryScope::Workspace, "dentist Friday", &[], MemorySource::User, None, None, None, T)
+        .unwrap();
     assert_eq!(store.confirm_memory(&me, "note", T).unwrap().status, MemoryStatus::Active);
 
     let upgraded = store.upgrade_workspace_kind(&me, WorkspaceKind::Household, T + 1).unwrap();
@@ -196,7 +233,17 @@ fn schema_rejects_a_session_pointing_at_another_users_profile() {
     ins("mom", "mom-daily", "s-ok").unwrap();
     assert!(ins("mom", "kid-hw", "s-bad1").is_err(), "mom + kid's profile");
     assert!(ins("kid", "mom-daily", "s-bad2").is_err(), "kid + mom's profile");
-    h.store.create_workspace_with_admin(&WorkspaceId::new("ws2"), WorkspaceKind::Team, "Shop", "en", &uid("boss"), "Boss", T).unwrap();
+    h.store
+        .create_workspace_with_admin(
+            &WorkspaceId::new("ws2"),
+            WorkspaceKind::Team,
+            "Shop",
+            "en",
+            &uid("boss"),
+            "Boss",
+            T,
+        )
+        .unwrap();
     let r = h.store.conn.execute(
         "INSERT INTO sessions(id, workspace_id, user_id, profile_id, created_at, updated_at) VALUES ('s-x','ws2','mom','mom-daily',0,0)",
         [],
@@ -216,7 +263,18 @@ fn private_memory_is_never_visible_to_other_users_even_admins() {
     }
     let pending = h
         .store
-        .add_memory(&h.mom, "m-pend", MemoryScope::User, "agent guess about Mom", &[], MemorySource::Agent, None, None, None, T)
+        .add_memory(
+            &h.mom,
+            "m-pend",
+            MemoryScope::User,
+            "agent guess about Mom",
+            &[],
+            MemorySource::Agent,
+            None,
+            None,
+            None,
+            T,
+        )
         .unwrap();
     assert_eq!(pending.status, MemoryStatus::PendingReview);
     assert!(is_not_found(h.store.confirm_memory(&h.admin, "m-pend", T)));
@@ -227,7 +285,16 @@ fn private_memory_is_never_visible_to_other_users_even_admins() {
 #[test]
 fn profile_memory_is_private_to_the_profile_user_memory_is_shared_across_the_users_profiles() {
     let h = household(WorkspaceKind::Household);
-    h.store.create_profile(&h.mom, &uid("mom"), &pid("mom-office"), "office", &template_by_id("office_assistant").unwrap(), T).unwrap();
+    h.store
+        .create_profile(
+            &h.mom,
+            &uid("mom"),
+            &pid("mom-office"),
+            "office",
+            &template_by_id("office_assistant").unwrap(),
+            T,
+        )
+        .unwrap();
     let office = h.store.principal(&h.ws, &uid("mom"), &pid("mom-office")).unwrap();
     mem(&h, &h.mom, "m-p", MemoryScope::Profile, "daily-only note about tomatoes", MemorySource::User);
     mem(&h, &h.mom, "m-u", MemoryScope::User, "Mom is allergic to peanuts", MemorySource::User);
@@ -250,8 +317,10 @@ fn schema_rejects_writing_into_another_users_private_memory() {
 fn workspace_isolation_between_tenants() {
     let h = household(WorkspaceKind::Household);
     let ws2 = WorkspaceId::new("ws2");
-    let (_, boss) = h.store.create_workspace_with_admin(&ws2, WorkspaceKind::Team, "Shop", "en", &uid("boss"), "Boss", T).unwrap();
-    let boot = Principal { workspace_id: ws2.clone(), user_id: boss.id.clone(), profile_id: pid("b0"), role: Role::Admin };
+    let (_, boss) =
+        h.store.create_workspace_with_admin(&ws2, WorkspaceKind::Team, "Shop", "en", &uid("boss"), "Boss", T).unwrap();
+    let boot =
+        Principal { workspace_id: ws2.clone(), user_id: boss.id.clone(), profile_id: pid("b0"), role: Role::Admin };
     h.store.create_profile(&boot, &boss.id, &pid("boss-p"), "p", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
     let boss_p = h.store.principal(&ws2, &boss.id, &pid("boss-p")).unwrap();
     let m = mem(&h, &h.mom, "m-shared", MemoryScope::Workspace, "wifi password is hunter2", MemorySource::User);
@@ -278,9 +347,11 @@ fn daily_template_disables_coding_and_kids_template_locks() {
     let (n, origin): (i64, String) = h
         .store
         .conn
-        .query_row("SELECT count(*), min(origin) FROM permission_rules WHERE scope = 'profile' AND owner_id = 'kid-hw'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT count(*), min(origin) FROM permission_rules WHERE scope = 'profile' AND owner_id = 'kid-hw'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
     assert_eq!((n, origin.as_str()), (1, "template"));
 }
@@ -290,9 +361,15 @@ fn members_edit_their_own_unlocked_profiles_admins_edit_any() {
     let h = household(WorkspaceKind::Household);
     let mut mom_prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
     mom_prof.config.persona.system_prompt = "Be brief.".into();
-    let updated = h.store.update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, mom_prof.config_version, T + 1).unwrap();
+    let updated = h
+        .store
+        .update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, mom_prof.config_version, T + 1)
+        .unwrap();
     assert_eq!(updated.config_version, 2);
-    assert!(matches!(h.store.update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, 1, T + 2), Err(StoreError::Conflict(_))));
+    assert!(matches!(
+        h.store.update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, 1, T + 2),
+        Err(StoreError::Conflict(_))
+    ));
     assert!(h.store.update_profile_config(&h.mom, &pid("kid-hw"), &mom_prof.config, 1, T).is_err());
     let kid_prof = h.store.get_profile(&h.kid, &pid("kid-hw")).unwrap();
     assert!(is_forbidden(h.store.update_profile_config(&h.kid, &pid("kid-hw"), &kid_prof.config, 1, T)));
@@ -320,7 +397,8 @@ fn config_toml_round_trips_and_mirrors_to_disk() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("[plugins.\"builtin.coding\"]") && text.contains("enabled = false"), "{text}");
     // hand-edit: turn on the scheduler and set a profile locale, then import
-    let edited = text.replace("[plugins.\"builtin.scheduler\"]\nenabled = false", "[plugins.\"builtin.scheduler\"]\nenabled = true");
+    let edited = text
+        .replace("[plugins.\"builtin.scheduler\"]\nenabled = false", "[plugins.\"builtin.scheduler\"]\nenabled = true");
     assert_ne!(edited, text);
     std::fs::write(&path, format!("locale = \"en\"\n{edited}")).unwrap();
     let imported = h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 5).unwrap();
@@ -329,9 +407,15 @@ fn config_toml_round_trips_and_mirrors_to_disk() {
     assert_eq!(imported.config_version, 2);
     // bad files are rejected and change nothing
     std::fs::write(&path, "locale = \"fr\"\n").unwrap();
-    assert!(matches!(h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6), Err(StoreError::Invalid(_))));
+    assert!(matches!(
+        h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6),
+        Err(StoreError::Invalid(_))
+    ));
     std::fs::write(&path, "this is [not toml").unwrap();
-    assert!(matches!(h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6), Err(StoreError::Invalid(_))));
+    assert!(matches!(
+        h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6),
+        Err(StoreError::Invalid(_))
+    ));
     assert_eq!(h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap().config_version, 2);
     // a locked profile's owner cannot sneak changes in through the file
     let kid_path = h.store.export_profile_config(&layout, &h.admin, &pid("kid-hw")).unwrap();
@@ -357,9 +441,16 @@ fn workspace_memory_needs_confirmation_and_records_its_source() {
     assert!(h.store.list_pending_memories(&h.kid).unwrap().is_empty());
     assert!(is_forbidden(h.store.confirm_memory(&h.kid, "m1", T)));
     let c = h.store.confirm_memory(&h.mom, "m1", T + 1).unwrap();
-    assert_eq!((c.status, c.confirmed_by.as_ref(), c.confirmed_at), (MemoryStatus::Active, Some(&uid("mom")), Some(T + 1)));
+    assert_eq!(
+        (c.status, c.confirmed_by.as_ref(), c.confirmed_at),
+        (MemoryStatus::Active, Some(&uid("mom")), Some(T + 1))
+    );
     assert_eq!(h.store.search_memories(&h.admin, "Dentist", None).unwrap().len(), 1);
-    assert_eq!(h.store.search_memories(&h.kid, "Dentist", None).unwrap().len(), 0, "the kids template turns shared memory off");
+    assert_eq!(
+        h.store.search_memories(&h.kid, "Dentist", None).unwrap().len(),
+        0,
+        "the kids template turns shared memory off"
+    );
     assert!(matches!(h.store.confirm_memory(&h.mom, "m1", T), Err(StoreError::Conflict(_))));
     assert!(h.store.list_audit_events(&h.admin, 50).unwrap().iter().any(|e| e.0 == "workspace_memory.confirm"));
 }
@@ -367,7 +458,10 @@ fn workspace_memory_needs_confirmation_and_records_its_source() {
 #[test]
 fn team_workspaces_require_admin_confirmation() {
     let h = household(WorkspaceKind::Team);
-    assert_eq!(h.store.get_workspace(&h.admin).unwrap().settings.shared_memory_confirmation, SharedMemoryConfirmation::Admin);
+    assert_eq!(
+        h.store.get_workspace(&h.admin).unwrap().settings.shared_memory_confirmation,
+        SharedMemoryConfirmation::Admin
+    );
     mem(&h, &h.mom, "m1", MemoryScope::Workspace, "Return policy: 30 days", MemorySource::User);
     assert!(is_forbidden(h.store.confirm_memory(&h.mom, "m1", T)));
     assert_eq!(h.store.list_pending_memories(&h.admin).unwrap().len(), 1);
@@ -396,14 +490,20 @@ fn recall_prefers_narrow_scopes_honours_profile_switches_and_handles_chinese() {
     h.store.confirm_memory(&h.mom, "w", T).unwrap();
     mem(&h, &h.mom, "u", MemoryScope::User, "周五晚饭不吃辣 (user)", MemorySource::User);
     mem(&h, &h.mom, "p", MemoryScope::Profile, "周五晚饭提醒买菜 (profile)", MemorySource::User);
-    let scopes: Vec<_> = h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().into_iter().map(|m| m.scope).collect();
+    let scopes: Vec<_> =
+        h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().into_iter().map(|m| m.scope).collect();
     assert_eq!(scopes, [MemoryScope::Profile, MemoryScope::User, MemoryScope::Workspace]);
     assert_eq!(h.store.search_memories(&h.mom, "周五晚饭", Some(1)).unwrap().len(), 1);
     let mut prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
     prof.config.memory.use_workspace_memory = false;
     h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
-    assert!(h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().iter().all(|m| m.scope != MemoryScope::Workspace));
-    assert!(h.store.search_memories(&h.mom, "\" OR *", None).unwrap().is_empty(), "query syntax is quoted, not interpreted");
+    assert!(
+        h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().iter().all(|m| m.scope != MemoryScope::Workspace)
+    );
+    assert!(
+        h.store.search_memories(&h.mom, "\" OR *", None).unwrap().is_empty(),
+        "query syntax is quoted, not interpreted"
+    );
     // trigram FTS needs 3+ chars; 2-char Chinese words fall back to LIKE (still scoped, wildcards are literal)
     assert_eq!(h.store.search_memories(&h.mom, "买菜", None).unwrap().len(), 1);
     assert!(h.store.search_memories(&h.mom, "%", None).unwrap().is_empty());
@@ -418,7 +518,10 @@ fn agent_proposals_stay_pending_unless_the_profile_auto_adopts() {
     let mut prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
     prof.config.memory.auto_adopt = true;
     h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
-    assert_eq!(mem(&h, &h.mom, "a2", MemoryScope::User, "likes soy milk", MemorySource::Agent).status, MemoryStatus::Active);
+    assert_eq!(
+        mem(&h, &h.mom, "a2", MemoryScope::User, "likes soy milk", MemorySource::Agent).status,
+        MemoryStatus::Active
+    );
     assert_eq!(
         mem(&h, &h.mom, "a3", MemoryScope::Workspace, "milk is in the fridge", MemorySource::Agent).status,
         MemoryStatus::PendingReview,
@@ -462,7 +565,17 @@ fn scheduled_tasks_are_admin_only_and_belong_to_one_profile() {
     for want in ["scheduled_task.create", "scheduled_task.update", "scheduled_task.delete"] {
         assert!(ev.iter().any(|e| e == want), "{want} in {ev:?}");
     }
-    assert!(is_not_found(h.store.create_scheduled_task(&h.admin, "t2", &pid("nope"), "n", "p", &sched, PermissionMode::DontAsk, None, T)));
+    assert!(is_not_found(h.store.create_scheduled_task(
+        &h.admin,
+        "t2",
+        &pid("nope"),
+        "n",
+        "p",
+        &sched,
+        PermissionMode::DontAsk,
+        None,
+        T
+    )));
 }
 
 // ---- tool-call audit ----------------------------------------------------------------------------
@@ -504,7 +617,10 @@ fn every_tool_call_is_recorded_with_who_which_profile_and_what() {
     let all = h.store.list_tool_calls(&h.admin, None, 10).unwrap();
     assert_eq!(all.len(), 2);
     let (kid_call, mom_call) = (&all[0], &all[1]); // newest first
-    assert_eq!((kid_call.user_id.as_str(), kid_call.profile_id.as_str(), kid_call.tool.as_str()), ("kid", "kid-hw", "bash"));
+    assert_eq!(
+        (kid_call.user_id.as_str(), kid_call.profile_id.as_str(), kid_call.tool.as_str()),
+        ("kid", "kid-hw", "bash")
+    );
     assert_eq!((kid_call.decision, kid_call.status), (AuditDecision::Deny, ToolCallStatus::Denied));
     assert_eq!(
         (mom_call.user_id.as_str(), mom_call.profile_id.as_str(), mom_call.action.as_str(), mom_call.resource.as_str()),
@@ -525,7 +641,10 @@ fn tool_call_records_are_append_only_and_complete_once() {
     let h = household(WorkspaceKind::Household);
     h.store.begin_tool_call(&h.mom, &record(&h.mom, "tc1", "s")).unwrap();
     h.store.finish_tool_call(&h.mom, "tc1", ToolCallStatus::Error, "boom", T + 1).unwrap();
-    assert!(matches!(h.store.finish_tool_call(&h.mom, "tc1", ToolCallStatus::Ok, "again", T + 2), Err(StoreError::Sqlite(_))));
+    assert!(matches!(
+        h.store.finish_tool_call(&h.mom, "tc1", ToolCallStatus::Ok, "again", T + 2),
+        Err(StoreError::Sqlite(_))
+    ));
     assert!(h.store.conn.execute("DELETE FROM tool_calls", []).is_err());
     h.store.begin_tool_call(&h.mom, &record(&h.mom, "tc2", "s")).unwrap();
     assert!(h.store.conn.execute("UPDATE tool_calls SET user_id = 'kid' WHERE id = 'tc2'", []).is_err());
@@ -609,7 +728,10 @@ fn layout_paths_follow_the_documented_tree_and_reject_traversal() {
     assert_eq!(l.workspace_dir().to_str(), Some("/h/data/workspace"));
     assert_eq!(l.user_memory_dir(&u).unwrap().to_str(), Some("/h/data/users/u1/memory"));
     assert_eq!(l.profile_config_path(&u, &p).unwrap().to_str(), Some("/h/data/users/u1/profiles/p1/config.toml"));
-    assert_eq!(l.session_dir(&u, &p, &SessionId::new("s9")).unwrap().to_str(), Some("/h/data/users/u1/profiles/p1/sessions/s9"));
+    assert_eq!(
+        l.session_dir(&u, &p, &SessionId::new("s9")).unwrap().to_str(),
+        Some("/h/data/users/u1/profiles/p1/sessions/s9")
+    );
     for bad in ["", ".", "..", "../x", "a/b", "a\\b", "a\0b", "naïve"] {
         assert!(safe_segment(bad).is_err(), "{bad:?}");
         assert!(l.user_dir(&uid(bad)).is_err());
@@ -624,7 +746,11 @@ fn ensure_dirs_creates_private_directories() {
     let tmp = tempfile::tempdir().unwrap();
     let l = DataLayout::new(tmp.path());
     l.ensure_profile_dirs(&uid("u1"), &pid("p1")).unwrap();
-    for d in [l.user_files_dir(&uid("u1")).unwrap(), l.profile_memory_dir(&uid("u1"), &pid("p1")).unwrap(), l.workspace_dir()] {
+    for d in [
+        l.user_files_dir(&uid("u1")).unwrap(),
+        l.profile_memory_dir(&uid("u1"), &pid("p1")).unwrap(),
+        l.workspace_dir(),
+    ] {
         assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700, "{d:?}");
     }
 }

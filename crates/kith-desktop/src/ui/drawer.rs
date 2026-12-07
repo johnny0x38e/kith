@@ -150,11 +150,11 @@ impl AppView {
                     .min_h(px(44.))
                     .gap_2()
                     .items_center()
-                    .child(Icon::new(if d.allowed { IconName::CircleCheck } else { IconName::CircleX }).small().text_color(if d.allowed {
-                        theme.success
-                    } else {
-                        theme.danger
-                    }))
+                    .child(
+                        Icon::new(if d.allowed { IconName::CircleCheck } else { IconName::CircleX })
+                            .small()
+                            .text_color(if d.allowed { theme.success } else { theme.danger }),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -196,7 +196,9 @@ impl AppView {
                         .border_color(theme.border)
                         .bg(theme.background)
                         .child(div().flex_1().min_w_0().text_sm().child(m.text))
-                        .when(m.pending, |this| this.child(Tag::warning().small().outline().child(t("memory.pending")))),
+                        .when(m.pending, |this| {
+                            this.child(Tag::warning().small().outline().child(t("memory.pending")))
+                        }),
                 );
             }
             col = col.child(

@@ -181,7 +181,10 @@ pub const TEMPLATE_OFFICE: &str = "office_assistant";
 pub const TEMPLATE_KIDS: &str = "kids_homework";
 
 fn plugin_map(items: &[(&str, bool)]) -> BTreeMap<String, PluginSetting> {
-    items.iter().map(|(id, on)| ((*id).to_string(), if *on { PluginSetting::on() } else { PluginSetting::off() })).collect()
+    items
+        .iter()
+        .map(|(id, on)| ((*id).to_string(), if *on { PluginSetting::on() } else { PluginSetting::off() }))
+        .collect()
 }
 
 /// The built-in templates. `daily_assistant` is the default for family members: **coding tools and

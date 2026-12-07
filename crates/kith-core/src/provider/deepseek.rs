@@ -69,7 +69,9 @@ pub fn from_env() -> Result<OpenAiCompatProvider, ProviderError> {
 
 /// Same as [`from_env`] with explicit values (testable without touching the process environment).
 pub fn from_values(api_key: Option<String>, base_url: Option<String>) -> Result<OpenAiCompatProvider, ProviderError> {
-    let key = api_key.filter(|k| !k.trim().is_empty()).ok_or_else(|| ProviderError::Auth(format!("{API_KEY_ENV} is not set")))?;
+    let key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| ProviderError::Auth(format!("{API_KEY_ENV} is not set")))?;
     let base = base_url.filter(|b| !b.trim().is_empty());
     Ok(OpenAiCompatProvider::new(config(Some(key.trim().to_string()), base)))
 }

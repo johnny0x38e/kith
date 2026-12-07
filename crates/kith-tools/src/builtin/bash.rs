@@ -32,7 +32,12 @@ impl Tool for BashTool {
     fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let cmd = str_field(input, "command")?;
         let risk = if CRITICAL_MARKERS.iter().any(|m| cmd.contains(m)) { Risk::Critical } else { Risk::Exec };
-        Ok(ActionAssessment { action: "bash.exec".into(), resource: cmd.to_string(), risk, summary: format!("Run: {cmd}") })
+        Ok(ActionAssessment {
+            action: "bash.exec".into(),
+            resource: cmd.to_string(),
+            risk,
+            summary: format!("Run: {cmd}"),
+        })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
@@ -90,7 +95,11 @@ mod tests {
 
     #[tokio::test]
     async fn runs_echo() {
-        let ctx = ToolContext { session_id: SessionId::new("t"), cwd: std::env::temp_dir(), cancel: CancellationToken::new() };
+        let ctx = ToolContext {
+            session_id: SessionId::new("t"),
+            cwd: std::env::temp_dir(),
+            cancel: CancellationToken::new(),
+        };
         let out = BashTool.call(json!({"command": "echo hi"}), &ctx).await.unwrap();
         assert!(out.content.contains("hi") && !out.is_error);
     }

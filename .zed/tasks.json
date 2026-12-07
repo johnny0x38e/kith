@@ -1,0 +1,71 @@
+// Zed tasks for Kith; each one calls a recipe in the Justfile.
+// Kith 的 Zed 任务，每个都调用 Justfile 里的命令。
+[
+    {
+        "label": "just ci",
+        "command": "just",
+        "args": [
+            "ci"
+        ]
+    },
+    {
+        "label": "just fmt",
+        "command": "just",
+        "args": [
+            "fmt"
+        ]
+    },
+    {
+        "label": "just lint",
+        "command": "just",
+        "args": [
+            "lint"
+        ]
+    },
+    {
+        "label": "just test",
+        "command": "just",
+        "args": [
+            "test"
+        ]
+    },
+    {
+        "label": "just check",
+        "command": "just",
+        "args": [
+            "check"
+        ]
+    },
+    {
+        "label": "just check-desktop",
+        "command": "just",
+        "args": [
+            "check-desktop"
+        ]
+    },
+    {
+        "label": "just check-wasm",
+        "command": "just",
+        "args": [
+            "check-wasm"
+        ]
+    },
+    {
+        "label": "just kithd",
+        "command": "just",
+        "args": [
+            "kithd"
+        ],
+        "use_new_terminal": true,
+        "allow_concurrent_runs": false
+    },
+    {
+        "label": "just desktop",
+        "command": "just",
+        "args": [
+            "desktop"
+        ],
+        "use_new_terminal": true,
+        "allow_concurrent_runs": false
+    }
+]

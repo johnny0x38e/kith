@@ -78,7 +78,10 @@ pub trait Tool: Send + Sync {
 }
 
 pub(crate) fn str_field<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    input.get(key).and_then(Value::as_str).ok_or_else(|| ToolError::InvalidInput(format!("missing string field `{key}`")))
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::InvalidInput(format!("missing string field `{key}`")))
 }
 
 pub(crate) fn resolve(ctx: &ToolContext, p: &str) -> PathBuf {

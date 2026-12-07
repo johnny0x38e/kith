@@ -34,7 +34,8 @@ pub struct AppView {
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat.composer.placeholder")));
+        let composer =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat.composer.placeholder")));
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.send_message(window, cx);
@@ -155,7 +156,13 @@ impl Render for AppView {
         let drawer_open = self.drawer_open[self.pi()];
         h_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_resizable("main-split")
-                .child(resizable_panel().size(px(272.)).size_range(px(220.)..px(360.)).fixed().child(self.render_sidebar(cx)))
+                .child(
+                    resizable_panel()
+                        .size(px(272.))
+                        .size_range(px(220.)..px(360.))
+                        .fixed()
+                        .child(self.render_sidebar(cx)),
+                )
                 .child(resizable_panel().size_range(px(420.)..px(4000.)).child(self.render_main(window, cx)))
                 .child(
                     resizable_panel()

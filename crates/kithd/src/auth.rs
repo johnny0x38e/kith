@@ -22,7 +22,12 @@ mod tests {
 
     #[test]
     fn only_admins_manage_workspace_rules() {
-        let p = |role| Principal { workspace_id: WorkspaceId::new("w"), user_id: UserId::new("u"), profile_id: ProfileId::new("p"), role };
+        let p = |role| Principal {
+            workspace_id: WorkspaceId::new("w"),
+            user_id: UserId::new("u"),
+            profile_id: ProfileId::new("p"),
+            role,
+        };
         assert!(can_manage_workspace_rules(&p(Role::Admin)).is_ok());
         assert!(can_manage_workspace_rules(&p(Role::Member)).is_err());
     }

@@ -54,7 +54,8 @@ impl I18n {
             // en/zh-CN are LTR. Revisit when an RTL locale is added.
             bundle.set_use_isolating(false);
             for (_, name, src) in RESOURCES.iter().filter(|(l, _, _)| *l == locale) {
-                let res = FluentResource::try_new((*src).to_string()).unwrap_or_else(|(_, errs)| panic!("{locale}/{name}: {errs:?}"));
+                let res = FluentResource::try_new((*src).to_string())
+                    .unwrap_or_else(|(_, errs)| panic!("{locale}/{name}: {errs:?}"));
                 bundle.add_resource(res).unwrap_or_else(|errs| panic!("{locale}/{name}: duplicate ids {errs:?}"));
             }
             bundles.push((locale, bundle));
@@ -149,8 +150,10 @@ impl I18n {
     pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
         let loc = normalize_locale(content_locale).unwrap_or(DEFAULT_LOCALE);
         let language = self.t(loc, &format!("language-name-{loc}"));
-        let mut parts =
-            vec![self.t(loc, "prompt-core-system"), self.t_args(loc, "prompt-language", &[("language", FluentValue::from(language))])];
+        let mut parts = vec![
+            self.t(loc, "prompt-core-system"),
+            self.t_args(loc, "prompt-language", &[("language", FluentValue::from(language))]),
+        ];
         if !persona.trim().is_empty() {
             parts.push(persona.trim().to_string());
         }
@@ -189,7 +192,10 @@ mod tests {
             ),
             "bash 想要对 ls 执行 bash.exec"
         );
-        assert_eq!(i18n().t_args("en", "error-rate-limited", &[("seconds", 7.into())]), "Too many requests. Try again in 7 seconds.");
+        assert_eq!(
+            i18n().t_args("en", "error-rate-limited", &[("seconds", 7.into())]),
+            "Too many requests. Try again in 7 seconds."
+        );
     }
 
     #[test]
@@ -250,7 +256,10 @@ mod tests {
         assert_eq!((en.name.as_str(), zh.name.as_str()), ("Daily assistant", "日常助手"));
         assert!(zh.config.persona.system_prompt.starts_with("你是"));
         // only text changes: plugins/permissions/locks are identical
-        assert_eq!((en.config.plugins.clone(), en.locked, en.rules.clone()), (tpl.config.plugins.clone(), tpl.locked, tpl.rules.clone()));
+        assert_eq!(
+            (en.config.plugins.clone(), en.locked, en.rules.clone()),
+            (tpl.config.plugins.clone(), tpl.locked, tpl.rules.clone())
+        );
         assert_eq!(zh.config.plugins, tpl.config.plugins);
     }
 

@@ -128,7 +128,8 @@ impl Provider for OpenAiCompatProvider {
         let resp = http.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
         let status = resp.status();
         if !status.is_success() {
-            let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let retry_after =
+                resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
             let text = resp.text().await.unwrap_or_default();
             return Err(map_http_error(status.as_u16(), retry_after, &text));
         }

@@ -27,7 +27,8 @@ impl Tool for GrepTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let root = input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let root =
+            input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
         Ok(ActionAssessment {
             action: "fs.read".into(),
             resource: root.display().to_string(),

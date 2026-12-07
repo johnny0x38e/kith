@@ -1,0 +1,45 @@
+{
+    "format_on_save": "on",
+    "formatter": "language_server",
+    "lsp": {
+        "rust-analyzer": {
+            "initialization_options": {
+                "check": {
+                    "command": "clippy",
+                },
+                "rustfmt": {
+                    "extraArgs": [
+                        "--config",
+                        "max_width=120,use_small_heuristics=Max"
+                    ],
+                },
+                "lens": {
+                    "enable": true,
+                    "references": {
+                        "adt": {
+                            "enable": true,
+                        },
+                        "enumVariant": {
+                            "enable": true,
+                        },
+                        "method": {
+                            "enable": true,
+                        },
+                        "trait": {
+                            "enable": true,
+                        },
+                    },
+                    "implementations": {
+                        "enable": true,
+                    },
+                    "run": {
+                        "enable": true,
+                    },
+                    "debug": {
+                        "enable": true,
+                    },
+                },
+            },
+        },
+    }
+}

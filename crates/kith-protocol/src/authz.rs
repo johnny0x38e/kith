@@ -114,14 +114,24 @@ mod tests {
     use crate::ids::{ProfileId, WorkspaceId};
 
     fn p(user: &str, role: Role) -> Principal {
-        Principal { workspace_id: WorkspaceId::new("w"), user_id: UserId::new(user), profile_id: ProfileId::new("p"), role }
+        Principal {
+            workspace_id: WorkspaceId::new("w"),
+            user_id: UserId::new(user),
+            profile_id: ProfileId::new("p"),
+            role,
+        }
     }
 
     #[test]
     fn only_admins_change_household_config_and_schedules() {
         let (admin, member) = (p("a", Role::Admin), p("m", Role::Member));
         let owner = UserId::new("m");
-        for act in [Action::ManageWorkspace, Action::ManageUsers, Action::LockProfile, Action::WriteScheduledTask { owner: &owner }] {
+        for act in [
+            Action::ManageWorkspace,
+            Action::ManageUsers,
+            Action::LockProfile,
+            Action::WriteScheduledTask { owner: &owner },
+        ] {
             assert!(authorize(&admin, &act).is_ok(), "{act:?}");
             assert!(authorize(&member, &act).is_err(), "{act:?}");
         }
@@ -154,10 +164,16 @@ mod tests {
         let (admin, mom, dad) = (p("a", Role::Admin), p("mom", Role::Member), p("dad", Role::Member));
         let proposer = UserId::new("mom");
         let author = |pr: &Principal| {
-            authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Author })
+            authorize(
+                pr,
+                &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Author },
+            )
         };
         let admin_only = |pr: &Principal| {
-            authorize(pr, &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Admin })
+            authorize(
+                pr,
+                &Action::ConfirmWorkspaceMemory { proposer: &proposer, policy: SharedMemoryConfirmation::Admin },
+            )
         };
         assert!(author(&mom).is_ok() && author(&admin).is_ok() && author(&dad).is_err());
         assert!(admin_only(&admin).is_ok() && admin_only(&mom).is_err());

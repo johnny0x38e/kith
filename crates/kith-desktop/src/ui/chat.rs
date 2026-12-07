@@ -11,13 +11,20 @@ use gpui_kit::component::message::{Message, MessageAlignment, MessageContent};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use kith_protocol::permission::Risk;
 
 impl AppView {
     pub(super) fn render_main(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().size_full().min_w_0().child(self.render_toolbar(cx)).child(self.render_conversation(cx)).child(self.render_composer(cx))
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .child(self.render_toolbar(cx))
+            .child(self.render_conversation(cx))
+            .child(self.render_composer(cx))
     }
 
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -75,9 +82,13 @@ impl AppView {
                     let mut stack = v_flex().w_full().min_w_0().gap_3();
                     for (bi, block) in blocks.iter().enumerate() {
                         stack = match block {
-                            Block::Markdown(md) => {
-                                stack.child(div().w_full().min_w_0().text_sm().child(TextView::markdown(format!("md-{pi}-{ti}-{bi}"), *md)))
-                            }
+                            Block::Markdown(md) => stack.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .child(TextView::markdown(format!("md-{pi}-{ti}-{bi}"), *md)),
+                            ),
                             Block::Tool(call) => {
                                 let status = self.tool_status(call.status, false);
                                 stack.child(self.render_tool_card(call, status, cx))
@@ -91,15 +102,27 @@ impl AppView {
         }
         for (si, text) in self.sent[pi].iter().enumerate() {
             column = column.child(user_message(text));
-            column =
-                column.child(div().id(("mock-reply", si)).text_sm().text_color(cx.theme().muted_foreground).child(t("chat.mock_reply")));
+            column = column.child(
+                div()
+                    .id(("mock-reply", si))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t("chat.mock_reply")),
+            );
         }
 
         if std::mem::take(&mut self.stick_bottom) {
             self.chat_scroll.scroll_to_bottom();
             cx.notify();
         }
-        div().id("chat-scroll").track_scroll(&self.chat_scroll).flex_1().min_h_0().w_full().overflow_y_scroll().child(column)
+        div()
+            .id("chat-scroll")
+            .track_scroll(&self.chat_scroll)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(column)
     }
 
     /// Collapsible tool-call card: one header row (name, target, status), output on expand.
@@ -108,7 +131,8 @@ impl AppView {
         let id = call.id;
         let open = self.open_tools.contains(id);
         let gated = self.tool_is_gated(id);
-        let output = if gated && status == ToolStatus::Done { "test result: ok. 12 passed; 0 failed" } else { call.output };
+        let output =
+            if gated && status == ToolStatus::Done { "test result: ok. 12 passed; 0 failed" } else { call.output };
 
         let header = h_flex()
             .id(SharedString::from(format!("tool-head-{id}")))
@@ -132,7 +156,11 @@ impl AppView {
                     .child(call.target),
             )
             .child(status_view(status, call.duration, cx))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(theme.muted_foreground));
+            .child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .small()
+                    .text_color(theme.muted_foreground),
+            );
 
         let body = div()
             .w_full()
@@ -182,17 +210,25 @@ impl AppView {
                 .rounded(theme.radius_lg)
                 .border_1()
                 .border_color(theme.border)
-                .child(Icon::new(if allowed { IconName::CircleCheck } else { IconName::CircleX }).small().text_color(if allowed {
-                    theme.success
-                } else {
-                    theme.danger
-                }))
+                .child(
+                    Icon::new(if allowed { IconName::CircleCheck } else { IconName::CircleX })
+                        .small()
+                        .text_color(if allowed { theme.success } else { theme.danger }),
+                )
                 .child(div().text_sm().child(format!(
                     "{} · {}",
                     if allowed { t("approval.allowed") } else { t("approval.denied") },
                     approval.tool
                 )))
-                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(approval.preview))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(approval.preview),
+                )
                 .into_any_element();
         }
 
@@ -201,10 +237,16 @@ impl AppView {
             .button(Button::new("approval-always-main").label(t("approval.always")).ghost())
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
-                for key in ["approval.always.session", "approval.always.profile", "approval.always.user", "approval.always.workspace"] {
+                for key in [
+                    "approval.always.session",
+                    "approval.always.profile",
+                    "approval.always.user",
+                    "approval.always.workspace",
+                ] {
                     let weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(t(key)).on_click(move |_, _, cx| {
-                        weak.update(cx, |this, cx| this.resolve_approval(ApprovalState::Allowed { by_rule: true }, cx)).ok();
+                        weak.update(cx, |this, cx| this.resolve_approval(ApprovalState::Allowed { by_rule: true }, cx))
+                            .ok();
                     }));
                 }
                 menu
@@ -249,12 +291,9 @@ impl AppView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(
-                        Button::new("approval-allow")
-                            .primary()
-                            .label(t("approval.allow"))
-                            .on_click(cx.listener(|this, _, _, cx| this.resolve_approval(ApprovalState::Allowed { by_rule: false }, cx))),
-                    )
+                    .child(Button::new("approval-allow").primary().label(t("approval.allow")).on_click(cx.listener(
+                        |this, _, _, cx| this.resolve_approval(ApprovalState::Allowed { by_rule: false }, cx),
+                    )))
                     .child(
                         Button::new("approval-deny")
                             .outline()
@@ -285,7 +324,13 @@ impl AppView {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(Button::new("attach").ghost().small().icon(IconName::Plus).tooltip(t("chat.composer.attach")))
+                        .child(
+                            Button::new("attach")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Plus)
+                                .tooltip(t("chat.composer.attach")),
+                        )
                         .child(Button::new("mode").ghost().small().label(t("mode.manual")))
                         .child(div().flex_1())
                         .child(div().text_xs().text_color(theme.muted_foreground).child("claude-sonnet-4-5"))
@@ -303,9 +348,9 @@ impl AppView {
 }
 
 fn user_message(text: &str) -> impl IntoElement {
-    Message::new()
-        .alignment(MessageAlignment::End)
-        .content(MessageContent::new().bubble(Bubble::new().with_variant(BubbleVariant::Secondary).child(text.to_string())))
+    Message::new().alignment(MessageAlignment::End).content(
+        MessageContent::new().bubble(Bubble::new().with_variant(BubbleVariant::Secondary).child(text.to_string())),
+    )
 }
 
 pub(super) fn tool_icon(name: &str) -> IconName {
@@ -336,6 +381,13 @@ pub(super) fn status_view(status: ToolStatus, detail: &str, cx: &App) -> AnyElem
         ToolStatus::Error => Icon::new(IconName::CircleX).xsmall().text_color(color).into_any_element(),
         ToolStatus::Waiting => Icon::new(IconName::CircleAlert).xsmall().text_color(color).into_any_element(),
     };
-    let text = if status == ToolStatus::Done && !detail.is_empty() { SharedString::from(detail.to_string()) } else { label };
-    h_flex().gap_1().items_center().flex_none().child(icon).child(div().text_xs().text_color(color).child(text)).into_any_element()
+    let text =
+        if status == ToolStatus::Done && !detail.is_empty() { SharedString::from(detail.to_string()) } else { label };
+    h_flex()
+        .gap_1()
+        .items_center()
+        .flex_none()
+        .child(icon)
+        .child(div().text_xs().text_color(color).child(text))
+        .into_any_element()
 }

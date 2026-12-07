@@ -221,7 +221,10 @@ pub fn decisions(profile: ProfileKind) -> Vec<Decision> {
             d("git push origin main", false, "approval.by.rule", "昨天"),
         ],
         ProfileKind::Daily => {
-            vec![d("读取家庭日历", true, "approval.by.rule", "刚刚"), d("订购蛋糕（外部网站）", false, "approval.by.human", "昨天")]
+            vec![
+                d("读取家庭日历", true, "approval.by.rule", "刚刚"),
+                d("订购蛋糕（外部网站）", false, "approval.by.human", "昨天"),
+            ]
         }
     }
 }

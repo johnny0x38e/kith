@@ -59,7 +59,12 @@ mod tests {
 
     #[test]
     fn event_roundtrip() {
-        let e = EventEnvelope { session_id: SessionId::new("s1"), seq: 7, ts: 0, event: AgentEvent::TextDelta { text: "x".into() } };
+        let e = EventEnvelope {
+            session_id: SessionId::new("s1"),
+            seq: 7,
+            ts: 0,
+            event: AgentEvent::TextDelta { text: "x".into() },
+        };
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<EventEnvelope>(&j).unwrap(), e);
     }

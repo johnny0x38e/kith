@@ -65,7 +65,11 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
         convert_message(m, replay_reasoning, &mut messages);
     }
 
-    let max_tokens = cfg.models.iter().find(|m| m.id == req.model).map_or(req.max_tokens, |m| req.max_tokens.min(m.max_output.max(1)));
+    let max_tokens = cfg
+        .models
+        .iter()
+        .find(|m| m.id == req.model)
+        .map_or(req.max_tokens, |m| req.max_tokens.min(m.max_output.max(1)));
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
     body.insert("messages".into(), Value::Array(messages));

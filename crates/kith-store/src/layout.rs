@@ -122,9 +122,17 @@ impl DataLayout {
             .iter()
             .filter(|u| *u != me)
             .filter_map(|u| self.user_dir(u).ok())
-            .map(|dir| RuleSpec { effect: Effect::Deny, action: "fs.*".into(), resource: format!("{}*", dir.display()) })
+            .map(|dir| RuleSpec {
+                effect: Effect::Deny,
+                action: "fs.*".into(),
+                resource: format!("{}*", dir.display()),
+            })
             .collect();
-        rules.push(RuleSpec { effect: Effect::Deny, action: "fs.*".into(), resource: format!("{}*", self.db_path().display()) });
+        rules.push(RuleSpec {
+            effect: Effect::Deny,
+            action: "fs.*".into(),
+            resource: format!("{}*", self.db_path().display()),
+        });
         rules
     }
 }

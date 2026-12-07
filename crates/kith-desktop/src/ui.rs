@@ -34,7 +34,8 @@ pub fn run() {
             titlebar: Some(TitlebarOptions { title: Some(i18n::t("app.name")), ..Default::default() }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::AppView::new(window, cx))).expect("Failed to open window");
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::AppView::new(window, cx)))
+            .expect("Failed to open window");
         cx.activate(true);
     });
 }

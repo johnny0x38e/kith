@@ -55,7 +55,10 @@ struct ChildSink {
 
 impl EventSink for ChildSink {
     fn emit(&self, event: AgentEvent) {
-        if matches!(event, AgentEvent::PermissionRequested { .. } | AgentEvent::PermissionResolved { .. } | AgentEvent::Error { .. }) {
+        if matches!(
+            event,
+            AgentEvent::PermissionRequested { .. } | AgentEvent::PermissionResolved { .. } | AgentEvent::Error { .. }
+        ) {
             self.parent.emit(event);
         }
     }
@@ -79,7 +82,12 @@ pub struct AgentConfig {
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        Self { model: "mock-1".into(), system_prompt: "You are Kith, a capable assistant.".into(), max_steps: 50, max_tokens: 8192 }
+        Self {
+            model: "mock-1".into(),
+            system_prompt: "You are Kith, a capable assistant.".into(),
+            max_steps: 50,
+            max_tokens: 8192,
+        }
     }
 }
 
@@ -100,7 +108,12 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn new(provider: Arc<dyn Provider>, tools: ToolRegistry, approver: Arc<dyn Approver>, sink: Arc<dyn EventSink>) -> Self {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        tools: ToolRegistry,
+        approver: Arc<dyn Approver>,
+        sink: Arc<dyn EventSink>,
+    ) -> Self {
         Self {
             provider,
             tools,
@@ -116,7 +129,12 @@ impl Agent {
     }
 
     fn window(&self) -> u64 {
-        self.provider.models().iter().find(|m| m.id == self.config.model).map(|m| m.context_window as u64).unwrap_or(200_000)
+        self.provider
+            .models()
+            .iter()
+            .find(|m| m.id == self.config.model)
+            .map(|m| m.context_window as u64)
+            .unwrap_or(200_000)
     }
 
     fn commit(&self, session: &mut SessionState, message: Message) {
@@ -208,7 +226,11 @@ impl Agent {
                 blocks.push(ContentBlock::Text { text });
             }
             for (id, name, input) in &calls {
-                blocks.push(ContentBlock::ToolUse { id: ToolCallId::new(id.clone()), name: name.clone(), input: input.clone() });
+                blocks.push(ContentBlock::ToolUse {
+                    id: ToolCallId::new(id.clone()),
+                    name: name.clone(),
+                    input: input.clone(),
+                });
             }
             if !blocks.is_empty() {
                 self.commit(session, Message::assistant(blocks));
@@ -331,7 +353,9 @@ impl Agent {
                 let status = if out.is_error { ToolCallStatus::Error } else { ToolCallStatus::Ok };
                 (out.content, out.is_error, status)
             }
-            Err(kith_tools::ToolError::Cancelled) => ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted),
+            Err(kith_tools::ToolError::Cancelled) => {
+                ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted)
+            }
             Err(e) => (format!("tool error: {e}"), true, ToolCallStatus::Error),
         };
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
@@ -394,11 +418,19 @@ impl Agent {
                 None => self.ask_human(session, req, cancel).await,
                 Some(auto) => match auto.review(&req, &session.messages).await {
                     ClassifierVerdict::Allow => {
-                        self.sink.emit(AgentEvent::PermissionResolved { request_id: req.id, allowed: true, by: ResolvedBy::Classifier });
+                        self.sink.emit(AgentEvent::PermissionResolved {
+                            request_id: req.id,
+                            allowed: true,
+                            by: ResolvedBy::Classifier,
+                        });
                         Ok(ResolvedBy::Classifier)
                     }
                     ClassifierVerdict::Block(reason) => {
-                        self.sink.emit(AgentEvent::PermissionResolved { request_id: req.id, allowed: false, by: ResolvedBy::Classifier });
+                        self.sink.emit(AgentEvent::PermissionResolved {
+                            request_id: req.id,
+                            allowed: false,
+                            by: ResolvedBy::Classifier,
+                        });
                         Err((format!("blocked by auto-review: {reason}"), ResolvedBy::Classifier))
                     }
                     // TODO(M2): after N consecutive blocks/unsure, escalate to the human.
@@ -426,7 +458,9 @@ impl Agent {
                 session.permissions.add_rule(Rule::new(Effect::Allow, rule_scope, &req.action, &pattern));
                 (true, Ok(ResolvedBy::Human))
             }
-            PermissionReply::Deny { reason } => (false, Err((reason.unwrap_or_else(|| "denied by user".into()), ResolvedBy::Human))),
+            PermissionReply::Deny { reason } => {
+                (false, Err((reason.unwrap_or_else(|| "denied by user".into()), ResolvedBy::Human)))
+            }
         };
         self.sink.emit(AgentEvent::PermissionResolved { request_id: req.id, allowed, by: ResolvedBy::Human });
         result
@@ -467,13 +501,21 @@ impl Agent {
             }
 
             let id = parent.fresh_id("sub");
-            let mut cs = SessionState::new(id, parent.cwd.clone(), parent.permissions.child(tighten(parent.permissions.mode, spec.mode)));
+            let mut cs = SessionState::new(
+                id,
+                parent.cwd.clone(),
+                parent.permissions.child(tighten(parent.permissions.mode, spec.mode)),
+            );
             cs.parent = Some(parent.id.clone());
             cs.depth = parent.depth + 1;
             cs.subagent = Some(spec.name.clone());
             cs.identity = parent.identity.clone();
 
-            self.sink.emit(AgentEvent::SubagentStarted { child: cs.id.clone(), name: spec.name.clone(), task: prompt.clone() });
+            self.sink.emit(AgentEvent::SubagentStarted {
+                child: cs.id.clone(),
+                name: spec.name.clone(),
+                task: prompt.clone(),
+            });
             let result = child.run_turn(&mut cs, prompt, cancel.clone()).await;
             let summary = cs
                 .messages
@@ -498,7 +540,10 @@ mod tests {
     use serde_json::json;
 
     fn tool_call(id: &str, name: &str, input: Value) -> Vec<ProviderEvent> {
-        vec![ProviderEvent::ToolCall { id: id.into(), name: name.into(), input }, ProviderEvent::Done(ProviderStop::ToolUse)]
+        vec![
+            ProviderEvent::ToolCall { id: id.into(), name: name.into(), input },
+            ProviderEvent::Done(ProviderStop::ToolUse),
+        ]
     }
 
     fn text(t: &str) -> Vec<ProviderEvent> {
@@ -507,7 +552,12 @@ mod tests {
 
     fn agent(script: Vec<Vec<ProviderEvent>>) -> (Agent, Arc<VecSink>) {
         let sink = Arc::new(VecSink::default());
-        let a = Agent::new(Arc::new(MockProvider::new(script)), ToolRegistry::with_builtin(), Arc::new(DenyAll), sink.clone());
+        let a = Agent::new(
+            Arc::new(MockProvider::new(script)),
+            ToolRegistry::with_builtin(),
+            Arc::new(DenyAll),
+            sink.clone(),
+        );
         (a, sink)
     }
 
@@ -559,7 +609,11 @@ mod tests {
         let (mut a, _) = agent(vec![
             vec![
                 ProviderEvent::ToolCall { id: "c1".into(), name: "read".into(), input: json!({"path": "a.txt"}) },
-                ProviderEvent::ToolCall { id: "c2".into(), name: "write".into(), input: json!({"path": "x.txt", "content": "z"}) },
+                ProviderEvent::ToolCall {
+                    id: "c2".into(),
+                    name: "write".into(),
+                    input: json!({"path": "x.txt", "content": "z"}),
+                },
                 ProviderEvent::Done(ProviderStop::ToolUse),
             ],
             text("done"),
@@ -582,10 +636,16 @@ mod tests {
             (read.user_id.as_str(), read.profile_id.as_str(), read.tool.as_str(), read.session_id.as_str()),
             ("mom", "mom-daily", "read", "s-audit")
         );
-        assert_eq!((read.decision, read.decided_by, read.status), (AuditDecision::Allow, ResolvedBy::Mode, ToolCallStatus::Ok));
+        assert_eq!(
+            (read.decision, read.decided_by, read.status),
+            (AuditDecision::Allow, ResolvedBy::Mode, ToolCallStatus::Ok)
+        );
         assert!(read.resource.ends_with("a.txt") && read.finished_at.is_some());
         let write = &recs[1];
-        assert_eq!((write.tool.as_str(), write.decision, write.status), ("write", AuditDecision::Deny, ToolCallStatus::Denied));
+        assert_eq!(
+            (write.tool.as_str(), write.decision, write.status),
+            ("write", AuditDecision::Deny, ToolCallStatus::Denied)
+        );
         assert!(write.output_summary.as_deref().unwrap().contains("permission denied"));
         assert!(!dir.join("x.txt").exists());
     }
@@ -607,12 +667,17 @@ mod tests {
     #[tokio::test]
     async fn subagent_returns_only_summary() {
         // parent calls task -> child answers "found it" -> parent answers "final"
-        let (a, _) =
-            agent(vec![tool_call("c1", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})), text("found it"), text("final")]);
+        let (a, _) = agent(vec![
+            tool_call("c1", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})),
+            text("found it"),
+            text("final"),
+        ]);
         let mut s = SessionState::new("s4", std::env::temp_dir(), PermissionEngine::default());
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
         match &s.messages[2].content[0] {
-            ContentBlock::ToolResult { content, is_error, .. } => assert!(content == "found it" && !is_error, "{content}"),
+            ContentBlock::ToolResult { content, is_error, .. } => {
+                assert!(content == "found it" && !is_error, "{content}")
+            }
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(s.messages.len(), 4);

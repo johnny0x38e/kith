@@ -44,13 +44,17 @@ fn json_enum<T: serde::Serialize>(v: &T) -> String {
 }
 
 fn from_json_enum<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
-    serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|e| StoreError::Invalid(format!("bad stored enum {s:?}: {e}")))
+    serde_json::from_value(serde_json::Value::String(s.to_string()))
+        .map_err(|e| StoreError::Invalid(format!("bad stored enum {s:?}: {e}")))
 }
 
 /// Only shipped locales may be stored (normalised form).
 fn checked_locale(tag: &str) -> Result<&'static str> {
     normalize_locale(tag).ok_or_else(|| {
-        StoreError::Invalid(format!("unsupported locale {tag:?} (supported: {:?})", kith_protocol::locale::SUPPORTED_LOCALES))
+        StoreError::Invalid(format!(
+            "unsupported locale {tag:?} (supported: {:?})",
+            kith_protocol::locale::SUPPORTED_LOCALES
+        ))
     })
 }
 
@@ -142,9 +146,13 @@ impl Store {
 
     pub fn get_workspace(&self, p: &Principal) -> Result<Workspace> {
         self.conn
-            .query_row("SELECT id, kind, name, settings_json FROM workspaces WHERE id = ?1", [p.workspace_id.as_str()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-            })
+            .query_row(
+                "SELECT id, kind, name, settings_json FROM workspaces WHERE id = ?1",
+                [p.workspace_id.as_str()],
+                |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                },
+            )
             .optional()?
             .map(|(id, kind, name, settings)| {
                 Ok::<_, StoreError>(Workspace {
@@ -162,7 +170,10 @@ impl Store {
         authorize(p, &Action::ManageWorkspace)?;
         checked_locale(&settings.default_locale)?;
         let text = serde_json::to_string(settings).map_err(|e| StoreError::Invalid(e.to_string()))?;
-        self.conn.execute("UPDATE workspaces SET settings_json = ?2 WHERE id = ?1", params![p.workspace_id.as_str(), text])?;
+        self.conn.execute(
+            "UPDATE workspaces SET settings_json = ?2 WHERE id = ?1",
+            params![p.workspace_id.as_str(), text],
+        )?;
         self.audit(
             Some(p),
             &p.workspace_id,
@@ -181,9 +192,16 @@ impl Store {
         authorize(p, &Action::UpgradeWorkspaceKind)?;
         let ws = self.get_workspace(p)?;
         if !ws.kind.can_upgrade_to(to) {
-            return Err(StoreError::Invalid(format!("cannot upgrade a {} workspace to {}", json_enum(&ws.kind), json_enum(&to))));
+            return Err(StoreError::Invalid(format!(
+                "cannot upgrade a {} workspace to {}",
+                json_enum(&ws.kind),
+                json_enum(&to)
+            )));
         }
-        self.conn.execute("UPDATE workspaces SET kind = ?2 WHERE id = ?1", params![p.workspace_id.as_str(), json_enum(&to)])?;
+        self.conn.execute(
+            "UPDATE workspaces SET kind = ?2 WHERE id = ?1",
+            params![p.workspace_id.as_str(), json_enum(&to)],
+        )?;
         self.audit(
             Some(p),
             &p.workspace_id,
@@ -233,7 +251,15 @@ impl Store {
         if n == 0 {
             return Err(StoreError::NotFound("user"));
         }
-        self.audit(Some(p), &p.workspace_id, events::USER_ROLE_CHANGE, "user", user.as_str(), json!({"role": role}), now)
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::USER_ROLE_CHANGE,
+            "user",
+            user.as_str(),
+            json!({"role": role}),
+            now,
+        )
     }
 
     /// Set (or clear with `None`) a user's preferred locale. The user themself or an admin.
@@ -247,7 +273,15 @@ impl Store {
         if n == 0 {
             return Err(StoreError::NotFound("user"));
         }
-        self.audit(Some(p), &p.workspace_id, events::USER_PREFS_UPDATE, "user", user.as_str(), json!({"locale": loc}), now)
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::USER_PREFS_UPDATE,
+            "user",
+            user.as_str(),
+            json!({"locale": loc}),
+            now,
+        )
     }
 
     /// Resolve the (UI, content) locales for a request made by `p`. `requested` is an explicit
@@ -321,7 +355,12 @@ impl Store {
             )
             .optional()?;
         let role = role.ok_or(StoreError::NotFound("active user/profile"))?;
-        Ok(Principal { workspace_id: ws.clone(), user_id: user.clone(), profile_id: profile.clone(), role: parse_role(&role) })
+        Ok(Principal {
+            workspace_id: ws.clone(),
+            user_id: user.clone(),
+            profile_id: profile.clone(),
+            role: parse_role(&role),
+        })
     }
 
     // ---- profiles -------------------------------------------------------------------------------
@@ -330,7 +369,8 @@ impl Store {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? != 0, r.get(6)?, r.get(7)?))
     }
 
-    const PROFILE_COLS: &'static str = "id, workspace_id, user_id, name, template_id, locked, config_toml, config_version";
+    const PROFILE_COLS: &'static str =
+        "id, workspace_id, user_id, name, template_id, locked, config_toml, config_version";
 
     fn build_profile(t: (String, String, String, String, Option<String>, bool, String, u32)) -> Result<Profile> {
         Ok(Profile {
@@ -430,7 +470,9 @@ impl Store {
             params![p.workspace_id.as_str(), id.as_str(), expected_version, text, now],
         )?;
         if n == 0 {
-            return Err(StoreError::Conflict(format!("profile {id} changed (expected config_version {expected_version})")));
+            return Err(StoreError::Conflict(format!(
+                "profile {id} changed (expected config_version {expected_version})"
+            )));
         }
         self.audit(
             Some(p),
@@ -453,11 +495,24 @@ impl Store {
         if n == 0 {
             return Err(StoreError::NotFound("profile"));
         }
-        self.audit(Some(p), &p.workspace_id, events::PROFILE_LOCK, "profile", id.as_str(), json!({"locked": locked}), now)
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::PROFILE_LOCK,
+            "profile",
+            id.as_str(),
+            json!({"locked": locked}),
+            now,
+        )
     }
 
     /// Write the profile's `config.toml` mirror from the database (DB is the source of truth).
-    pub fn export_profile_config(&self, layout: &DataLayout, p: &Principal, id: &ProfileId) -> Result<std::path::PathBuf> {
+    pub fn export_profile_config(
+        &self,
+        layout: &DataLayout,
+        p: &Principal,
+        id: &ProfileId,
+    ) -> Result<std::path::PathBuf> {
         let prof = self.get_profile(p, id)?;
         let text = render_profile_config(&prof.config)?;
         Ok(layout.write_profile_config(&prof.user_id, &prof.id, &text)?)
@@ -465,7 +520,13 @@ impl Store {
 
     /// Import a hand-edited `config.toml` back into the database (validated; same authorization and
     /// lock rules as any other config edit; bumps `config_version`).
-    pub fn import_profile_config(&self, layout: &DataLayout, p: &Principal, id: &ProfileId, now: i64) -> Result<Profile> {
+    pub fn import_profile_config(
+        &self,
+        layout: &DataLayout,
+        p: &Principal,
+        id: &ProfileId,
+        now: i64,
+    ) -> Result<Profile> {
         let cur = self.get_profile(p, id)?;
         let text = layout.read_profile_config(&cur.user_id, &cur.id)?;
         let cfg = parse_profile_config(&text)?;
@@ -611,7 +672,8 @@ impl Store {
         while let Some(r) = rows.next()? {
             let m = Self::memory_from_row(r)?;
             if m.scope != MemoryScope::Workspace
-                || authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy }).is_ok()
+                || authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy })
+                    .is_ok()
             {
                 out.push(m);
             }
@@ -629,7 +691,12 @@ impl Store {
         let short = query.chars().count() < 3;
         let (pattern, source, matcher, order) = if short {
             let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            (format!("%{escaped}%"), "memories m", "(m.content LIKE ?1 ESCAPE '\\' OR m.tags LIKE ?1 ESCAPE '\\')", "m.updated_at DESC")
+            (
+                format!("%{escaped}%"),
+                "memories m",
+                "(m.content LIKE ?1 ESCAPE '\\' OR m.tags LIKE ?1 ESCAPE '\\')",
+                "m.updated_at DESC",
+            )
         } else {
             (
                 format!("\"{}\"", query.replace('"', "\"\"")),
@@ -708,8 +775,7 @@ impl Store {
         self.get_scheduled_task(p, id)
     }
 
-    const TASK_COLS: &'static str =
-        "id, user_id, profile_id, name, prompt, schedule_json, enabled, permission_mode, updated_by, next_run_at, last_run_at";
+    const TASK_COLS: &'static str = "id, user_id, profile_id, name, prompt, schedule_json, enabled, permission_mode, updated_by, next_run_at, last_run_at";
 
     fn task_from_row(ws: &WorkspaceId, r: &Row<'_>) -> Result<ScheduledTask> {
         Ok(ScheduledTask {
@@ -773,14 +839,25 @@ impl Store {
             "UPDATE scheduled_tasks SET prompt = ?3, schedule_json = ?4, enabled = ?5, next_run_at = ?6, updated_by = ?7, updated_at = ?8 WHERE workspace_id = ?1 AND id = ?2",
             params![p.workspace_id.as_str(), id, prompt, serde_json::to_string(schedule).map_err(|e| StoreError::Invalid(e.to_string()))?, enabled as i64, next_run_at, p.user_id.as_str(), now],
         )?;
-        self.audit(Some(p), &p.workspace_id, events::SCHEDULED_TASK_UPDATE, "scheduled_task", id, json!({"enabled": enabled}), now)?;
+        self.audit(
+            Some(p),
+            &p.workspace_id,
+            events::SCHEDULED_TASK_UPDATE,
+            "scheduled_task",
+            id,
+            json!({"enabled": enabled}),
+            now,
+        )?;
         self.get_scheduled_task(p, id)
     }
 
     pub fn delete_scheduled_task(&self, p: &Principal, id: &str, now: i64) -> Result<()> {
         let cur = self.get_scheduled_task(p, id)?;
         authorize(p, &Action::WriteScheduledTask { owner: &cur.user_id })?;
-        self.conn.execute("DELETE FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2", params![p.workspace_id.as_str(), id])?;
+        self.conn.execute(
+            "DELETE FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), id],
+        )?;
         self.audit(
             Some(p),
             &p.workspace_id,
@@ -825,7 +902,14 @@ impl Store {
     }
 
     /// Complete a started record exactly once (the schema forbids a second completion).
-    pub fn finish_tool_call(&self, p: &Principal, id: &str, status: ToolCallStatus, output_summary: &str, now: i64) -> Result<()> {
+    pub fn finish_tool_call(
+        &self,
+        p: &Principal,
+        id: &str,
+        status: ToolCallStatus,
+        output_summary: &str,
+        now: i64,
+    ) -> Result<()> {
         if !status.is_final() {
             return Err(StoreError::Invalid("status must be final".into()));
         }
@@ -842,11 +926,18 @@ impl Store {
 
     /// Startup reconciliation: calls left `started` by a crash become `abandoned`.
     pub fn reconcile_abandoned_tool_calls(&self, now: i64) -> Result<usize> {
-        Ok(self.conn.execute("UPDATE tool_calls SET status = 'abandoned', finished_at = ?1 WHERE status = 'started'", [now])?)
+        Ok(self
+            .conn
+            .execute("UPDATE tool_calls SET status = 'abandoned', finished_at = ?1 WHERE status = 'started'", [now])?)
     }
 
     /// Newest first. Members see their own calls; admins may pass `subject = None` for the whole workspace.
-    pub fn list_tool_calls(&self, p: &Principal, subject: Option<&UserId>, limit: usize) -> Result<Vec<ToolCallRecord>> {
+    pub fn list_tool_calls(
+        &self,
+        p: &Principal,
+        subject: Option<&UserId>,
+        limit: usize,
+    ) -> Result<Vec<ToolCallRecord>> {
         authorize(p, &Action::ReadAudit { subject })?;
         let sql = "SELECT id, user_id, profile_id, session_id, subagent, tool_call_id, tool, action, resource, risk, summary, decision, decided_by, started_at, status, finished_at, output_summary
                    FROM tool_calls WHERE workspace_id = ?1 AND (?2 IS NULL OR user_id = ?2) ORDER BY seq DESC LIMIT ?3";
@@ -882,7 +973,9 @@ impl Store {
     pub fn list_audit_events(&self, p: &Principal, limit: usize) -> Result<Vec<AuditEventRow>> {
         authorize(p, &Action::ReadAudit { subject: None })?;
         let mut st = self.conn.prepare("SELECT event, actor_user_id, COALESCE(target_type,''), target_id FROM audit_log WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
-        let rows = st.query_map(params![p.workspace_id.as_str(), limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = st.query_map(params![p.workspace_id.as_str(), limit as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -902,17 +995,18 @@ impl Store {
             "SELECT user_id, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(reasoning_tokens) FROM usage_records
              WHERE workspace_id = ?1 AND created_at >= ?2 AND (?4 OR user_id = ?3) GROUP BY user_id ORDER BY user_id",
         )?;
-        let rows = st.query_map(params![p.workspace_id.as_str(), since, p.user_id.as_str(), p.role.is_admin()], |r| {
-            Ok((
-                UserId::new(r.get::<_, String>(0)?),
-                Usage {
-                    input_tokens: r.get::<_, i64>(1)? as u64,
-                    output_tokens: r.get::<_, i64>(2)? as u64,
-                    cache_read_tokens: r.get::<_, i64>(3)? as u64,
-                    reasoning_tokens: r.get::<_, i64>(4)? as u64,
-                },
-            ))
-        })?;
+        let rows =
+            st.query_map(params![p.workspace_id.as_str(), since, p.user_id.as_str(), p.role.is_admin()], |r| {
+                Ok((
+                    UserId::new(r.get::<_, String>(0)?),
+                    Usage {
+                        input_tokens: r.get::<_, i64>(1)? as u64,
+                        output_tokens: r.get::<_, i64>(2)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(3)? as u64,
+                        reasoning_tokens: r.get::<_, i64>(4)? as u64,
+                    },
+                ))
+            })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }

@@ -54,17 +54,18 @@ impl AppView {
                         )
                         .child(h_flex().w_full().gap_1().children(ProfileKind::ALL.map(|kind| {
                             let active = self.profile == kind;
-                            let icon = if kind == ProfileKind::Coding { IconName::SquareTerminal } else { IconName::Heart };
-                            let button = Button::new(kind.label_key()).small().flex_1().icon(icon).label(t(kind.label_key()));
+                            let icon =
+                                if kind == ProfileKind::Coding { IconName::SquareTerminal } else { IconName::Heart };
+                            let button =
+                                Button::new(kind.label_key()).small().flex_1().icon(icon).label(t(kind.label_key()));
                             let button = if active { button.outline() } else { button.ghost() };
                             button.on_click(cx.listener(move |this, _, _, cx| this.set_profile(kind, cx)))
                         }))),
                 ),
             )
-            .child(
-                SidebarGroup::new(t("sidebar.sessions"))
-                    .suffix(|_, _| Button::new("new-session").ghost().xsmall().icon(IconName::Plus).tooltip(t("sidebar.new_session"))),
-            )
+            .child(SidebarGroup::new(t("sidebar.sessions")).suffix(|_, _| {
+                Button::new("new-session").ghost().xsmall().icon(IconName::Plus).tooltip(t("sidebar.new_session"))
+            }))
             .child(group("sidebar.today", SessionGroup::Today, cx))
             .child(group("sidebar.earlier", SessionGroup::Earlier, cx))
             .footer(
@@ -81,7 +82,13 @@ impl AppView {
                                 .child(div().text_sm().child("Johnny"))
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(t("app.connected"))),
                         )
-                        .child(Button::new("settings").ghost().small().icon(IconName::Settings).tooltip(t("sidebar.settings"))),
+                        .child(
+                            Button::new("settings")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings)
+                                .tooltip(t("sidebar.settings")),
+                        ),
                 ),
             )
     }

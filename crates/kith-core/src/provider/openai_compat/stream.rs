@@ -77,7 +77,8 @@ struct CompletionDetails {
 
 impl From<WireUsage> for Usage {
     fn from(u: WireUsage) -> Self {
-        let cached = u.prompt_cache_hit_tokens.or_else(|| u.prompt_tokens_details.and_then(|d| d.cached_tokens)).unwrap_or(0);
+        let cached =
+            u.prompt_cache_hit_tokens.or_else(|| u.prompt_tokens_details.and_then(|d| d.cached_tokens)).unwrap_or(0);
         Usage {
             input_tokens: u.prompt_tokens,
             output_tokens: u.completion_tokens,
@@ -122,8 +123,8 @@ impl StreamAccumulator {
         if self.done || data.is_empty() {
             return Ok(Vec::new());
         }
-        let chunk: Chunk =
-            serde_json::from_str(data).map_err(|e| ProviderError::Other(format!("bad stream chunk: {e}: {}", truncate(data, 200))))?;
+        let chunk: Chunk = serde_json::from_str(data)
+            .map_err(|e| ProviderError::Other(format!("bad stream chunk: {e}: {}", truncate(data, 200))))?;
         if let Some(err) = chunk.error {
             let msg = err.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| err.to_string());
             return Err(ProviderError::Other(format!("stream error: {msg}")));
@@ -178,7 +179,10 @@ impl StreamAccumulator {
             return Ok(Vec::new());
         }
         self.done = true;
-        let reason = self.finish_reason.take().ok_or_else(|| ProviderError::Transport("stream ended before a finish_reason".into()))?;
+        let reason = self
+            .finish_reason
+            .take()
+            .ok_or_else(|| ProviderError::Transport("stream ended before a finish_reason".into()))?;
         let mut out = Vec::new();
         let has_calls = !self.calls.is_empty();
         for (i, call) in std::mem::take(&mut self.calls) {
@@ -186,7 +190,11 @@ impl StreamAccumulator {
                 return Err(ProviderError::Other(format!("tool call #{i} has no function name")));
             }
             let id = if call.id.is_empty() { format!("call_{i}") } else { call.id };
-            out.push(ProviderEvent::ToolCall { id, name: decode_tool_name(&call.name), input: parse_arguments(&call.args) });
+            out.push(ProviderEvent::ToolCall {
+                id,
+                name: decode_tool_name(&call.name),
+                input: parse_arguments(&call.args),
+            });
         }
         if let Some(u) = self.usage.take() {
             out.push(ProviderEvent::Usage(u));
@@ -201,7 +209,9 @@ impl StreamAccumulator {
                     ProviderStop::EndTurn
                 }
             }
-            "content_filter" => return Err(ProviderError::Other("response blocked by the provider's content filter".into())),
+            "content_filter" => {
+                return Err(ProviderError::Other("response blocked by the provider's content filter".into()));
+            }
             "insufficient_system_resource" => {
                 return Err(ProviderError::Transport(
                     "provider ran out of inference resources (insufficient_system_resource); retry".into(),

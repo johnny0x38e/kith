@@ -15,7 +15,12 @@ pub struct MemoryContext {
 #[async_trait]
 pub trait MemoryProvider: Send + Sync {
     /// Items to inject into the system prompt at session start (already merged Profile > User > Workspace).
-    async fn recall(&self, ctx: &MemoryContext, query: Option<&str>, limit: usize) -> Result<Vec<MemoryItem>, PluginError>;
+    async fn recall(
+        &self,
+        ctx: &MemoryContext,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, PluginError>;
 
     /// Persist a memory. Workspace-scope writes may be queued for approval by policy.
     async fn remember(

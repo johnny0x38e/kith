@@ -56,7 +56,9 @@ impl PluginManifest {
                 self.api_version
             )));
         }
-        if self.id.as_str().is_empty() || !self.id.as_str().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        if self.id.as_str().is_empty()
+            || !self.id.as_str().chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
             return Err(crate::PluginError::Manifest("id must be [A-Za-z0-9._-]+".into()));
         }
         Ok(())

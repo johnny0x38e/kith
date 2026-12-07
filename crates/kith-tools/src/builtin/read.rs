@@ -42,7 +42,8 @@ impl Tool for ReadTool {
         };
         let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
         let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(2000) as usize;
-        let out: Vec<String> = text.lines().enumerate().skip(offset - 1).take(limit).map(|(i, l)| format!("{:>6}\t{l}", i + 1)).collect();
+        let out: Vec<String> =
+            text.lines().enumerate().skip(offset - 1).take(limit).map(|(i, l)| format!("{:>6}\t{l}", i + 1)).collect();
         Ok(ToolOutput::ok(out.join("\n")))
     }
 }

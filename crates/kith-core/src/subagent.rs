@@ -28,7 +28,9 @@ impl SubagentSpec {
     pub fn explore() -> Self {
         Self {
             name: "explore".into(),
-            system_prompt: "You are a read-only codebase explorer. Search and read, then report concise findings with file paths.".into(),
+            system_prompt:
+                "You are a read-only codebase explorer. Search and read, then report concise findings with file paths."
+                    .into(),
             tools: Some(vec!["read".into(), "glob".into(), "grep".into()]),
             mode: Some(PermissionMode::Plan),
             max_steps: 30,
@@ -71,7 +73,8 @@ pub fn tighten(parent: PermissionMode, requested: Option<PermissionMode>) -> Per
 pub fn task_tool_spec() -> ToolSpec {
     ToolSpec {
         name: TASK_TOOL.into(),
-        description: "Delegate a self-contained task to a sub-agent with its own context; returns its final summary.".into(),
+        description: "Delegate a self-contained task to a sub-agent with its own context; returns its final summary."
+            .into(),
         input_schema: json!({
             "type": "object",
             "properties": {
