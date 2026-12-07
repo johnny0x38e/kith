@@ -12,6 +12,11 @@ pub enum HookEvent {
         session: SessionId,
         text: String,
     },
+    /// Fired at the end of `between_steps()` right before a model request (L1).
+    PreStep {
+        session: SessionId,
+        step: u32,
+    },
     PreToolUse {
         session: SessionId,
         tool: String,
@@ -23,9 +28,21 @@ pub enum HookEvent {
         output: String,
         is_error: bool,
     },
+    /// Fired once after an entire step's tool batch has completed.
+    PostToolBatch {
+        session: SessionId,
+        count: usize,
+        error_count: usize,
+    },
     /// Fired right before compaction; memory plugins use it to flush durable facts.
     PreCompact {
         session: SessionId,
+    },
+    /// Fired right before a turn ends normally (`EndTurn`); returning `Block { reason }` injects
+    /// `reason` and keeps the loop running for another step.
+    Stop {
+        session: SessionId,
+        step: u32,
     },
     SessionEnd {
         session: SessionId,
@@ -35,7 +52,8 @@ pub enum HookEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HookDecision {
     Continue,
-    /// Only honoured for `PreToolUse`/`UserPromptSubmit`; can only *tighten* permissions, never grant.
+    /// Honoured for `PreToolUse`, `UserPromptSubmit`, and `Stop`; can only *tighten* permissions
+    /// or keep the loop working, never grant tool permissions.
     Block {
         reason: String,
     },

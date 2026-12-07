@@ -50,8 +50,8 @@
 | K-020 | 拒绝语义（L3） | done | K-012 | kith-protocol, kith-core | `Deny { reason: None }` 结束 turn 并发 `StopReason::Denied`；有理由的拒绝作为 tool_result 继续；规则 deny 与分类器 block 行为不变 | `dd2f9ff` |
 | K-021 | item 生命周期事件（L5） | done | K-019 | kith-protocol, kith-core | 消息、工具调用、压缩、subagent 有 `item_id`；`ItemStarted` / `ItemDelta` / `ItemCompleted`；持久事件和瞬时事件分类 | `4548261`；所有事件消费者同步迁移 |
 | K-022 | 拆分 `entries.seq` 与事件序号 | done | K-015, K-021 | kith-protocol, kith-store | 新增会话级事件序号，SSE `Last-Event-ID` 用它；delta 占序号但不落库；更新 architecture §2.2 和 §11.3 | `9c379b2`；`0001_init.sql` 新增 `session_events` 与 `sessions.last_event_seq` |
-| K-023 | Steering 三种形态与队列落库（L4） | done | K-019, K-015 | kith-protocol, kith-core, kith-store | `Interrupt`、`Steer`（全部一次注入）、`SendMessage`（忙时排队，一条一个 turn）、「立即发送」；队列在 SQLite，重启不丢；被中断的 turn 里排队消息紧接着发 | 本提交 |
-| K-024 | hooks 接入主循环，新增 `Stop`、`PostToolBatch` | todo | K-019 | kith-plugin-api, kith-core | `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `PreCompact` / `Stop` / `PostToolBatch` 都在循环里被调用；hook 只能收紧权限；`Stop` hook 可以阻止结束 | 先用测试里的内置 hook 验证 |
+| K-023 | Steering 三种形态与队列落库（L4） | done | K-019, K-015 | kith-protocol, kith-core, kith-store | `Interrupt`、`Steer`（全部一次注入）、`SendMessage`（忙时排队，一条一个 turn）、「立即发送」；队列在 SQLite，重启不丢；被中断的 turn 里排队消息紧接着发 | `0b18aeb` |
+| K-024 | hooks 接入主循环，新增 `Stop`、`PostToolBatch` | done | K-019 | kith-plugin-api, kith-core | `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `PreCompact` / `Stop` / `PostToolBatch` 都在循环里被调用；hook 只能收紧权限；`Stop` hook 可以阻止结束 | 本提交；同步接入 `PreStep` |
 | K-025 | `PreToolUse` 改写参数（`updatedInput`） | todo | K-024 | kith-plugin-api, kith-core | hook 改写参数后重新 `assess` 与 `evaluate`；deny 优先；hook 返回 allow 也不跳过 deny / ask；测试覆盖 | |
 
 ### 压缩、subagent、thinking

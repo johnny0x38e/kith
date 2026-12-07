@@ -5,15 +5,21 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 3：`K-024` hooks 接入主循环（含 `Stop`、`PostToolBatch`）、`K-025` `PreToolUse` 改写参数（`updatedInput`）。
-2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
+1. 完成 M1 批次 3 最后一项：`K-025` `PreToolUse` 改写参数（`updatedInput`）。
+2. 随后推进 M1 其余项：`K-026`–`K-032`（压缩、subagent、thinking、内置工具 `glob`/`grep`/截断）及 `K-036` 文档同步。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-023：Steering 三种形态与 SQLite 队列（本提交）
+### K-024：hooks 接入主循环（本提交）
+
+- `kith-plugin-api` 为 `HookEvent` 新增 `PreStep`、`PostToolBatch`、`Stop` 三个生命周期事件。
+- `kith-core` 在 `Agent` 中接入 `hooks: Vec<Arc<dyn Hook>>`，按顺序触发 `UserPromptSubmit`、`PreCompact`、`PreStep`（位于 `between_steps()` 阶段 4）、`PreToolUse`、`PostToolUse`、`PostToolBatch` 与 `Stop`；保持「只能收紧权限」，`Stop` 返回 `Block` 时注入反馈并继续下一步，`PostTool*` 的 `AddContext` 追加在 `ToolResult` 消息之后以维持配对邻接。
+- 新增 `crates/kith-core/tests/hooks.rs` 覆盖 5 类场景；下一步 `K-025` `PreToolUse` 参数改写与重评估。
+
+### K-023：Steering 三种形态与 SQLite 队列（`0b18aeb`）
 
 - `kith-protocol` 新增 `QueuedKind`（`Steer` / `FollowUp`）与 `ClientCommand::SendNow`（「立即发送」）。
 - `kith-core::session` 定义 `MessageQueue` trait 与内存实现 `MemoryMessageQueue`；`0001_init.sql` 新增 `session_queue` 表，`kith-store`（`Store` 与 `StoreHandle`）实现事务化的 `enqueue`、`drain_steer`（一次取出全部）、`pop_follow_up`（一次一条）与 `list_queued`。
