@@ -29,6 +29,8 @@ id_type!(
     SessionId,
     /// One node in a session's append-only entry tree.
     EntryId,
+    /// Server-assigned id for one streamed/durable item (message, tool call, compaction, subagent).
+    ItemId,
     /// Model-issued tool call id (`tool_use.id`).
     ToolCallId,
     PermissionRequestId,

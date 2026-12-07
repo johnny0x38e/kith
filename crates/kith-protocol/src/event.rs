@@ -1,8 +1,8 @@
-//! Server -> client event stream (SSE `data:` payloads). `seq` is per-session and gapless so a client
-//! can resume with `Last-Event-ID`.
+//! Server -> client event stream (SSE `data:` payloads). `seq` is the per-session event sequence
+//! number used for SSE `Last-Event-ID` resumption (separate from `entries.seq`).
 
-use crate::ids::{EntryId, SessionId, ToolCallId};
-use crate::message::Message;
+use crate::ids::{EntryId, ItemId, SessionId, ToolCallId};
+use crate::message::{Message, Role};
 use crate::permission::PermissionRequest;
 use serde::{Deserialize, Serialize};
 
@@ -58,36 +58,79 @@ impl Usage {
     }
 }
 
+/// Persistence classification of an [`AgentEvent`] (L5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventDurability {
+    /// Persisted in the session's durable event log and replayed on `Last-Event-ID` reconnect.
+    Durable,
+    /// Broadcast live only; never written to SQLite.
+    Ephemeral,
+}
+
+/// Payload carried by [`AgentEvent::ItemStarted`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemStart {
+    Message { role: Role },
+    ToolCall { tool_call_id: ToolCallId, name: String, input: serde_json::Value },
+    Compaction,
+    Subagent { child: SessionId, name: String, task: String },
+}
+
+/// Streaming delta carried by [`AgentEvent::ItemDelta`] (always ephemeral).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemDelta {
+    Text { text: String },
+    Thinking { text: String },
+    ToolOutput { chunk: String },
+}
+
+/// Final payload carried by [`AgentEvent::ItemCompleted`] (always durable).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ItemDone {
+    /// A user/assistant/tool-result message committed to the session entry tree.
+    Message {
+        entry: EntryId,
+        message: Message,
+    },
+    ToolCall {
+        tool_call_id: ToolCallId,
+        is_error: bool,
+        summary: String,
+    },
+    Compaction {
+        tokens_before: u64,
+        tokens_after: u64,
+    },
+    Subagent {
+        child: SessionId,
+        summary: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TurnStarted {
         turn: u32,
     },
-    /// A user/assistant/tool-result message was committed to the session tree.
-    MessageCommitted {
-        entry: EntryId,
-        message: Message,
+    /// An item (message, tool call, compaction, or subagent) began.
+    ItemStarted {
+        item_id: ItemId,
+        item: ItemStart,
     },
-    TextDelta {
-        text: String,
+    /// Incremental streaming update for an in-progress item (ephemeral; not persisted).
+    ItemDelta {
+        item_id: ItemId,
+        delta: ItemDelta,
     },
-    ThinkingDelta {
-        text: String,
-    },
-    ToolCallStarted {
-        id: ToolCallId,
-        name: String,
-        input: serde_json::Value,
-    },
-    ToolCallOutput {
-        id: ToolCallId,
-        chunk: String,
-    },
-    ToolCallFinished {
-        id: ToolCallId,
-        is_error: bool,
-        summary: String,
+    /// An item finished with its canonical durable state.
+    ItemCompleted {
+        item_id: ItemId,
+        item: ItemDone,
     },
     PermissionRequested {
         request: PermissionRequest,
@@ -96,20 +139,6 @@ pub enum AgentEvent {
         request_id: crate::ids::PermissionRequestId,
         allowed: bool,
         by: ResolvedBy,
-    },
-    CompactionStarted,
-    CompactionFinished {
-        tokens_before: u64,
-        tokens_after: u64,
-    },
-    SubagentStarted {
-        child: SessionId,
-        name: String,
-        task: String,
-    },
-    SubagentFinished {
-        child: SessionId,
-        summary: String,
     },
     UsageUpdated {
         usage: Usage,
@@ -128,6 +157,28 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
+}
+
+impl AgentEvent {
+    /// Whether this event is persisted for reconnect replay or broadcast ephemerally (L5).
+    pub fn durability(&self) -> EventDurability {
+        match self {
+            AgentEvent::ItemDelta { .. } => EventDurability::Ephemeral,
+            AgentEvent::TurnStarted { .. }
+            | AgentEvent::ItemStarted { .. }
+            | AgentEvent::ItemCompleted { .. }
+            | AgentEvent::PermissionRequested { .. }
+            | AgentEvent::PermissionResolved { .. }
+            | AgentEvent::UsageUpdated { .. }
+            | AgentEvent::RetryScheduled { .. }
+            | AgentEvent::TurnFinished { .. }
+            | AgentEvent::Error { .. } => EventDurability::Durable,
+        }
+    }
+
+    pub fn is_durable(&self) -> bool {
+        self.durability() == EventDurability::Durable
+    }
 }
 
 /// Who answered a permission prompt.

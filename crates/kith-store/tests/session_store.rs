@@ -309,7 +309,7 @@ struct CommitNotifySink {
 
 impl EventSink for CommitNotifySink {
     fn emit(&self, event: AgentEvent) {
-        if let AgentEvent::MessageCommitted { message, .. } = event
+        if let AgentEvent::ItemCompleted { item: kith_protocol::event::ItemDone::Message { message, .. }, .. } = event
             && message.content.iter().any(|b| {
                 matches!(b, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id.as_str() == self.target_tool_id)
             })

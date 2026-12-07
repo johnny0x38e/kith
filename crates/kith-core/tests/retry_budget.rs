@@ -167,7 +167,12 @@ async fn mid_stream_tool_call_is_not_executed_when_stream_drops() {
     let mut s = session();
     a.run_turn(&mut s, "hi".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(counter.calls.load(Ordering::SeqCst), 0);
-    assert!(!sink.0.lock().unwrap().iter().any(|e| matches!(e, AgentEvent::ToolCallStarted { .. })));
+    assert!(
+        !sink.0.lock().unwrap().iter().any(|e| matches!(
+            e,
+            AgentEvent::ItemStarted { item: kith_protocol::event::ItemStart::ToolCall { .. }, .. }
+        ))
+    );
     assert_eq!(s.messages.last().unwrap().text(), "recovered");
     assert_eq!(fake.stream_calls(), 2);
     for req in fake.requests() {

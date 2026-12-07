@@ -16,8 +16,8 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
-use kith_protocol::event::{AgentEvent, ResolvedBy, StopReason, Usage};
-use kith_protocol::ids::{EntryId, PermissionRequestId, ToolCallId};
+use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage};
+use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
@@ -27,6 +27,8 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct Sample {
+    item_id: Option<ItemId>,
+    started_emitted: bool,
     text: String,
     thinking: String,
     calls: Vec<(String, String, Value)>,
@@ -215,9 +217,14 @@ impl Agent {
     }
 
     async fn commit(&self, session: &mut SessionState, message: Message) -> Result<(), AgentError> {
+        let item_id = ItemId::new(session.fresh_id("item"));
+        self.sink.emit(AgentEvent::ItemStarted {
+            item_id: item_id.clone(),
+            item: ItemStart::Message { role: message.role },
+        });
         let entry = self.persist_entry(session, EntryKind::Message(message.clone())).await?;
         session.messages.push(message.clone());
-        self.sink.emit(AgentEvent::MessageCommitted { entry, message });
+        self.sink.emit(AgentEvent::ItemCompleted { item_id, item: ItemDone::Message { entry, message } });
         Ok(())
     }
 
@@ -225,10 +232,27 @@ impl Agent {
     /// one merged `Role::User` message in `tool_use` order to `session.messages` once the step's
     /// batch finishes.
     async fn persist_tool_result(&self, session: &mut SessionState, block: ContentBlock) -> Result<(), AgentError> {
+        let item_id = ItemId::new(session.fresh_id("item"));
         let message = Message { role: Role::User, content: vec![block] };
+        self.sink
+            .emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Message { role: Role::User } });
         let entry = self.persist_entry(session, EntryKind::Message(message.clone())).await?;
-        self.sink.emit(AgentEvent::MessageCommitted { entry, message });
+        self.sink.emit(AgentEvent::ItemCompleted { item_id, item: ItemDone::Message { entry, message } });
         Ok(())
+    }
+
+    fn emit_tool_started(&self, item_id: &ItemId, tool_call_id: &ToolCallId, name: String, input: Value) {
+        self.sink.emit(AgentEvent::ItemStarted {
+            item_id: item_id.clone(),
+            item: ItemStart::ToolCall { tool_call_id: tool_call_id.clone(), name, input },
+        });
+    }
+
+    fn emit_tool_completed(&self, item_id: &ItemId, tool_call_id: &ToolCallId, is_error: bool, summary: String) {
+        self.sink.emit(AgentEvent::ItemCompleted {
+            item_id: item_id.clone(),
+            item: ItemDone::ToolCall { tool_call_id: tool_call_id.clone(), is_error, summary },
+        });
     }
 
     /// Run one user turn to completion. Cancel-safe at step boundaries, while streaming, and during
@@ -253,7 +277,7 @@ impl Agent {
             }
 
             let req = self.chat_request(session, self.step_tools(session));
-            let sample = match self.sample(&req, &cancel).await {
+            let sample = match self.sample(session, &req, &cancel).await {
                 Err(AgentError::Provider(ProviderError::ContextOverflow)) if !overflow_retried => {
                     overflow_retried = true;
                     self.maybe_compact(session, true).await?;
@@ -396,7 +420,17 @@ impl Agent {
             });
         }
         if !blocks.is_empty() {
-            self.commit(session, Message::assistant(blocks)).await?;
+            let item_id = sample.item_id.clone().unwrap_or_else(|| ItemId::new(session.fresh_id("item")));
+            let message = Message::assistant(blocks);
+            if !sample.started_emitted {
+                self.sink.emit(AgentEvent::ItemStarted {
+                    item_id: item_id.clone(),
+                    item: ItemStart::Message { role: Role::Assistant },
+                });
+            }
+            let entry = self.persist_entry(session, EntryKind::Message(message.clone())).await?;
+            session.messages.push(message.clone());
+            self.sink.emit(AgentEvent::ItemCompleted { item_id, item: ItemDone::Message { entry, message } });
         }
         Ok(())
     }
@@ -433,7 +467,7 @@ impl Agent {
         }
         self.commit(session, Message::user_text(LIMIT_SUMMARY_PROMPT)).await?;
         let req = self.chat_request(session, Vec::new());
-        match self.sample(&req, cancel).await {
+        match self.sample(session, &req, cancel).await {
             Ok(mut sample) if sample.interrupted => {
                 sample.calls.clear();
                 self.commit_sample(session, &sample).await?;
@@ -454,13 +488,19 @@ impl Agent {
     /// Stream one model response, retrying retryable request- and stream-layer failures (max 5).
     /// Partial output from a failed attempt is discarded (not committed). Cancellation aborts the
     /// backoff sleep and the in-flight stream.
-    async fn sample(&self, req: &ChatRequest, cancel: &CancellationToken) -> Result<Sample, AgentError> {
+    async fn sample(
+        &self,
+        session: &mut SessionState,
+        req: &ChatRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Sample, AgentError> {
         let policy = &self.config.retry;
         for attempt in 1..=policy.max_attempts {
             if cancel.is_cancelled() {
                 return Ok(Sample { interrupted: true, ..Sample::default() });
             }
-            match self.try_sample_once(req, cancel).await {
+            let item_id = ItemId::new(session.fresh_id("item"));
+            match self.try_sample_once(req, item_id, cancel).await {
                 Ok(sample) => return Ok(sample),
                 Err(e) if e.is_retryable() && attempt < policy.max_attempts => {
                     let delay = match policy.delay_after(attempt, e.retry_after()) {
@@ -485,9 +525,14 @@ impl Agent {
         Err(ProviderError::Other("retry exhausted".into()).into())
     }
 
-    async fn try_sample_once(&self, req: &ChatRequest, cancel: &CancellationToken) -> Result<Sample, ProviderError> {
+    async fn try_sample_once(
+        &self,
+        req: &ChatRequest,
+        item_id: ItemId,
+        cancel: &CancellationToken,
+    ) -> Result<Sample, ProviderError> {
         let mut stream = self.provider.stream(req.clone()).await?;
-        let mut sample = Sample::default();
+        let mut sample = Sample { item_id: Some(item_id.clone()), ..Sample::default() };
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
@@ -498,11 +543,31 @@ impl Agent {
                     None => break,
                     Some(Err(e)) => return Err(e),
                     Some(Ok(ProviderEvent::TextDelta(t))) => {
-                        self.sink.emit(AgentEvent::TextDelta { text: t.clone() });
+                        if !sample.started_emitted {
+                            self.sink.emit(AgentEvent::ItemStarted {
+                                item_id: item_id.clone(),
+                                item: ItemStart::Message { role: Role::Assistant },
+                            });
+                            sample.started_emitted = true;
+                        }
+                        self.sink.emit(AgentEvent::ItemDelta {
+                            item_id: item_id.clone(),
+                            delta: ItemDelta::Text { text: t.clone() },
+                        });
                         sample.text.push_str(&t);
                     }
                     Some(Ok(ProviderEvent::ThinkingDelta(t))) => {
-                        self.sink.emit(AgentEvent::ThinkingDelta { text: t.clone() });
+                        if !sample.started_emitted {
+                            self.sink.emit(AgentEvent::ItemStarted {
+                                item_id: item_id.clone(),
+                                item: ItemStart::Message { role: Role::Assistant },
+                            });
+                            sample.started_emitted = true;
+                        }
+                        self.sink.emit(AgentEvent::ItemDelta {
+                            item_id: item_id.clone(),
+                            delta: ItemDelta::Thinking { text: t.clone() },
+                        });
                         sample.thinking.push_str(&t);
                     }
                     Some(Ok(ProviderEvent::ToolCall { id, name, input })) => sample.calls.push((id, name, input)),
@@ -526,11 +591,17 @@ impl Agent {
         if !force && !self.compaction.should_compact(estimate_tokens(&session.messages), window) {
             return Ok(());
         }
-        if let Some(s) = &self.summarizer {
-            self.sink.emit(AgentEvent::CompactionStarted);
+        if let Some(s) = &self.summarizer
+            && self.compaction.split_point(&session.messages) > 0
+        {
+            let item_id = ItemId::new(session.fresh_id("item"));
+            self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
             if let Some((msgs, before, after)) = compact(&self.compaction, &session.messages, s.as_ref()).await? {
                 session.messages = msgs;
-                self.sink.emit(AgentEvent::CompactionFinished { tokens_before: before, tokens_after: after });
+                self.sink.emit(AgentEvent::ItemCompleted {
+                    item_id,
+                    item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
+                });
             }
         }
         Ok(())
@@ -589,9 +660,10 @@ impl Agent {
                     ClassifiedCall::Concurrent(c) => (c.index, c.id, c.name, c.input),
                     ClassifiedCall::Exclusive { index, id, name, input } => (index, id, name, input),
                 };
-                self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name, input });
+                let item_id = ItemId::new(session.fresh_id("item"));
+                self.emit_tool_started(&item_id, &id, name, input);
                 let msg = "skipped: turn stopped after permission denial".to_string();
-                self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error: true, summary: msg.clone() });
+                self.emit_tool_completed(&item_id, &id, true, msg.clone());
                 let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
                 self.persist_tool_result(session, block.clone()).await?;
                 results[index] = Some(block);
@@ -605,13 +677,10 @@ impl Agent {
                             .run_concurrent_batch(session, std::mem::take(&mut concurrent_batch), cancel, &mut results)
                             .await?;
                         if denied_stop {
-                            self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name, input });
+                            let item_id = ItemId::new(session.fresh_id("item"));
+                            self.emit_tool_started(&item_id, &id, name, input);
                             let msg = "skipped: turn stopped after permission denial".to_string();
-                            self.sink.emit(AgentEvent::ToolCallFinished {
-                                id: id.clone(),
-                                is_error: true,
-                                summary: msg.clone(),
-                            });
+                            self.emit_tool_completed(&item_id, &id, true, msg.clone());
                             let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
                             self.persist_tool_result(session, block.clone()).await?;
                             results[index] = Some(block);
@@ -648,18 +717,11 @@ impl Agent {
         let mut prepared = Vec::new();
         let mut denied_stop = false;
         for item in batch {
-            self.sink.emit(AgentEvent::ToolCallStarted {
-                id: item.id.clone(),
-                name: item.name.clone(),
-                input: item.input.clone(),
-            });
+            let item_id = ItemId::new(session.fresh_id("item"));
+            self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
             if denied_stop {
                 let msg = "skipped: turn stopped after permission denial".to_string();
-                self.sink.emit(AgentEvent::ToolCallFinished {
-                    id: item.id.clone(),
-                    is_error: true,
-                    summary: msg.clone(),
-                });
+                self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
                 let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
                 self.persist_tool_result(session, block.clone()).await?;
                 results[item.index] = Some(block);
@@ -667,11 +729,7 @@ impl Agent {
             }
             if cancel.is_cancelled() {
                 let msg = "tool error: cancelled".to_string();
-                self.sink.emit(AgentEvent::ToolCallFinished {
-                    id: item.id.clone(),
-                    is_error: true,
-                    summary: msg.clone(),
-                });
+                self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
                 let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
                 self.persist_tool_result(session, block.clone()).await?;
                 results[item.index] = Some(block);
@@ -694,6 +752,7 @@ impl Agent {
                     let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
                     prepared.push(PreparedToolCall {
                         index: item.index,
+                        item_id,
                         id: item.id,
                         tool: item.tool,
                         input: item.input,
@@ -705,7 +764,7 @@ impl Agent {
                     let msg = format!("permission denied: {}", denied.message);
                     self.audit_denied(record, denied.by, &msg);
                     let summary: String = msg.chars().take(200).collect();
-                    self.sink.emit(AgentEvent::ToolCallFinished { id: item.id.clone(), is_error: true, summary });
+                    self.emit_tool_completed(&item_id, &item.id, true, summary);
                     let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
                     self.persist_tool_result(session, block.clone()).await?;
                     results[item.index] = Some(block);
@@ -723,11 +782,7 @@ impl Agent {
                 if let (Some(audit), Some(aid)) = (&self.audit, call.audit_id) {
                     audit.finish(&aid, ToolCallStatus::Interrupted, msg.clone());
                 }
-                self.sink.emit(AgentEvent::ToolCallFinished {
-                    id: call.id.clone(),
-                    is_error: true,
-                    summary: msg.clone(),
-                });
+                self.emit_tool_completed(&call.item_id, &call.id, true, msg.clone());
                 let block = ContentBlock::ToolResult { tool_use_id: call.id, content: msg, is_error: true };
                 self.persist_tool_result(session, block.clone()).await?;
                 results[call.index] = Some(block);
@@ -739,16 +794,16 @@ impl Agent {
             .into_iter()
             .map(|call| async move {
                 let outcome = invoke_tool(call.tool.as_ref(), call.input, &call.ctx, cancel).await;
-                (call.index, call.id, call.audit_id, outcome)
+                (call.index, call.item_id, call.id, call.audit_id, outcome)
             })
             .collect();
 
-        while let Some((index, id, audit_id, (content, is_error, status))) = in_flight.next().await {
+        while let Some((index, item_id, id, audit_id, (content, is_error, status))) = in_flight.next().await {
             if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
                 audit.finish(&aid, status, content.chars().take(500).collect());
             }
             let summary: String = content.chars().take(200).collect();
-            self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
+            self.emit_tool_completed(&item_id, &id, is_error, summary);
             let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
             self.persist_tool_result(session, block.clone()).await?;
             results[index] = Some(block);
@@ -765,14 +820,15 @@ impl Agent {
         input: &Value,
         cancel: &CancellationToken,
     ) -> (String, bool, bool) {
-        self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name: name.to_string(), input: input.clone() });
+        let item_id = ItemId::new(session.fresh_id("item"));
+        self.emit_tool_started(&item_id, id, name.to_string(), input.clone());
         let (content, is_error, stop_turn) = if cancel.is_cancelled() {
             ("tool error: cancelled".to_string(), true, false)
         } else {
             self.execute(session, id, name, input, cancel).await
         };
         let summary: String = content.chars().take(200).collect();
-        self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
+        self.emit_tool_completed(&item_id, id, is_error, summary);
         (content, is_error, stop_turn)
     }
 
@@ -995,10 +1051,10 @@ impl Agent {
             cs.subagent = Some(spec.name.clone());
             cs.identity = parent.identity.clone();
 
-            self.sink.emit(AgentEvent::SubagentStarted {
-                child: cs.id.clone(),
-                name: spec.name.clone(),
-                task: prompt.clone(),
+            let item_id = ItemId::new(parent.fresh_id("item"));
+            self.sink.emit(AgentEvent::ItemStarted {
+                item_id: item_id.clone(),
+                item: ItemStart::Subagent { child: cs.id.clone(), name: spec.name.clone(), task: prompt.clone() },
             });
             let result = child.run_turn(&mut cs, prompt, cancel.clone()).await;
             parent.turn_usage.add(&cs.turn_usage);
@@ -1012,7 +1068,10 @@ impl Agent {
                 .find(|m| m.role == Role::Assistant && !m.text().is_empty())
                 .map(|m| m.text())
                 .unwrap_or_else(|| "(subagent produced no final message)".into());
-            self.sink.emit(AgentEvent::SubagentFinished { child: cs.id.clone(), summary: summary.clone() });
+            self.sink.emit(AgentEvent::ItemCompleted {
+                item_id,
+                item: ItemDone::Subagent { child: cs.id.clone(), summary: summary.clone() },
+            });
             result.map_err(|e| e.to_string())?;
             Ok(summary)
         })
@@ -1050,6 +1109,7 @@ struct AuthDenied {
 
 struct PreparedToolCall {
     index: usize,
+    item_id: ItemId,
     id: ToolCallId,
     tool: Arc<dyn Tool>,
     input: Value,
@@ -1124,7 +1184,20 @@ mod tests {
         let r = a.run_turn(&mut s, "hi".into(), CancellationToken::new()).await.unwrap();
         assert_eq!(r, StopReason::EndTurn);
         assert_eq!(s.messages.len(), 2);
-        assert!(sink.0.lock().unwrap().iter().any(|e| matches!(e, AgentEvent::TextDelta { .. })));
+        let events = sink.0.lock().unwrap();
+        let delta_id = events.iter().find_map(|e| match e {
+            AgentEvent::ItemDelta { item_id, delta: ItemDelta::Text { .. } } => Some(item_id.clone()),
+            _ => None,
+        });
+        let delta_id = delta_id.expect("expected ItemDelta::Text");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ItemStarted { item_id, item: ItemStart::Message { role: Role::Assistant } } if *item_id == delta_id
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ItemCompleted { item_id, item: ItemDone::Message { .. } } if *item_id == delta_id
+        )));
     }
 
     #[tokio::test]
@@ -1237,5 +1310,70 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(s.messages.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn item_lifecycle_pairs_messages_tools_compaction_and_subagents() {
+        use std::collections::HashSet;
+
+        struct ConstSummarizer;
+        #[async_trait::async_trait]
+        impl Summarizer for ConstSummarizer {
+            async fn summarize(&self, _head: &[Message], _prior: Option<&str>) -> Result<String, SummarizeError> {
+                Ok("short summary".into())
+            }
+        }
+
+        let (mut a, sink) = agent(vec![
+            tool_call("c1", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})),
+            text("found it"),
+            text("final"),
+        ]);
+        a.summarizer = Some(Arc::new(ConstSummarizer));
+        a.compaction = CompactionPolicy { keep_recent_tokens: 10, ..CompactionPolicy::default() };
+
+        let mut s = SessionState::new("s-items", std::env::temp_dir(), PermissionEngine::default());
+        // Seed history large enough that compaction triggers at turn start.
+        s.messages.push(Message::user_text("x".repeat(800_000)));
+        s.messages.push(Message::assistant(vec![ContentBlock::Text { text: "old".into() }]));
+
+        a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
+
+        let events = sink.0.lock().unwrap().clone();
+        let mut started: HashSet<ItemId> = HashSet::new();
+        let mut completed: HashSet<ItemId> = HashSet::new();
+        let mut saw_message = false;
+        let mut saw_tool = false;
+        let mut saw_compaction = false;
+        let mut saw_subagent = false;
+        let mut saw_delta = false;
+
+        for ev in &events {
+            match ev {
+                AgentEvent::ItemStarted { item_id, item } => {
+                    assert!(ev.is_durable());
+                    assert!(started.insert(item_id.clone()), "duplicate ItemStarted {item_id}");
+                    match item {
+                        ItemStart::Message { .. } => saw_message = true,
+                        ItemStart::ToolCall { .. } => saw_tool = true,
+                        ItemStart::Compaction => saw_compaction = true,
+                        ItemStart::Subagent { .. } => saw_subagent = true,
+                    }
+                }
+                AgentEvent::ItemDelta { item_id, .. } => {
+                    assert!(!ev.is_durable());
+                    assert!(started.contains(item_id), "ItemDelta before ItemStarted for {item_id}");
+                    saw_delta = true;
+                }
+                AgentEvent::ItemCompleted { item_id, .. } => {
+                    assert!(ev.is_durable());
+                    assert!(started.contains(item_id), "ItemCompleted before ItemStarted for {item_id}");
+                    assert!(completed.insert(item_id.clone()), "duplicate ItemCompleted {item_id}");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_message && saw_tool && saw_compaction && saw_subagent && saw_delta);
+        assert_eq!(started, completed, "every started item must complete with the same item_id");
     }
 }

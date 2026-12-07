@@ -47,7 +47,9 @@ pub enum ClientCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{AgentEvent, EventEnvelope};
+    use crate::event::{AgentEvent, EventDurability, EventEnvelope, ItemDelta, ItemDone, ItemStart};
+    use crate::ids::{EntryId, ItemId};
+    use crate::message::{Message, Role};
 
     #[test]
     fn command_roundtrip() {
@@ -58,14 +60,33 @@ mod tests {
     }
 
     #[test]
-    fn event_roundtrip() {
-        let e = EventEnvelope {
+    fn event_roundtrip_and_durability() {
+        let delta = EventEnvelope {
             session_id: SessionId::new("s1"),
             seq: 7,
             ts: 0,
-            event: AgentEvent::TextDelta { text: "x".into() },
+            event: AgentEvent::ItemDelta {
+                item_id: ItemId::new("item-1"),
+                delta: ItemDelta::Text { text: "x".into() },
+            },
         };
-        let j = serde_json::to_string(&e).unwrap();
-        assert_eq!(serde_json::from_str::<EventEnvelope>(&j).unwrap(), e);
+        assert_eq!(delta.event.durability(), EventDurability::Ephemeral);
+        assert!(!delta.event.is_durable());
+        let j = serde_json::to_string(&delta).unwrap();
+        assert_eq!(serde_json::from_str::<EventEnvelope>(&j).unwrap(), delta);
+
+        let started = AgentEvent::ItemStarted {
+            item_id: ItemId::new("item-1"),
+            item: ItemStart::Message { role: Role::Assistant },
+        };
+        assert!(started.is_durable());
+
+        let completed = AgentEvent::ItemCompleted {
+            item_id: ItemId::new("item-1"),
+            item: ItemDone::Message { entry: EntryId::new("e1"), message: Message::user_text("hi") },
+        };
+        assert!(completed.is_durable());
+        let j2 = serde_json::to_string(&completed).unwrap();
+        assert_eq!(serde_json::from_str::<AgentEvent>(&j2).unwrap(), completed);
     }
 }
