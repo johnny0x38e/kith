@@ -113,6 +113,10 @@ pub struct RunLimits {
     pub output_cost_per_million_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_cost_per_million_usd: Option<f64>,
+    /// Optional absolute token cap at which compaction triggers regardless of a larger model window
+    /// (L8). `None` = follow the model window reserve rule only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_cap_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,6 +7,9 @@
 use async_trait::async_trait;
 use kith_protocol::message::{ContentBlock, Message, Role};
 
+/// Conservative fallback context window when the active model is not listed by the provider (L8).
+pub const UNKNOWN_CONTEXT_WINDOW: u64 = 64_000;
+
 #[derive(Debug, Clone)]
 pub struct CompactionPolicy {
     /// Fraction of the window kept free for the next answer + tool results.
@@ -17,11 +20,19 @@ pub struct CompactionPolicy {
     pub keep_recent_tokens: u64,
     /// Keep the N most recent tool results intact when microcompacting.
     pub keep_tool_results: usize,
+    /// Optional absolute compaction threshold cap (L8). `None` = use window reserve only.
+    pub compact_cap_tokens: Option<u64>,
 }
 
 impl Default for CompactionPolicy {
     fn default() -> Self {
-        Self { reserve_ratio: 0.15, min_reserve_tokens: 16_000, keep_recent_tokens: 20_000, keep_tool_results: 6 }
+        Self {
+            reserve_ratio: 0.15,
+            min_reserve_tokens: 16_000,
+            keep_recent_tokens: 20_000,
+            keep_tool_results: 6,
+            compact_cap_tokens: None,
+        }
     }
 }
 
@@ -44,7 +55,11 @@ impl CompactionPolicy {
     pub fn threshold(&self, window: u64) -> u64 {
         let reserve = (window as f64 * self.reserve_ratio as f64) as u64;
         let reserve = if window >= 32_000 { reserve.max(self.min_reserve_tokens) } else { reserve };
-        window.saturating_sub(reserve)
+        let t = window.saturating_sub(reserve);
+        match self.compact_cap_tokens {
+            Some(cap) => t.min(cap),
+            None => t,
+        }
     }
 
     pub fn should_compact(&self, used_tokens: u64, window: u64) -> bool {
@@ -113,8 +128,13 @@ impl CompactionPolicy {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("summarizer failed: {0}")]
-pub struct SummarizeError(pub String);
+pub enum SummarizeError {
+    /// The compaction summarization request itself exceeded the model context window (L8).
+    #[error("summarizer context overflow")]
+    ContextOverflow,
+    #[error("summarizer failed: {0}")]
+    Other(String),
+}
 
 /// Produces the structured summary text (goal / decisions / files touched / open TODOs / next step).
 #[async_trait]
@@ -124,8 +144,26 @@ pub trait Summarizer: Send + Sync {
 
 pub const SUMMARY_PREFIX: &str = "[Summary of earlier conversation]\n";
 
+fn drop_oldest_unit(head: &[Message]) -> &[Message] {
+    if head.is_empty() {
+        return head;
+    }
+    let mut skip = 1usize;
+    while skip < head.len()
+        && head[skip].role == Role::User
+        && !head[skip].content.is_empty()
+        && head[skip].content.iter().all(|b| matches!(b, ContentBlock::ToolResult { .. }))
+    {
+        skip += 1;
+    }
+    &head[skip..]
+}
+
 /// Stage 2. Replaces `messages[..split]` with one summary user message. Returns the new list and
-/// (tokens_before, tokens_after).
+/// `(tokens_before, tokens_after)`.
+///
+/// If the summarization request itself returns [`SummarizeError::ContextOverflow`], drops the
+/// oldest entries from `head` (without stranding a `ToolResult`) and retries (L8).
 pub async fn compact(
     policy: &CompactionPolicy,
     messages: &[Message],
@@ -138,7 +176,19 @@ pub async fn compact(
     let before = estimate_tokens(messages);
     let (head, tail) = messages.split_at(split);
     let prior = head.first().filter(|m| m.text().starts_with(SUMMARY_PREFIX)).map(|m| m.text());
-    let summary = summarizer.summarize(head, prior.as_deref()).await?;
+    let mut current = head;
+    let summary = loop {
+        match summarizer.summarize(current, prior.as_deref()).await {
+            Ok(s) => break s,
+            Err(SummarizeError::ContextOverflow) => {
+                current = drop_oldest_unit(current);
+                if current.is_empty() {
+                    return Err(SummarizeError::ContextOverflow);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let mut out = Vec::with_capacity(tail.len() + 1);
     out.push(Message::user_text(format!("{SUMMARY_PREFIX}{summary}")));
     out.extend_from_slice(tail);

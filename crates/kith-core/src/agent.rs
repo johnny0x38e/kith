@@ -7,7 +7,7 @@
 //! ```
 
 use crate::audit::{ToolAudit, now_ms};
-use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact};
+use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
@@ -211,7 +211,7 @@ impl Agent {
             .iter()
             .find(|m| m.id == self.config.model)
             .map(|m| m.context_window as u64)
-            .unwrap_or(200_000)
+            .unwrap_or(UNKNOWN_CONTEXT_WINDOW)
     }
 
     async fn persist_entry(&self, session: &mut SessionState, kind: EntryKind) -> Result<EntryId, AgentError> {

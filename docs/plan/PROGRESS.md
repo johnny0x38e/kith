@@ -5,14 +5,20 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-027` 压缩的窗口/上限与自身溢出处理、`K-028` Subagent 并发与结构化返回、`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-028` Subagent 并发与结构化返回、`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-026：压缩使用真实 usage 与 mid-turn 检查（本提交）
+### K-027：压缩窗口、绝对上限与自身溢出重试（本提交）
+
+- `kith-core::compaction` 将未知模型窗口默认值改为 `UNKNOWN_CONTEXT_WINDOW`（64k），在 `CompactionPolicy` 与 `kith-protocol::profile::RunLimits` 新增可选 `compact_cap_tokens`（默认 `None`）。
+- `SummarizeError` 区分 `ContextOverflow` 与 `Other`：`compact()` 遇到摘要请求溢出时从 `head` 最旧条目开始丢弃（成对跳过 `ToolUse`/`ToolResult` 避免孤立工具结果）并重试。
+- `crates/kith-core/tests/compaction_loop.rs` 补充 64k 默认窗口、`compact_cap_tokens` 与自身溢出重试测试；下一步 `K-028` Subagent 并发与结构化返回。
+
+### K-026：压缩使用真实 usage 与 mid-turn 检查（`75c289e`）
 
 - `SessionState` 记录最近一次响应的 `last_input_tokens: Option<(u64, usize)>` 并提供 `estimated_context_tokens()`（真实 `input_tokens` 加新增消息估算）；`microcompact_measured` 同步扣减清理释放的估算 token，摘要压缩后重置锚点。
 - 工具结果追加后增加 mid-turn 压缩检查；响应 `usage.input_tokens > window` 时识别为静默溢出，丢弃该次响应、强制压缩并重试一次。

@@ -5,7 +5,9 @@
 
 use async_trait::async_trait;
 use kith_core::agent::{Agent, VecSink};
-use kith_core::compaction::{CompactionPolicy, SUMMARY_PREFIX, SummarizeError, Summarizer};
+use kith_core::compaction::{
+    CompactionPolicy, SUMMARY_PREFIX, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact,
+};
 use kith_core::permission::{DenyAll, PermissionEngine};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::SessionState;
@@ -167,4 +169,95 @@ async fn silent_overflow_usage_above_window_forces_compaction_and_retries() {
     assert!(!s.messages.iter().any(|m| m.text().contains("garbled overflow reply")));
     assert_eq!(s.messages.last().unwrap().text(), "clean retried answer");
     assert!(provider.requests()[1].messages[0].text().starts_with(SUMMARY_PREFIX));
+}
+
+#[tokio::test]
+async fn unknown_model_window_defaults_to_64k_and_compact_cap_tokens_caps_threshold() {
+    assert_eq!(UNKNOWN_CONTEXT_WINDOW, 64_000);
+    // Profile RunLimits.compact_cap_tokens defaults to None and round-trips when set.
+    let default_cfg: kith_protocol::profile::ProfileConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(default_cfg.limits.compact_cap_tokens, None);
+    let capped_cfg: kith_protocol::profile::ProfileConfig =
+        serde_json::from_str(r#"{"limits":{"compact_cap_tokens":120000}}"#).unwrap();
+    assert_eq!(capped_cfg.limits.compact_cap_tokens, Some(120_000));
+
+    // CompactionPolicy threshold honours compact_cap_tokens on large windows.
+    let p_uncapped = CompactionPolicy::default();
+    assert_eq!(p_uncapped.threshold(1_000_000), 850_000);
+    let p_capped = CompactionPolicy { compact_cap_tokens: Some(120_000), ..CompactionPolicy::default() };
+    assert_eq!(p_capped.threshold(1_000_000), 120_000);
+
+    // Unknown model uses 64k window (threshold = 64k - 16k = 48k).
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text_with_usage("first", usage(50_000)),
+        FakeOutcome::text("second"),
+    ]));
+    let summarizer = Arc::new(CountingSummarizer::default());
+    let mut agent = Agent::new(provider.clone(), ToolRegistry::new(), Arc::new(DenyAll), Arc::new(VecSink::default()));
+    agent.config.model = "unlisted-custom-model".into();
+    agent.summarizer = Some(summarizer.clone());
+    agent.compaction = CompactionPolicy { keep_recent_tokens: 5, ..CompactionPolicy::default() };
+
+    let mut s = SessionState::new("s-unknown-win", std::env::temp_dir(), PermissionEngine::default());
+    agent.run_turn(&mut s, "turn 1".into(), CancellationToken::new()).await.unwrap();
+    agent.run_turn(&mut s, "turn 2".into(), CancellationToken::new()).await.unwrap();
+    assert_eq!(summarizer.calls.load(Ordering::SeqCst), 1, "50k >= 48k threshold of 64k fallback window");
+}
+
+struct OverflowUntilSmallSummarizer {
+    max_messages: usize,
+    attempts: std::sync::Mutex<Vec<usize>>,
+}
+
+#[async_trait]
+impl Summarizer for OverflowUntilSmallSummarizer {
+    async fn summarize(&self, head: &[Message], _prior: Option<&str>) -> Result<String, SummarizeError> {
+        self.attempts.lock().unwrap().push(head.len());
+        // Never start with an orphaned ToolResult after dropping oldest entries.
+        assert!(
+            !head[0].content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })),
+            "dropped head left an orphaned ToolResult at index 0"
+        );
+        if head.len() > self.max_messages {
+            return Err(SummarizeError::ContextOverflow);
+        }
+        Ok(format!("summarized {} msgs", head.len()))
+    }
+}
+
+#[tokio::test]
+async fn compaction_overflow_drops_oldest_entries_keeping_tool_pairs_and_retries() {
+    use kith_protocol::ids::ToolCallId;
+    use kith_protocol::message::Role;
+
+    let policy = CompactionPolicy { keep_recent_tokens: 5, ..CompactionPolicy::default() };
+    let msgs = vec![
+        Message::user_text("u1 ".repeat(20)),
+        Message::assistant(vec![ContentBlock::ToolUse {
+            id: ToolCallId::new("c1"),
+            name: "read".into(),
+            input: json!({}),
+        }]),
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("c1"),
+                content: "res".into(),
+                is_error: false,
+            }],
+        },
+        Message::user_text("u2 ".repeat(20)),
+        Message::assistant(vec![ContentBlock::Text { text: "a2".into() }]),
+        Message::user_text("tail"),
+    ];
+
+    let summarizer = OverflowUntilSmallSummarizer { max_messages: 2, attempts: std::sync::Mutex::new(Vec::new()) };
+    let (compacted, _, _) = compact(&policy, &msgs, &summarizer).await.unwrap().unwrap();
+    // head had 5 messages [u1, tool_use, tool_res, u2, a2]:
+    // attempt 1: 5 msgs -> overflow, drop u1 -> 4 msgs
+    // attempt 2: 4 msgs -> overflow, drop tool_use + tool_res together -> 2 msgs
+    // attempt 3: 2 msgs -> succeeds!
+    assert_eq!(*summarizer.attempts.lock().unwrap(), vec![5, 4, 2]);
+    assert!(compacted[0].text().contains("summarized 2 msgs"));
+    assert_eq!(compacted[1].text(), "tail");
 }
