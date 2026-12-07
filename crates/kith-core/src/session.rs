@@ -1,3 +1,4 @@
+use crate::compaction::SUMMARY_PREFIX;
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::event::Usage;
@@ -80,4 +81,46 @@ pub trait SessionStore: Send + Sync {
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String>;
     /// Walk from `leaf` to the root and rebuild the active-branch message list (honouring compactions).
     async fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>, String>;
+}
+
+/// Rebuild the active-branch model messages from a root-to-leaf entry slice.
+///
+/// When one or more [`EntryKind::Compaction`] entries appear on the branch, the most recent
+/// compaction replaces all messages prior to its `first_kept` entry with a summary user message.
+pub fn rebuild_branch(path: &[Entry]) -> Result<Vec<Message>, String> {
+    let last_compaction = path.iter().enumerate().rev().find_map(|(idx, e)| match &e.kind {
+        EntryKind::Compaction { summary, first_kept } => Some((idx, summary, first_kept)),
+        _ => None,
+    });
+
+    let mut out = Vec::new();
+    match last_compaction {
+        Some((compact_idx, summary, first_kept)) => {
+            out.push(Message::user_text(format!("{SUMMARY_PREFIX}{summary}")));
+            if *first_kept != path[compact_idx].id {
+                let kept_start = path[..compact_idx]
+                    .iter()
+                    .position(|e| e.id == *first_kept)
+                    .ok_or_else(|| format!("compaction first_kept entry `{first_kept}` not found on branch"))?;
+                for entry in &path[kept_start..compact_idx] {
+                    if let EntryKind::Message(m) = &entry.kind {
+                        out.push(m.clone());
+                    }
+                }
+            }
+            for entry in &path[compact_idx + 1..] {
+                if let EntryKind::Message(m) = &entry.kind {
+                    out.push(m.clone());
+                }
+            }
+        }
+        None => {
+            for entry in path {
+                if let EntryKind::Message(m) = &entry.kind {
+                    out.push(m.clone());
+                }
+            }
+        }
+    }
+    Ok(out)
 }

@@ -5,14 +5,21 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 2：`K-015` `SessionStore` 的 SQLite 实现，然后 `K-016`、`K-017`、`K-018`。
+1. 继续 M1 批次 2：`K-016` 工具结果逐条落盘、`K-017` 加载时补齐未配对 `tool_use` 与启动标记中断 turn、`K-018` Store 版 `ToolAudit`。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-014：只读工具并发执行（本提交）
+### K-015：`SessionStore` 的 SQLite 实现（本提交）
+
+- `kith-core::session` 新增纯函数 `rebuild_branch`，从根到叶的 entry 路径重建模型消息列表，按最近一次 `Compaction { summary, first_kept }` 替换更早消息并跳过非消息条目。
+- `kith-store` 新增 `session` 模块（`create_session`、`get_session`、`append_entry`、`load_branch_entries`、`load_branch`）和专用 OS 线程句柄 `StoreHandle`（`Clone + Send + Sync`，无界通道串行执行 SQLite 操作，避免阻塞 Tokio worker）。
+- `StoreHandle` 实现 `kith_core::session::SessionStore`；新增集成测试 `crates/kith-store/tests/session_store.rs`，覆盖线性历史、分叉、单次/多次/空尾部压缩、会话隐私隔离及并发写入。
+- 下一步：`K-016` 工具结果逐条落盘。
+
+### K-014：只读工具并发执行（`f4e9a21`）
 
 - `kith-core` 主循环实现 L2：同一 step 内按顺序分段，连续的 `ToolSpec.read_only && assess().risk == Risk::ReadOnly` 调用合并为并发批，其余调用（写工具、非 R0、未知工具、`task`）各自独占执行。
 - 批内准备与审批按模型顺序串行执行（`AllowAlways` 规则立刻对同批后续调用生效）；获批的只读调用并发运行并共享取消令牌，取消时全部中止并记录审计状态 `Interrupted`；结果按模型顺序提交。

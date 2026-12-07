@@ -1,11 +1,17 @@
 //! kith-store: SQLite persistence for kithd.
 //!
 //! Ordered migrations + `open`, the tenancy repositories in [`repo`] (workspaces, users, profiles,
-//! memory, scheduled tasks, tool-call audit, usage) and the on-disk layout in [`layout`]
-//! (docs/data-model.md). `SessionStore`/rule loading land in M0/M1.
+//! memory, scheduled tasks, tool-call audit, usage), the session entry tree in [`session`], the
+//! dedicated worker handle in [`handle`] (implementing [`kith_core::session::SessionStore`]), and
+//! the on-disk layout in [`layout`] (docs/data-model.md).
 
+pub mod handle;
 pub mod layout;
 pub mod repo;
+pub mod session;
+
+pub use handle::StoreHandle;
+pub use session::SessionMeta;
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -28,6 +34,8 @@ pub enum StoreError {
     Conflict(String),
     #[error(transparent)]
     Layout(#[from] layout::LayoutError),
+    #[error("store worker closed")]
+    Closed,
 }
 
 pub struct Store {
