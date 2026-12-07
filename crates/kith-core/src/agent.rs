@@ -14,12 +14,13 @@ use crate::session::SessionState;
 use crate::subagent::{MAX_SUBAGENT_DEPTH, SubagentSpec, TASK_TOOL, task_tool_spec, tighten};
 use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::event::{AgentEvent, ResolvedBy, StopReason, Usage};
 use kith_protocol::ids::{EntryId, PermissionRequestId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
-use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest};
-use kith_tools::{ToolContext, ToolRegistry, ToolSpec};
+use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
+use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -267,12 +268,7 @@ impl Agent {
             }
 
             // Tool execution has started for this step: the model request must not be replayed.
-            let mut results = Vec::new();
-            for (id, name, input) in sample.calls {
-                let id = ToolCallId::new(id);
-                let (content, is_error) = self.run_tool_call(session, &id, &name, &input, &cancel).await;
-                results.push(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
-            }
+            let results = self.run_tool_calls(session, sample.calls, &cancel).await;
             self.commit(session, Message { role: Role::User, content: results });
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
@@ -469,6 +465,148 @@ impl Agent {
         Ok(())
     }
 
+    /// Execute a step's tool calls (L2): consecutive `read_only` + `Risk::ReadOnly` calls run in
+    /// parallel, and all other calls run exclusively. Approvals run serially in model order and
+    /// results are returned in model order.
+    async fn run_tool_calls(
+        &self,
+        session: &mut SessionState,
+        calls: Vec<(String, String, Value)>,
+        cancel: &CancellationToken,
+    ) -> Vec<ContentBlock> {
+        let mut results: Vec<Option<ContentBlock>> = vec![None; calls.len()];
+        let classified: Vec<ClassifiedCall> = calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, (raw_id, name, input))| {
+                let id = ToolCallId::new(raw_id);
+                if name != TASK_TOOL
+                    && let Some(tool) = self.tools.get(&name)
+                    && tool.spec().read_only
+                {
+                    let ctx = ToolContext {
+                        session_id: session.id.clone(),
+                        cwd: session.cwd.clone(),
+                        cancel: cancel.clone(),
+                    };
+                    if let Ok(assessment) = tool.assess(&input, &ctx)
+                        && assessment.risk == Risk::ReadOnly
+                    {
+                        return ClassifiedCall::Concurrent(ConcurrentCandidate {
+                            index,
+                            id,
+                            name,
+                            input,
+                            tool,
+                            assessment,
+                            ctx,
+                        });
+                    }
+                }
+                ClassifiedCall::Exclusive { index, id, name, input }
+            })
+            .collect();
+
+        let mut concurrent_batch = Vec::new();
+        for item in classified {
+            match item {
+                ClassifiedCall::Concurrent(candidate) => concurrent_batch.push(candidate),
+                ClassifiedCall::Exclusive { index, id, name, input } => {
+                    if !concurrent_batch.is_empty() {
+                        self.run_concurrent_batch(session, std::mem::take(&mut concurrent_batch), cancel, &mut results)
+                            .await;
+                    }
+                    let (content, is_error) = self.run_tool_call(session, &id, &name, &input, cancel).await;
+                    results[index] = Some(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
+                }
+            }
+        }
+        if !concurrent_batch.is_empty() {
+            self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results).await;
+        }
+
+        results.into_iter().map(|r| r.expect("every tool call produces a result")).collect()
+    }
+
+    async fn run_concurrent_batch(
+        &self,
+        session: &mut SessionState,
+        batch: Vec<ConcurrentCandidate>,
+        cancel: &CancellationToken,
+        results: &mut [Option<ContentBlock>],
+    ) {
+        // Authorize serially in model order so prompts and `AllowAlways` rules remain ordered.
+        let mut prepared = Vec::new();
+        for item in batch {
+            self.sink.emit(AgentEvent::ToolCallStarted {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                input: item.input.clone(),
+            });
+            if cancel.is_cancelled() {
+                let msg = "tool error: cancelled".to_string();
+                self.sink.emit(AgentEvent::ToolCallFinished {
+                    id: item.id.clone(),
+                    is_error: true,
+                    summary: msg.clone(),
+                });
+                results[item.index] =
+                    Some(ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true });
+                continue;
+            }
+            let req = PermissionRequest {
+                id: PermissionRequestId::new(session.fresh_id("perm")),
+                session_id: session.id.clone(),
+                tool_call_id: item.id.clone(),
+                tool: item.name,
+                action: item.assessment.action,
+                resource: item.assessment.resource,
+                risk: item.assessment.risk,
+                summary: item.assessment.summary,
+                subagent: session.subagent.clone(),
+            };
+            let record = self.audit_record(session, &req);
+            match self.authorize(session, req, cancel).await {
+                Ok(by) => {
+                    let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+                    prepared.push(PreparedToolCall {
+                        index: item.index,
+                        id: item.id,
+                        tool: item.tool,
+                        input: item.input,
+                        ctx: item.ctx,
+                        audit_id,
+                    });
+                }
+                Err((reason, by)) => {
+                    let msg = format!("permission denied: {reason}");
+                    self.audit_denied(record, by, &msg);
+                    let summary: String = msg.chars().take(200).collect();
+                    self.sink.emit(AgentEvent::ToolCallFinished { id: item.id.clone(), is_error: true, summary });
+                    results[item.index] =
+                        Some(ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true });
+                }
+            }
+        }
+
+        let mut in_flight: FuturesUnordered<_> = prepared
+            .into_iter()
+            .map(|call| async move {
+                let outcome = invoke_tool(call.tool.as_ref(), call.input, &call.ctx, cancel).await;
+                (call.index, call.id, call.audit_id, outcome)
+            })
+            .collect();
+
+        while let Some((index, id, audit_id, (content, is_error, status))) = in_flight.next().await {
+            if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
+                audit.finish(&aid, status, content.chars().take(500).collect());
+            }
+            let summary: String = content.chars().take(200).collect();
+            self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
+            results[index] = Some(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
+        }
+    }
+
     /// Returns `(content_for_model, is_error)`.
     async fn run_tool_call(
         &self,
@@ -479,7 +617,11 @@ impl Agent {
         cancel: &CancellationToken,
     ) -> (String, bool) {
         self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name: name.to_string(), input: input.clone() });
-        let (content, is_error) = self.execute(session, id, name, input, cancel).await;
+        let (content, is_error) = if cancel.is_cancelled() {
+            ("tool error: cancelled".to_string(), true)
+        } else {
+            self.execute(session, id, name, input, cancel).await
+        };
         let summary: String = content.chars().take(200).collect();
         self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
         (content, is_error)
@@ -531,16 +673,7 @@ impl Agent {
             }
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
-        let (content, is_error, status) = match tool.call(input.clone(), &ctx).await {
-            Ok(out) => {
-                let status = if out.is_error { ToolCallStatus::Error } else { ToolCallStatus::Ok };
-                (out.content, out.is_error, status)
-            }
-            Err(kith_tools::ToolError::Cancelled) => {
-                ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted)
-            }
-            Err(e) => (format!("tool error: {e}"), true, ToolCallStatus::Error),
-        };
+        let (content, is_error, status) = invoke_tool(tool.as_ref(), input.clone(), &ctx, cancel).await;
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
             audit.finish(&aid, status, content.chars().take(500).collect());
         }
@@ -734,6 +867,53 @@ fn remaining_tokens(limit: Option<u64>, used: u64) -> Option<u64> {
 
 fn remaining_cost(limit: Option<f64>, used: f64) -> Option<f64> {
     limit.map(|n| (n - used).max(0.0))
+}
+
+struct ConcurrentCandidate {
+    index: usize,
+    id: ToolCallId,
+    name: String,
+    input: Value,
+    tool: Arc<dyn Tool>,
+    assessment: ActionAssessment,
+    ctx: ToolContext,
+}
+
+enum ClassifiedCall {
+    Concurrent(ConcurrentCandidate),
+    Exclusive { index: usize, id: ToolCallId, name: String, input: Value },
+}
+
+struct PreparedToolCall {
+    index: usize,
+    id: ToolCallId,
+    tool: Arc<dyn Tool>,
+    input: Value,
+    ctx: ToolContext,
+    audit_id: Option<String>,
+}
+
+async fn invoke_tool(
+    tool: &dyn Tool,
+    input: Value,
+    ctx: &ToolContext,
+    cancel: &CancellationToken,
+) -> (String, bool, ToolCallStatus) {
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(kith_tools::ToolError::Cancelled),
+        r = tool.call(input, ctx) => r,
+    };
+    match outcome {
+        Ok(out) => {
+            let status = if out.is_error { ToolCallStatus::Error } else { ToolCallStatus::Ok };
+            (out.content, out.is_error, status)
+        }
+        Err(kith_tools::ToolError::Cancelled) => {
+            ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted)
+        }
+        Err(e) => (format!("tool error: {e}"), true, ToolCallStatus::Error),
+    }
 }
 
 #[cfg(test)]

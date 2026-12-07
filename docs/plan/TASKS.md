@@ -36,7 +36,7 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-014 | 只读工具并发执行（L2） | todo | K-012 | kith-core, kith-tools | `read_only` 且 R0 的工具并发，其他独占；审批串行按模型顺序；结果按模型顺序提交；取消时并发中的工具都被取消；`FakeProvider` 测试覆盖混合批次 | 同时解决 architecture §4.1 的并发 TODO；`task` 的并发在 K-028 |
+| K-014 | 只读工具并发执行（L2） | done | K-012 | kith-core, kith-tools | `read_only` 且 R0 的工具并发，其他独占；审批串行按模型顺序；结果按模型顺序提交；取消时并发中的工具都被取消；`FakeProvider` 测试覆盖混合批次 | 本提交；同时解决 architecture §4.1 的并发 TODO；`task` 的并发在 K-028 |
 | K-015 | `SessionStore` 的 SQLite 实现 | todo | K-004 | kith-store, kith-core | `append` / `load_branch` 按 entries 树工作，尊重压缩；集成测试覆盖分叉和压缩 | `rusqlite::Connection` 不是 `Sync`，需要专用写线程或通道；设计方式开工前先和 Johnny 对一下 |
 | K-016 | 工具结果逐条落盘（L9） | todo | K-014, K-015 | kith-core, kith-store | 每个工具完成就写一条 entry；发给模型时合并成一条 user 消息并按 tool_use 顺序排列；测试：中途 kill 后已完成的结果还在 | |
 | K-017 | 加载时补齐未配对的 tool_use，启动时标记中断的 turn（L9） | todo | K-015 | kith-core, kith-store | 加载会话时 `repair_dangling_tool_uses()` 补 "interrupted" 结果；kithd 启动时把运行中的 turn 标成 `Interrupted`；历史对 provider 合法 | |

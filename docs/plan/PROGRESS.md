@@ -5,15 +5,21 @@
 
 ## 下一步（next up）
 
-1. 等 Johnny 看过本目录的草案（`ROADMAP.md`、`TASKS.md`），确认里程碑拆分和优先级，以及 `ROADMAP.md` §5.1 里的待定问题。
-2. 确认后开始 M1 批次 2：`K-014` 只读工具并发、`K-015` `SessionStore` 的 SQLite 实现，然后 `K-016`、`K-017`、`K-018`。
-3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
+1. 继续 M1 批次 2：`K-015` `SessionStore` 的 SQLite 实现，然后 `K-016`、`K-017`、`K-018`。
+2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### 计划与跟踪文档（本提交）
+### K-014：只读工具并发执行（本提交）
+
+- `kith-core` 主循环实现 L2：同一 step 内按顺序分段，连续的 `ToolSpec.read_only && assess().risk == Risk::ReadOnly` 调用合并为并发批，其余调用（写工具、非 R0、未知工具、`task`）各自独占执行。
+- 批内准备与审批按模型顺序串行执行（`AllowAlways` 规则立刻对同批后续调用生效）；获批的只读调用并发运行并共享取消令牌，取消时全部中止并记录审计状态 `Interrupted`；结果按模型顺序提交。
+- `FakeProvider` 增加 `FakeOutcome::tools` 辅助方法；新增 `crates/kith-core/tests/tool_concurrency.rs` 覆盖混合批次、顺序提交、双条件判据、串行审批与取消中止。
+- 下一步：`K-015` 实现 `SessionStore` 的 SQLite 版（采用专用写线程 `StoreHandle`，后续供 `K-018` 和 `kithd` 复用）。
+
+### 计划与跟踪文档（`c877786`）
 
 - 新增 `AGENTS.md`（接手指南）、`docs/plan/ROADMAP.md`、`docs/plan/TASKS.md`、`docs/plan/PROGRESS.md`。
 - 里程碑拆成 M0–M5，共 111 个任务（`K-001`–`K-111`）；M0 的 13 个已完成，L12 的两个任务暂缓。

@@ -33,10 +33,14 @@ impl FakeOutcome {
     }
 
     pub fn tool(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
-        Self::Stream(vec![
-            Ok(ProviderEvent::ToolCall { id: id.into(), name: name.into(), input }),
-            Ok(ProviderEvent::Done(ProviderStop::ToolUse)),
-        ])
+        Self::tools(vec![(id.into(), name.into(), input)])
+    }
+
+    pub fn tools(calls: Vec<(String, String, Value)>) -> Self {
+        let mut items: Vec<_> =
+            calls.into_iter().map(|(id, name, input)| Ok(ProviderEvent::ToolCall { id, name, input })).collect();
+        items.push(Ok(ProviderEvent::Done(ProviderStop::ToolUse)));
+        Self::Stream(items)
     }
 
     pub fn tool_with_usage(id: impl Into<String>, name: impl Into<String>, input: Value, usage: Usage) -> Self {
