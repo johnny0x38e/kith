@@ -3,6 +3,7 @@
 //! Adapters: [`openai_compat`] (generic OpenAI-style `/chat/completions`), [`deepseek`] (the same
 //! implementation plus DeepSeek quirks). Anthropic Messages / Gemini / Ollama are not written yet.
 
+pub mod cassette;
 pub mod deepseek;
 pub mod fake;
 pub mod openai_compat;
@@ -18,6 +19,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+pub use cassette::{Cassette, CassetteExchange, CassetteMode, CassetteProvider, RECORD_ENV};
 pub use fake::{FakeOutcome, FakeProvider};
 pub use retry::{RetryPolicy, parse_retry_after};
 

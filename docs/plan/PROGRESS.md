@@ -5,14 +5,19 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-033` 录制回放、`K-036` 文档同步。
+1. 完成 M1 最后一项非阻塞任务：`K-036` 文档同步（L 编号与 `architecture.md`）。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-032：read-before-write 校验与工具输出截断（本提交）
+### K-033：provider 流量录制与回放基础设施（本提交）
+
+- `kith-core::provider::cassette` 新增 `CassetteProvider`、`Cassette`、`CassetteMode` 与脱敏工具（`redact_headers`、`redact_url`、`redact_text`、`redact_json`）：默认只读回放（CI 不触网、不调用真实 provider 工厂），通过 `KITH_RECORD_PROVIDER=1` 切换录制，落盘前过滤 `Authorization` / `x-api-key`、`Bearer`、`sk-*`、URL 敏感查询参数及调用方传入的密钥串。
+- 新增内置样本 `crates/kith-core/tests/fixtures/cassettes/read_file_turn.json` 与集成测试 `crates/kith-core/tests/cassette.rs`，覆盖离线回放完整工具轮次、录制脱敏校验与回放一致性；下一步 `K-036` 文档同步。
+
+### K-032：read-before-write 校验与工具输出截断（`6ec3a0a`）
 
 - `kith-tools` 新增会话级 `ReadTracker` 并挂入 `ToolContext`（`kith-core::SessionState` 持有并透传）：`ReadTool` 与新建文件后的 `WriteTool` 记录已读规范路径；`WriteTool` 覆盖既有未读文件及 `EditTool` 编辑未读文件时返回可恢复错误，提示先调用 `read`；新建不存在的文件仍直接允许。
 - `BashTool` 按字符数截断至 30k 字符，`ReadTool` 默认上限 2000 行（并限制超长单行至 100k 字符）；超出上限时将完整输出写入系统临时目录（`kith-tool-output/`）并在截断提示中给出临时文件路径。

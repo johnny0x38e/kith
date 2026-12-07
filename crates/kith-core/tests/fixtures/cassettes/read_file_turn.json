@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "provider": "deepseek",
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "context_window": 1000000,
+      "max_output": 393216,
+      "supports_tools": true,
+      "supports_images": true,
+      "supports_thinking": true
+    }
+  ],
+  "exchanges": [
+    {
+      "request": {
+        "model": "deepseek-flash",
+        "headers": {
+          "authorization": "<REDACTED>"
+        },
+        "message_count": 1,
+        "tool_names": [
+          "read"
+        ]
+      },
+      "events": [
+        {
+          "type": "thinking_delta",
+          "text": "I should read greeting.txt first."
+        },
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "read",
+          "input": {
+            "path": "greeting.txt"
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "input_tokens": 120,
+            "output_tokens": 18,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 8
+          }
+        },
+        {
+          "type": "done",
+          "stop": "tool_use"
+        }
+      ]
+    },
+    {
+      "request": {
+        "model": "deepseek-flash",
+        "headers": {
+          "authorization": "<REDACTED>"
+        },
+        "message_count": 3,
+        "tool_names": [
+          "read"
+        ]
+      },
+      "events": [
+        {
+          "type": "thinking_delta",
+          "text": "The file says hello from cassette."
+        },
+        {
+          "type": "text_delta",
+          "text": "greeting.txt contains: hello from cassette"
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "input_tokens": 160,
+            "output_tokens": 12,
+            "cache_read_tokens": 100,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 6
+          }
+        },
+        {
+          "type": "done",
+          "stop": "end_turn"
+        }
+      ]
+    }
+  ]
+}
