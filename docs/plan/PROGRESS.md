@@ -5,14 +5,20 @@
 
 ## 下一步（next up）
 
-1. 完成 M1 最后一项非阻塞任务：`K-036` 文档同步（L 编号与 `architecture.md`）。
-2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
+1. M1 非阻塞任务（`K-014`–`K-033`、`K-036`）已全部完成；进入 M2 服务与 CLI 端到端，第一项为 `K-037` kithd 会话管理器。
+2. 等待 Johnny 提供 DeepSeek API key 后补做 `K-034`（真实 SSE 录制样本）与 `K-035`（真实任务评测基线）。
 
 ---
 
 ## 2026-12-07
 
-### K-033：provider 流量录制与回放基础设施（本提交）
+### K-036：文档同步（L 编号与 architecture）（本提交）
+
+- `docs/research/agent-loop.md` §6–§7 将主循环决策点编号由 D1–D11 统一改为 L1–L11，并在 §6 开头保留与旧编号 D1–D11 的对照说明。
+- `docs/architecture.md` 更新 §4.1（补充 `between_steps()`、`max_steps = 200` 与无工具总结、只读 R0 与 `task` 并发、两层重试）、§4.2（item 生命周期事件与瞬时/持久区分）、§15（开头指向 `docs/plan/ROADMAP.md` 与 `TASKS.md`）和 §17（补充指向 `docs/research/agent-loop.md`）。
+- 同步更新 `docs/plan/ROADMAP.md` 实施状态；M1 除依赖 DeepSeek API key 的 `K-034`、`K-035` 外已全部完成，下一步可开始 M2（`K-037` kithd 会话管理器）。
+
+### K-033：provider 流量录制与回放基础设施（`c7676de`）
 
 - `kith-core::provider::cassette` 新增 `CassetteProvider`、`Cassette`、`CassetteMode` 与脱敏工具（`redact_headers`、`redact_url`、`redact_text`、`redact_json`）：默认只读回放（CI 不触网、不调用真实 provider 工厂），通过 `KITH_RECORD_PROVIDER=1` 切换录制，落盘前过滤 `Authorization` / `x-api-key`、`Bearer`、`sk-*`、URL 敏感查询参数及调用方传入的密钥串。
 - 新增内置样本 `crates/kith-core/tests/fixtures/cassettes/read_file_turn.json` 与集成测试 `crates/kith-core/tests/cassette.rs`，覆盖离线回放完整工具轮次、录制脱敏校验与回放一致性；下一步 `K-036` 文档同步。

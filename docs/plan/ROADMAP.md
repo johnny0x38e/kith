@@ -13,13 +13,12 @@
 
 | 编号 | 出处 | 内容 |
 |---|---|---|
-| L1–L11 | 本路线图、对话里的叫法 | 主循环的 11 个决策点，Johnny 于 2026-12-07 全部采纳推荐方案 |
-| D1–D11 | `docs/research/agent-loop.md` §6 | **同一批决策点**的旧叫法，L*n* = D*n* |
-| D1–D10 | `docs/data-model.md` §9 | 数据模型的决定，和上面不是一回事 |
+| L1–L11 | 本路线图、`docs/research/agent-loop.md` §6 | 主循环的 11 个决策点，Johnny 于 2026-12-07 全部采纳推荐方案（原编号 D1–D11，已在 `K-036` 统一改为 L1–L11） |
+| D1–D10 | `docs/data-model.md` §9 | 数据模型的决定 |
 | Q1–Q17 | `docs/architecture.md` §16 | 架构开放问题 |
 | K-nnn | `TASKS.md` | 任务编号 |
 
-> 任务 `K-036` 会把调研文档里的 D1–D11 改成 L1–L11，消除两套 D 编号的冲突。
+> `docs/research/agent-loop.md` §6 已通过 `K-036` 改为 L1–L11（保留与旧编号 D1–D11 的对照说明）。
 
 ### 1.2 与 `docs/architecture.md` §15 里程碑的对应
 
@@ -121,7 +120,7 @@
 | 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
 | 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | **已完成**，`f4e9a21`–`6e185c3` |
 | 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26` |
-| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现 | `K-026`–`K-032` | todo；放在批次 3 之前还是之后，待定 |
+| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放与文档同步 | `K-026`–`K-033`、`K-036` | **已完成**（`K-034`、`K-035` 等待 DeepSeek API key） |
 
 ### M2 服务与 CLI 端到端
 

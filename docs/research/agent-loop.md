@@ -307,15 +307,16 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
 ## 6. 决策点（每条：选项 → 谁在用 → 取舍 → 推荐）
 
 > 写法：「**推荐**」后面的理由默认已经考虑过 `docs/architecture.md` 的既有决定；和既有决定冲突的地方单独列在 §7。
+> 编号说明：本节原编号为 D1–D11，现统一改为 L1–L11（L*n* = 原 D*n*），避免与 `docs/data-model.md` §9 的 D1–D10 混淆。
 
-### D1. 循环骨架：单函数 loop，还是 operation 管线？
+### L1. 循环骨架：单函数 loop，还是 operation 管线？
 - **A. 维持单函数 `loop`，把 step 边界抽成固定顺序的 `between_steps()`**：Pi、Codex 都是这个形态。
 - **B. Goose 式状态机**：每一步都 load → 跑第一个适用的 operation → 落盘 → reload。
 - **C. OpenCode 式持久化 inbox + drain**：从 Position 接着跑。
-- 取舍：B 和 C 对崩溃恢复、热插拔 operation 最友好，但代码量和心智负担大很多，每一步都 reload 也有开销。A 最简单，配合 D9 的细粒度落盘，也能得到 B 的大部分好处。
-- **推荐 A**。在 `between_steps()` 里固定顺序：取 steer → 检查预算和步数 → 检查压缩 → `PreStep` hooks。steer 队列按 D4 落库，借鉴 C 最有价值的那一点。
+- 取舍：B 和 C 对崩溃恢复、热插拔 operation 最友好，但代码量和心智负担大很多，每一步都 reload 也有开销。A 最简单，配合 L9 的细粒度落盘，也能得到 B 的大部分好处。
+- **推荐 A**。在 `between_steps()` 里固定顺序：取 steer → 检查预算和步数 → 检查压缩 → `PreStep` hooks。steer 队列按 L4 落库，借鉴 C 最有价值的那一点。
 
-### D2. 工具执行：并发策略和审批放在哪
+### L2. 工具执行：并发策略和审批放在哪
 - **A. 全串行**：Kith 现状。
 - **B. 只读并发、写操作独占**：Claude Code 按 `readOnlyHint`；Codex 用 RwLock。审批阶段串行、按模型顺序进行（Pi 的准备阶段），执行阶段并发，结果按模型顺序提交。
 - **C. 全部并发**：Pi 默认、OpenCode、Goose。
@@ -330,13 +331,13 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 结果按模型顺序提交。
   - D 先不做，等 M2 用延迟数据再评估。
 
-### D3. 用户拒绝之后怎么办
+### L3. 用户拒绝之后怎么办
 - **A. 作为工具错误返回模型，继续循环**：Kith 现状。
 - **B. 普通拒绝结束当前 step 或 turn；带反馈的拒绝作为错误返回，继续循环**：OpenCode。
 - 取舍：A 的问题是，模型被拒后常常换个写法再试，用户要连点好几次拒绝。B 把「不要」和「不要，改用 X」区分开了。
 - **推荐 B**。`PermissionReply::Deny { reason: None }` 结束 turn，`StopReason::Denied`（新增）；`Deny { reason: Some(..) }` 把理由作为 tool_result 返回，继续循环。规则 deny 和分类器 block 仍然按 A 处理，因为那时没有人在场。
 
-### D4. Steering / 排队 / 中断语义
+### L4. Steering / 排队 / 中断语义
 - **A. 只支持 interrupt，然后重新发消息。**
 - **B. 三种都要**：`Interrupt`（立即停）、`Steer`（这批工具结束后、同一个 turn 内注入）、`SendMessage`（忙的时候进 follow-up 队列，turn 结束后开新 turn）。Pi、Claude Code、Codex、OpenCode、Goose 都是这样。
 - **C. 在 B 的基础上，「立即发送」= 先 interrupt 再 steer**：Claude Code 的 `Ctrl+Enter`。
@@ -347,7 +348,7 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 两个队列都**落进 SQLite**（新表或 `entries kind='queued'`），kithd 重启不丢。
   - 被 interrupt 的 turn 里，排队的消息按 Claude Code 的做法紧接着发出去。
 
-### D5. 事件模型
+### L5. 事件模型
 - **A. 维持扁平 `AgentEvent`**：Kith 现状。
 - **B. 引入 item 生命周期**：每个 assistant 消息、工具调用、压缩、subagent 都有 `item_id`，事件分 `ItemStarted / ItemDelta / ItemCompleted`。Codex 是 thread/turn/item；Pi 是 message start/update/end。
 - **C. 纯事件溯源**：所有事件落库，状态全部由投影得出（OpenCode）。
@@ -358,7 +359,7 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
 
   这件事和 §7 的第 1 条连在一起。
 
-### D6. 重试策略
+### L6. 重试策略
 - **A. 只在 provider 层，固定指数退避。**
 - **B. 两层**：
   - provider 层：首字节之前出错就重试 HTTP 请求。
@@ -372,7 +373,7 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 只对 429、5xx、529、传输错误、DeepSeek `insufficient_system_resource` 重试；400、401、403 和溢出不重试。
   - 断网（DNS、不可达）先不单独做预算，M2 再参考 OpenCode 的 1 小时窗口。
 
-### D7. 停止条件和最大步数
+### L7. 停止条件和最大步数
 - **A. 硬停**：Kith 现状，默认 50 步。
 - **B. 到上限后禁用工具，要求模型用纯文本总结已完成的工作、剩下的工作和下一步**：OpenCode。
 - **C. 到上限把控制权交给用户，问要不要继续**：Goose，默认 1000 步。
@@ -383,7 +384,7 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 到上限后多跑一个「无工具」的 step 拿总结，`StopReason::MaxSteps` 带上这份总结。
   - **顺手修两个问题**：`ProviderStop::MaxTokens` 并且有 tool call 时，所有 call 判失败、不执行（Pi 的做法）；没有 tool call 时新增 `StopReason::MaxTokens`，不要再借用 `MaxSteps`。
 
-### D8. 压缩触发
+### L8. 压缩触发
 - **A. 维持现状**：每个 step 前，用 chars/4 估算。
 - **B. 用上一次响应的实际 `usage.input_tokens`，加上之后新增消息的估算，作为当前用量**（Pi、Codex、Goose 都优先用实际 usage）；并且在**工具结果追加之后**也检查一次（Codex 的 MidTurn）；识别「静默溢出」，也就是 usage 超过窗口（Pi）。
 - **C. 在 B 的基础上，接近阈值时后台先算好摘要，到阈值直接换上**：OpenCode、Codex。
@@ -393,7 +394,7 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 压缩请求本身溢出时，借鉴 Codex：从最旧的条目开始删，再重试。
   - 加一个 profile 可配的 `compact_cap_tokens`，默认不设；DeepSeek、OpenAI 这类按长上下文分档计费的 provider 可以设。
 
-### D9. 持久化粒度和恢复
+### L9. 持久化粒度和恢复
 - **A. 每条消息提交一次**：Kith 现状；Pi、Claude Code 的 JSONL。
 - **B. 在 A 的基础上，每个工具结果完成就落盘**（Goose `ToolCallBatch`）；**恢复时**给没有配对的 tool_use 补一条 interrupted 结果（Goose finalize）；delta 不落盘。
 - **C. 每一步都落盘再 reload**（Goose 状态机），或者全事件溯源（OpenCode）。
@@ -403,17 +404,17 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
   - 会话加载时，跑一次 `repair_dangling_tool_uses()`。
   - kithd 启动时，把状态为「运行中」的 turn 标成 `Interrupted`。
 
-### D10. Subagent 调用和返回
+### L10. Subagent 调用和返回
 - **A. 维持现状**：深度 1、串行、只回最后一段文字。
 - **B. 深度 1，同一个 step 里的多个 `task` 并发**（上限 4，文档里已经计划）；**返回结构化结果**：最终文字，加上 `child_session_id`、steps、tokens、`stop_reason`；子会话有自己的 token 和墙钟预算；支持 `resume`（Goose、Claude Code 都支持）。
 - **C. 放开嵌套**：Claude Code 默认 3 层。
 - 取舍：C 的预算归属和审批冒泡都要重新设计，而 Codex、OpenCode、Goose 都选了 1 或禁止嵌套。
 - **推荐 B**，维持深度 1。
   - `resume` 留到 M2。
-  - 子会话被 `MaxSteps` 或超预算截断时，也要像 D7 那样先拿一份总结再返回。
-  - 返回时套用 D2 的 auto-review 返回检查（文档里已经计划在 M2 做）。
+  - 子会话被 `MaxSteps` 或超预算截断时，也要像 L7 那样先拿一份总结再返回。
+  - 返回时套用 L2 的 auto-review 返回检查（文档里已经计划在 M2 做）。
 
-### D11（可选）. Thinking 跨轮处理
+### L11（可选）. Thinking 跨轮处理
 - **A. 维持现状**：全部保留，由适配器决定丢不丢。
 - **B. `ContentBlock::Thinking` 增加 `origin { provider, model }` 和可选的 `signature`/`encrypted` 字段**。同一个模型时，原样回传（DeepSeek 需要 `reasoning_content`，Anthropic 需要签名块，OpenAI 需要加密内容）；换了模型就丢掉（Pi、OpenCode）。
 - **推荐 B**。这和「DeepSeek `reasoning_content` 回传」的既有决定完全兼容，只是把「适配器决定」所依据的信息补齐了。压缩摘要时**不要把 thinking 写进摘要**。
@@ -424,12 +425,12 @@ Kith 现在只有第 1 层。DeepSeek 的各种怪行为（reasoning_content、�
 
 | # | 既有决定（`docs/architecture.md`） | 调研发现 | 建议 |
 |---|---|---|---|
-| 1 | §11.3：`entries.seq` 无空洞，**兼作 SSE event id** | 流式 delta（Text/Thinking/ToolCallOutput）不是 entry；如果也占 seq，entries 就会有空洞，或者 delta 根本没有 id。Codex、OpenCode 都把「通知/事件」和「持久状态」分开 | 改成**两个序号**：`entries.seq`（状态）和 `events.seq`（每个会话的事件序号，SSE 的 `Last-Event-ID` 用它）。delta 不落库，但占用 events.seq；重连时只能补发持久事件，客户端用 `ItemCompleted` 对账。见 D5 |
+| 1 | §11.3：`entries.seq` 无空洞，**兼作 SSE event id** | 流式 delta（Text/Thinking/ToolCallOutput）不是 entry；如果也占 seq，entries 就会有空洞，或者 delta 根本没有 id。Codex、OpenCode 都把「通知/事件」和「持久状态」分开 | 改成**两个序号**：`entries.seq`（状态）和 `events.seq`（每个会话的事件序号，SSE 的 `Last-Event-ID` 用它）。delta 不落库，但占用 events.seq；重连时只能补发持久事件，客户端用 `ItemCompleted` 对账。见 L5 |
 | 2 | §9.1：hooks「只能收紧权限，不能放宽」 | Claude Code 的 `PreToolUse` 可以 `updatedInput` 改写参数；hook 返回 allow 也**不跳过** deny/ask（[cc-perm]）；`Stop` hook 可以阻止结束 | **维持「只能收紧」**。另外允许 `updatedInput`，但改写后**重新 `assess` 和 `evaluate`**，deny 照样优先。新增 `Stop` 和 `PostToolBatch` 两个 hook 事件 |
 | 3 | §5：subagent 深度 1 | Claude Code 现在默认 3 层（[cc-sub]）；Codex 默认 1（[cx-depth]）；OpenCode 默认 1（[oc-depth]）；Goose 禁止（[gs-summon-nest]） | **维持 1**，原因同 §5（预算和审批归属）。记下 Claude Code 的变化，M3 再评估 |
-| 4 | §4.1：「重试在 provider 层」 | 都是两层（HTTP 请求层 + 流/step 层），而且 step 层重试**只能发生在工具执行之前** | 按 D6 改为两层，更新 §4.1 |
-| 5 | §6：4 阶段压缩 | 和 Anthropic 推荐的先清理工具结果、再摘要（[an-context-eng]），以及各家实现一致 | **维持**；按 D8 补上实际 usage、mid-turn 检查、绝对上限 |
-| 6 | §4.1：max_steps 50 | 太保守；硬停的体验差 | 按 D7 改 |
+| 4 | §4.1：「重试在 provider 层」 | 都是两层（HTTP 请求层 + 流/step 层），而且 step 层重试**只能发生在工具执行之前** | 按 L6 改为两层，更新 §4.1 |
+| 5 | §6：4 阶段压缩 | 和 Anthropic 推荐的先清理工具结果、再摘要（[an-context-eng]），以及各家实现一致 | **维持**；按 L8 补上实际 usage、mid-turn 检查、绝对上限 |
+| 6 | §4.1：max_steps 50 | 太保守；硬停的体验差 | 按 L7 改 |
 | 7 | §17 参考资料 | 有几处已经过时（Codex 文件布局、Goose 架构、仓库改名） | 本文作为最新版参考；§17 加一行指向本文 |
 
 其余既有决定，包括 HTTP/JSON + SSE、`Tool::assess` R0–R3、deny 优先、R3 永不自动、插件先内置后子进程 JSON-RPC、SQLite 为准、Workspace/User/Profile、每次工具调用都审计、DeepSeek `reasoning_content` 回传，**调研没有发现要改的理由**。Codex 和 Claude Code 也都有自动审批器加「高风险必须人工」的分层，和 R3 的设计一致。

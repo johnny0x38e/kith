@@ -217,17 +217,18 @@ sequenceDiagram
 
 关键设计点（对应骨架实现）：
 
+- **step 边界与上限**（L1、L7）：每个 step 开始经 `between_steps()` 按固定顺序执行「取消检查与 steer 注入 → 步数与 token/费用上限 → 压缩检查 → `PreStep` hooks」。主会话默认 `max_steps = 200`（subagent 默认 30）；达到步数、token 或费用上限后，禁用工具再请求一次纯文本总结并停止。
 - **assess 与 call 分离**：`Tool::assess` 是纯函数，返回 `{action, resource, risk, summary}`，先于权限判断；权限引擎与工具实现解耦，插件工具同样走它。
-- **tool_use / tool_result 配对不变量**：任何中断/拒绝/错误路径都必须产生 `tool_result`（骨架里中断时写 "interrupted by user"），否则下一次请求会被 provider 拒绝。压缩切分也遵守该不变量（§6）。
-- **Steering 与 follow-up**（Pi/OpenCode）：`Steer` 在当前 step 结束后的安全点插入；普通 `SendMessage` 在 session 空闲时才开新 turn，忙时入队。
+- **tool_use / tool_result 配对不变量**：任何中断/拒绝/错误路径都必须产生 `tool_result`，且工具结果逐条写入存储、加载时按 `tool_use` 顺序合并并补齐未配对条目（L9）。压缩切分也遵守该不变量（§6）。
+- **Steering 与 follow-up**（L4）：`Steer` 在 `between_steps()` 一次注入全部排队消息；`SendMessage` 在 session 忙时写入 SQLite 队列，turn 结束后逐条开启新 turn；`SendNow` 先中断当前 turn 再优先执行。
 - **取消**：`CancellationToken` 贯穿 provider 流、权限等待与工具执行（bash 用 `kill_on_drop`）。
 - **工具快照**：每个 turn 开始取 `ToolRegistry::snapshot()`，插件热插拔不影响进行中的 turn（OpenCode 的 tool snapshot 思路）。
-- **并发**：同一 step 内连续的只读工具可并发，写类工具串行（骨架当前全串行，TODO M1）。
-- **重试**：429/5xx/网络错误指数退避（provider 层）；`ContextOverflow` 触发一次强制压缩后重试，二次失败则终止（OpenCode 同策略）。
+- **并发**（L2、L10）：同一 step 内连续满足 `ToolSpec.read_only` 且 `assess` 风险为 `ReadOnly`（R0）的工具调用合并为并发批，其余工具独占执行；同批多个 `task`（subagent）也可并发，上限 4。审批按模型顺序串行进行，结果按模型顺序提交。
+- **两层重试**（L6）：HTTP 建流层与流中途中断（step 层，仅在本 step 尚未开始执行任何工具时）共享重试策略，最多尝试 5 次，初始 1s 指数退避（单次封顶 30s，±20% 抖动），优先遵守 `Retry-After`（上限 5 分钟）；仅对 429、5xx、529、传输错误与 DeepSeek `insufficient_system_resource` 重试。`ContextOverflow` 触发一次强制压缩后重试，二次失败则终止。
 
 ### 4.2 事件模型
 
-`AgentEvent`（见 `kith-protocol::event`）：`TurnStarted` · `MessageCommitted` · `TextDelta` · `ThinkingDelta` · `ToolCallStarted/Output/Finished` · `PermissionRequested/Resolved` · `CompactionStarted/Finished` · `SubagentStarted/Finished` · `UsageUpdated` · `TurnFinished(StopReason)` · `Error`。
+`AgentEvent`（见 `kith-protocol::event`，L5）：消息、工具调用、压缩与 subagent 均分配唯一 `ItemId`，经 `ItemStarted` / `ItemDelta` / `ItemCompleted` 表示生命周期；另含 `TurnStarted`、`PermissionRequested` / `PermissionResolved`、`UsageUpdated`、`RetryScheduled`、`TurnFinished(StopReason)`、`Error`。其中 `ItemDelta` 为瞬时事件（占用会话事件序号但不落库），其余为持久事件（支持 SSE `Last-Event-ID` 补发）。
 
 `EventSink` 由 kithd 实现：加 `seq` → 稳定事件落库 → 广播给订阅者。这使 loop 本身对传输层一无所知，也便于测试（`VecSink`）。
 
@@ -595,6 +596,8 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 
 ## 15. MVP 里程碑路线图
 
+> **当前有效路线图与任务跟踪已迁至 [`docs/plan/ROADMAP.md`](plan/ROADMAP.md)（拆分为 M0–M5）和 [`docs/plan/TASKS.md`](plan/TASKS.md)**。下方 M0–M3 为 v0.1 初稿，保留供对照（对应关系见 `ROADMAP.md` §1.2）。
+
 ```mermaid
 flowchart LR
   M0["M0 骨架走通<br/>(本文骨架 → 可对话)"] --> M1["M1 可日用的单机版"] --> M2["M2 多端 + 多用户 + 插件"] --> M3["M3 加固与扩展"]
@@ -655,6 +658,7 @@ flowchart LR
 
 ## 17. 参考资料（本次调研用到）
 
+- 主循环专项调研（2026-12-07，固定 commit 的五项目源码对比与 L1–L11 决策点）：见 [`docs/research/agent-loop.md`](research/agent-loop.md)。
 - Claude Code：How Claude Code works（agentic loop）；Permission modes（default/acceptEdits/plan/auto/dontAsk/bypass，deny 规则全模式生效）；*How we built Claude Code auto mode*（Anthropic：两阶段 transcript 分类器、reasoning-blind、注入探针、17% 漏报等数据）；Custom subagents（独立上下文窗口、只回摘要）；论文 *Dive into Claude Code*（arXiv 2604.14228，五阶段压缩流水线）。
 - Codex：codex-rs 的 app-server（JSON-RPC 风格，thread/turn/item；in-process / 本地 daemon / remote 三种放置），`AskForApproval {Never, OnRequest, Granular, UnlessTrusted}` × 沙箱策略，execpolicy amendment。
 - Pi：minimal core（read/write/edit/bash 四工具）、agent loop + steering/follow-up、JSONL 会话树（`id/parentId/leafId`）、compaction 插入 summary entry、TS 扩展 API。
