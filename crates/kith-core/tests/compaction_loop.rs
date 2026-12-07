@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Compaction loop tests (L8 / K-026):
 //! - real `usage.input_tokens` + new-message estimate triggers compaction;
 //! - mid-turn check compacts right after large tool results are appended;

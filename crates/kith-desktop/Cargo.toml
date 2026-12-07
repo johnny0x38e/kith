@@ -3,8 +3,7 @@ name = "kith-desktop"
 description = "Kith desktop client (GPUI Kit). The UI is behind the `gpui` feature, see below."
 version.workspace = true
 edition.workspace = true
-# GPUI dependency tree needs >= 1.92 (e.g. oo7 0.6); verified on 1.100.1
-rust-version = "1.92"
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

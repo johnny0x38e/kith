@@ -6,13 +6,35 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list --unsorted
 
-# Format code / 格式化代码
-fmt:
+# Format code (Rust + oxfmt) / 格式化代码（Rust + oxfmt）
+fmt: fmt-rust fmt-oxfmt
+
+# Format Rust code / 格式化 Rust 代码
+fmt-rust:
     cargo fmt --all
 
+# Format non-Rust files with oxfmt / 用 oxfmt 格式化非 Rust 文件
+fmt-oxfmt:
+    @if command -v oxfmt >/dev/null 2>&1; then \
+        oxfmt --write --no-error-on-unmatched-pattern .; \
+    else \
+        echo "oxfmt not found; skipping non-Rust formatting" >&2; \
+    fi
+
 # Check formatting only (for CI) / 只检查格式（CI 用）
-fmt-check:
+fmt-check: fmt-rust-check fmt-oxfmt-check
+
+# Check Rust formatting / 检查 Rust 格式
+fmt-rust-check:
     cargo fmt --all -- --check
+
+# Check non-Rust formatting with oxfmt / 用 oxfmt 检查非 Rust 文件格式
+fmt-oxfmt-check:
+    @if command -v oxfmt >/dev/null 2>&1; then \
+        oxfmt --check --no-error-on-unmatched-pattern .; \
+    else \
+        echo "oxfmt not found; skipping oxfmt check" >&2; \
+    fi
 
 # Clippy, warnings as errors / clippy，警告当错误
 lint:

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Subagent concurrency, structured return, budgets, and depth limit tests (L10 / K-028).
 
 use async_trait::async_trait;

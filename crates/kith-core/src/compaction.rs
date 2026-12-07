@@ -82,8 +82,8 @@ impl CompactionPolicy {
         let mut to_clear = total.saturating_sub(self.keep_tool_results);
         let mut cleared = 0;
         let mut freed_chars = 0usize;
-        for m in messages.iter_mut() {
-            for b in m.content.iter_mut() {
+        for m in messages {
+            for b in &mut m.content {
                 if to_clear == 0 {
                     return (cleared, (freed_chars as u64).div_ceil(4));
                 }

@@ -42,7 +42,7 @@ fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     if abandoned > 0 {
         tracing::info!(abandoned, "marked abandoned tool calls from previous run");
     }
-    Ok(StoreHandle::spawn(store))
+    Ok(StoreHandle::spawn(store)?)
 }
 
 #[tokio::main]

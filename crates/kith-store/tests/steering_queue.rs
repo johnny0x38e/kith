@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Steering and persistent SQLite queue tests (L4):
 //! - `Steer` drains all queued steer messages at once at the next step boundary of the same turn;
 //! - `SendMessage` while busy queues `FollowUp` messages delivered one-at-a-time (one per turn);
@@ -48,7 +50,7 @@ fn seed_store(store: &Store) -> (Principal, SessionId) {
 fn setup_memory() -> (StoreHandle, SessionId) {
     let store = Store::open_in_memory().unwrap();
     let (_p, sid) = seed_store(&store);
-    (StoreHandle::spawn(store), sid)
+    (StoreHandle::spawn(store).unwrap(), sid)
 }
 
 fn setup_file(db_path: &Path) -> SessionId {

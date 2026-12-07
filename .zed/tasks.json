@@ -4,67 +4,49 @@
     {
         "label": "just ci",
         "command": "just",
-        "args": [
-            "ci"
-        ]
+        "args": ["ci"]
     },
     {
         "label": "just fmt",
         "command": "just",
-        "args": [
-            "fmt"
-        ]
+        "args": ["fmt"]
     },
     {
         "label": "just lint",
         "command": "just",
-        "args": [
-            "lint"
-        ]
+        "args": ["lint"]
     },
     {
         "label": "just test",
         "command": "just",
-        "args": [
-            "test"
-        ]
+        "args": ["test"]
     },
     {
         "label": "just check",
         "command": "just",
-        "args": [
-            "check"
-        ]
+        "args": ["check"]
     },
     {
         "label": "just check-desktop",
         "command": "just",
-        "args": [
-            "check-desktop"
-        ]
+        "args": ["check-desktop"]
     },
     {
         "label": "just check-wasm",
         "command": "just",
-        "args": [
-            "check-wasm"
-        ]
+        "args": ["check-wasm"]
     },
     {
         "label": "just kithd",
         "command": "just",
-        "args": [
-            "kithd"
-        ],
+        "args": ["kithd"],
         "use_new_terminal": true,
         "allow_concurrent_runs": false
     },
     {
         "label": "just desktop",
         "command": "just",
-        "args": [
-            "desktop"
-        ],
+        "args": ["desktop"],
         "use_new_terminal": true,
         "allow_concurrent_runs": false
     }

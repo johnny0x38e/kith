@@ -9,7 +9,7 @@ use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::model::Principal;
 
 /// Workspace-wide rules/settings are admin-only.
-#[allow(dead_code)] // wired up in M2 (admin routes)
+#[cfg_attr(not(test), expect(dead_code, reason = "wired up in M2 (admin routes)"))]
 pub fn can_manage_workspace_rules(p: &Principal) -> Result<(), Denied> {
     authorize(p, &Action::ManageWorkspace)
 }

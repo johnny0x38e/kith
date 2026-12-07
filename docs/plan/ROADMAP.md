@@ -181,7 +181,7 @@
 
 Q1（MCP 适配器）、Q3（GPUI Kit 风险控制）、Q4（WebSocket）、Q5（本机监听）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q10（记忆写入默认待审）、Q11（PWA 的 Service Worker）、Q12（`KITH.md` 命名）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
 
-已决定的是 Q2 和 Q17；Q14（工具链固定 1.100.1）标为「已决（待确认）」。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
+已决定的是 Q2、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
 
 ### 5.3 data-model 里的未决项
 

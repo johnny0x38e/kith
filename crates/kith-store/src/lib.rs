@@ -36,6 +36,8 @@ pub enum StoreError {
     Conflict(String),
     #[error(transparent)]
     Layout(#[from] layout::LayoutError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("store worker closed")]
     Closed,
 }

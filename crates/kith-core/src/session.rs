@@ -271,10 +271,14 @@ pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
                 std::mem::take(&mut next.content).into_iter().map(Some).collect();
             let mut ordered = Vec::with_capacity(use_ids.len().max(remaining.len()));
             for wanted in &use_ids {
-                if let Some(slot) = remaining.iter_mut().find(
-                    |slot| matches!(slot, Some(ContentBlock::ToolResult { tool_use_id, .. }) if tool_use_id == wanted),
-                ) {
-                    ordered.push(slot.take().unwrap());
+                if let Some(block) = remaining
+                    .iter_mut()
+                    .find(|slot| {
+                        matches!(slot, Some(ContentBlock::ToolResult { tool_use_id, .. }) if tool_use_id == wanted)
+                    })
+                    .and_then(Option::take)
+                {
+                    ordered.push(block);
                 } else {
                     repaired += 1;
                     ordered.push(ContentBlock::ToolResult {
@@ -344,10 +348,14 @@ pub fn merge_tool_results(messages: Vec<Message>) -> Vec<Message> {
             let mut ordered = Vec::with_capacity(blocks.len());
             let mut remaining: Vec<Option<ContentBlock>> = blocks.into_iter().map(Some).collect();
             for wanted in &use_order {
-                if let Some(slot) = remaining.iter_mut().find(
-                    |slot| matches!(slot, Some(ContentBlock::ToolResult { tool_use_id, .. }) if tool_use_id == wanted),
-                ) {
-                    ordered.push(slot.take().unwrap());
+                if let Some(block) = remaining
+                    .iter_mut()
+                    .find(|slot| {
+                        matches!(slot, Some(ContentBlock::ToolResult { tool_use_id, .. }) if tool_use_id == wanted)
+                    })
+                    .and_then(Option::take)
+                {
+                    ordered.push(block);
                 }
             }
             for extra in remaining.into_iter().flatten() {

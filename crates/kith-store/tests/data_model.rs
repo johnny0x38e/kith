@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Data-model tests: tenancy isolation, authorization, memory layers, scheduled tasks, tool-call
 //! audit, config.toml mirror, locale resolution. See docs/data-model.md.
 

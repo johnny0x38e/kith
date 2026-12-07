@@ -81,7 +81,7 @@ type AuditEventRow = (String, Option<String>, String, Option<String>);
 impl Store {
     // ---- audit helper ---------------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn audit(
         &self,
         p: Option<&Principal>,
@@ -103,7 +103,7 @@ impl Store {
 
     /// First-run setup (no principal exists yet): create the workspace and its first admin.
     /// Callers should pass [`WorkspaceKind::DEFAULT`] (`personal`) unless the user picked another kind.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn create_workspace_with_admin(
         &self,
         id: &WorkspaceId,
@@ -581,7 +581,7 @@ impl Store {
     ///   ([`confirm_memory`](Self::confirm_memory)), even when the user typed it.
     /// * `user` / `profile` scope: active immediately when the user wrote it themselves
     ///   (`MemorySource::User`) or the profile has `memory.auto_adopt`; otherwise `pending_review`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn add_memory(
         &self,
         p: &Principal,
@@ -744,7 +744,7 @@ impl Store {
             .ok_or(StoreError::NotFound("profile"))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn create_scheduled_task(
         &self,
         p: &Principal,
@@ -822,7 +822,7 @@ impl Store {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn update_scheduled_task(
         &self,
         p: &Principal,

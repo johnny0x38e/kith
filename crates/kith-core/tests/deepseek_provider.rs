@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! DeepSeek / OpenAI-compatible adapter tests. No API key and no network: live-captured DeepSeek
 //! SSE bodies and edge-case fixtures in `tests/fixtures/deepseek/*.sse` (see the README there) are
 //! replayed offline, and a loopback fake HTTP server stands in for api.deepseek.com.

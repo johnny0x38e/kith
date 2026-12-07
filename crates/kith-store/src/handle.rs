@@ -27,25 +27,22 @@ pub struct StoreHandle {
 
 impl StoreHandle {
     /// Move `store` onto a dedicated worker thread and return a handle to it.
-    pub fn spawn(store: Store) -> Self {
+    pub fn spawn(store: Store) -> Result<Self, StoreError> {
         let (tx, mut rx) = mpsc::unbounded_channel::<DbJob>();
-        std::thread::Builder::new()
-            .name("kith-store".into())
-            .spawn(move || {
-                while let Some(job) = rx.blocking_recv() {
-                    job(&store);
-                }
-            })
-            .expect("failed to spawn kith-store worker thread");
-        Self { tx }
+        std::thread::Builder::new().name("kith-store".into()).spawn(move || {
+            while let Some(job) = rx.blocking_recv() {
+                job(&store);
+            }
+        })?;
+        Ok(Self { tx })
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        Ok(Self::spawn(Store::open(path)?))
+        Self::spawn(Store::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        Ok(Self::spawn(Store::open_in_memory()?))
+        Self::spawn(Store::open_in_memory()?)
     }
 
     /// Run `f` on the store thread and await its result.

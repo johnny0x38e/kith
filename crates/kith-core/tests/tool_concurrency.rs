@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Read-only tool concurrency tests (L2):
 //! - `read_only && Risk::ReadOnly` calls execute concurrently;
 //! - non-read-only or non-R0 calls execute exclusively;
@@ -129,7 +131,7 @@ impl Tool for ConfigurableTool {
         let tag = input.get("tag").and_then(Value::as_str).unwrap_or("x").to_string();
         let active = self.trace.enter(&tag);
         // Exclusive calls must never overlap with any other tool.
-        assert_eq!(active, 1, "exclusive tool `{}` overlapped with another call", tag);
+        assert_eq!(active, 1, "exclusive tool `{tag}` overlapped with another call");
         tokio::task::yield_now().await;
         self.trace.leave(&tag);
         Ok(ToolOutput::ok(format!("{}:{tag}", self.name)))

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Lifecycle hook integration tests (K-024):
 //! - `UserPromptSubmit`, `PreCompact`, `PreStep`, `PreToolUse`, `PostToolUse`, `PostToolBatch`,
 //!   and `Stop` are invoked by the loop;

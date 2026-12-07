@@ -14,6 +14,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::permission::Risk;
 
@@ -49,7 +50,7 @@ impl AppView {
                     .gap_1()
                     .items_center()
                     .child(Button::new("palette").ghost().small().icon(IconName::Search).tooltip(t("toolbar.search")))
-                    .child(Kbd::new(Keystroke::parse("ctrl-k").expect("valid keystroke"))),
+                    .when_some(Keystroke::parse("ctrl-k").ok(), |el, ks| el.child(Kbd::new(ks))),
             )
             .child(
                 Button::new("theme")

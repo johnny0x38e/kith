@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Deny semantics tests (L3):
 //! - `PermissionReply::Deny { reason: None }` stops the turn with `StopReason::Denied` and skips
 //!   remaining tool calls in the same batch;

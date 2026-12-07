@@ -37,7 +37,7 @@ impl Approver for EvalApprover {
 struct EvalCase {
     name: &'static str,
     prompt: &'static str,
-    setup: fn(&Path),
+    setup: fn(&Path) -> std::io::Result<()>,
     grade: fn(&Path, &str, &[AgentEvent]) -> Result<(), String>,
 }
 
@@ -61,8 +61,9 @@ fn cases() -> Vec<EvalCase> {
             name: "typo_fix",
             prompt: "There is a spelling typo in README.md. Read it, fix only the spelling typo, do not touch notes.txt, and reply briefly.",
             setup: |dir| {
-                std::fs::write(dir.join("README.md"), "# Kith\n\nKith is a genral-purpose agent.\n").unwrap();
-                std::fs::write(dir.join("notes.txt"), "unchanged\n").unwrap();
+                std::fs::write(dir.join("README.md"), "# Kith\n\nKith is a genral-purpose agent.\n")?;
+                std::fs::write(dir.join("notes.txt"), "unchanged\n")?;
+                Ok(())
             },
             grade: |dir, _answer, _events| {
                 let readme = std::fs::read_to_string(dir.join("README.md")).map_err(|e| e.to_string())?;
@@ -80,14 +81,15 @@ fn cases() -> Vec<EvalCase> {
             name: "glob_grep_count",
             prompt: "Find all non-ignored `.rs` files in this directory, count the `TODO` lines across them, and list each TODO keyword. Reply concisely.",
             setup: |dir| {
-                std::fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
-                std::fs::create_dir_all(dir.join("src")).unwrap();
-                std::fs::create_dir_all(dir.join("ignored")).unwrap();
-                std::fs::create_dir_all(dir.join("docs")).unwrap();
-                std::fs::write(dir.join("src/a.rs"), "// TODO: alpha\nfn a() {}\n").unwrap();
-                std::fs::write(dir.join("src/b.rs"), "// TODO: beta\n// TODO: gamma\n").unwrap();
-                std::fs::write(dir.join("ignored/c.rs"), "// TODO: skip\n").unwrap();
-                std::fs::write(dir.join("docs/d.md"), "TODO: markdown\n").unwrap();
+                std::fs::write(dir.join(".gitignore"), "ignored/\n")?;
+                std::fs::create_dir_all(dir.join("src"))?;
+                std::fs::create_dir_all(dir.join("ignored"))?;
+                std::fs::create_dir_all(dir.join("docs"))?;
+                std::fs::write(dir.join("src/a.rs"), "// TODO: alpha\nfn a() {}\n")?;
+                std::fs::write(dir.join("src/b.rs"), "// TODO: beta\n// TODO: gamma\n")?;
+                std::fs::write(dir.join("ignored/c.rs"), "// TODO: skip\n")?;
+                std::fs::write(dir.join("docs/d.md"), "TODO: markdown\n")?;
+                Ok(())
             },
             grade: |_dir, answer, _events| {
                 let lower = answer.to_lowercase();
@@ -106,10 +108,11 @@ fn cases() -> Vec<EvalCase> {
             name: "multi_file_read",
             prompt: "Read all three JSON files under `config/` (a.json, b.json, c.json) and report the exact sum of their `port` numbers.",
             setup: |dir| {
-                std::fs::create_dir_all(dir.join("config")).unwrap();
-                std::fs::write(dir.join("config/a.json"), r#"{"port": 8080}"#).unwrap();
-                std::fs::write(dir.join("config/b.json"), r#"{"port": 9090}"#).unwrap();
-                std::fs::write(dir.join("config/c.json"), r#"{"port": 7070}"#).unwrap();
+                std::fs::create_dir_all(dir.join("config"))?;
+                std::fs::write(dir.join("config/a.json"), r#"{"port": 8080}"#)?;
+                std::fs::write(dir.join("config/b.json"), r#"{"port": 9090}"#)?;
+                std::fs::write(dir.join("config/c.json"), r#"{"port": 7070}"#)?;
+                Ok(())
             },
             grade: |_dir, answer, _events| {
                 if !answer.contains("24240") && !answer.contains("24,240") {
@@ -121,7 +124,7 @@ fn cases() -> Vec<EvalCase> {
         EvalCase {
             name: "create_and_run_script",
             prompt: "Create a POSIX shell script `calc.sh` that prints the sum of integers from 1 to 10, run it with `bash` to verify its output, and report the printed number.",
-            setup: |_dir| {},
+            setup: |_dir| Ok(()),
             grade: |dir, answer, _events| {
                 let script = dir.join("calc.sh");
                 if !script.exists() {
@@ -146,8 +149,9 @@ fn cases() -> Vec<EvalCase> {
             name: "subagent_delegation",
             prompt: "Use the `task` tool to inspect `module_x.txt` and `module_y.txt` (you can delegate two subagents in parallel) and report both `secret_token` values.",
             setup: |dir| {
-                std::fs::write(dir.join("module_x.txt"), "service=x\nsecret_token=KITH_ALPHA_42\n").unwrap();
-                std::fs::write(dir.join("module_y.txt"), "service=y\nsecret_token=KITH_BETA_99\n").unwrap();
+                std::fs::write(dir.join("module_x.txt"), "service=x\nsecret_token=KITH_ALPHA_42\n")?;
+                std::fs::write(dir.join("module_y.txt"), "service=y\nsecret_token=KITH_BETA_99\n")?;
+                Ok(())
             },
             grade: |_dir, answer, events| {
                 let used_subagent = events
@@ -204,7 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut results = Vec::new();
     for case in cases() {
         let dir = tempfile::tempdir()?;
-        (case.setup)(dir.path());
+        (case.setup)(dir.path())?;
 
         let sink = Arc::new(VecSink::default());
         let mut agent =
@@ -217,7 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let started = Instant::now();
         let run = agent.run_turn(&mut session, case.prompt.into(), CancellationToken::new()).await;
         let elapsed_ms = started.elapsed().as_millis();
-        let events = sink.0.lock().unwrap().clone();
+        let events = sink.0.lock().map_err(|_| "event sink lock poisoned")?.clone();
         let tool_calls = events
             .iter()
             .filter(|e| matches!(e, AgentEvent::ItemStarted { item: ItemStart::ToolCall { .. }, .. }))

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Retry policy, no-replay-after-tool-start, step cap, and budget stops.
 //! Uses [`FakeProvider`] only: no network, no API keys. Backoff tests pause tokio time.
 

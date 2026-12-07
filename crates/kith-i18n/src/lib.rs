@@ -14,7 +14,7 @@ use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
 use kith_protocol::locale::{DEFAULT_LOCALE, SUPPORTED_LOCALES, normalize_locale};
 use kith_protocol::profile::ProfileTemplate;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use unic_langid::LanguageIdentifier;
 
 pub use fluent_bundle::FluentValue;
@@ -48,7 +48,9 @@ impl I18n {
     pub fn embedded() -> Self {
         let mut bundles = Vec::new();
         for &locale in &SUPPORTED_LOCALES {
-            let langid: LanguageIdentifier = locale.parse().expect("supported locale is a valid language id");
+            let langid: LanguageIdentifier = locale
+                .parse()
+                .unwrap_or_else(|err| panic!("supported locale {locale:?} is not a valid language id: {err}"));
             let mut bundle = FluentBundle::new_concurrent(vec![langid]);
             // No bidi isolation marks: they show up as stray characters in terminals and tests, and
             // en/zh-CN are LTR. Revisit when an RTL locale is added.
@@ -65,8 +67,8 @@ impl I18n {
 
     /// Process-wide instance (resources are immutable and the bundles are `Sync`).
     pub fn global() -> &'static I18n {
-        static GLOBAL: OnceLock<I18n> = OnceLock::new();
-        GLOBAL.get_or_init(I18n::embedded)
+        static GLOBAL: LazyLock<I18n> = LazyLock::new(I18n::embedded);
+        &GLOBAL
     }
 
     fn bundle(&self, locale: &str) -> Option<&(&'static str, Bundle)> {

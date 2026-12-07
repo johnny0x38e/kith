@@ -752,9 +752,8 @@ impl Agent {
             match self.try_sample_once(req, item_id, cancel).await {
                 Ok(sample) => return Ok(sample),
                 Err(e) if e.is_retryable() && attempt < policy.max_attempts => {
-                    let delay = match policy.delay_after(attempt, e.retry_after()) {
-                        Ok(d) => d,
-                        Err(_) => return Err(e.into()),
+                    let Ok(delay) = policy.delay_after(attempt, e.retry_after()) else {
+                        return Err(e.into());
                     };
                     self.sink.emit(AgentEvent::RetryScheduled {
                         attempt: attempt + 1,
@@ -977,7 +976,9 @@ impl Agent {
                 self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results, &mut hook_contexts).await?;
         }
 
-        let ordered = results.into_iter().map(|r| r.expect("every tool call produces a result")).collect();
+        let expected = results.len();
+        let ordered: Vec<ContentBlock> = results.into_iter().flatten().collect();
+        debug_assert_eq!(ordered.len(), expected);
         Ok((ordered, denied_stop, hook_contexts))
     }
 
@@ -1303,28 +1304,36 @@ impl Agent {
                         let sink = self.sink.clone();
                         let cancel = cancel.clone();
                         in_flight.push(Box::pin(async move {
-                            let _permit = sem.acquire_owned().await.expect("semaphore not closed");
-                            sink.emit(AgentEvent::ItemStarted {
-                                item_id: sub.subagent_item_id.clone(),
-                                item: ItemStart::Subagent {
-                                    child: sub.session.id.clone(),
-                                    name: sub.spec_name.clone(),
-                                    task: sub.prompt.clone(),
-                                },
-                            });
-                            let run_res = sub.child.run_turn(&mut sub.session, sub.prompt, cancel).await;
-                            let summary = sub
-                                .session
-                                .messages
-                                .iter()
-                                .rev()
-                                .find(|m| m.role == Role::Assistant && !m.text().is_empty())
-                                .map(|m| m.text())
-                                .unwrap_or_else(|| "(subagent produced no final message)".into());
-                            sink.emit(AgentEvent::ItemCompleted {
-                                item_id: sub.subagent_item_id,
-                                item: ItemDone::Subagent { child: sub.session.id.clone(), summary: summary.clone() },
-                            });
+                            let (summary, run_res) = match sem.acquire_owned().await {
+                                Ok(_permit) => {
+                                    sink.emit(AgentEvent::ItemStarted {
+                                        item_id: sub.subagent_item_id.clone(),
+                                        item: ItemStart::Subagent {
+                                            child: sub.session.id.clone(),
+                                            name: sub.spec_name.clone(),
+                                            task: sub.prompt.clone(),
+                                        },
+                                    });
+                                    let run_res = sub.child.run_turn(&mut sub.session, sub.prompt, cancel).await;
+                                    let summary = sub
+                                        .session
+                                        .messages
+                                        .iter()
+                                        .rev()
+                                        .find(|m| m.role == Role::Assistant && !m.text().is_empty())
+                                        .map(|m| m.text())
+                                        .unwrap_or_else(|| "(subagent produced no final message)".into());
+                                    sink.emit(AgentEvent::ItemCompleted {
+                                        item_id: sub.subagent_item_id,
+                                        item: ItemDone::Subagent {
+                                            child: sub.session.id.clone(),
+                                            summary: summary.clone(),
+                                        },
+                                    });
+                                    (summary, run_res)
+                                }
+                                Err(_) => ("(subagent semaphore closed)".into(), Ok(StopReason::Interrupted)),
+                            };
                             ConcurrentOutcome::Subagent {
                                 index: sub.index,
                                 tool_item_id: sub.tool_item_id,

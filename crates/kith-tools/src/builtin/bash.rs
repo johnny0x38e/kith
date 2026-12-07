@@ -51,8 +51,8 @@ impl Tool for BashTool {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
-        let mut stdout = child.stdout.take().expect("piped");
-        let mut stderr = child.stderr.take().expect("piped");
+        let mut stdout = child.stdout.take().ok_or_else(|| ToolError::Io(std::io::Error::other("stdout not piped")))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| ToolError::Io(std::io::Error::other("stderr not piped")))?;
         use tokio::io::AsyncReadExt;
         let work = async {
             let (mut o, mut e) = (Vec::new(), Vec::new());

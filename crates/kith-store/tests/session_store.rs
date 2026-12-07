@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Integration tests for SQLite `SessionStore` (`StoreHandle` + `entries` tree):
 //! linear history, branching, compaction, mode changes, error cases, and tenancy checks.
 
@@ -48,7 +50,7 @@ fn setup() -> (StoreHandle, Principal, Principal, SessionId) {
     let sid = SessionId::new("s1");
     store.create_session(&mom, &sid, Some("/tmp"), Some("mock-1"), PermissionMode::Manual, None, None, T).unwrap();
 
-    (StoreHandle::spawn(store), dad, mom, sid)
+    (StoreHandle::spawn(store).unwrap(), dad, mom, sid)
 }
 
 fn msg_entry(id: &str, parent: Option<&str>, role: Role, text: &str) -> Entry {

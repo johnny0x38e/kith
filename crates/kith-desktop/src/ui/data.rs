@@ -39,7 +39,7 @@ impl ProfileKind {
 }
 
 pub struct SessionItem {
-    #[allow(dead_code, reason = "will become the kithd session id")]
+    #[expect(dead_code, reason = "will become the kithd session id")]
     pub id: &'static str,
     pub title: &'static str,
     pub when: &'static str,
@@ -70,7 +70,7 @@ pub struct ToolCall {
 }
 
 pub struct Approval {
-    #[allow(dead_code, reason = "will become the kithd approval request id")]
+    #[expect(dead_code, reason = "will become the kithd approval request id")]
     pub id: &'static str,
     pub tool: &'static str,
     pub detail: &'static str,

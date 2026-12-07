@@ -197,7 +197,7 @@ fn run_grep(
     Ok(ToolOutput::ok(out))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn search_file(
     path: &Path,
     label: &str,
@@ -211,10 +211,7 @@ fn search_file(
 ) -> Result<(), ToolError> {
     let Ok(mut file) = File::open(path) else { return Ok(()) };
     let mut sniff = [0u8; BINARY_SNIFF_LEN];
-    let n = match file.read(&mut sniff) {
-        Ok(n) => n,
-        Err(_) => return Ok(()),
-    };
+    let Ok(n) = file.read(&mut sniff) else { return Ok(()) };
     if sniff[..n].contains(&0) {
         return Ok(());
     }

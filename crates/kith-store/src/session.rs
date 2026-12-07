@@ -130,7 +130,7 @@ fn decode_entry_kind(kind: &str, payload: &str) -> Result<Option<EntryKind>> {
 impl Store {
     /// Create a session owned by `p`. When `parent_session_id` is set (subagent child), it must
     /// belong to the same `(workspace, user, profile)`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn create_session(
         &self,
         p: &Principal,
