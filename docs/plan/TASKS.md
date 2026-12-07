@@ -1,6 +1,6 @@
 # Kith 任务清单
 
-> 日期：2026-12-07（Asia/Singapore）。基于 `main` @ `9a03268`。里程碑和已决定事项见 [`ROADMAP.md`](ROADMAP.md)，日志见 [`PROGRESS.md`](PROGRESS.md)。
+> 日期：2026-12-07（Asia/Singapore）。基于 `main` @ `b2f7028`（M1 完成）。里程碑和已决定事项见 [`ROADMAP.md`](ROADMAP.md)，日志见 [`PROGRESS.md`](PROGRESS.md)。
 
 ## 使用说明
 
@@ -30,7 +30,7 @@
 | K-012 | 批次 1：步数上限、预算、`MaxTokens` 修复（L7） | done | K-011 | kith-core, kith-protocol | 主会话 200 步；token / 费用预算；到上限无工具总结；`MaxTokens` 不再映射成 `MaxSteps` | `738a616`，PR #1 |
 | K-013 | 批次 1：离线 `FakeProvider` | done | K-011 | kith-core | 脚本化响应与错误；覆盖重试和预算的测试 | `738a616`，PR #1 |
 
-## M1 Agent 核心 — 23 个
+## M1 Agent 核心（已完成）— 23 个
 
 ### 批次 2：工具并发与持久化
 
@@ -77,7 +77,7 @@
 |---|---|---|---|---|---|---|
 | K-033 | 录制 / 回放 provider 流量 | done | K-013 | kith-core | 环境变量打开录制，样本里过滤掉 key；CI 只回放；有一个样本测试 | `c7676de`；`KITH_RECORD_PROVIDER=1` 开启录制 |
 | K-034 | 用真实录制替换手写的 DeepSeek SSE 样本 | done | K-033 | kith-core | `tests/fixtures/deepseek/` 里有真实抓取的流；测试全部通过 | `b128566`；替换 `thinking_text.sse`、`thinking_tool_calls.sse` 并新增 `length_stop.sse` |
-| K-035 | 真实任务评测（eval）基线 | done | K-030, K-031, K-014 | kith-core | 一小组任务在 DeepSeek 上运行，输出成功率、步数、token；结果记进 `PROGRESS.md` | 本提交；`kith-core/examples/eval_deepseek.rs`，5/5（100%）通过 |
+| K-035 | 真实任务评测（eval）基线 | done | K-030, K-031, K-014 | kith-core | 一小组任务在 DeepSeek 上运行，输出成功率、步数、token；结果记进 `PROGRESS.md` | `b2f7028`；`kith-core/examples/eval_deepseek.rs`，5/5（100%）通过 |
 | K-036 | 文档同步：L 编号与 architecture | done | - | docs | 调研文档的 D1–D11 改成 L1–L11（保留对照说明）；architecture §4.1 改成两层重试、200 步、并发；§17 加一行指向调研文档；§15 指向 `ROADMAP.md` | `2b3bb46`；纯文档 |
 
 ## M2 服务与 CLI 端到端 — 14 个

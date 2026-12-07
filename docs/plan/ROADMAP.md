@@ -1,6 +1,6 @@
 # Kith 开发路线图
 
-> 状态：草案，供 Johnny 确认。日期：2026-12-07（Asia/Singapore）。基于 `main` @ `9a03268`。
+> 状态：进行中（M0、M1 已完成）。日期：2026-12-07（Asia/Singapore）。基于 `main` @ `b2f7028`。
 > 配套文件：任务清单 [`TASKS.md`](TASKS.md)、进度日志 [`PROGRESS.md`](PROGRESS.md)、接手指南 [`../../AGENTS.md`](../../AGENTS.md)。
 
 ## 1. 怎么读这份文档
@@ -74,19 +74,19 @@
 2. 小型真实任务评测（eval）：在 DeepSeek 上跑一小组任务，记录成功率、步数、token 用量。**需要 DeepSeek API key，Johnny 还没有提供。**
 3. 开发时可录制真实流量做成回放样本（key 要过滤掉），CI 里只回放；退避测试用可控时钟，不真的 sleep。
 
-## 3. 当前代码状态（`main` @ `9a03268`）
+## 3. 当前代码状态（`main` @ `b2f7028`）
 
 | 方面 | 状态 |
 |---|---|
-| 主循环 `kith_core::agent` | 可运行：流式请求、权限（`assess` → `evaluate` → Ask / Classify / Deny）、串行执行工具、压缩、subagent（深度 1）、审计。批次 1 已加入两层重试、200 步上限、token / 费用预算、`MaxTokens` 处理 |
-| Provider | OpenAI-compatible、DeepSeek 已实现；`FakeProvider` 可离线测试；Anthropic 没有 |
-| 工具 | read / write / edit / bash 可用；**glob、grep 是 stub**（返回 `NotImplemented`） |
-| 存储 | 数据模型和仓库层有集成测试；**`SessionStore` 还没有 SQLite 实现**；工具审计只有内存版 `MemoryAudit` |
-| `kithd` | 只有 `/healthz` 和 `/v1/version`，没有会话、SSE、鉴权 |
-| `kith` CLI | 只有参数解析，所有子命令是 stub |
+| 主循环 `kith_core::agent` | M1（L1–L11）已全部实现并通过离线测试与 DeepSeek 实测：固定顺序 `between_steps()`、只读 R0 工具与 `task` 并发（上限 4）、拒绝语义（`StopReason::Denied`）、item 生命周期事件、steering/follow-up 队列、hooks（含 `PreToolUse` 参数改写与重评估、`Stop`、`PostToolBatch`）、两层重试、200 步与 token/费用/墙钟上限及无工具总结、真实 usage 与 mid-turn 压缩、thinking 按 `(provider, model)` 回放 |
+| Provider | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）已实现；`FakeProvider`、`CassetteProvider`（录制脱敏 + 离线回放）与 `eval_deepseek` 基线可用；Anthropic 待在 M2 实现（`K-046`） |
+| 工具 | read / write / edit / glob / grep / bash 全部可用；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件 |
+| 存储 | 数据模型、SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试 |
+| `kithd` | 已有 `/healthz`、`/v1/version` 及启动时中断会话与遗弃工具调用对账；会话管理、REST 路由、SSE、鉴权在 M2 实现（`K-037`–`K-041`） |
+| `kith` CLI | 只有参数解析，所有子命令是 stub（M2 实现） |
 | 桌面端 | 假数据的 UI 原型（侧栏、聊天、审批卡片、活动抽屉）；文案用占位的 `t()`，还没接 `kith-i18n` |
 | Web 端 | 没有。WASM 只验证了 `kith-protocol`、`kith-client`、`kith-i18n` 能编译 |
-| 插件 | `kith-plugin-api` 有契约；没有运行时，没有任何具体插件 |
+| 插件 | `kith-plugin-api` 有契约，主循环已接入 hooks；运行时与具体插件在 M3/M4 实现 |
 | CI | 有本地 `just ci`；GitHub 上还没有自动检查 |
 
 ## 4. 里程碑
@@ -120,7 +120,7 @@
 | 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
 | 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | **已完成**，`f4e9a21`–`6e185c3` |
 | 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26` |
-| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步 | `K-026`–`K-036` | **已完成** |
+| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步 | `K-026`–`K-036` | **已完成**，`75c289e`–`b2f7028` |
 
 ### M2 服务与 CLI 端到端
 

@@ -11,7 +11,13 @@
 
 ## 2026-12-07
 
-### K-035：DeepSeek 真实任务评测基线（本提交）
+### M1 Agent 核心完成并推送（本提交）
+
+- 里程碑 **M1（`K-014`–`K-036`，共 23 项任务）** 全部完成：`f4e9a21`–`b2f7028`（批次 2 工具并发与 SQLite 持久化/审计、批次 3 `between_steps()`/拒绝语义/item 生命周期/事件序号拆分/steering 队列/hooks、压缩与 subagent/thinking 改进、内置工具 `glob`/`grep`/read-before-write/截断落盘、流量录制回放、真实 DeepSeek SSE 样本、DeepSeek 5/5 评测基线及架构文档同步）。
+- 收口更新 `TASKS.md`、`ROADMAP.md` 当前代码状态与 `PROGRESS.md`，全量 CI 检查通过后推送至 `origin/main`。
+- 下一步：进入 **M2 服务与 CLI 端到端**，从 `K-037`（`kithd` 会话管理器）开始。
+
+### K-035：DeepSeek 真实任务评测基线（`b2f7028`）
 
 - 新增 `crates/kith-core/examples/eval_deepseek.rs`（支持环境变量或本地 gitignored `env.development`/`.env` 读取 `DEEPSEEK_API_KEY`，不参与离线 `cargo test`），覆盖 5 类端到端任务：读改拼写错误（`read` + `edit` + read-before-write）、`glob` + `grep` 统计（含 `.gitignore` 过滤）、多文件并行读取汇总、新建脚本并执行验证（`write` + `bash`）、并行 `task` subagent 委派与用量汇总。
 - 在 `deepseek-flash` 上实测基线结果（2026-12-07）：
