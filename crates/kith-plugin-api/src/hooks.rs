@@ -59,6 +59,10 @@ pub enum HookDecision {
     },
     /// Extra text appended to the context for this step.
     AddContext(String),
+    /// Only honoured for `PreToolUse`: replace the tool's JSON input before execution. The loop
+    /// re-runs `Tool::assess` and `PermissionEngine::evaluate` on the updated input; deny still
+    /// takes precedence and `Ask` / `Deny` are never skipped.
+    UpdateInput(Value),
 }
 
 #[async_trait]

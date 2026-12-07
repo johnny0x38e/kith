@@ -5,15 +5,20 @@
 
 ## 下一步（next up）
 
-1. 完成 M1 批次 3 最后一项：`K-025` `PreToolUse` 改写参数（`updatedInput`）。
-2. 随后推进 M1 其余项：`K-026`–`K-032`（压缩、subagent、thinking、内置工具 `glob`/`grep`/截断）及 `K-036` 文档同步。
-3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
+1. M1 批次 3（`K-019`–`K-025`）已全部完成；继续 M1 其余项：`K-026`–`K-029`（L8 压缩、L10 subagent 并发与结构化返回、L11 thinking 来源回放）、`K-030`–`K-032`（`glob` / `grep` / read-before-write 与截断）、`K-033` 流量录制回放、`K-036` 文档同步。
+2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-024：hooks 接入主循环（本提交）
+### K-025：`PreToolUse` 改写参数与重评估（本提交）
+
+- `kith-plugin-api` 新增 `HookDecision::UpdateInput(Value)`；`kith-core` 在 `PreToolUse` 链路中按注册顺序传递改写后的参数，任一 hook 返回 `Block` 均优先拒绝。
+- 参数被改写后强制重新执行 `Tool::assess` 与 `PermissionEngine::evaluate`（不跳过 `Deny` 或 `Ask`）；若原本可并发的只读工具在改写后风险升至非 R0，会先排空已准备的并发批再独占审批与执行；审计记录同步记录改写后的资源。
+- `crates/kith-core/tests/hooks.rs` 新增 4 个集成测试，覆盖改写执行与审计、重评估触发 deny/ask、链式 hook 中 block 优先及并发候选风险升级；M1 批次 3 全部完成。
+
+### K-024：hooks 接入主循环（`bcebd3c`）
 
 - `kith-plugin-api` 为 `HookEvent` 新增 `PreStep`、`PostToolBatch`、`Stop` 三个生命周期事件。
 - `kith-core` 在 `Agent` 中接入 `hooks: Vec<Arc<dyn Hook>>`，按顺序触发 `UserPromptSubmit`、`PreCompact`、`PreStep`（位于 `between_steps()` 阶段 4）、`PreToolUse`、`PostToolUse`、`PostToolBatch` 与 `Stop`；保持「只能收紧权限」，`Stop` 返回 `Block` 时注入反馈并继续下一步，`PostTool*` 的 `AddContext` 追加在 `ToolResult` 消息之后以维持配对邻接。

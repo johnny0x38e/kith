@@ -462,7 +462,7 @@ impl Agent {
         let mut contexts = Vec::new();
         for hook in &self.hooks {
             match hook.on_event(event).await {
-                HookDecision::Continue => {}
+                HookDecision::Continue | HookDecision::UpdateInput(_) => {}
                 HookDecision::Block { reason } => {
                     if blocked.is_none() {
                         blocked = Some(reason);
@@ -472,6 +472,27 @@ impl Agent {
             }
         }
         (blocked, contexts)
+    }
+
+    /// Run `PreToolUse` hooks in order, threading any `UpdateInput` through subsequent hooks.
+    /// A `Block` from any hook takes precedence regardless of earlier or later `UpdateInput`s.
+    async fn run_pre_tool_use_hooks(&self, session: &SessionId, tool: &str, mut input: Value) -> PreToolHookOutcome {
+        let mut blocked = None;
+        let mut contexts = Vec::new();
+        for hook in &self.hooks {
+            let ev = HookEvent::PreToolUse { session: session.clone(), tool: tool.to_string(), input: input.clone() };
+            match hook.on_event(&ev).await {
+                HookDecision::Continue => {}
+                HookDecision::Block { reason } => {
+                    if blocked.is_none() {
+                        blocked = Some(reason);
+                    }
+                }
+                HookDecision::AddContext(text) => contexts.push(text),
+                HookDecision::UpdateInput(updated) => input = updated,
+            }
+        }
+        PreToolHookOutcome { input, blocked, contexts }
     }
 
     async fn drain_steer(&self, session: &mut SessionState) -> Result<usize, AgentError> {
@@ -880,28 +901,53 @@ impl Agent {
                 results[item.index] = Some(block);
                 continue;
             }
-            let (hook_block, pre_ctx) = self
-                .run_hooks(&HookEvent::PreToolUse {
-                    session: session.id.clone(),
-                    tool: item.name.clone(),
-                    input: item.input.clone(),
-                })
-                .await;
-            hook_contexts.extend(pre_ctx);
+            let pre = self.run_pre_tool_use_hooks(&session.id, &item.name, item.input.clone()).await;
+            hook_contexts.extend(pre.contexts);
+            let effective_input = pre.input;
+
+            // Re-assess when a PreToolUse hook rewrote the tool's input (K-025).
+            let (assessment, escalated) = if effective_input != item.input {
+                match item.tool.assess(&effective_input, &item.ctx) {
+                    Ok(a) => {
+                        let escalated = a.risk != Risk::ReadOnly;
+                        (a, escalated)
+                    }
+                    Err(e) => {
+                        let msg = format!("invalid tool call: {e}");
+                        let summary: String = msg.chars().take(200).collect();
+                        self.emit_tool_completed(&item_id, &item.id, true, summary);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: item.name,
+                                output: msg.clone(),
+                                is_error: true,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[item.index] = Some(block);
+                        continue;
+                    }
+                }
+            } else {
+                (item.assessment, false)
+            };
 
             let req = PermissionRequest {
                 id: PermissionRequestId::new(session.fresh_id("perm")),
                 session_id: session.id.clone(),
                 tool_call_id: item.id.clone(),
                 tool: item.name.clone(),
-                action: item.assessment.action,
-                resource: item.assessment.resource,
-                risk: item.assessment.risk,
-                summary: item.assessment.summary,
+                action: assessment.action,
+                resource: assessment.resource,
+                risk: assessment.risk,
+                summary: assessment.summary,
                 subagent: session.subagent.clone(),
             };
             let record = self.audit_record(session, &req);
-            if let Some(reason) = hook_block {
+            if let Some(reason) = pre.blocked {
                 let msg = format!("permission denied: blocked by hook: {reason}");
                 self.audit_denied(record, ResolvedBy::Rule, &msg);
                 let summary: String = msg.chars().take(200).collect();
@@ -920,6 +966,61 @@ impl Agent {
                 results[item.index] = Some(block);
                 continue;
             }
+
+            if escalated {
+                // Input rewrite raised risk above R0: drain prior concurrent work and run exclusively.
+                if !prepared.is_empty() {
+                    self.execute_prepared_batch(session, std::mem::take(&mut prepared), cancel, results, hook_contexts)
+                        .await?;
+                }
+                match self.authorize(session, req, cancel).await {
+                    Ok(by) => {
+                        let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+                        let (content, is_error, status) =
+                            invoke_tool(item.tool.as_ref(), effective_input, &item.ctx, cancel).await;
+                        if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
+                            audit.finish(&aid, status, content.chars().take(500).collect());
+                        }
+                        let summary: String = content.chars().take(200).collect();
+                        self.emit_tool_completed(&item_id, &item.id, is_error, summary);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: item.name,
+                                output: content.clone(),
+                                is_error,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content, is_error };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[item.index] = Some(block);
+                    }
+                    Err(denied) => {
+                        let msg = format!("permission denied: {}", denied.message);
+                        self.audit_denied(record, denied.by, &msg);
+                        let summary: String = msg.chars().take(200).collect();
+                        self.emit_tool_completed(&item_id, &item.id, true, summary);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: item.name,
+                                output: msg.clone(),
+                                is_error: true,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[item.index] = Some(block);
+                        if denied.stop_turn {
+                            denied_stop = true;
+                        }
+                    }
+                }
+                continue;
+            }
+
             match self.authorize(session, req, cancel).await {
                 Ok(by) => {
                     let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
@@ -929,7 +1030,7 @@ impl Agent {
                         id: item.id,
                         name: item.name,
                         tool: item.tool,
-                        input: item.input,
+                        input: effective_input,
                         ctx: item.ctx,
                         audit_id,
                     });
@@ -973,6 +1074,18 @@ impl Agent {
             return Ok(true);
         }
 
+        self.execute_prepared_batch(session, prepared, cancel, results, hook_contexts).await?;
+        Ok(false)
+    }
+
+    async fn execute_prepared_batch(
+        &self,
+        session: &mut SessionState,
+        prepared: Vec<PreparedToolCall>,
+        cancel: &CancellationToken,
+        results: &mut [Option<ContentBlock>],
+        hook_contexts: &mut Vec<String>,
+    ) -> Result<(), AgentError> {
         let mut in_flight: FuturesUnordered<_> = prepared
             .into_iter()
             .map(|call| async move {
@@ -1000,7 +1113,7 @@ impl Agent {
             self.persist_tool_result(session, block.clone()).await?;
             results[index] = Some(block);
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Returns `(content_for_model, is_error, stop_turn)`.
@@ -1043,23 +1156,18 @@ impl Agent {
         cancel: &CancellationToken,
         hook_contexts: &mut Vec<String>,
     ) -> (String, bool, bool) {
-        let (hook_block, pre_ctx) = self
-            .run_hooks(&HookEvent::PreToolUse {
-                session: session.id.clone(),
-                tool: name.to_string(),
-                input: input.clone(),
-            })
-            .await;
-        hook_contexts.extend(pre_ctx);
+        let pre = self.run_pre_tool_use_hooks(&session.id, name, input.clone()).await;
+        hook_contexts.extend(pre.contexts);
+        let effective_input = pre.input;
 
         if name == TASK_TOOL {
-            if let Some(reason) = hook_block {
+            if let Some(reason) = pre.blocked {
                 return (format!("permission denied: blocked by hook: {reason}"), true, false);
             }
             if session.depth >= MAX_SUBAGENT_DEPTH {
                 return ("subagents cannot spawn subagents".into(), true, false);
             }
-            return match self.run_subagent(session, input, cancel).await {
+            return match self.run_subagent(session, &effective_input, cancel).await {
                 Ok(summary) => (summary, false, false),
                 Err(e) => (e, true, false),
             };
@@ -1068,7 +1176,7 @@ impl Agent {
             return (format!("unknown tool `{name}`"), true, false);
         };
         let ctx = ToolContext { session_id: session.id.clone(), cwd: session.cwd.clone(), cancel: cancel.clone() };
-        let assessment = match tool.assess(input, &ctx) {
+        let assessment = match tool.assess(&effective_input, &ctx) {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
         };
@@ -1084,7 +1192,7 @@ impl Agent {
             subagent: session.subagent.clone(),
         };
         let record = self.audit_record(session, &req);
-        if let Some(reason) = hook_block {
+        if let Some(reason) = pre.blocked {
             let msg = format!("permission denied: blocked by hook: {reason}");
             self.audit_denied(record, ResolvedBy::Rule, &msg);
             return (msg, true, false);
@@ -1098,7 +1206,7 @@ impl Agent {
             }
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
-        let (content, is_error, status) = invoke_tool(tool.as_ref(), input.clone(), &ctx, cancel).await;
+        let (content, is_error, status) = invoke_tool(tool.as_ref(), effective_input, &ctx, cancel).await;
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
             audit.finish(&aid, status, content.chars().take(500).collect());
         }
@@ -1320,6 +1428,12 @@ struct ConcurrentCandidate {
 enum ClassifiedCall {
     Concurrent(ConcurrentCandidate),
     Exclusive { index: usize, id: ToolCallId, name: String, input: Value },
+}
+
+struct PreToolHookOutcome {
+    input: Value,
+    blocked: Option<String>,
+    contexts: Vec<String>,
 }
 
 struct AuthDenied {
