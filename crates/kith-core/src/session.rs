@@ -6,6 +6,7 @@ use kith_protocol::event::Usage;
 use kith_protocol::ids::{EntryId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::Principal;
+use kith_tools::ReadTracker;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,6 +21,8 @@ pub struct SessionState {
     /// Name of the subagent spec when `depth > 0` (for attributing approval prompts).
     pub subagent: Option<String>,
     pub cwd: PathBuf,
+    /// Tracks files read (or created) in this session to enforce read-before-write.
+    pub read_tracker: ReadTracker,
     pub messages: Vec<Message>,
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
@@ -48,6 +51,7 @@ impl SessionState {
             depth: 0,
             subagent: None,
             cwd: cwd.into(),
+            read_tracker: ReadTracker::new(),
             messages: Vec::new(),
             leaf: None,
             permissions,

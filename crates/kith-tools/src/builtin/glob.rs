@@ -146,7 +146,7 @@ mod tests {
     use std::time::Duration;
 
     fn ctx(dir: &Path) -> ToolContext {
-        ToolContext { session_id: SessionId::new("s1"), cwd: dir.to_path_buf(), cancel: CancellationToken::new() }
+        ToolContext::new(SessionId::new("s1"), dir.to_path_buf(), CancellationToken::new())
     }
 
     fn write_with_mtime(path: &Path, content: &str, secs_since_epoch: u64) {

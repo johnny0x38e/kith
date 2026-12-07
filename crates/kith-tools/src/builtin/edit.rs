@@ -55,6 +55,12 @@ impl Tool for EditTool {
         let old = str_field(&input, "old_string")?;
         let new = str_field(&input, "new_string")?;
         let all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+        if tokio::fs::try_exists(&p).await? && !ctx.read_tracker.has_read(&p) {
+            return Ok(ToolOutput::err(format!(
+                "cannot edit {} before reading it in this session; call `read` first",
+                p.display()
+            )));
+        }
         let text = match tokio::fs::read_to_string(&p).await {
             Ok(t) => t,
             Err(e) => return Ok(ToolOutput::err(format!("cannot read {}: {e}", p.display()))),
@@ -87,5 +93,29 @@ mod tests {
     #[test]
     fn missing_errors() {
         assert!(apply_edit("abc", "z", "X", false).is_err());
+    }
+
+    #[tokio::test]
+    async fn edit_requires_read_before_write() {
+        use super::*;
+        use crate::builtin::ReadTool;
+        use kith_protocol::ids::SessionId;
+        use tokio_util::sync::CancellationToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, "hello world").unwrap();
+
+        let ctx = ToolContext::new(SessionId::new("s1"), dir.path().to_path_buf(), CancellationToken::new());
+        let blocked =
+            EditTool.call(json!({"path": "f.txt", "old_string": "world", "new_string": "kith"}), &ctx).await.unwrap();
+        assert!(blocked.is_error);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello world");
+
+        ReadTool.call(json!({"path": "f.txt"}), &ctx).await.unwrap();
+        let ok =
+            EditTool.call(json!({"path": "f.txt", "old_string": "world", "new_string": "kith"}), &ctx).await.unwrap();
+        assert!(!ok.is_error);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello kith");
     }
 }

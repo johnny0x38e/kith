@@ -5,14 +5,20 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-032` read-before-write 与输出截断、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-031：实现 `grep` 工具（本提交）
+### K-032：read-before-write 校验与工具输出截断（本提交）
+
+- `kith-tools` 新增会话级 `ReadTracker` 并挂入 `ToolContext`（`kith-core::SessionState` 持有并透传）：`ReadTool` 与新建文件后的 `WriteTool` 记录已读规范路径；`WriteTool` 覆盖既有未读文件及 `EditTool` 编辑未读文件时返回可恢复错误，提示先调用 `read`；新建不存在的文件仍直接允许。
+- `BashTool` 按字符数截断至 30k 字符，`ReadTool` 默认上限 2000 行（并限制超长单行至 100k 字符）；超出上限时将完整输出写入系统临时目录（`kith-tool-output/`）并在截断提示中给出临时文件路径。
+- 在 `read.rs`、`write.rs`、`edit.rs`、`bash.rs` 补充单元测试覆盖上述场景；下一步 `K-033` 录制 / 回放 provider 流量。
+
+### K-031：实现 `grep` 工具（`b5a0625`）
 
 - `kith-tools` 复用已在 `Cargo.lock` 中的 `regex`、`ignore` 和 `globset`，实现进程内正则搜索 `GrepTool`：支持单文件或目录 `path`、`glob` 过滤、`case_insensitive`、`.gitignore` 遵守、NUL 字节二进制文件跳过、单行截断及匹配数（默认 200）/字符数（30k）双上限截断。
 - 在 `crates/kith-tools/src/builtin/grep.rs` 补充单元测试，覆盖正则、大小写、glob 过滤、`.gitignore`、二进制跳过、数量与字符上限及错误输入；下一步 `K-032` read-before-write 校验与工具输出截断。

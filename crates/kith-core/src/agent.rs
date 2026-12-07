@@ -897,11 +897,8 @@ impl Agent {
                     && let Some(tool) = self.tools.get(&name)
                     && tool.spec().read_only
                 {
-                    let ctx = ToolContext {
-                        session_id: session.id.clone(),
-                        cwd: session.cwd.clone(),
-                        cancel: cancel.clone(),
-                    };
+                    let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+                        .with_read_tracker(session.read_tracker.clone());
                     if let Ok(assessment) = tool.assess(&input, &ctx)
                         && assessment.risk == Risk::ReadOnly
                     {
@@ -1207,7 +1204,7 @@ impl Agent {
                     match self.authorize(session, req, cancel).await {
                         Ok(by) => {
                             let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
-                            prepared.push(PreparedConcurrent::Tool(PreparedToolCall {
+                            prepared.push(PreparedConcurrent::Tool(Box::new(PreparedToolCall {
                                 index: item.index,
                                 item_id,
                                 id: item.id,
@@ -1216,7 +1213,7 @@ impl Agent {
                                 input: effective_input,
                                 ctx: item.ctx,
                                 audit_id,
-                            }));
+                            })));
                         }
                         Err(denied) => {
                             let msg = format!("permission denied: {}", denied.message);
@@ -1467,7 +1464,8 @@ impl Agent {
         let Some(tool) = self.tools.get(name) else {
             return (format!("unknown tool `{name}`"), true, false);
         };
-        let ctx = ToolContext { session_id: session.id.clone(), cwd: session.cwd.clone(), cancel: cancel.clone() };
+        let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+            .with_read_tracker(session.read_tracker.clone());
         let assessment = match tool.assess(&effective_input, &ctx) {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
@@ -1804,7 +1802,7 @@ struct PreparedSubagent {
 }
 
 enum PreparedConcurrent {
-    Tool(PreparedToolCall),
+    Tool(Box<PreparedToolCall>),
     Subagent(Box<PreparedSubagent>),
 }
 

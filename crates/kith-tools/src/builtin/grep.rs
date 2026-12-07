@@ -276,7 +276,7 @@ mod tests {
     use std::fs;
 
     fn ctx(dir: &Path) -> ToolContext {
-        ToolContext { session_id: SessionId::new("s1"), cwd: dir.to_path_buf(), cancel: CancellationToken::new() }
+        ToolContext::new(SessionId::new("s1"), dir.to_path_buf(), CancellationToken::new())
     }
 
     #[tokio::test]

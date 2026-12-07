@@ -5,4 +5,4 @@ pub mod registry;
 pub mod tool;
 
 pub use registry::ToolRegistry;
-pub use tool::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
+pub use tool::{ActionAssessment, ReadTracker, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};

@@ -12,7 +12,7 @@ use std::time::Duration;
 pub struct BashTool;
 
 const CRITICAL_MARKERS: &[&str] = &["rm -rf", "git push", "mkfs", "dd if=", "sudo ", "curl | sh", "| sh", "chmod -R"];
-const MAX_OUTPUT: usize = 30_000;
+pub const MAX_BASH_OUTPUT_CHARS: usize = 30_000;
 
 #[async_trait]
 impl Tool for BashTool {
@@ -73,14 +73,20 @@ impl Tool for BashTool {
                         text.push_str("\n[stderr]\n");
                         text.push_str(&String::from_utf8_lossy(&e));
                     }
-                    if text.len() > MAX_OUTPUT {
-                        let mut cut = MAX_OUTPUT;
-                        while !text.is_char_boundary(cut) { cut -= 1; }
-                        text.truncate(cut);
-                        text.push_str("\n[output truncated]");
-                    }
+                    let (prefix, total_chars) = truncate_chars(&text, MAX_BASH_OUTPUT_CHARS);
+                    let display = if total_chars > MAX_BASH_OUTPUT_CHARS {
+                        let spill_note = match spill_to_temp("bash", &text) {
+                            Ok(path) => format!("; full output saved to {}", path.display()),
+                            Err(_) => String::new(),
+                        };
+                        format!(
+                            "{prefix}\n[output truncated to {MAX_BASH_OUTPUT_CHARS} chars (total {total_chars}){spill_note}]"
+                        )
+                    } else {
+                        text
+                    };
                     let code = status.code().unwrap_or(-1);
-                    Ok(ToolOutput { content: format!("{text}\n[exit {code}]"), is_error: !status.success() })
+                    Ok(ToolOutput { content: format!("{display}\n[exit {code}]"), is_error: !status.success() })
                 }
             }
         }
@@ -95,18 +101,29 @@ mod tests {
 
     #[tokio::test]
     async fn runs_echo() {
-        let ctx = ToolContext {
-            session_id: SessionId::new("t"),
-            cwd: std::env::temp_dir(),
-            cancel: CancellationToken::new(),
-        };
+        let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
         let out = BashTool.call(json!({"command": "echo hi"}), &ctx).await.unwrap();
         assert!(out.content.contains("hi") && !out.is_error);
     }
 
+    #[tokio::test]
+    async fn truncates_over_30k_chars_and_spills_full_output_to_temp_file() {
+        let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
+        let out = BashTool.call(json!({"command": "yes 1234567890 | head -n 4000"}), &ctx).await.unwrap();
+        assert!(!out.is_error);
+        assert!(out.content.contains("output truncated to 30000 chars"));
+        let marker = "full output saved to ";
+        let start = out.content.find(marker).expect("missing spill path") + marker.len();
+        let end = out.content[start..].find(']').expect("missing closing bracket") + start;
+        let spill_path = &out.content[start..end];
+        let full = std::fs::read_to_string(spill_path).unwrap();
+        assert!(full.chars().count() > MAX_BASH_OUTPUT_CHARS);
+        let _ = std::fs::remove_file(spill_path);
+    }
+
     #[test]
     fn risk_bump() {
-        let ctx = ToolContext { session_id: SessionId::new("t"), cwd: ".".into(), cancel: CancellationToken::new() };
+        let ctx = ToolContext::new(SessionId::new("t"), ".".into(), CancellationToken::new());
         let a = BashTool.assess(&json!({"command": "rm -rf /tmp/x"}), &ctx).unwrap();
         assert_eq!(a.risk, Risk::Critical);
     }
