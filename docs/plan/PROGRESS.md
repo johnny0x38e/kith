@@ -5,14 +5,29 @@
 
 ## 下一步（next up）
 
-1. 完成 `K-035` 真实任务评测（eval）基线并在 DeepSeek 上运行记录数据。
-2. 之后进入 M2 服务与 CLI 端到端，第一项为 `K-037` kithd 会话管理器。
+1. **M1 Agent 核心（`K-014`–`K-036`，共 23 项）已全部完成**；下一步进入 **M2 服务与 CLI 端到端**，首项为 `K-037` kithd 会话管理器。
 
 ---
 
 ## 2026-12-07
 
-### K-034：用真实 DeepSeek 录制替换手写 SSE 样本（本提交）
+### K-035：DeepSeek 真实任务评测基线（本提交）
+
+- 新增 `crates/kith-core/examples/eval_deepseek.rs`（支持环境变量或本地 gitignored `env.development`/`.env` 读取 `DEEPSEEK_API_KEY`，不参与离线 `cargo test`），覆盖 5 类端到端任务：读改拼写错误（`read` + `edit` + read-before-write）、`glob` + `grep` 统计（含 `.gitignore` 过滤）、多文件并行读取汇总、新建脚本并执行验证（`write` + `bash`）、并行 `task` subagent 委派与用量汇总。
+- 在 `deepseek-flash` 上实测基线结果（2026-12-07）：
+
+| 任务 | 结果 | 步数 | 工具调用 | input tokens | output tokens | cache read | reasoning tokens | 耗时 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `typo_fix` | PASS | 3 | 2 | 3,013 | 167 | 1,664 | 23 | 2,495 |
+| `glob_grep_count` | PASS | 3 | 4 | 3,398 | 472 | 2,688 | 72 | 4,043 |
+| `multi_file_read` | PASS | 3 | 4 | 3,009 | 259 | 2,304 | 4 | 2,750 |
+| `create_and_run_script` | PASS | 5 | 4 | 6,129 | 464 | 4,992 | 185 | 5,208 |
+| `subagent_delegation` | PASS | 4 | 4 | 10,403 | 1,150 | 7,168 | 167 | 7,294 |
+| **合计** | **5/5 (100%)** | **18** | **18** | **25,952** | **2,512** | **18,816 (72.5%)** | **451** | **21,790** |
+
+- 同步更新 `.gitignore`（忽略 `env.development`、`.env`、`.env.*`）与 `docs/plan/ROADMAP.md`；**M1 全部 23 项任务完成**，下一步进入 M2（`K-037` kithd 会话管理器）。
+
+### K-034：用真实 DeepSeek 录制替换手写 SSE 样本（`b128566`）
 
 - 向 `https://api.deepseek.com/chat/completions`（`deepseek-flash`）抓取三份真实 SSE 流，替换 `tests/fixtures/deepseek/thinking_text.sse`、`thinking_tool_calls.sse` 并新增 `length_stop.sse`（样本中不含任何密钥；故障注入和 OpenAI 尾部 usage 边缘样本保留并在 `README.md` 标明来源）。
 - 同步更新 `crates/kith-core/tests/deepseek_provider.rs`，新增 `live_deepseek_length_stop_maps_to_max_tokens` 测试，验证 `normalise_stream` 对真实字节流按任意分片解析正常；下一步 `K-035` 真实任务评测基线。

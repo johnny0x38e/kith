@@ -98,20 +98,20 @@
 - **完成标准**：`just ci` 通过；`main` 在三边一致。已达成（`9a03268`）。
 - **任务**：`K-001`–`K-013`，全部 `done`。
 
-### M1 Agent 核心
+### M1 Agent 核心（已完成）
 
 - **目标**：主循环达到 L1–L11 的设计，并跑在真实存储上，工具齐全。
 - **范围**：
   - 批次 2：工具并发（L2）、`SessionStore` 的 SQLite 实现、逐条持久化和中断补齐（L9）、Store 版审计。
   - 批次 3：`between_steps()`（L1）、拒绝语义（L3）、item 事件和拆分 seq（L5）、steering（L4）、hooks 接入（含参数改写、`Stop`、`PostToolBatch`）。
   - 其余：压缩改用真实 usage（L8）、subagent 并发和结构化返回（L10）、thinking 只回放给同一模型（L11）、glob / grep / read-before-write / 输出截断。
-  - 测试与文档：录制回放、评测脚本（需要 key）、更新 architecture 文档。
+  - 测试与文档：录制回放、真实 DeepSeek SSE 样本、评测基线、更新 architecture 文档。
 - **完成标准**：
   - L1–L11 都有离线测试（`FakeProvider`）覆盖；
   - `just ci` 通过；
   - 工具结果逐条落盘，进程被杀后恢复出来的历史合法；
-  - 评测在 DeepSeek 上能跑出一份基线数据（待 key，见 `K-035`）。
-- **任务**：`K-014`–`K-036`。
+  - 评测在 DeepSeek 上跑出基线数据（`eval_deepseek`，`deepseek-flash` 5/5 通过，见 `PROGRESS.md`）。
+- **任务**：`K-014`–`K-036`，全部 `done`。
 
 **实施顺序（Johnny 2026-12-07 定的大顺序：重试和截断 → 工具并发和持久化 → steering 和 hooks）**
 
@@ -120,7 +120,7 @@
 | 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
 | 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | **已完成**，`f4e9a21`–`6e185c3` |
 | 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26` |
-| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放与文档同步 | `K-026`–`K-033`、`K-036` | **已完成**（`K-034`、`K-035` 等待 DeepSeek API key） |
+| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步 | `K-026`–`K-036` | **已完成** |
 
 ### M2 服务与 CLI 端到端
 
@@ -173,8 +173,8 @@
 | 1 | M1 里批次 3 与「L8 压缩、L10 subagent、L11 thinking」谁先谁后 | 先批次 3（他定的大顺序里只列到 steering 和 hooks）；其余按需要提前，待定 |
 | 2 | 里程碑拆成 M0–M5 的方式（第 1.2 节） | 按上面拆，待定 |
 | 3 | GitHub 上是否加 CI（Actions 跑 `just ci`） | 建议加，要先装 gpui 的系统库，待定（`K-050`） |
-| 4 | DeepSeek API key | 评测（`K-035`）和真实样本（`K-034`）被它卡住 |
-| 5 | 评测代码放哪里：新 crate，还是 `kith-core` 的 examples | 待定（`K-035`） |
+| 4 | DeepSeek API key | 已就绪（本地 `env.development`，已 gitignore）；`K-034`、`K-035` 已完成 |
+| 5 | 评测代码放哪里 | 已放在 `crates/kith-core/examples/eval_deepseek.rs`（`K-035`） |
 | 6 | 优先级：M2（先把 kithd + CLI 打通）和 M3 桌面端哪个先 | 建议先 M2，再 M3 |
 
 ### 5.2 architecture §16 里仍是「推荐、未见确认」的问题

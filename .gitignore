@@ -4,5 +4,8 @@
 *.db-shm
 .DS_Store
 
-# Local-only rules
+# Local-only rules and secrets
 AGENTS.local.md
+env.development
+.env
+.env.*
