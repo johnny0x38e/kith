@@ -108,7 +108,7 @@ CREATE TABLE sessions (
   model              TEXT,
   permission_mode    TEXT NOT NULL DEFAULT 'manual',
   leaf_entry_id      TEXT,                           -- active branch tip (Pi-style tree)
-  status             TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting_permission','error')),
+  status             TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting_permission','interrupted','error')),
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL,
   -- the profile must belong to this user in this workspace

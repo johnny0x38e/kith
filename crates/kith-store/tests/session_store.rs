@@ -6,14 +6,14 @@ use kith_core::agent::{Agent, EventSink};
 use kith_core::compaction::SUMMARY_PREFIX;
 use kith_core::permission::{DenyAll, PermissionEngine};
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
+use kith_core::session::{Entry, EntryKind, INTERRUPTED_TOOL_RESULT, SessionState, SessionStore};
 use kith_protocol::event::AgentEvent;
 use kith_protocol::ids::{EntryId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
 use kith_protocol::permission::{PermissionMode, Risk};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
-use kith_store::{Store, StoreError, StoreHandle};
+use kith_store::{SessionStatus, Store, StoreError, StoreHandle};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -426,20 +426,112 @@ async fn mid_batch_kill_preserves_already_completed_tool_results() {
     task.abort();
     let _ = task.await;
 
-    // Reload from SQLite: c2's completed result survived the crash.
+    // Reload from SQLite: raw entries only contain c2, while load_branch preserves c2 and
+    // repairs dangling c1 with an "interrupted" error result in model tool_use order (L9).
     let sid_c = sid.clone();
     let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
     let leaf = meta.leaf_entry_id.expect("leaf persisted");
+    let sid_c = sid.clone();
+    let leaf_c = leaf.clone();
+    let raw_entries = handle.call(move |s| s.load_branch_entries(&sid_c, &leaf_c)).await.unwrap();
+    assert_eq!(raw_entries.len(), 3);
+
     let reloaded = handle.load_branch(&sid, &leaf).await.unwrap();
     assert_eq!(reloaded.len(), 3);
     assert_eq!(reloaded[0].text(), "go");
     assert_eq!(reloaded[1].role, Role::Assistant);
     assert_eq!(
         reloaded[2].content,
-        vec![ContentBlock::ToolResult {
-            tool_use_id: ToolCallId::new("c2"),
-            content: "fast-out".into(),
-            is_error: false
-        }]
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("c1"),
+                content: INTERRUPTED_TOOL_RESULT.into(),
+                is_error: true,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("c2"),
+                content: "fast-out".into(),
+                is_error: false,
+            },
+        ]
     );
+}
+
+#[tokio::test]
+async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interrupted_status() {
+    let (handle, _dad, mom, sid) = setup();
+    // Simulate a crash immediately after the assistant requested two tools, before any result persisted.
+    handle.append(&sid, msg_entry("e1", None, Role::User, "run tools")).await.unwrap();
+    handle
+        .append(
+            &sid,
+            Entry {
+                id: EntryId::new("e2"),
+                parent: Some(EntryId::new("e1")),
+                kind: EntryKind::Message(Message::assistant(vec![
+                    ContentBlock::ToolUse {
+                        id: ToolCallId::new("t1"),
+                        name: "read".into(),
+                        input: json!({"path": "a"}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: ToolCallId::new("t2"),
+                        name: "read".into(),
+                        input: json!({"path": "b"}),
+                    },
+                ])),
+            },
+        )
+        .await
+        .unwrap();
+    let sid_c = sid.clone();
+    handle.call(move |s| s.set_session_status(&sid_c, SessionStatus::Running, T + 1)).await.unwrap();
+
+    // Startup reconciliation marks the in-flight session Interrupted.
+    let n = handle.call(|s| s.reconcile_interrupted_sessions(T + 2)).await.unwrap();
+    assert_eq!(n, 1);
+    let sid_c = sid.clone();
+    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    assert_eq!(meta.status, SessionStatus::Interrupted);
+
+    // Reloading repairs both dangling tool_uses so a follow-up turn produces valid provider history.
+    let leaf = meta.leaf_entry_id.unwrap();
+    let repaired = handle.load_branch(&sid, &leaf).await.unwrap();
+    assert_eq!(repaired.len(), 3);
+    assert_eq!(
+        repaired[2].content,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("t1"),
+                content: INTERRUPTED_TOOL_RESULT.into(),
+                is_error: true,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("t2"),
+                content: INTERRUPTED_TOOL_RESULT.into(),
+                is_error: true,
+            },
+        ]
+    );
+
+    // Resume the repaired session with Agent and assert the provider receives paired tool_use/tool_result.
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("continuing cleanly")]));
+    let mut agent = Agent::new(
+        provider.clone(),
+        ToolRegistry::new(),
+        Arc::new(DenyAll),
+        Arc::new(kith_core::agent::VecSink::default()),
+    );
+    agent.store = Some(Arc::new(handle.clone()));
+    let mut resumed = SessionState::new(sid.as_str(), std::env::temp_dir(), PermissionEngine::default());
+    resumed.messages = repaired;
+    resumed.leaf = Some(leaf);
+
+    agent.run_turn(&mut resumed, "try again".into(), CancellationToken::new()).await.unwrap();
+    let req = &provider.requests()[0];
+    // [user("run tools"), assistant(t1, t2), user(res(t1), res(t2)), user("try again")]
+    assert_eq!(req.messages.len(), 4);
+    assert_eq!(req.messages[2].content.len(), 2);
+    assert!(req.messages[2].content.iter().all(|b| matches!(b, ContentBlock::ToolResult { is_error: true, .. })));
+    assert_eq!(req.messages[3].text(), "try again");
 }

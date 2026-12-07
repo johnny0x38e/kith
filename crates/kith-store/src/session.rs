@@ -12,6 +12,16 @@ use serde::{Deserialize, Serialize};
 
 type Result<T> = std::result::Result<T, StoreError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Idle,
+    Running,
+    WaitingPermission,
+    Interrupted,
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMeta {
     pub id: SessionId,
@@ -25,7 +35,7 @@ pub struct SessionMeta {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub leaf_entry_id: Option<EntryId>,
-    pub status: String,
+    pub status: SessionStatus,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -182,10 +192,32 @@ impl Store {
             model: row.8,
             permission_mode: from_json_enum(&row.9)?,
             leaf_entry_id: row.10.map(EntryId::new),
-            status: row.11,
+            status: from_json_enum(&row.11)?,
             created_at: row.12,
             updated_at: row.13,
         })
+    }
+
+    /// Update a session's lifecycle status (`idle`, `running`, `waiting_permission`, `interrupted`,
+    /// `error`).
+    pub fn set_session_status(&self, id: &SessionId, status: SessionStatus, now: i64) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE sessions SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.as_str(), json_enum(&status), now],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    /// Startup reconciliation (L9): mark sessions left in an active turn (`running` or
+    /// `waiting_permission`) by a prior crash as `interrupted`. Returns the number of rows updated.
+    pub fn reconcile_interrupted_sessions(&self, now: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET status = 'interrupted', updated_at = ?1 WHERE status IN ('running', 'waiting_permission')",
+            [now],
+        )?)
     }
 
     /// Append one entry to a session tree, assigning the next per-session `seq` and advancing

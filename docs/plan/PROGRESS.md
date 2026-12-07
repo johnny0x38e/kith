@@ -5,14 +5,22 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 2：`K-017` 加载时补齐未配对 `tool_use` 与启动标记中断 turn、`K-018` Store 版 `ToolAudit`。
-2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
+1. 完成 M1 批次 2 最后一项：`K-018` Store 版 `ToolAudit`。
+2. 随后进入 M1 批次 3（`K-019`–`K-025`）。
+3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-016：工具结果逐条落盘（本提交）
+### K-017：未配对 `tool_use` 修复与启动时中断标记（本提交）
+
+- `kith-core::session` 新增 `repair_dangling_tool_uses()` 并接入 `rebuild_branch`：为缺失对应结果的 `ToolUse` 按模型顺序补齐 `"interrupted"` 错误 `ToolResult`，同时保留已落盘的工具结果，确保恢复后的历史满足 provider 配对要求。
+- `0001_init.sql` 在 `sessions.status` 约束中加入 `interrupted`；`kith-store` 新增类型化 `SessionStatus`、`set_session_status` 与 `reconcile_interrupted_sessions`（将 `running` / `waiting_permission` 统一标为 `interrupted`）。
+- `kithd` 启动时打开数据库并调用 `reconcile_interrupted_sessions`；在 `kith-core`、`kith-store` 和 `kithd` 补充单测与集成测试。
+- 下一步：`K-018` Store 版 `ToolAudit` 及启动时 `reconcile_abandoned_tool_calls`。
+
+### K-016：工具结果逐条落盘（`739a7f1`）
 
 - `SessionState` 新增活跃分支指针 `leaf: Option<EntryId>`，`Agent` 接入可选 `store: Option<Arc<dyn SessionStore>>`；每个工具调用完成、被拒或取消后立刻作为独立 entry 写入 `SessionStore` 并更新 `leaf`。
 - `kith-core::session` 新增 `merge_tool_results` 并接入 `rebuild_branch`：将连续的纯 `ToolResult` user 消息合并为一条 user 消息，并按前一条 assistant 消息的 `ToolUse` 顺序重排。

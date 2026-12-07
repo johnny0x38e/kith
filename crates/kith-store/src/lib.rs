@@ -11,7 +11,7 @@ pub mod repo;
 pub mod session;
 
 pub use handle::StoreHandle;
-pub use session::SessionMeta;
+pub use session::{SessionMeta, SessionStatus};
 
 use rusqlite::Connection;
 use std::path::Path;

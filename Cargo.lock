@@ -4119,12 +4119,14 @@ dependencies = [
  "async-trait",
  "kith-core",
  "kith-protocol",
+ "kith-tools",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "toml 0.8.23",
 ]
 
@@ -4153,6 +4155,7 @@ dependencies = [
  "kith-store",
  "kith-tools",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

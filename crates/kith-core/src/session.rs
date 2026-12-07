@@ -125,7 +125,81 @@ pub fn rebuild_branch(path: &[Entry]) -> Result<Vec<Message>, String> {
             }
         }
     }
-    Ok(merge_tool_results(out))
+    let mut messages = merge_tool_results(out);
+    repair_dangling_tool_uses(&mut messages);
+    Ok(messages)
+}
+
+/// Synthetic tool result content inserted when a turn ended or crashed before a `tool_use`
+/// received a matching `tool_result` (L9).
+pub const INTERRUPTED_TOOL_RESULT: &str = "interrupted";
+
+/// Ensure every assistant `ToolUse` block in `messages` has a matching `ToolResult` block in the
+/// immediately following user message, ordered to match the assistant's `ToolUse` order.
+///
+/// Missing results are filled with an error `ToolResult` whose content is
+/// [`INTERRUPTED_TOOL_RESULT`]. Returns the number of synthetic results inserted.
+pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
+    let mut repaired = 0usize;
+    let mut i = 0usize;
+    while i < messages.len() {
+        let use_ids: Vec<ToolCallId> = if messages[i].role == Role::Assistant {
+            messages[i]
+                .content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if use_ids.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        let next_is_tool_results = messages.get(i + 1).is_some_and(|m| {
+            m.role == Role::User && m.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        });
+
+        if next_is_tool_results {
+            let next = &mut messages[i + 1];
+            let mut remaining: Vec<Option<ContentBlock>> =
+                std::mem::take(&mut next.content).into_iter().map(Some).collect();
+            let mut ordered = Vec::with_capacity(use_ids.len().max(remaining.len()));
+            for wanted in &use_ids {
+                if let Some(slot) = remaining.iter_mut().find(
+                    |slot| matches!(slot, Some(ContentBlock::ToolResult { tool_use_id, .. }) if tool_use_id == wanted),
+                ) {
+                    ordered.push(slot.take().unwrap());
+                } else {
+                    repaired += 1;
+                    ordered.push(ContentBlock::ToolResult {
+                        tool_use_id: wanted.clone(),
+                        content: INTERRUPTED_TOOL_RESULT.into(),
+                        is_error: true,
+                    });
+                }
+            }
+            for extra in remaining.into_iter().flatten() {
+                ordered.push(extra);
+            }
+            next.content = ordered;
+        } else {
+            let content = use_ids
+                .into_iter()
+                .map(|tool_use_id| {
+                    repaired += 1;
+                    ContentBlock::ToolResult { tool_use_id, content: INTERRUPTED_TOOL_RESULT.into(), is_error: true }
+                })
+                .collect();
+            messages.insert(i + 1, Message { role: Role::User, content });
+        }
+        i += 2;
+    }
+    repaired
 }
 
 fn is_tool_result_only_user(msg: &Message) -> bool {
@@ -183,4 +257,68 @@ pub fn merge_tool_results(messages: Vec<Message>) -> Vec<Message> {
         out.push(Message { role: Role::User, content: blocks });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tool_use(id: &str) -> ContentBlock {
+        ContentBlock::ToolUse { id: ToolCallId::new(id), name: "read".into(), input: json!({"path": id}) }
+    }
+
+    fn tool_res(id: &str, content: &str, is_error: bool) -> ContentBlock {
+        ContentBlock::ToolResult { tool_use_id: ToolCallId::new(id), content: content.into(), is_error }
+    }
+
+    #[test]
+    fn repair_inserts_interrupted_results_when_none_present() {
+        let mut msgs = vec![Message::user_text("go"), Message::assistant(vec![tool_use("c1"), tool_use("c2")])];
+        assert_eq!(repair_dangling_tool_uses(&mut msgs), 2);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(
+            msgs[2],
+            Message {
+                role: Role::User,
+                content: vec![
+                    tool_res("c1", INTERRUPTED_TOOL_RESULT, true),
+                    tool_res("c2", INTERRUPTED_TOOL_RESULT, true),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn repair_patches_partial_results_and_preserves_tool_use_order() {
+        let mut msgs = vec![
+            Message::user_text("go"),
+            Message::assistant(vec![tool_use("c1"), tool_use("c2"), tool_use("c3")]),
+            Message { role: Role::User, content: vec![tool_res("c2", "ok-2", false)] },
+        ];
+        assert_eq!(repair_dangling_tool_uses(&mut msgs), 2);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(
+            msgs[2].content,
+            vec![
+                tool_res("c1", INTERRUPTED_TOOL_RESULT, true),
+                tool_res("c2", "ok-2", false),
+                tool_res("c3", INTERRUPTED_TOOL_RESULT, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn repair_inserts_before_subsequent_user_text_and_is_idempotent() {
+        let mut msgs = vec![
+            Message::user_text("first"),
+            Message::assistant(vec![tool_use("c1")]),
+            Message::user_text("next prompt"),
+        ];
+        assert_eq!(repair_dangling_tool_uses(&mut msgs), 1);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[2].content, vec![tool_res("c1", INTERRUPTED_TOOL_RESULT, true)]);
+        assert_eq!(msgs[3].text(), "next prompt");
+        assert_eq!(repair_dangling_tool_uses(&mut msgs), 0);
+    }
 }

@@ -11,11 +11,38 @@
 mod auth;
 mod routes;
 
+use kith_core::audit::now_ms;
+use kith_store::layout::DataLayout;
+use kith_store::{Store, StoreHandle};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+fn default_home() -> PathBuf {
+    if let Ok(p) = std::env::var("KITH_HOME") {
+        return PathBuf::from(p);
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h).join(".kith");
+    }
+    PathBuf::from(".kith")
+}
+
+/// Open the SQLite store under `home` and reconcile sessions left running by a prior crash (L9).
+fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
+    std::fs::create_dir_all(home)?;
+    let layout = DataLayout::new(home);
+    let store = Store::open(layout.db_path())?;
+    let interrupted = store.reconcile_interrupted_sessions(now_ms())?;
+    if interrupted > 0 {
+        tracing::info!(interrupted, "marked interrupted sessions from previous run");
+    }
+    Ok(StoreHandle::spawn(store))
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
+    let _store = open_and_reconcile_store(&default_home())?;
     // Loopback only by default; remote exposure requires explicit --listen + TLS/reverse proxy + auth.
     let addr: SocketAddr = std::env::var("KITHD_LISTEN").unwrap_or_else(|_| "127.0.0.1:7433".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -26,4 +53,65 @@ async fn main() -> anyhow::Result<()> {
 
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kith_protocol::ids::{ProfileId, SessionId, UserId, WorkspaceId};
+    use kith_protocol::model::{Principal, Role, WorkspaceKind};
+    use kith_protocol::permission::PermissionMode;
+    use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
+    use kith_store::SessionStatus;
+
+    #[tokio::test]
+    async fn startup_reconciles_running_and_waiting_sessions_to_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = DataLayout::new(dir.path());
+        let ws = WorkspaceId::new("w1");
+        let uid = UserId::new("u1");
+        let pid = ProfileId::new("p1");
+
+        // Seed a DB with sessions in various states before kithd starts.
+        let p = {
+            let store = Store::open(layout.db_path()).unwrap();
+            store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Me", "en", &uid, "Me", 100).unwrap();
+            let boot = Principal {
+                workspace_id: ws.clone(),
+                user_id: uid.clone(),
+                profile_id: ProfileId::new("boot"),
+                role: Role::Admin,
+            };
+            store.create_profile(&boot, &uid, &pid, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), 100).unwrap();
+            let p = store.principal(&ws, &uid, &pid).unwrap();
+            for (sid, status) in [
+                ("s-idle", SessionStatus::Idle),
+                ("s-run", SessionStatus::Running),
+                ("s-wait", SessionStatus::WaitingPermission),
+                ("s-err", SessionStatus::Error),
+            ] {
+                let id = SessionId::new(sid);
+                store.create_session(&p, &id, None, None, PermissionMode::Manual, None, None, 100).unwrap();
+                store.set_session_status(&id, status, 100).unwrap();
+            }
+            p
+        };
+
+        let handle = open_and_reconcile_store(dir.path()).unwrap();
+        let statuses = handle
+            .call(move |s| {
+                Ok([
+                    s.get_session(&p, &SessionId::new("s-idle"))?.status,
+                    s.get_session(&p, &SessionId::new("s-run"))?.status,
+                    s.get_session(&p, &SessionId::new("s-wait"))?.status,
+                    s.get_session(&p, &SessionId::new("s-err"))?.status,
+                ])
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            statuses,
+            [SessionStatus::Idle, SessionStatus::Interrupted, SessionStatus::Interrupted, SessionStatus::Error]
+        );
+    }
 }
