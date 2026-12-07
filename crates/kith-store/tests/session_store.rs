@@ -7,13 +7,14 @@ use kith_core::compaction::SUMMARY_PREFIX;
 use kith_core::permission::{DenyAll, PermissionEngine};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::{Entry, EntryKind, INTERRUPTED_TOOL_RESULT, SessionState, SessionStore};
-use kith_protocol::event::AgentEvent;
+use kith_protocol::audit::{AuditDecision, ToolCallStatus};
+use kith_protocol::event::{AgentEvent, ResolvedBy};
 use kith_protocol::ids::{EntryId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
 use kith_protocol::permission::{PermissionMode, Risk};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
-use kith_store::{SessionStatus, Store, StoreError, StoreHandle};
+use kith_store::{SessionStatus, Store, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -534,4 +535,56 @@ async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interru
     assert_eq!(req.messages[2].content.len(), 2);
     assert!(req.messages[2].content.iter().all(|b| matches!(b, ContentBlock::ToolResult { is_error: true, .. })));
     assert_eq!(req.messages[3].text(), "try again");
+}
+
+#[tokio::test]
+async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
+    let (handle, dad, mom, sid) = setup();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "hello audit").unwrap();
+
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tools(vec![
+            ("c1".into(), "read".into(), json!({"path": "notes.txt"})),
+            ("c2".into(), "write".into(), json!({"path": "blocked.txt", "content": "nope"})),
+        ]),
+        FakeOutcome::text("done"),
+    ]));
+    let mut agent = Agent::new(
+        provider,
+        ToolRegistry::with_builtin(),
+        Arc::new(DenyAll),
+        Arc::new(kith_core::agent::VecSink::default()),
+    );
+    agent.store = Some(Arc::new(handle.clone()));
+    agent.audit = Some(Arc::new(StoreToolAudit::new(handle.clone(), mom.clone())));
+
+    let mut state = SessionState::new(sid.as_str(), dir.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    state.identity = Some(mom.clone());
+
+    agent.run_turn(&mut state, "read and write".into(), CancellationToken::new()).await.unwrap();
+
+    // Admin queries workspace audit stream (newest first). FIFO channel guarantees all queued audit writes completed.
+    let dad_c = dad.clone();
+    let recs = handle.call(move |s| s.list_tool_calls(&dad_c, None, 10)).await.unwrap();
+    assert_eq!(recs.len(), 2);
+
+    // Newest first: c2 (write, denied), then c1 (read, allowed).
+    let write_rec = &recs[0];
+    assert_eq!(write_rec.tool, "write");
+    assert_eq!(write_rec.user_id, mom.user_id);
+    assert_eq!(write_rec.profile_id, mom.profile_id);
+    assert_eq!(write_rec.decision, AuditDecision::Deny);
+    assert_eq!(write_rec.decided_by, ResolvedBy::Human);
+    assert_eq!(write_rec.status, ToolCallStatus::Denied);
+    assert!(write_rec.finished_at.is_some());
+    assert!(write_rec.output_summary.as_deref().unwrap().contains("permission denied"));
+
+    let read_rec = &recs[1];
+    assert_eq!(read_rec.tool, "read");
+    assert_eq!(read_rec.decision, AuditDecision::Allow);
+    assert_eq!(read_rec.decided_by, ResolvedBy::Mode);
+    assert_eq!(read_rec.status, ToolCallStatus::Ok);
+    assert!(read_rec.finished_at.is_some());
+    assert!(read_rec.output_summary.as_deref().unwrap().contains("hello audit"));
 }

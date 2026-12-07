@@ -5,15 +5,22 @@
 
 ## 下一步（next up）
 
-1. 完成 M1 批次 2 最后一项：`K-018` Store 版 `ToolAudit`。
-2. 随后进入 M1 批次 3（`K-019`–`K-025`）。
+1. M1 批次 2（`K-014`–`K-018`）已全部完成；进入 M1 批次 3：`K-019` `between_steps()` 固定顺序重构，随后 `K-020`–`K-025`。
+2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-017：未配对 `tool_use` 修复与启动时中断标记（本提交）
+### K-018：Store 版 `ToolAudit`（本提交）
+
+- `kith-store` 新增 `StoreToolAudit`（基于 `StoreHandle` 专用写线程的 FIFO 通道），实现 `kith_core::audit::ToolAudit`，将每次工具调用（allow 与 deny）写入 SQLite `tool_calls` 表。
+- `kithd` 启动初始化流程接入 `reconcile_abandoned_tool_calls`，将上次崩溃遗留为 `started` 的记录标为 `abandoned`。
+- 在 `crates/kith-store/tests/session_store.rs` 和 `crates/kithd/src/main.rs` 补充端到端集成测试，验证 allow/deny 落库与启动对账。
+- M1 批次 2（`K-014`–`K-018`）全部完成，下一步进入 M1 批次 3（`K-019`）。
+
+### K-017：未配对 `tool_use` 修复与启动时中断标记（`4fa8d55`）
 
 - `kith-core::session` 新增 `repair_dangling_tool_uses()` 并接入 `rebuild_branch`：为缺失对应结果的 `ToolUse` 按模型顺序补齐 `"interrupted"` 错误 `ToolResult`，同时保留已落盘的工具结果，确保恢复后的历史满足 provider 配对要求。
 - `0001_init.sql` 在 `sessions.status` 约束中加入 `interrupted`；`kith-store` 新增类型化 `SessionStatus`、`set_session_status` 与 `reconcile_interrupted_sessions`（将 `running` / `waiting_permission` 统一标为 `interrupted`）。

@@ -119,7 +119,7 @@
 | 批次 | 内容 | 任务 | 状态 |
 |---|---|---|---|
 | 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
-| 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | todo |
+| 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | **已完成**，`f4e9a21`–`K-018` |
 | 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | todo |
 | 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现 | `K-026`–`K-032` | todo；放在批次 3 之前还是之后，待定 |
 

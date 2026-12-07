@@ -27,14 +27,20 @@ fn default_home() -> PathBuf {
     PathBuf::from(".kith")
 }
 
-/// Open the SQLite store under `home` and reconcile sessions left running by a prior crash (L9).
+/// Open the SQLite store under `home` and reconcile sessions and tool calls left unfinished by a
+/// prior crash (L9, data-model §8).
 fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     std::fs::create_dir_all(home)?;
     let layout = DataLayout::new(home);
     let store = Store::open(layout.db_path())?;
-    let interrupted = store.reconcile_interrupted_sessions(now_ms())?;
+    let now = now_ms();
+    let interrupted = store.reconcile_interrupted_sessions(now)?;
     if interrupted > 0 {
         tracing::info!(interrupted, "marked interrupted sessions from previous run");
+    }
+    let abandoned = store.reconcile_abandoned_tool_calls(now)?;
+    if abandoned > 0 {
+        tracing::info!(abandoned, "marked abandoned tool calls from previous run");
     }
     Ok(StoreHandle::spawn(store))
 }
@@ -58,21 +64,23 @@ async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::ids::{ProfileId, SessionId, UserId, WorkspaceId};
+    use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
+    use kith_protocol::event::ResolvedBy;
+    use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
     use kith_protocol::model::{Principal, Role, WorkspaceKind};
-    use kith_protocol::permission::PermissionMode;
+    use kith_protocol::permission::{PermissionMode, Risk};
     use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
     use kith_store::SessionStatus;
 
     #[tokio::test]
-    async fn startup_reconciles_running_and_waiting_sessions_to_interrupted() {
+    async fn startup_reconciles_interrupted_sessions_and_abandoned_tool_calls() {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path());
         let ws = WorkspaceId::new("w1");
         let uid = UserId::new("u1");
         let pid = ProfileId::new("p1");
 
-        // Seed a DB with sessions in various states before kithd starts.
+        // Seed a DB with sessions and an unfinished tool call before kithd starts.
         let p = {
             let store = Store::open(layout.db_path()).unwrap();
             store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Me", "en", &uid, "Me", 100).unwrap();
@@ -94,18 +102,46 @@ mod tests {
                 store.create_session(&p, &id, None, None, PermissionMode::Manual, None, None, 100).unwrap();
                 store.set_session_status(&id, status, 100).unwrap();
             }
+            store
+                .begin_tool_call(
+                    &p,
+                    &ToolCallRecord {
+                        id: "tc-orphan".into(),
+                        workspace_id: ws.clone(),
+                        user_id: uid.clone(),
+                        profile_id: pid.clone(),
+                        session_id: SessionId::new("s-run"),
+                        subagent: None,
+                        tool_call_id: ToolCallId::new("c1"),
+                        tool: "bash".into(),
+                        action: "bash.exec".into(),
+                        resource: "sleep 60".into(),
+                        risk: Risk::Exec,
+                        summary: "Run: sleep 60".into(),
+                        decision: AuditDecision::Allow,
+                        decided_by: ResolvedBy::Human,
+                        started_at: 100,
+                        status: ToolCallStatus::Started,
+                        finished_at: None,
+                        output_summary: None,
+                    },
+                )
+                .unwrap();
             p
         };
 
         let handle = open_and_reconcile_store(dir.path()).unwrap();
-        let statuses = handle
+        let p_c = p.clone();
+        let (statuses, calls) = handle
             .call(move |s| {
-                Ok([
-                    s.get_session(&p, &SessionId::new("s-idle"))?.status,
-                    s.get_session(&p, &SessionId::new("s-run"))?.status,
-                    s.get_session(&p, &SessionId::new("s-wait"))?.status,
-                    s.get_session(&p, &SessionId::new("s-err"))?.status,
-                ])
+                let statuses = [
+                    s.get_session(&p_c, &SessionId::new("s-idle"))?.status,
+                    s.get_session(&p_c, &SessionId::new("s-run"))?.status,
+                    s.get_session(&p_c, &SessionId::new("s-wait"))?.status,
+                    s.get_session(&p_c, &SessionId::new("s-err"))?.status,
+                ];
+                let calls = s.list_tool_calls(&p_c, None, 10)?;
+                Ok((statuses, calls))
             })
             .await
             .unwrap();
@@ -113,5 +149,9 @@ mod tests {
             statuses,
             [SessionStatus::Idle, SessionStatus::Interrupted, SessionStatus::Interrupted, SessionStatus::Error]
         );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "tc-orphan");
+        assert_eq!(calls[0].status, ToolCallStatus::Abandoned);
+        assert!(calls[0].finished_at.is_some());
     }
 }

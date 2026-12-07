@@ -5,11 +5,13 @@
 //! dedicated worker handle in [`handle`] (implementing [`kith_core::session::SessionStore`]), and
 //! the on-disk layout in [`layout`] (docs/data-model.md).
 
+pub mod audit;
 pub mod handle;
 pub mod layout;
 pub mod repo;
 pub mod session;
 
+pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;
 pub use session::{SessionMeta, SessionStatus};
 
