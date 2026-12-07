@@ -10,7 +10,7 @@ use crate::audit::{ToolAudit, now_ms};
 use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact, estimate_tokens};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
-use crate::session::SessionState;
+use crate::session::{Entry, EntryKind, SessionState, SessionStore};
 use crate::subagent::{MAX_SUBAGENT_DEPTH, SubagentSpec, TASK_TOOL, task_tool_spec, tighten};
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -94,6 +94,8 @@ pub enum AgentError {
     Provider(#[from] ProviderError),
     #[error(transparent)]
     Summarize(#[from] SummarizeError),
+    #[error("session store error: {0}")]
+    Store(String),
 }
 
 /// USD per million tokens, used only when a cost budget is set.
@@ -160,6 +162,9 @@ pub struct Agent {
     pub auto: Option<Arc<dyn AutoApprover>>,
     pub summarizer: Option<Arc<dyn Summarizer>>,
     pub sink: Arc<dyn EventSink>,
+    /// Optional append-only store; when set, every committed message and tool result is persisted
+    /// as soon as it completes (L9).
+    pub store: Option<Arc<dyn SessionStore>>,
     /// Receives one record per tool call when the session has an `identity`.
     pub audit: Option<Arc<dyn ToolAudit>>,
     pub compaction: CompactionPolicy,
@@ -182,6 +187,7 @@ impl Agent {
             auto: None,
             summarizer: None,
             sink,
+            store: None,
             audit: None,
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
@@ -198,10 +204,31 @@ impl Agent {
             .unwrap_or(200_000)
     }
 
-    fn commit(&self, session: &mut SessionState, message: Message) {
-        let entry = EntryId::new(session.fresh_id("e"));
+    async fn persist_entry(&self, session: &mut SessionState, kind: EntryKind) -> Result<EntryId, AgentError> {
+        let id = EntryId::new(session.fresh_id("e"));
+        let parent = session.leaf.clone();
+        if let Some(store) = &self.store {
+            store.append(&session.id, Entry { id: id.clone(), parent, kind }).await.map_err(AgentError::Store)?;
+        }
+        session.leaf = Some(id.clone());
+        Ok(id)
+    }
+
+    async fn commit(&self, session: &mut SessionState, message: Message) -> Result<(), AgentError> {
+        let entry = self.persist_entry(session, EntryKind::Message(message.clone())).await?;
         session.messages.push(message.clone());
         self.sink.emit(AgentEvent::MessageCommitted { entry, message });
+        Ok(())
+    }
+
+    /// Persist a single tool result entry immediately upon completion (L9). Callers still append
+    /// one merged `Role::User` message in `tool_use` order to `session.messages` once the step's
+    /// batch finishes.
+    async fn persist_tool_result(&self, session: &mut SessionState, block: ContentBlock) -> Result<(), AgentError> {
+        let message = Message { role: Role::User, content: vec![block] };
+        let entry = self.persist_entry(session, EntryKind::Message(message.clone())).await?;
+        self.sink.emit(AgentEvent::MessageCommitted { entry, message });
+        Ok(())
     }
 
     /// Run one user turn to completion. Cancel-safe at step boundaries, while streaming, and during
@@ -216,7 +243,7 @@ impl Agent {
         session.turn_usage = Usage::default();
         session.turn_cost_usd = 0.0;
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
-        self.commit(session, Message::user_text(user_text));
+        self.commit(session, Message::user_text(user_text)).await?;
 
         let mut overflow_retried = false;
         let mut step = 0u32;
@@ -244,15 +271,15 @@ impl Agent {
             };
 
             if sample.interrupted {
-                self.commit_sample(session, &sample);
+                self.commit_sample(session, &sample).await?;
                 if !sample.calls.is_empty() {
-                    self.commit_tool_errors(&sample.calls, session, "interrupted by user");
+                    self.commit_tool_errors(&sample.calls, session, "interrupted by user").await?;
                 }
                 break StopReason::Interrupted;
             }
 
             step += 1;
-            self.commit_sample(session, &sample);
+            self.commit_sample(session, &sample).await?;
 
             if sample.stop == ProviderStop::MaxTokens && !sample.calls.is_empty() {
                 // Truncated tool-call JSON is unsafe to execute.
@@ -260,7 +287,8 @@ impl Agent {
                     &sample.calls,
                     session,
                     "tool call omitted: the model response was truncated (max tokens)",
-                );
+                )
+                .await?;
                 continue;
             }
             if sample.calls.is_empty() {
@@ -268,8 +296,10 @@ impl Agent {
             }
 
             // Tool execution has started for this step: the model request must not be replayed.
-            let results = self.run_tool_calls(session, sample.calls, &cancel).await;
-            self.commit(session, Message { role: Role::User, content: results });
+            // Each tool result is persisted individually as soon as it finishes; in-memory history
+            // holds one merged user message in model `tool_use` order.
+            let results = self.run_tool_calls(session, sample.calls, &cancel).await?;
+            session.messages.push(Message { role: Role::User, content: results });
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
@@ -313,7 +343,7 @@ impl Agent {
         self.sink.emit(AgentEvent::UsageUpdated { usage: usage.clone() });
     }
 
-    fn commit_sample(&self, session: &mut SessionState, sample: &Sample) {
+    async fn commit_sample(&self, session: &mut SessionState, sample: &Sample) -> Result<(), AgentError> {
         if let Some(u) = &sample.usage {
             self.apply_usage(session, u);
         }
@@ -334,20 +364,29 @@ impl Agent {
             });
         }
         if !blocks.is_empty() {
-            self.commit(session, Message::assistant(blocks));
+            self.commit(session, Message::assistant(blocks)).await?;
         }
+        Ok(())
     }
 
-    fn commit_tool_errors(&self, calls: &[(String, String, Value)], session: &mut SessionState, content: &str) {
-        let results = calls
-            .iter()
-            .map(|(id, _, _)| ContentBlock::ToolResult {
+    async fn commit_tool_errors(
+        &self,
+        calls: &[(String, String, Value)],
+        session: &mut SessionState,
+        content: &str,
+    ) -> Result<(), AgentError> {
+        let mut results = Vec::with_capacity(calls.len());
+        for (id, _, _) in calls {
+            let block = ContentBlock::ToolResult {
                 tool_use_id: ToolCallId::new(id.clone()),
                 content: content.into(),
                 is_error: true,
-            })
-            .collect();
-        self.commit(session, Message { role: Role::User, content: results });
+            };
+            self.persist_tool_result(session, block.clone()).await?;
+            results.push(block);
+        }
+        session.messages.push(Message { role: Role::User, content: results });
+        Ok(())
     }
 
     /// One final model request with tools disabled, then end the turn with `reason`.
@@ -360,17 +399,17 @@ impl Agent {
         if cancel.is_cancelled() {
             return Ok(StopReason::Interrupted);
         }
-        self.commit(session, Message::user_text(LIMIT_SUMMARY_PROMPT));
+        self.commit(session, Message::user_text(LIMIT_SUMMARY_PROMPT)).await?;
         let req = self.chat_request(session, Vec::new());
         match self.sample(&req, cancel).await {
             Ok(mut sample) if sample.interrupted => {
                 sample.calls.clear();
-                self.commit_sample(session, &sample);
+                self.commit_sample(session, &sample).await?;
                 Ok(StopReason::Interrupted)
             }
             Ok(mut sample) => {
                 sample.calls.clear();
-                self.commit_sample(session, &sample);
+                self.commit_sample(session, &sample).await?;
                 Ok(reason)
             }
             Err(e) => {
@@ -466,14 +505,14 @@ impl Agent {
     }
 
     /// Execute a step's tool calls (L2): consecutive `read_only` + `Risk::ReadOnly` calls run in
-    /// parallel, and all other calls run exclusively. Approvals run serially in model order and
-    /// results are returned in model order.
+    /// parallel, and all other calls run exclusively. Approvals run serially in model order, each
+    /// tool result is persisted as soon as it finishes (L9), and results are returned in model order.
     async fn run_tool_calls(
         &self,
         session: &mut SessionState,
         calls: Vec<(String, String, Value)>,
         cancel: &CancellationToken,
-    ) -> Vec<ContentBlock> {
+    ) -> Result<Vec<ContentBlock>, AgentError> {
         let mut results: Vec<Option<ContentBlock>> = vec![None; calls.len()];
         let classified: Vec<ClassifiedCall> = calls
             .into_iter()
@@ -514,18 +553,20 @@ impl Agent {
                 ClassifiedCall::Exclusive { index, id, name, input } => {
                     if !concurrent_batch.is_empty() {
                         self.run_concurrent_batch(session, std::mem::take(&mut concurrent_batch), cancel, &mut results)
-                            .await;
+                            .await?;
                     }
                     let (content, is_error) = self.run_tool_call(session, &id, &name, &input, cancel).await;
-                    results[index] = Some(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
+                    let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                    self.persist_tool_result(session, block.clone()).await?;
+                    results[index] = Some(block);
                 }
             }
         }
         if !concurrent_batch.is_empty() {
-            self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results).await;
+            self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results).await?;
         }
 
-        results.into_iter().map(|r| r.expect("every tool call produces a result")).collect()
+        Ok(results.into_iter().map(|r| r.expect("every tool call produces a result")).collect())
     }
 
     async fn run_concurrent_batch(
@@ -534,7 +575,7 @@ impl Agent {
         batch: Vec<ConcurrentCandidate>,
         cancel: &CancellationToken,
         results: &mut [Option<ContentBlock>],
-    ) {
+    ) -> Result<(), AgentError> {
         // Authorize serially in model order so prompts and `AllowAlways` rules remain ordered.
         let mut prepared = Vec::new();
         for item in batch {
@@ -550,8 +591,9 @@ impl Agent {
                     is_error: true,
                     summary: msg.clone(),
                 });
-                results[item.index] =
-                    Some(ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true });
+                let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                self.persist_tool_result(session, block.clone()).await?;
+                results[item.index] = Some(block);
                 continue;
             }
             let req = PermissionRequest {
@@ -583,8 +625,9 @@ impl Agent {
                     self.audit_denied(record, by, &msg);
                     let summary: String = msg.chars().take(200).collect();
                     self.sink.emit(AgentEvent::ToolCallFinished { id: item.id.clone(), is_error: true, summary });
-                    results[item.index] =
-                        Some(ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true });
+                    let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                    self.persist_tool_result(session, block.clone()).await?;
+                    results[item.index] = Some(block);
                 }
             }
         }
@@ -603,8 +646,11 @@ impl Agent {
             }
             let summary: String = content.chars().take(200).collect();
             self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
-            results[index] = Some(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
+            let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+            self.persist_tool_result(session, block.clone()).await?;
+            results[index] = Some(block);
         }
+        Ok(())
     }
 
     /// Returns `(content_for_model, is_error)`.
@@ -810,6 +856,8 @@ impl Agent {
             let mut child = self.clone();
             child.tools = tools;
             child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
+            // Subagent child sessions are not yet registered in SQLite (deferred to K-028 / kithd).
+            child.store = None;
             child.config.system_prompt = spec.system_prompt.clone();
             child.config.max_steps = match self.config.subagent_max_steps {
                 Some(cap) => spec.max_steps.min(cap),

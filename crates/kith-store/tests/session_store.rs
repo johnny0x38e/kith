@@ -1,15 +1,25 @@
 //! Integration tests for SQLite `SessionStore` (`StoreHandle` + `entries` tree):
 //! linear history, branching, compaction, mode changes, error cases, and tenancy checks.
 
+use async_trait::async_trait;
+use kith_core::agent::{Agent, EventSink};
 use kith_core::compaction::SUMMARY_PREFIX;
-use kith_core::session::{Entry, EntryKind, SessionStore};
-use kith_protocol::ids::{EntryId, ProfileId, SessionId, UserId, WorkspaceId};
+use kith_core::permission::{DenyAll, PermissionEngine};
+use kith_core::provider::{FakeOutcome, FakeProvider};
+use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
+use kith_protocol::event::AgentEvent;
+use kith_protocol::ids::{EntryId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
-use kith_protocol::permission::PermissionMode;
+use kith_protocol::permission::{PermissionMode, Risk};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
 use kith_store::{Store, StoreError, StoreHandle};
+use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 const T: i64 = 1_000;
 
@@ -245,4 +255,191 @@ async fn cloned_handles_serialize_concurrent_appends() {
         .await
         .unwrap();
     assert_eq!(count, 10);
+}
+
+struct ControlledReadTool {
+    fast_done: Arc<Notify>,
+    release_slow: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for ControlledReadTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "ctrl_read".into(),
+            description: "controlled concurrent read".into(),
+            input_schema: json!({"type": "object", "properties": {"mode": {"type": "string"}}}),
+            read_only: true,
+        }
+    }
+
+    fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
+        let mode = input.get("mode").and_then(Value::as_str).unwrap_or("x");
+        Ok(ActionAssessment {
+            action: "test.read".into(),
+            resource: mode.into(),
+            risk: Risk::ReadOnly,
+            summary: format!("read {mode}"),
+        })
+    }
+
+    async fn call(&self, input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let mode = input.get("mode").and_then(Value::as_str).unwrap_or("x");
+        match mode {
+            "fast" => {
+                self.fast_done.notify_one();
+                Ok(ToolOutput::ok("fast-out"))
+            }
+            "slow" => {
+                self.fast_done.notified().await;
+                self.release_slow.notified().await;
+                Ok(ToolOutput::ok("slow-out"))
+            }
+            "hang" => std::future::pending().await,
+            other => Ok(ToolOutput::ok(other)),
+        }
+    }
+}
+
+struct CommitNotifySink {
+    target_tool_id: String,
+    committed: Arc<Notify>,
+}
+
+impl EventSink for CommitNotifySink {
+    fn emit(&self, event: AgentEvent) {
+        if let AgentEvent::MessageCommitted { message, .. } = event
+            && message.content.iter().any(|b| {
+                matches!(b, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id.as_str() == self.target_tool_id)
+            })
+        {
+            self.committed.notify_one();
+        }
+    }
+}
+
+#[tokio::test]
+async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
+    let (handle, _dad, mom, sid) = setup();
+    let fast_done = Arc::new(Notify::new());
+    let release_slow = Arc::new(Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(ControlledReadTool { fast_done: fast_done.clone(), release_slow: release_slow.clone() }));
+
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tools(vec![
+            ("c1".into(), "ctrl_read".into(), json!({"mode": "slow"})),
+            ("c2".into(), "ctrl_read".into(), json!({"mode": "fast"})),
+        ]),
+        FakeOutcome::text("all done"),
+    ]));
+    let committed_c2 = Arc::new(Notify::new());
+    let sink = Arc::new(CommitNotifySink { target_tool_id: "c2".into(), committed: committed_c2.clone() });
+    let mut agent = Agent::new(provider.clone(), tools, Arc::new(DenyAll), sink);
+    agent.store = Some(Arc::new(handle.clone()));
+
+    let mut state = SessionState::new(sid.as_str(), std::env::temp_dir(), PermissionEngine::default());
+
+    // Release slow only after c2's tool result entry has been committed to SQLite.
+    let releaser = tokio::spawn(async move {
+        committed_c2.notified().await;
+        release_slow.notify_one();
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), agent.run_turn(&mut state, "go".into(), CancellationToken::new()))
+        .await
+        .expect("turn timed out")
+        .unwrap();
+    releaser.await.unwrap();
+
+    // Raw entries in SQLite: user, assistant(c1,c2), tool_result(c2), tool_result(c1), assistant("all done").
+    let sid_c = sid.clone();
+    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let leaf = meta.leaf_entry_id.clone().expect("leaf set");
+    let sid_c = sid.clone();
+    let leaf_c = leaf.clone();
+    let raw_entries = handle.call(move |s| s.load_branch_entries(&sid_c, &leaf_c)).await.unwrap();
+    assert_eq!(raw_entries.len(), 5);
+    let entry_tool_ids: Vec<Option<String>> = raw_entries
+        .iter()
+        .map(|e| match &e.kind {
+            EntryKind::Message(m) if m.content.len() == 1 => match &m.content[0] {
+                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str().to_string()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entry_tool_ids, vec![None, None, Some("c2".into()), Some("c1".into()), None]);
+
+    // Both the request sent to the model and load_branch merge c1 & c2 into one user message in tool_use order.
+    let sent_to_model = &provider.requests()[1].messages;
+    let reloaded = handle.load_branch(&sid, &leaf).await.unwrap();
+    assert_eq!(reloaded.len(), 4);
+    for msgs in [sent_to_model, &reloaded[..3]] {
+        assert_eq!(msgs[2].role, Role::User);
+        assert_eq!(
+            msgs[2].content,
+            vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: ToolCallId::new("c1"),
+                    content: "slow-out".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: ToolCallId::new("c2"),
+                    content: "fast-out".into(),
+                    is_error: false,
+                },
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn mid_batch_kill_preserves_already_completed_tool_results() {
+    let (handle, _dad, mom, sid) = setup();
+    let fast_done = Arc::new(Notify::new());
+    let release_slow = Arc::new(Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(ControlledReadTool { fast_done, release_slow }));
+
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tools(vec![
+            ("c1".into(), "ctrl_read".into(), json!({"mode": "hang"})),
+            ("c2".into(), "ctrl_read".into(), json!({"mode": "fast"})),
+        ]),
+        FakeOutcome::text("never reached"),
+    ]));
+    let committed_c2 = Arc::new(Notify::new());
+    let sink = Arc::new(CommitNotifySink { target_tool_id: "c2".into(), committed: committed_c2.clone() });
+    let mut agent = Agent::new(provider, tools, Arc::new(DenyAll), sink);
+    agent.store = Some(Arc::new(handle.clone()));
+
+    let mut state = SessionState::new(sid.as_str(), std::env::temp_dir(), PermissionEngine::default());
+    let task = tokio::spawn(async move {
+        let _ = agent.run_turn(&mut state, "go".into(), CancellationToken::new()).await;
+    });
+
+    // Wait until c2 has been persisted to SQLite, then kill the running turn task while c1 hangs.
+    tokio::time::timeout(Duration::from_secs(2), committed_c2.notified()).await.expect("c2 was not persisted");
+    task.abort();
+    let _ = task.await;
+
+    // Reload from SQLite: c2's completed result survived the crash.
+    let sid_c = sid.clone();
+    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let leaf = meta.leaf_entry_id.expect("leaf persisted");
+    let reloaded = handle.load_branch(&sid, &leaf).await.unwrap();
+    assert_eq!(reloaded.len(), 3);
+    assert_eq!(reloaded[0].text(), "go");
+    assert_eq!(reloaded[1].role, Role::Assistant);
+    assert_eq!(
+        reloaded[2].content,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: ToolCallId::new("c2"),
+            content: "fast-out".into(),
+            is_error: false
+        }]
+    );
 }

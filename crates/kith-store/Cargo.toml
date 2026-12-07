@@ -19,7 +19,10 @@ tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+kith-tools.workspace = true
 tempfile.workspace = true
+tokio-util.workspace = true
 
 [lints]
 workspace = true

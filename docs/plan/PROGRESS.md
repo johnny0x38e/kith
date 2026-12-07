@@ -5,14 +5,21 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 2：`K-016` 工具结果逐条落盘、`K-017` 加载时补齐未配对 `tool_use` 与启动标记中断 turn、`K-018` Store 版 `ToolAudit`。
+1. 继续 M1 批次 2：`K-017` 加载时补齐未配对 `tool_use` 与启动标记中断 turn、`K-018` Store 版 `ToolAudit`。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-015：`SessionStore` 的 SQLite 实现（本提交）
+### K-016：工具结果逐条落盘（本提交）
+
+- `SessionState` 新增活跃分支指针 `leaf: Option<EntryId>`，`Agent` 接入可选 `store: Option<Arc<dyn SessionStore>>`；每个工具调用完成、被拒或取消后立刻作为独立 entry 写入 `SessionStore` 并更新 `leaf`。
+- `kith-core::session` 新增 `merge_tool_results` 并接入 `rebuild_branch`：将连续的纯 `ToolResult` user 消息合并为一条 user 消息，并按前一条 assistant 消息的 `ToolUse` 顺序重排。
+- `crates/kith-store/tests/session_store.rs` 新增端到端测试：验证并发工具乱序完成时按完成顺序逐条写库、加载与发给模型时按 `tool_use` 顺序合并，以及中途 `abort` 任务后已完成的结果仍保存在 SQLite。
+- 下一步：`K-017` 加载时补齐未配对的 `tool_use` 与启动时标记中断的 turn。
+
+### K-015：`SessionStore` 的 SQLite 实现（`38fd018`）
 
 - `kith-core::session` 新增纯函数 `rebuild_branch`，从根到叶的 entry 路径重建模型消息列表，按最近一次 `Compaction { summary, first_kept }` 替换更早消息并跳过非消息条目。
 - `kith-store` 新增 `session` 模块（`create_session`、`get_session`、`append_entry`、`load_branch_entries`、`load_branch`）和专用 OS 线程句柄 `StoreHandle`（`Clone + Send + Sync`，无界通道串行执行 SQLite 操作，避免阻塞 Tokio worker）。
