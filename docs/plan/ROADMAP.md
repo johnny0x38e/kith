@@ -1,0 +1,202 @@
+# Kith 开发路线图
+
+> 状态：草案，供 Johnny 确认。日期：2026-12-07（Asia/Singapore）。基于 `main` @ `9a03268`。
+> 配套文件：任务清单 [`TASKS.md`](TASKS.md)、进度日志 [`PROGRESS.md`](PROGRESS.md)、接手指南 [`../../AGENTS.md`](../../AGENTS.md)。
+
+## 1. 怎么读这份文档
+
+- **已决定**：Johnny 明确拍板过的事项，来源写在后面（文档章节或日期）。
+- **建议**：文档里写了推荐，但没有找到 Johnny 明确确认的记录，标「待定」。接手的人不要自行当作已决定。
+- 不估工期。`docs/architecture.md` §15 里原来的周数是初稿估计，这里不沿用，待 Johnny 定优先级后再排。
+
+### 1.1 编号对照（避免混淆）
+
+| 编号 | 出处 | 内容 |
+|---|---|---|
+| L1–L11 | 本路线图、对话里的叫法 | 主循环的 11 个决策点，Johnny 于 2026-12-07 全部采纳推荐方案 |
+| D1–D11 | `docs/research/agent-loop.md` §6 | **同一批决策点**的旧叫法，L*n* = D*n* |
+| D1–D10 | `docs/data-model.md` §9 | 数据模型的决定，和上面不是一回事 |
+| Q1–Q17 | `docs/architecture.md` §16 | 架构开放问题 |
+| K-nnn | `TASKS.md` | 任务编号 |
+
+> 任务 `K-036` 会把调研文档里的 D1–D11 改成 L1–L11，消除两套 D 编号的冲突。
+
+### 1.2 与 `docs/architecture.md` §15 里程碑的对应
+
+原来的 M0–M3 太粗，也没有把主循环加固单独列出来。这里拆成 M0–M5（拆分方式是建议，待定）：
+
+| 本路线图 | 对应 architecture §15 |
+|---|---|
+| M0 基础（已完成） | M0 的一部分（骨架、provider、数据模型） |
+| M1 Agent 核心 | M0 的工具、`SessionStore`，加上主循环调研的 L1–L11 |
+| M2 服务与 CLI 端到端 | M0 的 `kithd`、CLI、验收 |
+| M3 可日用的单机版 | M1 |
+| M4 多端、多用户、插件 | M2 |
+| M5 加固与扩展 | M3 |
+
+## 2. 已决定事项汇总
+
+### 2.1 产品与架构（`docs/architecture.md`、`docs/data-model.md`）
+
+- 纯 Rust + GPUI Kit；`kithd` + `kith`；桌面端和 Web(WASM)；core 自己写，不用 ACP。
+- 传输：HTTP/JSON（命令）+ SSE（事件），WebSocket 需要时再加（Q4 推荐，待定）。
+- 数据模型 Workspace → User → Profile；三层记忆；personal 默认，只开放 `personal → household` 升级，`household → team` 以后单独做。
+- 首批 provider：Anthropic + OpenAI-compatible + DeepSeek（Q2 已决定）。OpenAI-compatible 与 DeepSeek 已实现，Anthropic 未实现。
+- i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。**界面文案尚未接入。**
+- 项目名 Kith（2026-12-07，Johnny 接受已知的重名情况）。
+- 仓库 `johnny0x38e/kith`，私有；`main` 保持线性历史；代码和文档在 bot 电脑、Johnny 的 Mac 和 GitHub 三边保持一致。
+
+### 2.2 主循环 L1–L11（2026-12-07 全部采纳，详见 `docs/research/agent-loop.md` §6）
+
+| 编号 | 决定 |
+|---|---|
+| L1 | 保持单函数 loop，step 之间抽成固定顺序的 `between_steps()`：取 steer → 检查预算和步数 → 检查压缩 → `PreStep` hooks |
+| L2 | 只读工具并发、其他工具独占：`ToolSpec.read_only` 且 `assess` 为 R0 才并发；审批串行、按模型顺序；结果按模型顺序提交；`task` 按读锁处理，上限 4 个。流式中途就开跑的做法先不做 |
+| L3 | 普通拒绝（无理由）结束 turn，新增 `StopReason::Denied`；带理由的拒绝作为 tool_result 返回，继续循环。规则 deny 和分类器 block 仍按错误返回 |
+| L4 | Steering 三种形态：`Interrupt`、`Steer`（同一 turn 内注入，一次注入全部）、`SendMessage`（忙时排队，一条一个 turn）；「立即发送」= 先 interrupt 再 steer；两个队列落 SQLite |
+| L5 | 事件引入 item 生命周期（start / delta / done），每条消息和工具调用有自己的 id；持久事件落库，delta 只广播不落库 |
+| L6 | 两层重试：最多 5 次，1s 起 ×2，单次封顶 30s，±20% 抖动；`Retry-After` 优先，最多认 5 分钟；只重试 429、5xx、529、传输错误、DeepSeek `insufficient_system_resource`；工具一旦开始执行，该 step 不再重放 |
+| L7 | 主会话 `max_steps` 提到 200；到上限后禁用工具，让模型写总结；加 token / 费用预算（含 subagent）；`MaxTokens` 带 tool call 时全部判失败不执行，不带时用新增的 `StopReason::MaxTokens` |
+| L8 | 压缩用 provider 返回的真实 usage，工具结果追加后也检查一次；窗口未知按 64k；加绝对上限 `compact_cap_tokens`（默认不设）；压缩请求本身溢出时从最旧条目开始删后重试；后台预先做摘要留到 M4 |
+| L9 | 每个工具结果完成就落一条 entry，发给模型时按 tool_use 顺序合并；加载时补齐没有结果的 tool_use（"interrupted"）；kithd 启动时把运行中的 turn 标成 `Interrupted` |
+| L10 | Subagent 深度保持 1，同一 step 的多个 `task` 可并发（上限 4）；返回结构化结果（最终文字、`child_session_id`、steps、tokens、`stop_reason`）；子会话有自己的 token 和墙钟预算；被截断时先拿总结；`resume` 留到 M4 |
+| L11 | `ContentBlock::Thinking` 增加 `origin { provider, model }` 和可选的 `signature` / `encrypted`；只对同一模型回放，换模型就丢；压缩摘要不写 thinking |
+
+### 2.3 需要回看的既有决定（调研 §7，同样已采纳）
+
+1. 把 `entries.seq`（状态）和事件序号（SSE `Last-Event-ID`）拆成两个序号。→ `K-022`
+2. hooks 维持「只能收紧」，另外允许改写工具参数（`updatedInput`），改写后重新 `assess` 和 `evaluate`，deny 照样优先；新增 `Stop` 和 `PostToolBatch` 两个 hook 事件。→ `K-024`、`K-025`
+3. 重试从「只在 provider 层」改为两层，更新 architecture §4.1。→ `K-036`
+4. max_steps 50 → 200。→ 已随 `K-012` 完成，文档更新在 `K-036`
+
+### 2.4 测试方针（Johnny 2026-12-07：最终看实际效果）
+
+1. `FakeProvider`（已有）离线回放，覆盖循环的各个分支，不需要 API key。
+2. 小型真实任务评测（eval）：在 DeepSeek 上跑一小组任务，记录成功率、步数、token 用量。**需要 DeepSeek API key，Johnny 还没有提供。**
+3. 开发时可录制真实流量做成回放样本（key 要过滤掉），CI 里只回放；退避测试用可控时钟，不真的 sleep。
+
+## 3. 当前代码状态（`main` @ `9a03268`）
+
+| 方面 | 状态 |
+|---|---|
+| 主循环 `kith_core::agent` | 可运行：流式请求、权限（`assess` → `evaluate` → Ask / Classify / Deny）、串行执行工具、压缩、subagent（深度 1）、审计。批次 1 已加入两层重试、200 步上限、token / 费用预算、`MaxTokens` 处理 |
+| Provider | OpenAI-compatible、DeepSeek 已实现；`FakeProvider` 可离线测试；Anthropic 没有 |
+| 工具 | read / write / edit / bash 可用；**glob、grep 是 stub**（返回 `NotImplemented`） |
+| 存储 | 数据模型和仓库层有集成测试；**`SessionStore` 还没有 SQLite 实现**；工具审计只有内存版 `MemoryAudit` |
+| `kithd` | 只有 `/healthz` 和 `/v1/version`，没有会话、SSE、鉴权 |
+| `kith` CLI | 只有参数解析，所有子命令是 stub |
+| 桌面端 | 假数据的 UI 原型（侧栏、聊天、审批卡片、活动抽屉）；文案用占位的 `t()`，还没接 `kith-i18n` |
+| Web 端 | 没有。WASM 只验证了 `kith-protocol`、`kith-client`、`kith-i18n` 能编译 |
+| 插件 | `kith-plugin-api` 有契约；没有运行时，没有任何具体插件 |
+| CI | 有本地 `just ci`；GitHub 上还没有自动检查 |
+
+## 4. 里程碑
+
+### M0 基础（已完成）
+
+- **目标**：把架构、数据模型和主循环的底子打好，仓库可构建、可测试。
+- **范围**：Cargo workspace 骨架和架构文档；固定工具链；OpenAI-compatible 与 DeepSeek provider；数据模型（schema、仓库层、集成测试、`personal` 工作区）；`ToolAudit`；`kith-i18n` crate；桌面端 UI 原型；改名为 Kith；Justfile 与 Zed 任务；主循环调研；批次 1（重试、步数与预算、`FakeProvider`）。
+- **完成标准**：`just ci` 通过；`main` 在三边一致。已达成（`9a03268`）。
+- **任务**：`K-001`–`K-013`，全部 `done`。
+
+### M1 Agent 核心
+
+- **目标**：主循环达到 L1–L11 的设计，并跑在真实存储上，工具齐全。
+- **范围**：
+  - 批次 2：工具并发（L2）、`SessionStore` 的 SQLite 实现、逐条持久化和中断补齐（L9）、Store 版审计。
+  - 批次 3：`between_steps()`（L1）、拒绝语义（L3）、item 事件和拆分 seq（L5）、steering（L4）、hooks 接入（含参数改写、`Stop`、`PostToolBatch`）。
+  - 其余：压缩改用真实 usage（L8）、subagent 并发和结构化返回（L10）、thinking 只回放给同一模型（L11）、glob / grep / read-before-write / 输出截断。
+  - 测试与文档：录制回放、评测脚本（需要 key）、更新 architecture 文档。
+- **完成标准**：
+  - L1–L11 都有离线测试（`FakeProvider`）覆盖；
+  - `just ci` 通过；
+  - 工具结果逐条落盘，进程被杀后恢复出来的历史合法；
+  - 评测在 DeepSeek 上能跑出一份基线数据（待 key，见 `K-035`）。
+- **任务**：`K-014`–`K-036`。
+
+**实施顺序（Johnny 2026-12-07 定的大顺序：重试和截断 → 工具并发和持久化 → steering 和 hooks）**
+
+| 批次 | 内容 | 任务 | 状态 |
+|---|---|---|---|
+| 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
+| 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | todo |
+| 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | todo |
+| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现 | `K-026`–`K-032` | todo；放在批次 3 之前还是之后，待定 |
+
+### M2 服务与 CLI 端到端
+
+- **目标**：`kithd` 真正能跑会话，`kith` 能从命令行完整用一遍。
+- **范围**：会话管理、REST 路由、SSE 与断线续传、审批 / 中断 / steer 接口、loopback + token 鉴权、provider 配置、HTTP+SSE 客户端、`kith run`、`kith daemon`、Anthropic provider、重启后恢复会话、GitHub 上的 CI（待定）。
+- **完成标准**（沿用 architecture §15 的 M0 验收）：
+  - `kith run "把 README 里的拼写错误改掉"` 完整走通：读 → 改 → 审批 → 完成；
+  - 断线重连事件不丢；
+  - 有一个用 `FakeProvider` 的端到端测试，在 CI 里跑。
+- **任务**：`K-037`–`K-050`。
+- **待定**：本机监听方式（Q5：推荐 M2 先用 loopback TCP + token，M3 再加 UDS）。
+
+### M3 可日用的单机版
+
+- **目标**：Johnny 和家人可以在自己的电脑上日常使用。
+- **范围**：
+  - 桌面端：抽出 `kith-ui`、先做 GPUI 性能与输入法 spike（Q3）、接入 `kith-i18n`、连真实 kithd、审批弹窗、会话列表和 Markdown、设置页、命令面板；
+  - 编码模式：文件树、diff、终端；
+  - 工具与模式：bash 命令分析、`web_fetch` / `todo` / `ask_user`、Plan / AcceptEdits 模式；
+  - 插件：记忆插件（三层，FTS5）、Process runtime 初版、`kith plugin *`；
+  - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user）、项目指令文件（`KITH.md`，兼容 `AGENTS.md`、`CLAUDE.md`，Q12 推荐，待定）。
+- **完成标准**：桌面端能连 kithd 完成一次带审批的对话，会话可恢复；记忆插件能记住并检索；中文和英文界面都不出现占位文案；`just ci` 通过。
+- **任务**：`K-051`–`K-073`。
+- **待定**：Windows 是否在 M3 内支持（architecture 写的是 macOS / Linux 先行，Windows 随后）。
+
+### M4 多端、多用户、插件
+
+- **目标**：Web 端可用；一个家庭可以多人用；插件能热插拔，有文档和定时任务两个官方插件。
+- **范围**：Web 客户端（GPUI WASM，先做浏览器里的 spike）、WASM 传输、静态托管、PWA（Q11 推荐允许少量静态 JS，待定）；登录、角色、household 升级、audit_log 界面、Restricted 地板规则；插件热插拔、文档插件、定时任务插件、MCP 适配器（Q1 推荐，待定）；Auto 模式（分类器用独立便宜模型，Q8 推荐，待定；R3 永不自动放行）、可选注入探针；subagent 返回检查与 `resume`、后台预先摘要、Gemini provider、待审记忆的确认界面。
+- **完成标准**：浏览器里能完成一次对话；两个家庭成员各有 profile，互相读不到对方的会话和私有记忆；热替换插件不影响进行中的 turn；定时任务以 `dont_ask` 无头运行。
+- **任务**：`K-074`–`K-093`。
+
+### M5 加固与扩展
+
+- **目标**：能放心开放更强的能力，并准备分发。
+- **范围**：浏览器 / 桌面控制插件（R3 逐动作审批）、`Wasm` runtime、OS 沙箱（macOS / Linux / Windows）、沙箱就绪后向非 Admin 开放 shell（Q9）、Team（OIDC / passkey 评估、审计导出、每用户隔离）、`household → team` 升级、数据库加密评估（Q16）、打包签名与自动更新、几项评估（流式中途执行工具、subagent 嵌套、原生移动端）。
+- **完成标准**：沙箱在三个平台各有可用实现并有测试；Team 模式下非 Admin 不能越权；能产出已签名的安装包。
+- **任务**：`K-094`–`K-109`。
+
+### 暂缓（不属于任何里程碑）
+
+- **L12 死循环防护**：工具层（重复调用、同一错误反复出现）和思考层（thinking 阶段兜圈子：思考预算、流式重复检测、中止后降低思考力度重试）。Johnny 于 2026-12-07 说「先不管」，暂缓，不写进主循环决策。遇到真实问题时再拿出来。→ `K-110`、`K-111`（状态 `blocked`，原因是暂缓）
+
+## 5. 待定事项与开放问题
+
+### 5.1 需要 Johnny 拍板
+
+| # | 问题 | 当前建议 |
+|---|---|---|
+| 1 | M1 里批次 3 与「L8 压缩、L10 subagent、L11 thinking」谁先谁后 | 先批次 3（他定的大顺序里只列到 steering 和 hooks）；其余按需要提前，待定 |
+| 2 | 里程碑拆成 M0–M5 的方式（第 1.2 节） | 按上面拆，待定 |
+| 3 | GitHub 上是否加 CI（Actions 跑 `just ci`） | 建议加，要先装 gpui 的系统库，待定（`K-050`） |
+| 4 | DeepSeek API key | 评测（`K-035`）和真实样本（`K-034`）被它卡住 |
+| 5 | 评测代码放哪里：新 crate，还是 `kith-core` 的 examples | 待定（`K-035`） |
+| 6 | 优先级：M2（先把 kithd + CLI 打通）和 M3 桌面端哪个先 | 建议先 M2，再 M3 |
+
+### 5.2 architecture §16 里仍是「推荐、未见确认」的问题
+
+Q1（MCP 适配器）、Q3（GPUI Kit 风险控制）、Q4（WebSocket）、Q5（本机监听）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q10（记忆写入默认待审）、Q11（PWA 的 Service Worker）、Q12（`KITH.md` 命名）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
+
+已决定的是 Q2 和 Q17；Q14（工具链固定 1.100.1）标为「已决（待确认）」。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
+
+### 5.3 data-model 里的未决项
+
+D6（定时任务无头模式用 `dont_ask`）、D7（记忆 FTS 用 trigram）、D8（首个发布版前原地改 `0001_init.sql`）、D9（不支持一人多 workspace）当前按现有实现走，文档里标的是「未决」，需要时再确认。
+
+## 6. 从仓库里收进来的 TODO
+
+| 位置 | 内容 | 任务 |
+|---|---|---|
+| `docs/architecture.md` §4.1 | 同一 step 内只读工具并发（骨架全串行） | `K-014` |
+| `docs/architecture.md` §6 | 窗口未知时改为保守值（64k） | `K-027` |
+| `crates/kith-tools/src/builtin/glob.rs`、`grep.rs` | 实现 glob、grep | `K-030`、`K-031` |
+| `crates/kith-tools/src/builtin/bash.rs` | 命令解析成子命令分别评估；OS 沙箱 | `K-063`、`K-097`–`K-099` |
+| `crates/kith-core/src/agent.rs` | 分类器连续拦截 / 拿不准 N 次后转人工 | `K-088` |
+| `docs/data-model.md` §8 | Store 版审计适配器（需专用写线程） | `K-018` |
+| `docs/architecture.md` §18.5 | 界面、CLI、kithd 文案还没接 i18n | `K-053`（桌面端）、`K-044`/`K-069`（CLI） |
+| `crates/kith-core/tests/fixtures/deepseek/README.md` | 现有 SSE 样本是手写的，不是真实录制 | `K-034` |

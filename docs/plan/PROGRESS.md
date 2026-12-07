@@ -1,0 +1,74 @@
+# Kith 进度日志
+
+> 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
+> 接手先读最新一条的「下一步」，再看 [`TASKS.md`](TASKS.md)。时间用 Asia/Singapore（UTC+8）。
+
+## 下一步（next up）
+
+1. 等 Johnny 看过本目录的草案（`ROADMAP.md`、`TASKS.md`），确认里程碑拆分和优先级，以及 `ROADMAP.md` §5.1 里的待定问题。
+2. 确认后开始 M1 批次 2：`K-014` 只读工具并发、`K-015` `SessionStore` 的 SQLite 实现，然后 `K-016`、`K-017`、`K-018`。
+3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
+
+---
+
+## 2026-12-07
+
+### 计划与跟踪文档（本提交）
+
+- 新增 `AGENTS.md`（接手指南）、`docs/plan/ROADMAP.md`、`docs/plan/TASKS.md`、`docs/plan/PROGRESS.md`。
+- 里程碑拆成 M0–M5，共 111 个任务（`K-001`–`K-111`）；M0 的 13 个已完成，L12 的两个任务暂缓。
+- 决定：计划和进度放在仓库里用 Markdown 维护，不用 GitHub Issues，这样谁拉下代码都能接上。
+- 状态：草案，等 Johnny 确认；尚未推送。
+
+### 研究文档推送，三边对齐（`9a03268`）
+
+- 主循环调研文档推送到 GitHub，位于批次 1 之后。
+- 对齐检查：GitHub、Johnny 的 Mac（`~/code/personal/kith`）、bot 电脑三边的 `main` 都在 `9a03268`，工作区干净。
+- 决定：之后每次合并或推送，都把三边对齐。
+
+### 批次 1 合并（`738a616`，PR #1）
+
+- 内容：两层重试（L6）、主会话 200 步上限（L7）、token / 费用预算（到上限先让模型写总结再停）、`MaxTokens` 处理、离线 `FakeProvider` 和新增测试；12 个文件，+1125 / −93。
+- 作者和提交者都是 Johnny 的 noreply 邮箱；用快进方式把 `main` 推到 `738a616`，PR 显示为已合并，临时分支已删除。
+- 此时仓库还没有 CI，PR 上没有自动检查。
+
+### 死循环防护（L12）暂缓
+
+- 讨论了两层：工具层（重复调用）和思考层（thinking 阶段反复兜圈子：思考预算、流式重复检测、中止后降低思考力度重试）。
+- Johnny 决定先不管，不写进主循环决策。任务 `K-110`、`K-111` 保留为 `blocked`。
+
+### 主循环调研与 L1–L11 决定
+
+- 浅克隆 Pi、Codex、OpenCode、Goose 的最新提交，加上 Claude Code 的官方文档，对比主循环；写成 `docs/research/agent-loop.md`（当时本地提交 `80845a1`，推送后是 `9a03268`）。
+- Johnny 采纳了全部 11 条推荐（文档里叫 D1–D11，之后统一叫 L1–L11）。
+- 实施顺序：重试和截断 → 工具并发和持久化 → steering 和 hooks。
+- 验证方式：`FakeProvider` 离线回放，加上 DeepSeek 上的小型真实任务评测（成功率、步数、token）；评测还缺 API key。
+
+### Justfile 与 Zed 任务
+
+- 加入 Justfile（注释中英双语）和 `.zed/tasks.json`，Zed 任务都调用 just；配合 `rustfmt.toml` 做全仓库格式化，提交为 `c7b8762`。
+- `just ci` = fmt-check + lint + test + check-desktop + check-wasm，提交前必须通过。
+
+### 建 GitHub 仓库
+
+- 建了私有仓库 `johnny0x38e/kith`；`main` 当时在 `9cad887`。
+- 历史重写：所有提交的作者和提交者都统一为 Johnny 的 noreply 邮箱。
+- 本地仓库跟踪 `origin/main`；Johnny 把代码拉到了 Mac 的 `~/code/personal/kith`。
+
+### 改名 Hestor → Kith（`9cad887`）
+
+- 项目、crate（`kith-*`）、命令（`kith`、`kithd`）、数据目录（`~/.kith`）、文档全部更名。
+- 决定：用 Kith，接受已知的重名情况（crates.io 上 `kith` 已被占用，另有几个同名的小产品）。备选 Oikos（商标冲突）和 Penates（已有同类产品）更差。
+- 官网域名的想法：`kithai.com` 已被别人注册，`kithai.dev`、`kithai.app` 当时未注册。
+
+## 2026-12-06
+
+### M0 基础
+
+- 初版架构文档和 Cargo workspace 骨架（`4866444`）：HTTP/JSON + SSE、SQLite、插件分层、风险级别 R0–R3、里程碑、开放问题 Q1–Q16。
+- 固定工具链 1.100.1，加 `rustfmt.toml`（`4eb7334`）；在 Linux 上验证 GPUI 桌面端和 WASM 都能编译。
+- OpenAI-compatible 与 DeepSeek 流式 provider（`f271dda`）；Anthropic 未实现。
+- 数据模型：Workspace / User / Profile、三层记忆、模板、审计、`personal` 工作区（`7abf314`、`1d49819`、`e2da692`），`docs/data-model.md` 记录决定 D1–D10。
+- `ToolAudit`（`e1dd2b3`）；`kith-i18n` crate，首批 zh-CN + en（`02a2fc9`）。
+- 桌面端 UI 原型，用假数据（`7e81015`）。
+- 以上在分支上完成，合并为 `807b5a3`（当时项目名为 Hestor）。

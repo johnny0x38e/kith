@@ -3,3 +3,6 @@
 *.db-wal
 *.db-shm
 .DS_Store
+
+# Local-only rules
+AGENTS.local.md
