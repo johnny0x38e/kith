@@ -4,7 +4,9 @@
 //! implementation plus DeepSeek quirks). Anthropic Messages / Gemini / Ollama are not written yet.
 
 pub mod deepseek;
+pub mod fake;
 pub mod openai_compat;
+pub mod retry;
 pub mod sse;
 
 use async_trait::async_trait;
@@ -15,6 +17,9 @@ use kith_tools::ToolSpec;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+
+pub use fake::{FakeOutcome, FakeProvider};
+pub use retry::{RetryPolicy, parse_retry_after};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
@@ -59,8 +64,9 @@ pub struct ChatRequest {
     pub end_user: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProviderStop {
+    #[default]
     EndTurn,
     ToolUse,
     MaxTokens,
@@ -76,7 +82,7 @@ pub enum ProviderEvent {
     Done(ProviderStop),
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum ProviderError {
     #[error("context window exceeded")]
     ContextOverflow,

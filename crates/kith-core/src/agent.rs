@@ -9,20 +9,40 @@
 use crate::audit::{ToolAudit, now_ms};
 use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, compact, estimate_tokens};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
-use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop};
+use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::SessionState;
 use crate::subagent::{MAX_SUBAGENT_DEPTH, SubagentSpec, TASK_TOOL, task_tool_spec, tighten};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
-use kith_protocol::event::{AgentEvent, ResolvedBy, StopReason};
+use kith_protocol::event::{AgentEvent, ResolvedBy, StopReason, Usage};
 use kith_protocol::ids::{EntryId, PermissionRequestId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest};
-use kith_tools::{ToolContext, ToolRegistry};
+use kith_tools::{ToolContext, ToolRegistry, ToolSpec};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+struct Sample {
+    text: String,
+    thinking: String,
+    calls: Vec<(String, String, Value)>,
+    stop: ProviderStop,
+    usage: Option<Usage>,
+    interrupted: bool,
+}
+
+/// Default main-session step cap. Subagents keep the lower limits on their specs.
+pub const DEFAULT_MAX_STEPS: u32 = 200;
+
+/// Injected as a user message when a step or budget cap is hit, with tools disabled.
+pub(crate) const LIMIT_SUMMARY_PROMPT: &str = concat!(
+    "You have reached a limit for this turn (maximum steps or budget). ",
+    "Tools are disabled. Summarize what you have completed, what remains, and the recommended next step. ",
+    "Reply in plain text only.",
+);
 
 /// Where the loop publishes events. kithd implements it by wrapping events in an envelope with a
 /// per-session `seq`, persisting, and fanning out to SSE subscribers.
@@ -57,7 +77,10 @@ impl EventSink for ChildSink {
     fn emit(&self, event: AgentEvent) {
         if matches!(
             event,
-            AgentEvent::PermissionRequested { .. } | AgentEvent::PermissionResolved { .. } | AgentEvent::Error { .. }
+            AgentEvent::PermissionRequested { .. }
+                | AgentEvent::PermissionResolved { .. }
+                | AgentEvent::Error { .. }
+                | AgentEvent::RetryScheduled { .. }
         ) {
             self.parent.emit(event);
         }
@@ -72,12 +95,42 @@ pub enum AgentError {
     Summarize(#[from] SummarizeError),
 }
 
+/// USD per million tokens, used only when a cost budget is set.
+#[derive(Debug, Clone, Default)]
+pub struct TokenPricing {
+    pub input_per_million_usd: f64,
+    pub output_per_million_usd: f64,
+    pub cache_read_per_million_usd: Option<f64>,
+}
+
+impl TokenPricing {
+    pub fn cost_usd(&self, usage: &Usage) -> f64 {
+        let uncached = usage.input_tokens.saturating_sub(usage.cache_read_tokens) as f64;
+        let cache = usage.cache_read_tokens as f64;
+        let cache_rate = self.cache_read_per_million_usd.unwrap_or(self.input_per_million_usd);
+        (uncached * self.input_per_million_usd
+            + cache * cache_rate
+            + usage.output_tokens as f64 * self.output_per_million_usd)
+            / 1_000_000.0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     pub model: String,
     pub system_prompt: String,
+    /// Main session cap. Subagents use [`SubagentSpec::max_steps`], optionally clamped by
+    /// [`Self::subagent_max_steps`].
     pub max_steps: u32,
+    /// Optional extra clamp on subagent specs (`min(spec, this)`).
+    pub subagent_max_steps: Option<u32>,
     pub max_tokens: u32,
+    pub max_turn_tokens: Option<u64>,
+    pub max_session_tokens: Option<u64>,
+    pub max_turn_cost_usd: Option<f64>,
+    pub max_session_cost_usd: Option<f64>,
+    pub pricing: TokenPricing,
+    pub retry: RetryPolicy,
 }
 
 impl Default for AgentConfig {
@@ -85,8 +138,15 @@ impl Default for AgentConfig {
         Self {
             model: "mock-1".into(),
             system_prompt: "You are Kith, a capable assistant.".into(),
-            max_steps: 50,
+            max_steps: DEFAULT_MAX_STEPS,
+            subagent_max_steps: None,
             max_tokens: 8192,
+            max_turn_tokens: None,
+            max_session_tokens: None,
+            max_turn_cost_usd: None,
+            max_session_cost_usd: None,
+            pricing: TokenPricing::default(),
+            retry: RetryPolicy::default(),
         }
     }
 }
@@ -143,7 +203,8 @@ impl Agent {
         self.sink.emit(AgentEvent::MessageCommitted { entry, message });
     }
 
-    /// Run one user turn to completion. Cancel-safe at step boundaries and while streaming.
+    /// Run one user turn to completion. Cancel-safe at step boundaries, while streaming, and during
+    /// retry backoff.
     pub async fn run_turn(
         &self,
         session: &mut SessionState,
@@ -151,6 +212,8 @@ impl Agent {
         cancel: CancellationToken,
     ) -> Result<StopReason, AgentError> {
         session.turn += 1;
+        session.turn_usage = Usage::default();
+        session.turn_cost_usd = 0.0;
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
         self.commit(session, Message::user_text(user_text));
 
@@ -161,102 +224,51 @@ impl Agent {
                 break StopReason::Interrupted;
             }
             if step >= self.config.max_steps {
-                break StopReason::MaxSteps;
+                break self.finish_with_summary(session, StopReason::MaxSteps, &cancel).await?;
+            }
+            if self.budget_exceeded(session) {
+                break self.finish_with_summary(session, StopReason::BudgetExceeded, &cancel).await?;
             }
             self.maybe_compact(session, false).await?;
 
-            let mut tools = self.tools.specs();
-            if session.depth < MAX_SUBAGENT_DEPTH {
-                tools.push(task_tool_spec());
-            }
-            let req = ChatRequest {
-                model: self.config.model.clone(),
-                system: self.config.system_prompt.clone(),
-                messages: session.messages.clone(),
-                tools,
-                max_tokens: self.config.max_tokens,
-                temperature: None,
-                thinking: Default::default(),
-                end_user: None,
-            };
-            let mut stream = match self.provider.stream(req).await {
-                Ok(s) => s,
-                Err(ProviderError::ContextOverflow) if !overflow_retried => {
+            let req = self.chat_request(session, self.step_tools(session));
+            let sample = match self.sample(&req, &cancel).await {
+                Err(AgentError::Provider(ProviderError::ContextOverflow)) if !overflow_retried => {
                     overflow_retried = true;
                     self.maybe_compact(session, true).await?;
                     continue;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e),
+                Ok(s) => s,
             };
-            step += 1;
 
-            let mut text = String::new();
-            let mut thinking = String::new();
-            let mut calls: Vec<(String, String, Value)> = Vec::new();
-            let mut interrupted = false;
-            let mut stop = ProviderStop::EndTurn;
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => { interrupted = true; break; }
-                    ev = stream.next() => match ev {
-                        None => break,
-                        Some(Err(e)) => return Err(e.into()),
-                        Some(Ok(ProviderEvent::TextDelta(t))) => {
-                            self.sink.emit(AgentEvent::TextDelta { text: t.clone() });
-                            text.push_str(&t);
-                        }
-                        Some(Ok(ProviderEvent::ThinkingDelta(t))) => {
-                            self.sink.emit(AgentEvent::ThinkingDelta { text: t.clone() });
-                            thinking.push_str(&t);
-                        }
-                        Some(Ok(ProviderEvent::ToolCall { id, name, input })) => calls.push((id, name, input)),
-                        Some(Ok(ProviderEvent::Usage(u))) => self.sink.emit(AgentEvent::UsageUpdated { usage: u }),
-                        Some(Ok(ProviderEvent::Done(s))) => { stop = s; break; }
-                    }
-                }
-            }
-
-            let mut blocks = Vec::new();
-            // Keep the reasoning in history: DeepSeek (thinking + tools) 400s if it is not sent back.
-            // Adapters drop it again when the target provider does not want it.
-            if !thinking.is_empty() {
-                blocks.push(ContentBlock::Thinking { text: thinking });
-            }
-            if !text.is_empty() {
-                blocks.push(ContentBlock::Text { text });
-            }
-            for (id, name, input) in &calls {
-                blocks.push(ContentBlock::ToolUse {
-                    id: ToolCallId::new(id.clone()),
-                    name: name.clone(),
-                    input: input.clone(),
-                });
-            }
-            if !blocks.is_empty() {
-                self.commit(session, Message::assistant(blocks));
-            }
-            if interrupted {
-                // Keep history valid: every tool_use must have a tool_result.
-                if !calls.is_empty() {
-                    let results = calls
-                        .iter()
-                        .map(|(id, _, _)| ContentBlock::ToolResult {
-                            tool_use_id: ToolCallId::new(id.clone()),
-                            content: "interrupted by user".into(),
-                            is_error: true,
-                        })
-                        .collect();
-                    self.commit(session, Message { role: Role::User, content: results });
+            if sample.interrupted {
+                self.commit_sample(session, &sample);
+                if !sample.calls.is_empty() {
+                    self.commit_tool_errors(&sample.calls, session, "interrupted by user");
                 }
                 break StopReason::Interrupted;
             }
-            if calls.is_empty() {
-                break if stop == ProviderStop::MaxTokens { StopReason::MaxSteps } else { StopReason::EndTurn };
+
+            step += 1;
+            self.commit_sample(session, &sample);
+
+            if sample.stop == ProviderStop::MaxTokens && !sample.calls.is_empty() {
+                // Truncated tool-call JSON is unsafe to execute.
+                self.commit_tool_errors(
+                    &sample.calls,
+                    session,
+                    "tool call omitted: the model response was truncated (max tokens)",
+                );
+                continue;
+            }
+            if sample.calls.is_empty() {
+                break if sample.stop == ProviderStop::MaxTokens { StopReason::MaxTokens } else { StopReason::EndTurn };
             }
 
-            // TODO(M1): run consecutive read-only calls concurrently; keep mutating calls sequential.
+            // Tool execution has started for this step: the model request must not be replayed.
             let mut results = Vec::new();
-            for (id, name, input) in calls {
+            for (id, name, input) in sample.calls {
                 let id = ToolCallId::new(id);
                 let (content, is_error) = self.run_tool_call(session, &id, &name, &input, &cancel).await;
                 results.push(ContentBlock::ToolResult { tool_use_id: id, content, is_error });
@@ -265,6 +277,177 @@ impl Agent {
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
+    }
+
+    fn step_tools(&self, session: &SessionState) -> Vec<ToolSpec> {
+        let mut tools = self.tools.specs();
+        if session.depth < MAX_SUBAGENT_DEPTH {
+            tools.push(task_tool_spec());
+        }
+        tools
+    }
+
+    fn chat_request(&self, session: &SessionState, tools: Vec<ToolSpec>) -> ChatRequest {
+        ChatRequest {
+            model: self.config.model.clone(),
+            system: self.config.system_prompt.clone(),
+            messages: session.messages.clone(),
+            tools,
+            max_tokens: self.config.max_tokens,
+            temperature: None,
+            thinking: Default::default(),
+            end_user: None,
+        }
+    }
+
+    fn budget_exceeded(&self, session: &SessionState) -> bool {
+        let c = &self.config;
+        c.max_turn_tokens.is_some_and(|n| session.turn_usage.total_tokens() >= n)
+            || c.max_session_tokens.is_some_and(|n| session.session_usage.total_tokens() >= n)
+            || c.max_turn_cost_usd.is_some_and(|n| session.turn_cost_usd >= n)
+            || c.max_session_cost_usd.is_some_and(|n| session.session_cost_usd >= n)
+    }
+
+    fn apply_usage(&self, session: &mut SessionState, usage: &Usage) {
+        session.turn_usage.add(usage);
+        session.session_usage.add(usage);
+        let cost = self.config.pricing.cost_usd(usage);
+        session.turn_cost_usd += cost;
+        session.session_cost_usd += cost;
+        self.sink.emit(AgentEvent::UsageUpdated { usage: usage.clone() });
+    }
+
+    fn commit_sample(&self, session: &mut SessionState, sample: &Sample) {
+        if let Some(u) = &sample.usage {
+            self.apply_usage(session, u);
+        }
+        let mut blocks = Vec::new();
+        // Keep the reasoning in history: DeepSeek (thinking + tools) 400s if it is not sent back.
+        // Adapters drop it again when the target provider does not want it.
+        if !sample.thinking.is_empty() {
+            blocks.push(ContentBlock::Thinking { text: sample.thinking.clone() });
+        }
+        if !sample.text.is_empty() {
+            blocks.push(ContentBlock::Text { text: sample.text.clone() });
+        }
+        for (id, name, input) in &sample.calls {
+            blocks.push(ContentBlock::ToolUse {
+                id: ToolCallId::new(id.clone()),
+                name: name.clone(),
+                input: input.clone(),
+            });
+        }
+        if !blocks.is_empty() {
+            self.commit(session, Message::assistant(blocks));
+        }
+    }
+
+    fn commit_tool_errors(&self, calls: &[(String, String, Value)], session: &mut SessionState, content: &str) {
+        let results = calls
+            .iter()
+            .map(|(id, _, _)| ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new(id.clone()),
+                content: content.into(),
+                is_error: true,
+            })
+            .collect();
+        self.commit(session, Message { role: Role::User, content: results });
+    }
+
+    /// One final model request with tools disabled, then end the turn with `reason`.
+    async fn finish_with_summary(
+        &self,
+        session: &mut SessionState,
+        reason: StopReason,
+        cancel: &CancellationToken,
+    ) -> Result<StopReason, AgentError> {
+        if cancel.is_cancelled() {
+            return Ok(StopReason::Interrupted);
+        }
+        self.commit(session, Message::user_text(LIMIT_SUMMARY_PROMPT));
+        let req = self.chat_request(session, Vec::new());
+        match self.sample(&req, cancel).await {
+            Ok(mut sample) if sample.interrupted => {
+                sample.calls.clear();
+                self.commit_sample(session, &sample);
+                Ok(StopReason::Interrupted)
+            }
+            Ok(mut sample) => {
+                sample.calls.clear();
+                self.commit_sample(session, &sample);
+                Ok(reason)
+            }
+            Err(e) => {
+                self.sink.emit(AgentEvent::Error { message: e.to_string() });
+                Ok(reason)
+            }
+        }
+    }
+
+    /// Stream one model response, retrying retryable request- and stream-layer failures (max 5).
+    /// Partial output from a failed attempt is discarded (not committed). Cancellation aborts the
+    /// backoff sleep and the in-flight stream.
+    async fn sample(&self, req: &ChatRequest, cancel: &CancellationToken) -> Result<Sample, AgentError> {
+        let policy = &self.config.retry;
+        for attempt in 1..=policy.max_attempts {
+            if cancel.is_cancelled() {
+                return Ok(Sample { interrupted: true, ..Sample::default() });
+            }
+            match self.try_sample_once(req, cancel).await {
+                Ok(sample) => return Ok(sample),
+                Err(e) if e.is_retryable() && attempt < policy.max_attempts => {
+                    let delay = match policy.delay_after(attempt, e.retry_after()) {
+                        Ok(d) => d,
+                        Err(_) => return Err(e.into()),
+                    };
+                    self.sink.emit(AgentEvent::RetryScheduled {
+                        attempt: attempt + 1,
+                        max_attempts: policy.max_attempts,
+                        delay_ms: delay.as_millis() as u64,
+                    });
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            return Ok(Sample { interrupted: true, ..Sample::default() });
+                        }
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(ProviderError::Other("retry exhausted".into()).into())
+    }
+
+    async fn try_sample_once(&self, req: &ChatRequest, cancel: &CancellationToken) -> Result<Sample, ProviderError> {
+        let mut stream = self.provider.stream(req.clone()).await?;
+        let mut sample = Sample::default();
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    sample.interrupted = true;
+                    break;
+                }
+                ev = stream.next() => match ev {
+                    None => break,
+                    Some(Err(e)) => return Err(e),
+                    Some(Ok(ProviderEvent::TextDelta(t))) => {
+                        self.sink.emit(AgentEvent::TextDelta { text: t.clone() });
+                        sample.text.push_str(&t);
+                    }
+                    Some(Ok(ProviderEvent::ThinkingDelta(t))) => {
+                        self.sink.emit(AgentEvent::ThinkingDelta { text: t.clone() });
+                        sample.thinking.push_str(&t);
+                    }
+                    Some(Ok(ProviderEvent::ToolCall { id, name, input })) => sample.calls.push((id, name, input)),
+                    Some(Ok(ProviderEvent::Usage(u))) => sample.usage = Some(u),
+                    Some(Ok(ProviderEvent::Done(s))) => {
+                        sample.stop = s;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(sample)
     }
 
     async fn maybe_compact(&self, session: &mut SessionState, force: bool) -> Result<(), AgentError> {
@@ -495,7 +678,17 @@ impl Agent {
             child.tools = tools;
             child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
             child.config.system_prompt = spec.system_prompt.clone();
-            child.config.max_steps = spec.max_steps;
+            child.config.max_steps = match self.config.subagent_max_steps {
+                Some(cap) => spec.max_steps.min(cap),
+                None => spec.max_steps,
+            };
+            child.config.max_turn_tokens =
+                remaining_tokens(self.config.max_turn_tokens, parent.turn_usage.total_tokens());
+            child.config.max_session_tokens =
+                remaining_tokens(self.config.max_session_tokens, parent.session_usage.total_tokens());
+            child.config.max_turn_cost_usd = remaining_cost(self.config.max_turn_cost_usd, parent.turn_cost_usd);
+            child.config.max_session_cost_usd =
+                remaining_cost(self.config.max_session_cost_usd, parent.session_cost_usd);
             if let Some(m) = &spec.model {
                 child.config.model = m.clone();
             }
@@ -517,6 +710,10 @@ impl Agent {
                 task: prompt.clone(),
             });
             let result = child.run_turn(&mut cs, prompt, cancel.clone()).await;
+            parent.turn_usage.add(&cs.turn_usage);
+            parent.session_usage.add(&cs.turn_usage);
+            parent.turn_cost_usd += cs.turn_cost_usd;
+            parent.session_cost_usd += cs.turn_cost_usd;
             let summary = cs
                 .messages
                 .iter()
@@ -529,6 +726,14 @@ impl Agent {
             Ok(summary)
         })
     }
+}
+
+fn remaining_tokens(limit: Option<u64>, used: u64) -> Option<u64> {
+    limit.map(|n| n.saturating_sub(used))
+}
+
+fn remaining_cost(limit: Option<f64>, used: f64) -> Option<f64> {
+    limit.map(|n| (n - used).max(0.0))
 }
 
 #[cfg(test)]
@@ -559,6 +764,13 @@ mod tests {
             sink.clone(),
         );
         (a, sink)
+    }
+
+    #[test]
+    fn default_step_caps() {
+        assert_eq!(AgentConfig::default().max_steps, DEFAULT_MAX_STEPS);
+        assert_eq!(crate::subagent::SubagentSpec::explore().max_steps, 30);
+        assert_eq!(crate::subagent::SubagentSpec::general().max_steps, 40);
     }
 
     #[tokio::test]

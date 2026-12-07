@@ -20,6 +20,10 @@ pub struct EventEnvelope {
 pub enum StopReason {
     EndTurn,
     MaxSteps,
+    /// The model hit its output token cap (`finish_reason: length`) with no tool calls.
+    MaxTokens,
+    /// A configured token or cost budget for this turn or session was exceeded.
+    BudgetExceeded,
     Interrupted,
     Error,
 }
@@ -35,6 +39,21 @@ pub struct Usage {
     /// Subset of `output_tokens` spent on hidden reasoning (0 if not reported).
     #[serde(default)]
     pub reasoning_tokens: u64,
+}
+
+impl Usage {
+    /// Prompt plus completion tokens. Cache hits are already included in `input_tokens`.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    /// Saturating component-wise add, for turn/session totals.
+    pub fn add(&mut self, other: &Usage) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +111,14 @@ pub enum AgentEvent {
     },
     UsageUpdated {
         usage: Usage,
+    },
+    /// A retryable model-request failure; the loop will wait `delay_ms` then retry.
+    /// Clients can show "retrying in Ns (attempt k/max)".
+    RetryScheduled {
+        /// Upcoming attempt (1-based), e.g. 2 after the first failure.
+        attempt: u32,
+        max_attempts: u32,
+        delay_ms: u64,
     },
     TurnFinished {
         reason: StopReason,

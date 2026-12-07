@@ -31,6 +31,9 @@ pub struct ProfileConfig {
     pub persona: Persona,
     #[serde(default)]
     pub model: ModelPrefs,
+    /// Step / token / cost caps for the agent loop. All fields optional; unset means the core default.
+    #[serde(default)]
+    pub limits: RunLimits,
     #[serde(default)]
     pub permissions: ProfilePermissions,
     /// Plugin id -> setting. **Allow-list**: a plugin absent here is off for this profile.
@@ -47,6 +50,7 @@ impl Default for ProfileConfig {
             locale: None,
             persona: Persona::default(),
             model: ModelPrefs::default(),
+            limits: RunLimits::default(),
             permissions: ProfilePermissions::default(),
             plugins: BTreeMap::new(),
             memory: MemoryPrefs::default(),
@@ -83,6 +87,32 @@ pub struct ModelPrefs {
     pub default: Option<String>,
     #[serde(default)]
     pub thinking: ThinkingSetting,
+}
+
+/// Optional caps applied when a session is created from this profile.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunLimits {
+    /// Main-session step cap. `None` = core default (200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+    /// Upper bound for subagent specs (`min(spec, this)`). `None` = each spec keeps its own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_max_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turn_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turn_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_cost_usd: Option<f64>,
+    /// USD per million prompt tokens (cache hits billed at `cache_read_cost_per_million_usd` if set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_cost_per_million_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_cost_per_million_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_cost_per_million_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

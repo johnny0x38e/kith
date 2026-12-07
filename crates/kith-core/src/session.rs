@@ -1,5 +1,6 @@
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
+use kith_protocol::event::Usage;
 use kith_protocol::ids::{EntryId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::model::Principal;
@@ -20,6 +21,12 @@ pub struct SessionState {
     /// Who this session runs as (set by kithd). Needed for tool-call auditing; inherited by subagents.
     pub identity: Option<Principal>,
     pub turn: u32,
+    /// Provider-reported usage for the in-progress turn (reset at `run_turn`).
+    pub turn_usage: Usage,
+    /// Provider-reported usage across the whole session, including subagents folded back in.
+    pub session_usage: Usage,
+    pub turn_cost_usd: f64,
+    pub session_cost_usd: f64,
     pub(crate) next_id: u64,
 }
 
@@ -35,6 +42,10 @@ impl SessionState {
             permissions,
             identity: None,
             turn: 0,
+            turn_usage: Usage::default(),
+            session_usage: Usage::default(),
+            turn_cost_usd: 0.0,
+            session_cost_usd: 0.0,
             next_id: 0,
         }
     }

@@ -129,7 +129,9 @@ impl Provider for OpenAiCompatProvider {
         let status = resp.status();
         if !status.is_success() {
             let retry_after =
-                resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+                resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| {
+                    super::retry::parse_retry_after(v, std::time::SystemTime::now()).map(|d| d.as_secs())
+                });
             let text = resp.text().await.unwrap_or_default();
             return Err(map_http_error(status.as_u16(), retry_after, &text));
         }
@@ -157,7 +159,7 @@ pub fn map_http_error(status: u16, retry_after: Option<u64>, body: &str) -> Prov
         {
             ProviderError::ContextOverflow
         }
-        500 | 502 | 503 | 504 => ProviderError::Transport(format!("HTTP {status}: {message}")),
+        408 | 500 | 502 | 503 | 504 | 529 => ProviderError::Transport(format!("HTTP {status}: {message}")),
         _ => ProviderError::Other(format!("HTTP {status}: {message}")),
     }
 }

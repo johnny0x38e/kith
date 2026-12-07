@@ -10,5 +10,5 @@ pub mod provider;
 pub mod session;
 pub mod subagent;
 
-pub use agent::{Agent, AgentConfig, AgentError, EventSink};
+pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing};
 pub use session::SessionState;

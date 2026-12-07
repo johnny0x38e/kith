@@ -138,6 +138,8 @@ fn http_errors_map_to_normalised_errors() {
     assert!(matches!(m(402, None, "Insufficient Balance"), ProviderError::Auth(msg) if msg.contains("balance")));
     assert!(matches!(m(429, Some(3), ""), ProviderError::RateLimited(Some(3))));
     assert!(matches!(m(503, None, "overloaded"), ProviderError::Transport(_)));
+    assert!(matches!(m(529, None, "overloaded"), ProviderError::Transport(_)));
+    assert!(matches!(m(408, None, "timeout"), ProviderError::Transport(_)));
     assert!(matches!(
         m(400, None, r#"{"error":{"message":"This model's maximum context length is 1000000 tokens"}}"#),
         ProviderError::ContextOverflow
