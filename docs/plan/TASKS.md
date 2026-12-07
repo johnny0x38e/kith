@@ -61,13 +61,13 @@
 | K-026 | 压缩使用真实 usage，增加 mid-turn 检查（L8） | done | K-019 | kith-core | 用上一次响应的 `usage.input_tokens` 加新增消息估算；工具结果追加后再检查；usage 超过窗口时识别为静默溢出 | `75c289e` |
 | K-027 | 压缩的窗口、上限与自身溢出处理（L8） | done | K-026 | kith-core, kith-protocol | 窗口未知按 64k；profile 可配 `compact_cap_tokens`（默认不设）；压缩请求溢出时从最旧条目开始删后重试 | `d1c6c73` |
 | K-028 | Subagent 并发与结构化返回（L10） | done | K-014 | kith-core | 同一 step 的多个 `task` 并发，上限 4；返回最终文字、`child_session_id`、steps、tokens、`stop_reason`；子会话有 token 和墙钟预算；被截断时先拿总结；深度仍为 1 | `bb9b297`；`resume` 在 K-090 |
-| K-029 | Thinking 记录来源，只回放给同一模型（L11） | done | K-003 | kith-protocol, kith-core | `Thinking` 增加 `origin { provider, model }` 与可选 `signature` / `encrypted`；换模型时丢弃；压缩摘要不含 thinking；DeepSeek 回放仍通过 | 本提交；为 K-046 打底 |
+| K-029 | Thinking 记录来源，只回放给同一模型（L11） | done | K-003 | kith-protocol, kith-core | `Thinking` 增加 `origin { provider, model }` 与可选 `signature` / `encrypted`；换模型时丢弃；压缩摘要不含 thinking；DeepSeek 回放仍通过 | `15f1ba0`；为 K-046 打底 |
 
 ### 工具
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-030 | 实现 `glob` 工具 | todo | - | kith-tools | 遵守 `.gitignore`，按修改时间排序，输出有上限；单测覆盖 | 建议用 `ignore` + `globset`，见源码里的 TODO |
+| K-030 | 实现 `glob` 工具 | done | - | kith-tools | 遵守 `.gitignore`，按修改时间排序，输出有上限；单测覆盖 | 本提交；使用 `ignore` + `globset` |
 | K-031 | 实现 `grep` 工具 | todo | - | kith-tools | 进程内正则搜索，支持 `path`、`glob`、大小写；输出有上限；单测覆盖 | 建议用 `grep-searcher` / `grep-regex`，见源码里的 TODO |
 | K-032 | read-before-write 校验与工具输出截断 | todo | - | kith-tools | 没读过的文件不能直接覆盖；bash 输出上限 30k 字符，read 默认 2000 行，超出落临时文件并给出路径 | 来自 architecture §6 阶段 0 和 §15 M0 |
 

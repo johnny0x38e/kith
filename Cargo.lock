@@ -4137,9 +4137,12 @@ name = "kith-tools"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "globset",
+ "ignore",
  "kith-protocol",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

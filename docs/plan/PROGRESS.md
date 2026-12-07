@@ -5,14 +5,19 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-031` `grep` 工具、`K-032` read-before-write 与输出截断、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-029：Thinking 来源记录与跨模型过滤（本提交）
+### K-030：实现 `glob` 工具（本提交）
+
+- `kith-tools` 引入已在 `Cargo.lock` 中的 `ignore` 与 `globset`，实现 `GlobTool`：遵守 `.gitignore`（含非 git 仓库目录）与 `.ignore`，跳过 `.git`，按修改时间倒序排列（相同时按路径字典序稳定排序），默认上限 500 条并支持可选 `limit` 参数与截断提示。
+- 在 `crates/kith-tools/src/builtin/glob.rs` 补充单元测试，覆盖 `.gitignore` 过滤、mtime 排序、子目录匹配、数量上限截断及无效路径/模式处理；下一步 `K-031` 实现 `grep` 工具。
+
+### K-029：Thinking 来源记录与跨模型过滤（`15f1ba0`）
 
 - `kith-protocol::message` 新增 `ThinkingOrigin { provider, model }`，为 `ContentBlock::Thinking` 增加可选的 `origin`、`signature`、`encrypted` 字段（默认缺省且兼容旧 JSON 反序列化）。
 - `kith-core` 在 `ProviderEvent` 增加 `ThinkingSignature` / `ThinkingEncrypted`，`Agent::commit_sample` 自动写入当前 `(provider, model)` 来源；`openai_compat::request` 仅在来源与目标 `(provider, model)` 完全一致时回放 `reasoning_content`，换模型或来源缺失时丢弃（DeepSeek 带工具场景仍按接口要求发送空字符串）。
