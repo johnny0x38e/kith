@@ -1,14 +1,31 @@
-//! Subagent model (docs §5): a subagent is a *child session* with its own context window, a narrowed
-//! tool set and permissions that can only be equal-or-stricter than the parent's. Only its final
-//! message returns to the parent. MVP: depth limit 1 (subagents cannot spawn subagents).
+//! Subagent model (docs §5, L10): a subagent is a *child session* with its own context window, a
+//! narrowed tool set, its own token/wall-clock budgets, and permissions that can only be
+//! equal-or-stricter than the parent's. Multiple `task` calls in one step run concurrently (up to
+//! [`MAX_CONCURRENT_SUBAGENTS`]), returning a structured [`SubagentResult`]. Depth limit is 1.
 
+use kith_protocol::event::{StopReason, Usage};
+use kith_protocol::ids::SessionId;
 use kith_protocol::permission::PermissionMode;
 use kith_tools::ToolSpec;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::time::Duration;
 
 /// Name of the loop-intercepted tool that spawns a subagent.
 pub const TASK_TOOL: &str = "task";
 pub const MAX_SUBAGENT_DEPTH: u8 = 1;
+/// Maximum number of concurrent subagents allowed in a single step (L2 / L10).
+pub const MAX_CONCURRENT_SUBAGENTS: usize = 4;
+
+/// Structured payload serialized as JSON into the `task` tool's result (L10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentResult {
+    pub child_session_id: SessionId,
+    pub summary: String,
+    pub steps: u32,
+    pub tokens: Usage,
+    pub stop_reason: StopReason,
+}
 
 #[derive(Debug, Clone)]
 pub struct SubagentSpec {
@@ -19,6 +36,10 @@ pub struct SubagentSpec {
     /// Requested mode; the effective mode is never looser than the parent's (see [`tighten`]).
     pub mode: Option<PermissionMode>,
     pub max_steps: u32,
+    /// Optional token budget for the child turn (also clamped by parent's remaining budget).
+    pub max_tokens: Option<u64>,
+    /// Optional wall-clock budget for the child turn.
+    pub max_wall_time: Option<Duration>,
     /// Optional model override (e.g. a cheaper model for exploration).
     pub model: Option<String>,
 }
@@ -34,6 +55,8 @@ impl SubagentSpec {
             tools: Some(vec!["read".into(), "glob".into(), "grep".into()]),
             mode: Some(PermissionMode::Plan),
             max_steps: 30,
+            max_tokens: None,
+            max_wall_time: None,
             model: None,
         }
     }
@@ -46,6 +69,8 @@ impl SubagentSpec {
             tools: None,
             mode: None,
             max_steps: 40,
+            max_tokens: None,
+            max_wall_time: None,
             model: None,
         }
     }

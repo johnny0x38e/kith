@@ -11,7 +11,9 @@ use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CO
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
-use crate::subagent::{MAX_SUBAGENT_DEPTH, SubagentSpec, TASK_TOOL, task_tool_spec, tighten};
+use crate::subagent::{
+    MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_DEPTH, SubagentResult, SubagentSpec, TASK_TOOL, task_tool_spec, tighten,
+};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -25,6 +27,8 @@ use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -131,11 +135,18 @@ pub struct AgentConfig {
     pub max_steps: u32,
     /// Optional extra clamp on subagent specs (`min(spec, this)`).
     pub subagent_max_steps: Option<u32>,
+    /// Optional token clamp applied to subagent turns (`min(spec, this, parent_remaining)`).
+    pub subagent_max_tokens: Option<u64>,
+    /// Optional wall-clock clamp applied to subagent turns (`min(spec, this)`).
+    pub subagent_max_wall_time: Option<Duration>,
     pub max_tokens: u32,
     pub max_turn_tokens: Option<u64>,
     pub max_session_tokens: Option<u64>,
     pub max_turn_cost_usd: Option<f64>,
     pub max_session_cost_usd: Option<f64>,
+    /// Optional wall-clock budget for one turn; hitting it summarizes with tools disabled and stops
+    /// with [`StopReason::BudgetExceeded`].
+    pub max_turn_wall_time: Option<Duration>,
     pub pricing: TokenPricing,
     pub retry: RetryPolicy,
 }
@@ -147,11 +158,14 @@ impl Default for AgentConfig {
             system_prompt: "You are Kith, a capable assistant.".into(),
             max_steps: DEFAULT_MAX_STEPS,
             subagent_max_steps: None,
+            subagent_max_tokens: None,
+            subagent_max_wall_time: None,
             max_tokens: 8192,
             max_turn_tokens: None,
             max_session_tokens: None,
             max_turn_cost_usd: None,
             max_session_cost_usd: None,
+            max_turn_wall_time: None,
             pricing: TokenPricing::default(),
             retry: RetryPolicy::default(),
         }
@@ -272,8 +286,10 @@ impl Agent {
         cancel: CancellationToken,
     ) -> Result<StopReason, AgentError> {
         session.turn += 1;
+        session.last_turn_steps = 0;
         session.turn_usage = Usage::default();
         session.turn_cost_usd = 0.0;
+        let turn_start = tokio::time::Instant::now();
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
 
         let (prompt_block, prompt_contexts) =
@@ -292,21 +308,33 @@ impl Agent {
         let mut overflow_retried = false;
         let mut step = 0u32;
         let reason = loop {
-            if let Some(stop) = self.between_steps(session, step, &cancel).await? {
+            if let Some(stop) = self.between_steps(session, step, turn_start, &cancel).await? {
                 break stop;
             }
 
+            let (step_cancel, wall_timer) = self.step_cancel_for_wall_time(turn_start, &cancel);
             let req_msg_count = session.messages.len();
             let req = self.chat_request(session, self.step_tools(session));
-            let sample = match self.sample(session, &req, &cancel).await {
+            let sample = match self.sample(session, &req, &step_cancel).await {
                 Err(AgentError::Provider(ProviderError::ContextOverflow)) if !overflow_retried => {
+                    if let Some(h) = wall_timer {
+                        h.abort();
+                    }
                     overflow_retried = true;
                     self.maybe_compact(session, true).await?;
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if let Some(h) = wall_timer {
+                        h.abort();
+                    }
+                    return Err(e);
+                }
                 Ok(s) => s,
             };
+            if let Some(h) = wall_timer {
+                h.abort();
+            }
 
             // Detect silent overflow: provider succeeded but reported usage exceeding the window (L8).
             if !sample.interrupted
@@ -323,10 +351,14 @@ impl Agent {
                 if !sample.calls.is_empty() {
                     self.commit_tool_errors(&sample.calls, session, "interrupted by user").await?;
                 }
+                if !cancel.is_cancelled() && self.wall_time_exceeded(turn_start) {
+                    break self.finish_with_summary(session, StopReason::BudgetExceeded, &cancel).await?;
+                }
                 break StopReason::Interrupted;
             }
 
             step += 1;
+            session.last_turn_steps = step;
             self.commit_sample(session, &sample, req_msg_count).await?;
 
             if sample.stop == ProviderStop::MaxTokens && !sample.calls.is_empty() {
@@ -357,14 +389,21 @@ impl Agent {
             // Tool execution has started for this step: the model request must not be replayed.
             // Each tool result is persisted individually as soon as it finishes; in-memory history
             // holds one merged user message in model `tool_use` order.
+            let (tool_cancel, tool_wall_timer) = self.step_cancel_for_wall_time(turn_start, &cancel);
             let (results, denied_stop, mut batch_contexts) =
-                self.run_tool_calls(session, sample.calls, &cancel).await?;
+                self.run_tool_calls(session, sample.calls, &tool_cancel).await?;
+            if let Some(h) = tool_wall_timer {
+                h.abort();
+            }
             let batch_count = results.len();
             let error_count =
                 results.iter().filter(|b| matches!(b, ContentBlock::ToolResult { is_error: true, .. })).count();
             session.messages.push(Message { role: Role::User, content: results });
             if denied_stop {
                 break StopReason::Denied;
+            }
+            if !cancel.is_cancelled() && self.wall_time_exceeded(turn_start) {
+                break self.finish_with_summary(session, StopReason::BudgetExceeded, &cancel).await?;
             }
             let (_, post_batch_contexts) = self
                 .run_hooks(&HookEvent::PostToolBatch { session: session.id.clone(), count: batch_count, error_count })
@@ -378,6 +417,32 @@ impl Agent {
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
+    }
+
+    fn wall_time_exceeded(&self, turn_start: tokio::time::Instant) -> bool {
+        self.config.max_turn_wall_time.is_some_and(|limit| turn_start.elapsed() >= limit)
+    }
+
+    fn step_cancel_for_wall_time(
+        &self,
+        turn_start: tokio::time::Instant,
+        parent: &CancellationToken,
+    ) -> (CancellationToken, Option<tokio::task::JoinHandle<()>>) {
+        let Some(limit) = self.config.max_turn_wall_time else {
+            return (parent.clone(), None);
+        };
+        let child = parent.child_token();
+        let remaining = limit.saturating_sub(turn_start.elapsed());
+        if remaining.is_zero() {
+            child.cancel();
+            return (child, None);
+        }
+        let c = child.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(remaining).await;
+            c.cancel();
+        });
+        (child, Some(handle))
     }
 
     /// Enqueue a "send now" message (L4): persists `text` in the steer queue (prioritized ahead of
@@ -452,6 +517,7 @@ impl Agent {
         &self,
         session: &mut SessionState,
         step: u32,
+        turn_start: tokio::time::Instant,
         cancel: &CancellationToken,
     ) -> Result<Option<StopReason>, AgentError> {
         if cancel.is_cancelled() {
@@ -461,7 +527,7 @@ impl Agent {
         if step >= self.config.max_steps {
             return self.finish_with_summary(session, StopReason::MaxSteps, cancel).await.map(Some);
         }
-        if self.budget_exceeded(session) {
+        if self.budget_exceeded(session) || self.wall_time_exceeded(turn_start) {
             return self.finish_with_summary(session, StopReason::BudgetExceeded, cancel).await.map(Some);
         }
         self.maybe_compact(session, false).await?;
@@ -790,9 +856,10 @@ impl Agent {
         Ok(())
     }
 
-    /// Execute a step's tool calls (L2): consecutive `read_only` + `Risk::ReadOnly` calls run in
-    /// parallel, and all other calls run exclusively. Approvals run serially in model order, each
-    /// tool result is persisted as soon as it finishes (L9), and results are returned in model order.
+    /// Execute a step's tool calls (L2 / L10): consecutive `read_only` + `Risk::ReadOnly` calls
+    /// and `task` subagent calls run in parallel (`task` capped at [`MAX_CONCURRENT_SUBAGENTS`]);
+    /// all other calls run exclusively. Approvals run serially in model order, each tool result is
+    /// persisted as soon as it finishes (L9), and results are returned in model order.
     ///
     /// Returns `(tool_results, denied_stop, hook_contexts)` where `denied_stop` is `true` when the
     /// human replied `Deny { reason: None }` (L3), stopping the turn after pairing all remaining
@@ -810,6 +877,9 @@ impl Agent {
             .enumerate()
             .map(|(index, (raw_id, name, input))| {
                 let id = ToolCallId::new(raw_id);
+                if name == TASK_TOOL && session.depth < MAX_SUBAGENT_DEPTH {
+                    return ClassifiedCall::Concurrent(ConcurrentItem::Subagent { index, id, input });
+                }
                 if name != TASK_TOOL
                     && let Some(tool) = self.tools.get(&name)
                     && tool.spec().read_only
@@ -822,7 +892,7 @@ impl Agent {
                     if let Ok(assessment) = tool.assess(&input, &ctx)
                         && assessment.risk == Risk::ReadOnly
                     {
-                        return ClassifiedCall::Concurrent(ConcurrentCandidate {
+                        return ClassifiedCall::Concurrent(ConcurrentItem::Tool(ConcurrentCandidate {
                             index,
                             id,
                             name,
@@ -830,7 +900,7 @@ impl Agent {
                             tool,
                             assessment,
                             ctx,
-                        });
+                        }));
                     }
                 }
                 ClassifiedCall::Exclusive { index, id, name, input }
@@ -842,7 +912,10 @@ impl Agent {
         for item in classified {
             if denied_stop {
                 let (index, id, name, input) = match item {
-                    ClassifiedCall::Concurrent(c) => (c.index, c.id, c.name, c.input),
+                    ClassifiedCall::Concurrent(ConcurrentItem::Tool(c)) => (c.index, c.id, c.name, c.input),
+                    ClassifiedCall::Concurrent(ConcurrentItem::Subagent { index, id, input }) => {
+                        (index, id, TASK_TOOL.to_string(), input)
+                    }
                     ClassifiedCall::Exclusive { index, id, name, input } => (index, id, name, input),
                 };
                 let item_id = ItemId::new(session.fresh_id("item"));
@@ -902,7 +975,7 @@ impl Agent {
     async fn run_concurrent_batch(
         &self,
         session: &mut SessionState,
-        batch: Vec<ConcurrentCandidate>,
+        batch: Vec<ConcurrentItem>,
         cancel: &CancellationToken,
         results: &mut [Option<ContentBlock>],
         hook_contexts: &mut Vec<String>,
@@ -910,38 +983,136 @@ impl Agent {
         // Authorize serially in model order so prompts and `AllowAlways` rules remain ordered.
         let mut prepared = Vec::new();
         let mut denied_stop = false;
-        for item in batch {
-            let item_id = ItemId::new(session.fresh_id("item"));
-            self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
-            if denied_stop {
-                let msg = "skipped: turn stopped after permission denial".to_string();
-                self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
-                let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
-                self.persist_tool_result(session, block.clone()).await?;
-                results[item.index] = Some(block);
-                continue;
-            }
-            if cancel.is_cancelled() {
-                let msg = "tool error: cancelled".to_string();
-                self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
-                let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
-                self.persist_tool_result(session, block.clone()).await?;
-                results[item.index] = Some(block);
-                continue;
-            }
-            let pre = self.run_pre_tool_use_hooks(&session.id, &item.name, item.input.clone()).await;
-            hook_contexts.extend(pre.contexts);
-            let effective_input = pre.input;
-
-            // Re-assess when a PreToolUse hook rewrote the tool's input (K-025).
-            let (assessment, escalated) = if effective_input != item.input {
-                match item.tool.assess(&effective_input, &item.ctx) {
-                    Ok(a) => {
-                        let escalated = a.risk != Risk::ReadOnly;
-                        (a, escalated)
+        for entry in batch {
+            match entry {
+                ConcurrentItem::Subagent { index, id, input } => {
+                    let item_id = ItemId::new(session.fresh_id("item"));
+                    self.emit_tool_started(&item_id, &id, TASK_TOOL.to_string(), input.clone());
+                    if denied_stop {
+                        let msg = "skipped: turn stopped after permission denial".to_string();
+                        self.emit_tool_completed(&item_id, &id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[index] = Some(block);
+                        continue;
                     }
-                    Err(e) => {
-                        let msg = format!("invalid tool call: {e}");
+                    if cancel.is_cancelled() {
+                        let msg = "tool error: cancelled".to_string();
+                        self.emit_tool_completed(&item_id, &id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[index] = Some(block);
+                        continue;
+                    }
+                    let pre = self.run_pre_tool_use_hooks(&session.id, TASK_TOOL, input).await;
+                    hook_contexts.extend(pre.contexts);
+                    if let Some(reason) = pre.blocked {
+                        let msg = format!("permission denied: blocked by hook: {reason}");
+                        let summary: String = msg.chars().take(200).collect();
+                        self.emit_tool_completed(&item_id, &id, true, summary);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: TASK_TOOL.into(),
+                                output: msg.clone(),
+                                is_error: true,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[index] = Some(block);
+                        continue;
+                    }
+                    match self.prepare_subagent(session, index, item_id.clone(), id.clone(), &pre.input) {
+                        Ok(sub) => prepared.push(PreparedConcurrent::Subagent(Box::new(sub))),
+                        Err(msg) => {
+                            let summary: String = msg.chars().take(200).collect();
+                            self.emit_tool_completed(&item_id, &id, true, summary);
+                            let (_, post_ctx) = self
+                                .run_hooks(&HookEvent::PostToolUse {
+                                    session: session.id.clone(),
+                                    tool: TASK_TOOL.into(),
+                                    output: msg.clone(),
+                                    is_error: true,
+                                })
+                                .await;
+                            hook_contexts.extend(post_ctx);
+                            let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                            self.persist_tool_result(session, block.clone()).await?;
+                            results[index] = Some(block);
+                        }
+                    }
+                }
+                ConcurrentItem::Tool(item) => {
+                    let item_id = ItemId::new(session.fresh_id("item"));
+                    self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
+                    if denied_stop {
+                        let msg = "skipped: turn stopped after permission denial".to_string();
+                        self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[item.index] = Some(block);
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        let msg = "tool error: cancelled".to_string();
+                        self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[item.index] = Some(block);
+                        continue;
+                    }
+                    let pre = self.run_pre_tool_use_hooks(&session.id, &item.name, item.input.clone()).await;
+                    hook_contexts.extend(pre.contexts);
+                    let effective_input = pre.input;
+
+                    // Re-assess when a PreToolUse hook rewrote the tool's input (K-025).
+                    let (assessment, escalated) = if effective_input != item.input {
+                        match item.tool.assess(&effective_input, &item.ctx) {
+                            Ok(a) => {
+                                let escalated = a.risk != Risk::ReadOnly;
+                                (a, escalated)
+                            }
+                            Err(e) => {
+                                let msg = format!("invalid tool call: {e}");
+                                let summary: String = msg.chars().take(200).collect();
+                                self.emit_tool_completed(&item_id, &item.id, true, summary);
+                                let (_, post_ctx) = self
+                                    .run_hooks(&HookEvent::PostToolUse {
+                                        session: session.id.clone(),
+                                        tool: item.name,
+                                        output: msg.clone(),
+                                        is_error: true,
+                                    })
+                                    .await;
+                                hook_contexts.extend(post_ctx);
+                                let block =
+                                    ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                                self.persist_tool_result(session, block.clone()).await?;
+                                results[item.index] = Some(block);
+                                continue;
+                            }
+                        }
+                    } else {
+                        (item.assessment, false)
+                    };
+
+                    let req = PermissionRequest {
+                        id: PermissionRequestId::new(session.fresh_id("perm")),
+                        session_id: session.id.clone(),
+                        tool_call_id: item.id.clone(),
+                        tool: item.name.clone(),
+                        action: assessment.action,
+                        resource: assessment.resource,
+                        risk: assessment.risk,
+                        summary: assessment.summary,
+                        subagent: session.subagent.clone(),
+                    };
+                    let record = self.audit_record(session, &req);
+                    if let Some(reason) = pre.blocked {
+                        let msg = format!("permission denied: blocked by hook: {reason}");
+                        self.audit_denied(record, ResolvedBy::Rule, &msg);
                         let summary: String = msg.chars().take(200).collect();
                         self.emit_tool_completed(&item_id, &item.id, true, summary);
                         let (_, post_ctx) = self
@@ -958,146 +1129,129 @@ impl Agent {
                         results[item.index] = Some(block);
                         continue;
                     }
-                }
-            } else {
-                (item.assessment, false)
-            };
 
-            let req = PermissionRequest {
-                id: PermissionRequestId::new(session.fresh_id("perm")),
-                session_id: session.id.clone(),
-                tool_call_id: item.id.clone(),
-                tool: item.name.clone(),
-                action: assessment.action,
-                resource: assessment.resource,
-                risk: assessment.risk,
-                summary: assessment.summary,
-                subagent: session.subagent.clone(),
-            };
-            let record = self.audit_record(session, &req);
-            if let Some(reason) = pre.blocked {
-                let msg = format!("permission denied: blocked by hook: {reason}");
-                self.audit_denied(record, ResolvedBy::Rule, &msg);
-                let summary: String = msg.chars().take(200).collect();
-                self.emit_tool_completed(&item_id, &item.id, true, summary);
-                let (_, post_ctx) = self
-                    .run_hooks(&HookEvent::PostToolUse {
-                        session: session.id.clone(),
-                        tool: item.name,
-                        output: msg.clone(),
-                        is_error: true,
-                    })
-                    .await;
-                hook_contexts.extend(post_ctx);
-                let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
-                self.persist_tool_result(session, block.clone()).await?;
-                results[item.index] = Some(block);
-                continue;
-            }
-
-            if escalated {
-                // Input rewrite raised risk above R0: drain prior concurrent work and run exclusively.
-                if !prepared.is_empty() {
-                    self.execute_prepared_batch(session, std::mem::take(&mut prepared), cancel, results, hook_contexts)
-                        .await?;
-                }
-                match self.authorize(session, req, cancel).await {
-                    Ok(by) => {
-                        let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
-                        let (content, is_error, status) =
-                            invoke_tool(item.tool.as_ref(), effective_input, &item.ctx, cancel).await;
-                        if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
-                            audit.finish(&aid, status, content.chars().take(500).collect());
+                    if escalated {
+                        // Input rewrite raised risk above R0: drain prior concurrent work and run exclusively.
+                        if !prepared.is_empty() {
+                            self.execute_prepared_batch(
+                                session,
+                                std::mem::take(&mut prepared),
+                                cancel,
+                                results,
+                                hook_contexts,
+                            )
+                            .await?;
                         }
-                        let summary: String = content.chars().take(200).collect();
-                        self.emit_tool_completed(&item_id, &item.id, is_error, summary);
-                        let (_, post_ctx) = self
-                            .run_hooks(&HookEvent::PostToolUse {
-                                session: session.id.clone(),
-                                tool: item.name,
-                                output: content.clone(),
-                                is_error,
-                            })
-                            .await;
-                        hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content, is_error };
-                        self.persist_tool_result(session, block.clone()).await?;
-                        results[item.index] = Some(block);
-                    }
-                    Err(denied) => {
-                        let msg = format!("permission denied: {}", denied.message);
-                        self.audit_denied(record, denied.by, &msg);
-                        let summary: String = msg.chars().take(200).collect();
-                        self.emit_tool_completed(&item_id, &item.id, true, summary);
-                        let (_, post_ctx) = self
-                            .run_hooks(&HookEvent::PostToolUse {
-                                session: session.id.clone(),
-                                tool: item.name,
-                                output: msg.clone(),
-                                is_error: true,
-                            })
-                            .await;
-                        hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
-                        self.persist_tool_result(session, block.clone()).await?;
-                        results[item.index] = Some(block);
-                        if denied.stop_turn {
-                            denied_stop = true;
+                        match self.authorize(session, req, cancel).await {
+                            Ok(by) => {
+                                let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+                                let (content, is_error, status) =
+                                    invoke_tool(item.tool.as_ref(), effective_input, &item.ctx, cancel).await;
+                                if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
+                                    audit.finish(&aid, status, content.chars().take(500).collect());
+                                }
+                                let summary: String = content.chars().take(200).collect();
+                                self.emit_tool_completed(&item_id, &item.id, is_error, summary);
+                                let (_, post_ctx) = self
+                                    .run_hooks(&HookEvent::PostToolUse {
+                                        session: session.id.clone(),
+                                        tool: item.name,
+                                        output: content.clone(),
+                                        is_error,
+                                    })
+                                    .await;
+                                hook_contexts.extend(post_ctx);
+                                let block = ContentBlock::ToolResult { tool_use_id: item.id, content, is_error };
+                                self.persist_tool_result(session, block.clone()).await?;
+                                results[item.index] = Some(block);
+                            }
+                            Err(denied) => {
+                                let msg = format!("permission denied: {}", denied.message);
+                                self.audit_denied(record, denied.by, &msg);
+                                let summary: String = msg.chars().take(200).collect();
+                                self.emit_tool_completed(&item_id, &item.id, true, summary);
+                                let (_, post_ctx) = self
+                                    .run_hooks(&HookEvent::PostToolUse {
+                                        session: session.id.clone(),
+                                        tool: item.name,
+                                        output: msg.clone(),
+                                        is_error: true,
+                                    })
+                                    .await;
+                                hook_contexts.extend(post_ctx);
+                                let block =
+                                    ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                                self.persist_tool_result(session, block.clone()).await?;
+                                results[item.index] = Some(block);
+                                if denied.stop_turn {
+                                    denied_stop = true;
+                                }
+                            }
                         }
+                        continue;
                     }
-                }
-                continue;
-            }
 
-            match self.authorize(session, req, cancel).await {
-                Ok(by) => {
-                    let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
-                    prepared.push(PreparedToolCall {
-                        index: item.index,
-                        item_id,
-                        id: item.id,
-                        name: item.name,
-                        tool: item.tool,
-                        input: effective_input,
-                        ctx: item.ctx,
-                        audit_id,
-                    });
-                }
-                Err(denied) => {
-                    let msg = format!("permission denied: {}", denied.message);
-                    self.audit_denied(record, denied.by, &msg);
-                    let summary: String = msg.chars().take(200).collect();
-                    self.emit_tool_completed(&item_id, &item.id, true, summary);
-                    let (_, post_ctx) = self
-                        .run_hooks(&HookEvent::PostToolUse {
-                            session: session.id.clone(),
-                            tool: item.name,
-                            output: msg.clone(),
-                            is_error: true,
-                        })
-                        .await;
-                    hook_contexts.extend(post_ctx);
-                    let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
-                    self.persist_tool_result(session, block.clone()).await?;
-                    results[item.index] = Some(block);
-                    if denied.stop_turn {
-                        denied_stop = true;
+                    match self.authorize(session, req, cancel).await {
+                        Ok(by) => {
+                            let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+                            prepared.push(PreparedConcurrent::Tool(PreparedToolCall {
+                                index: item.index,
+                                item_id,
+                                id: item.id,
+                                name: item.name,
+                                tool: item.tool,
+                                input: effective_input,
+                                ctx: item.ctx,
+                                audit_id,
+                            }));
+                        }
+                        Err(denied) => {
+                            let msg = format!("permission denied: {}", denied.message);
+                            self.audit_denied(record, denied.by, &msg);
+                            let summary: String = msg.chars().take(200).collect();
+                            self.emit_tool_completed(&item_id, &item.id, true, summary);
+                            let (_, post_ctx) = self
+                                .run_hooks(&HookEvent::PostToolUse {
+                                    session: session.id.clone(),
+                                    tool: item.name,
+                                    output: msg.clone(),
+                                    is_error: true,
+                                })
+                                .await;
+                            hook_contexts.extend(post_ctx);
+                            let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                            self.persist_tool_result(session, block.clone()).await?;
+                            results[item.index] = Some(block);
+                            if denied.stop_turn {
+                                denied_stop = true;
+                            }
+                        }
                     }
                 }
             }
         }
 
         if denied_stop {
-            // Do not execute tools that were authorized earlier in the same batch after a plain deny.
-            for call in prepared {
+            // Do not execute tools or subagents that were prepared earlier in the batch after a plain deny.
+            for item in prepared {
                 let msg = "skipped: turn stopped after permission denial".to_string();
-                if let (Some(audit), Some(aid)) = (&self.audit, call.audit_id) {
-                    audit.finish(&aid, ToolCallStatus::Interrupted, msg.clone());
+                match item {
+                    PreparedConcurrent::Tool(call) => {
+                        if let (Some(audit), Some(aid)) = (&self.audit, call.audit_id) {
+                            audit.finish(&aid, ToolCallStatus::Interrupted, msg.clone());
+                        }
+                        self.emit_tool_completed(&call.item_id, &call.id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: call.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[call.index] = Some(block);
+                    }
+                    PreparedConcurrent::Subagent(sub) => {
+                        self.emit_tool_completed(&sub.tool_item_id, &sub.id, true, msg.clone());
+                        let block = ContentBlock::ToolResult { tool_use_id: sub.id, content: msg, is_error: true };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[sub.index] = Some(block);
+                    }
                 }
-                self.emit_tool_completed(&call.item_id, &call.id, true, msg.clone());
-                let block = ContentBlock::ToolResult { tool_use_id: call.id, content: msg, is_error: true };
-                self.persist_tool_result(session, block.clone()).await?;
-                results[call.index] = Some(block);
             }
             return Ok(true);
         }
@@ -1106,42 +1260,139 @@ impl Agent {
         Ok(false)
     }
 
-    async fn execute_prepared_batch(
-        &self,
-        session: &mut SessionState,
-        prepared: Vec<PreparedToolCall>,
-        cancel: &CancellationToken,
-        results: &mut [Option<ContentBlock>],
-        hook_contexts: &mut Vec<String>,
-    ) -> Result<(), AgentError> {
-        let mut in_flight: FuturesUnordered<_> = prepared
-            .into_iter()
-            .map(|call| async move {
-                let outcome = invoke_tool(call.tool.as_ref(), call.input, &call.ctx, cancel).await;
-                (call.index, call.item_id, call.id, call.name, call.audit_id, outcome)
-            })
-            .collect();
+    fn execute_prepared_batch<'a>(
+        &'a self,
+        session: &'a mut SessionState,
+        prepared: Vec<PreparedConcurrent>,
+        cancel: &'a CancellationToken,
+        results: &'a mut [Option<ContentBlock>],
+        hook_contexts: &'a mut Vec<String>,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let subagent_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_SUBAGENTS));
+            let mut in_flight: FuturesUnordered<BoxFuture<'_, ConcurrentOutcome>> = FuturesUnordered::new();
 
-        while let Some((index, item_id, id, name, audit_id, (content, is_error, status))) = in_flight.next().await {
-            if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
-                audit.finish(&aid, status, content.chars().take(500).collect());
+            for item in prepared {
+                match item {
+                    PreparedConcurrent::Tool(call) => {
+                        let cancel = cancel.clone();
+                        in_flight.push(Box::pin(async move {
+                            let outcome = invoke_tool(call.tool.as_ref(), call.input, &call.ctx, &cancel).await;
+                            ConcurrentOutcome::Tool {
+                                index: call.index,
+                                item_id: call.item_id,
+                                id: call.id,
+                                name: call.name,
+                                audit_id: call.audit_id,
+                                outcome,
+                            }
+                        }));
+                    }
+                    PreparedConcurrent::Subagent(mut sub) => {
+                        let sem = subagent_sem.clone();
+                        let sink = self.sink.clone();
+                        let cancel = cancel.clone();
+                        in_flight.push(Box::pin(async move {
+                            let _permit = sem.acquire_owned().await.expect("semaphore not closed");
+                            sink.emit(AgentEvent::ItemStarted {
+                                item_id: sub.subagent_item_id.clone(),
+                                item: ItemStart::Subagent {
+                                    child: sub.session.id.clone(),
+                                    name: sub.spec_name.clone(),
+                                    task: sub.prompt.clone(),
+                                },
+                            });
+                            let run_res = sub.child.run_turn(&mut sub.session, sub.prompt, cancel).await;
+                            let summary = sub
+                                .session
+                                .messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.role == Role::Assistant && !m.text().is_empty())
+                                .map(|m| m.text())
+                                .unwrap_or_else(|| "(subagent produced no final message)".into());
+                            sink.emit(AgentEvent::ItemCompleted {
+                                item_id: sub.subagent_item_id,
+                                item: ItemDone::Subagent { child: sub.session.id.clone(), summary: summary.clone() },
+                            });
+                            ConcurrentOutcome::Subagent {
+                                index: sub.index,
+                                tool_item_id: sub.tool_item_id,
+                                id: sub.id,
+                                child_session: Box::new(sub.session),
+                                summary,
+                                run_res,
+                            }
+                        }));
+                    }
+                }
             }
-            let summary: String = content.chars().take(200).collect();
-            self.emit_tool_completed(&item_id, &id, is_error, summary);
-            let (_, post_ctx) = self
-                .run_hooks(&HookEvent::PostToolUse {
-                    session: session.id.clone(),
-                    tool: name,
-                    output: content.clone(),
-                    is_error,
-                })
-                .await;
-            hook_contexts.extend(post_ctx);
-            let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
-            self.persist_tool_result(session, block.clone()).await?;
-            results[index] = Some(block);
-        }
-        Ok(())
+
+            while let Some(done) = in_flight.next().await {
+                match done {
+                    ConcurrentOutcome::Tool {
+                        index,
+                        item_id,
+                        id,
+                        name,
+                        audit_id,
+                        outcome: (content, is_error, status),
+                    } => {
+                        if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
+                            audit.finish(&aid, status, content.chars().take(500).collect());
+                        }
+                        let summary: String = content.chars().take(200).collect();
+                        self.emit_tool_completed(&item_id, &id, is_error, summary);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: name,
+                                output: content.clone(),
+                                is_error,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[index] = Some(block);
+                    }
+                    ConcurrentOutcome::Subagent { index, tool_item_id, id, child_session, summary, run_res } => {
+                        session.turn_usage.add(&child_session.turn_usage);
+                        session.session_usage.add(&child_session.turn_usage);
+                        session.turn_cost_usd += child_session.turn_cost_usd;
+                        session.session_cost_usd += child_session.turn_cost_usd;
+                        let (content, is_error) = match run_res {
+                            Ok(stop_reason) => {
+                                let payload = SubagentResult {
+                                    child_session_id: child_session.id,
+                                    summary,
+                                    steps: child_session.last_turn_steps,
+                                    tokens: child_session.turn_usage,
+                                    stop_reason,
+                                };
+                                (serde_json::to_string(&payload).unwrap_or(payload.summary), false)
+                            }
+                            Err(e) => (e.to_string(), true),
+                        };
+                        let short: String = content.chars().take(200).collect();
+                        self.emit_tool_completed(&tool_item_id, &id, is_error, short);
+                        let (_, post_ctx) = self
+                            .run_hooks(&HookEvent::PostToolUse {
+                                session: session.id.clone(),
+                                tool: TASK_TOOL.into(),
+                                output: content.clone(),
+                                is_error,
+                            })
+                            .await;
+                        hook_contexts.extend(post_ctx);
+                        let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                        self.persist_tool_result(session, block.clone()).await?;
+                        results[index] = Some(block);
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Returns `(content_for_model, is_error, stop_turn)`.
@@ -1350,7 +1601,79 @@ impl Agent {
         result
     }
 
-    /// Spawn a child session, run it to completion, return its final assistant text.
+    /// Build a child [`Agent`] and [`SessionState`] for a `task` tool call before concurrent execution.
+    fn prepare_subagent(
+        &self,
+        parent: &mut SessionState,
+        index: usize,
+        tool_item_id: ItemId,
+        id: ToolCallId,
+        input: &Value,
+    ) -> Result<PreparedSubagent, String> {
+        let prompt = input.get("prompt").and_then(Value::as_str).ok_or("task: missing `prompt`")?.to_string();
+        let wanted = input.get("agent").and_then(Value::as_str).unwrap_or("general");
+        let spec = [SubagentSpec::explore(), SubagentSpec::general()]
+            .into_iter()
+            .chain(self.subagents.iter().cloned())
+            .rev() // user-defined specs override built-ins of the same name
+            .find(|s| s.name == wanted)
+            .ok_or_else(|| format!("unknown subagent `{wanted}`"))?;
+
+        let mut tools = ToolRegistry::new();
+        for spec_tool in self.tools.specs() {
+            if spec.tools.as_ref().is_none_or(|allow| allow.contains(&spec_tool.name))
+                && let Some(t) = self.tools.get(&spec_tool.name)
+            {
+                tools.register(t);
+            }
+        }
+        let mut child = self.clone();
+        child.tools = tools;
+        child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
+        child.store = None;
+        child.queue = None;
+        child.config.system_prompt = spec.system_prompt.clone();
+        child.config.max_steps = match self.config.subagent_max_steps {
+            Some(cap) => spec.max_steps.min(cap),
+            None => spec.max_steps,
+        };
+        let parent_rem_turn = remaining_tokens(self.config.max_turn_tokens, parent.turn_usage.total_tokens());
+        child.config.max_turn_tokens =
+            min_opt(min_opt(spec.max_tokens, self.config.subagent_max_tokens), parent_rem_turn);
+        child.config.max_session_tokens =
+            remaining_tokens(self.config.max_session_tokens, parent.session_usage.total_tokens());
+        child.config.max_turn_cost_usd = remaining_cost(self.config.max_turn_cost_usd, parent.turn_cost_usd);
+        child.config.max_session_cost_usd = remaining_cost(self.config.max_session_cost_usd, parent.session_cost_usd);
+        child.config.max_turn_wall_time = min_opt(spec.max_wall_time, self.config.subagent_max_wall_time);
+        if let Some(m) = &spec.model {
+            child.config.model = m.clone();
+        }
+
+        let child_id = parent.fresh_id("sub");
+        let mut cs = SessionState::new(
+            child_id,
+            parent.cwd.clone(),
+            parent.permissions.child(tighten(parent.permissions.mode, spec.mode)),
+        );
+        cs.parent = Some(parent.id.clone());
+        cs.depth = parent.depth + 1;
+        cs.subagent = Some(spec.name.clone());
+        cs.identity = parent.identity.clone();
+
+        let subagent_item_id = ItemId::new(parent.fresh_id("item"));
+        Ok(PreparedSubagent {
+            index,
+            tool_item_id,
+            subagent_item_id,
+            id,
+            spec_name: spec.name,
+            prompt,
+            child,
+            session: cs,
+        })
+    }
+
+    /// Spawn a child session, run it to completion, and return its structured JSON [`SubagentResult`].
     fn run_subagent<'a>(
         &'a self,
         parent: &'a mut SessionState,
@@ -1358,67 +1681,22 @@ impl Agent {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let prompt = input.get("prompt").and_then(Value::as_str).ok_or("task: missing `prompt`")?.to_string();
-            let wanted = input.get("agent").and_then(Value::as_str).unwrap_or("general");
-            let spec = [SubagentSpec::explore(), SubagentSpec::general()]
-                .into_iter()
-                .chain(self.subagents.iter().cloned())
-                .rev() // user-defined specs override built-ins of the same name
-                .find(|s| s.name == wanted)
-                .ok_or_else(|| format!("unknown subagent `{wanted}`"))?;
-
-            let mut tools = ToolRegistry::new();
-            for spec_tool in self.tools.specs() {
-                if spec.tools.as_ref().is_none_or(|allow| allow.contains(&spec_tool.name)) {
-                    if let Some(t) = self.tools.get(&spec_tool.name) {
-                        tools.register(t);
-                    }
-                }
-            }
-            let mut child = self.clone();
-            child.tools = tools;
-            child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
-            // Subagent child sessions are not yet registered in SQLite (deferred to K-028 / kithd).
-            child.store = None;
-            child.queue = None;
-            child.config.system_prompt = spec.system_prompt.clone();
-            child.config.max_steps = match self.config.subagent_max_steps {
-                Some(cap) => spec.max_steps.min(cap),
-                None => spec.max_steps,
-            };
-            child.config.max_turn_tokens =
-                remaining_tokens(self.config.max_turn_tokens, parent.turn_usage.total_tokens());
-            child.config.max_session_tokens =
-                remaining_tokens(self.config.max_session_tokens, parent.session_usage.total_tokens());
-            child.config.max_turn_cost_usd = remaining_cost(self.config.max_turn_cost_usd, parent.turn_cost_usd);
-            child.config.max_session_cost_usd =
-                remaining_cost(self.config.max_session_cost_usd, parent.session_cost_usd);
-            if let Some(m) = &spec.model {
-                child.config.model = m.clone();
-            }
-
-            let id = parent.fresh_id("sub");
-            let mut cs = SessionState::new(
-                id,
-                parent.cwd.clone(),
-                parent.permissions.child(tighten(parent.permissions.mode, spec.mode)),
-            );
-            cs.parent = Some(parent.id.clone());
-            cs.depth = parent.depth + 1;
-            cs.subagent = Some(spec.name.clone());
-            cs.identity = parent.identity.clone();
-
-            let item_id = ItemId::new(parent.fresh_id("item"));
+            let mut sub = self.prepare_subagent(parent, 0, ItemId::new("direct"), ToolCallId::new("direct"), input)?;
             self.sink.emit(AgentEvent::ItemStarted {
-                item_id: item_id.clone(),
-                item: ItemStart::Subagent { child: cs.id.clone(), name: spec.name.clone(), task: prompt.clone() },
+                item_id: sub.subagent_item_id.clone(),
+                item: ItemStart::Subagent {
+                    child: sub.session.id.clone(),
+                    name: sub.spec_name.clone(),
+                    task: sub.prompt.clone(),
+                },
             });
-            let result = child.run_turn(&mut cs, prompt, cancel.clone()).await;
-            parent.turn_usage.add(&cs.turn_usage);
-            parent.session_usage.add(&cs.turn_usage);
-            parent.turn_cost_usd += cs.turn_cost_usd;
-            parent.session_cost_usd += cs.turn_cost_usd;
-            let summary = cs
+            let result = sub.child.run_turn(&mut sub.session, sub.prompt, cancel.clone()).await;
+            parent.turn_usage.add(&sub.session.turn_usage);
+            parent.session_usage.add(&sub.session.turn_usage);
+            parent.turn_cost_usd += sub.session.turn_cost_usd;
+            parent.session_cost_usd += sub.session.turn_cost_usd;
+            let summary = sub
+                .session
                 .messages
                 .iter()
                 .rev()
@@ -1426,12 +1704,27 @@ impl Agent {
                 .map(|m| m.text())
                 .unwrap_or_else(|| "(subagent produced no final message)".into());
             self.sink.emit(AgentEvent::ItemCompleted {
-                item_id,
-                item: ItemDone::Subagent { child: cs.id.clone(), summary: summary.clone() },
+                item_id: sub.subagent_item_id,
+                item: ItemDone::Subagent { child: sub.session.id.clone(), summary: summary.clone() },
             });
-            result.map_err(|e| e.to_string())?;
-            Ok(summary)
+            let stop_reason = result.map_err(|e| e.to_string())?;
+            let payload = SubagentResult {
+                child_session_id: sub.session.id,
+                summary,
+                steps: sub.session.last_turn_steps,
+                tokens: sub.session.turn_usage,
+                stop_reason,
+            };
+            serde_json::to_string(&payload).map_err(|e| e.to_string())
         })
+    }
+}
+
+fn min_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 
@@ -1453,8 +1746,13 @@ struct ConcurrentCandidate {
     ctx: ToolContext,
 }
 
+enum ConcurrentItem {
+    Tool(ConcurrentCandidate),
+    Subagent { index: usize, id: ToolCallId, input: Value },
+}
+
 enum ClassifiedCall {
-    Concurrent(ConcurrentCandidate),
+    Concurrent(ConcurrentItem),
     Exclusive { index: usize, id: ToolCallId, name: String, input: Value },
 }
 
@@ -1479,6 +1777,41 @@ struct PreparedToolCall {
     input: Value,
     ctx: ToolContext,
     audit_id: Option<String>,
+}
+
+struct PreparedSubagent {
+    index: usize,
+    tool_item_id: ItemId,
+    subagent_item_id: ItemId,
+    id: ToolCallId,
+    spec_name: String,
+    prompt: String,
+    child: Agent,
+    session: SessionState,
+}
+
+enum PreparedConcurrent {
+    Tool(PreparedToolCall),
+    Subagent(Box<PreparedSubagent>),
+}
+
+enum ConcurrentOutcome {
+    Tool {
+        index: usize,
+        item_id: ItemId,
+        id: ToolCallId,
+        name: String,
+        audit_id: Option<String>,
+        outcome: (String, bool, ToolCallStatus),
+    },
+    Subagent {
+        index: usize,
+        tool_item_id: ItemId,
+        id: ToolCallId,
+        child_session: Box<SessionState>,
+        summary: String,
+        run_res: Result<StopReason, AgentError>,
+    },
 }
 
 async fn invoke_tool(
@@ -1669,7 +2002,12 @@ mod tests {
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
         match &s.messages[2].content[0] {
             ContentBlock::ToolResult { content, is_error, .. } => {
-                assert!(content == "found it" && !is_error, "{content}")
+                assert!(!is_error, "{content}");
+                let parsed: SubagentResult = serde_json::from_str(content).expect("structured SubagentResult JSON");
+                assert_eq!(parsed.summary, "found it");
+                assert_eq!(parsed.steps, 1);
+                assert_eq!(parsed.stop_reason, StopReason::EndTurn);
+                assert!(parsed.child_session_id.as_str().starts_with("sub-"));
             }
             other => panic!("unexpected {other:?}"),
         }

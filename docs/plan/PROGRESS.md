@@ -5,14 +5,20 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-028` Subagent 并发与结构化返回、`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-029` Thinking 来源与跨模型过滤、`K-030`–`K-032` 内置工具、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-027：压缩窗口、绝对上限与自身溢出重试（本提交）
+### K-028：Subagent 并发与结构化返回（本提交）
+
+- `kith-core::subagent` 新增 `MAX_CONCURRENT_SUBAGENTS`（4）、`SubagentResult` 结构化返回类型（`child_session_id`、`summary`、`steps`、`tokens`、`stop_reason`），并在 `SubagentSpec` 增加可选 `max_tokens` 与 `max_wall_time`。
+- `Agent` 支持同一 step 内多个 `task` 调用并发执行（受并发上限 4 约束，结果按模型顺序提交），为子会话传递步数、token 与墙钟预算；达到 token 或墙钟上限时先无工具总结再返回，且保持深度上限 1。
+- 新增 `crates/kith-core/tests/subagents.rs` 覆盖并发上限、结构化返回与用量汇总、token 预算总结、墙钟预算总结和嵌套拦截；下一步 `K-029` Thinking 来源记录与跨模型过滤。
+
+### K-027：压缩窗口、绝对上限与自身溢出重试（`d1c6c73`）
 
 - `kith-core::compaction` 将未知模型窗口默认值改为 `UNKNOWN_CONTEXT_WINDOW`（64k），在 `CompactionPolicy` 与 `kith-protocol::profile::RunLimits` 新增可选 `compact_cap_tokens`（默认 `None`）。
 - `SummarizeError` 区分 `ContextOverflow` 与 `Other`：`compact()` 遇到摘要请求溢出时从 `head` 最旧条目开始丢弃（成对跳过 `ToolUse`/`ToolResult` 避免孤立工具结果）并重试。

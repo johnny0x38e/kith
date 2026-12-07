@@ -27,6 +27,8 @@ pub struct SessionState {
     /// Who this session runs as (set by kithd). Needed for tool-call auditing; inherited by subagents.
     pub identity: Option<Principal>,
     pub turn: u32,
+    /// Number of model steps completed during the most recent turn.
+    pub last_turn_steps: u32,
     /// Provider-reported usage for the in-progress turn (reset at `run_turn`).
     pub turn_usage: Usage,
     /// Provider-reported usage across the whole session, including subagents folded back in.
@@ -51,6 +53,7 @@ impl SessionState {
             permissions,
             identity: None,
             turn: 0,
+            last_turn_steps: 0,
             turn_usage: Usage::default(),
             session_usage: Usage::default(),
             last_input_tokens: None,

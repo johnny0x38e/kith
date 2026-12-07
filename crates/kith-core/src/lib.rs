@@ -12,3 +12,4 @@ pub mod subagent;
 
 pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing};
 pub use session::SessionState;
+pub use subagent::{MAX_CONCURRENT_SUBAGENTS, SubagentResult, SubagentSpec};
