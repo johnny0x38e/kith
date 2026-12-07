@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/hestor-protocol",
-    "crates/hestor-tools",
-    "crates/hestor-plugin-api",
-    "crates/hestor-core",
-    "crates/hestor-store",
-    "crates/hestor-i18n",
-    "crates/hestor-client",
-    "crates/hestd",
-    "crates/hest",
-    "crates/hestor-desktop",
+    "crates/kith-protocol",
+    "crates/kith-tools",
+    "crates/kith-plugin-api",
+    "crates/kith-core",
+    "crates/kith-store",
+    "crates/kith-i18n",
+    "crates/kith-client",
+    "crates/kithd",
+    "crates/kith",
+    "crates/kith-desktop",
 ]
 
 [workspace.package]
@@ -22,12 +22,12 @@ publish = false
 
 [workspace.dependencies]
 # internal
-hestor-protocol = { path = "crates/hestor-protocol" }
-hestor-tools = { path = "crates/hestor-tools" }
-hestor-plugin-api = { path = "crates/hestor-plugin-api" }
-hestor-core = { path = "crates/hestor-core" }
-hestor-store = { path = "crates/hestor-store" }
-hestor-client = { path = "crates/hestor-client" }
+kith-protocol = { path = "crates/kith-protocol" }
+kith-tools = { path = "crates/kith-tools" }
+kith-plugin-api = { path = "crates/kith-plugin-api" }
+kith-core = { path = "crates/kith-core" }
+kith-store = { path = "crates/kith-store" }
+kith-client = { path = "crates/kith-client" }
 
 # external
 anyhow = "1"

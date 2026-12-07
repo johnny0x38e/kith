@@ -1,6 +1,6 @@
-# Hestor 数据模型（已决定部分的落地设计）
+# Kith 数据模型（已决定部分的落地设计）
 
-> 状态：Q2（数据模型）已决定，本文是落地设计；代码在 `hestor-protocol`（serde 结构、`authz`、`locale`、模板）、`hestor-store`（迁移、仓库层、目录布局）。
+> 状态：Q2（数据模型）已决定，本文是落地设计；代码在 `kith-protocol`（serde 结构、`authz`、`locale`、模板）、`kith-store`（迁移、仓库层、目录布局）。
 > 与 `docs/architecture.md` §11–§13 保持一致；冲突时以本文为准。
 
 ## 1. 一句话概括
@@ -17,7 +17,7 @@ Workspace (kind: personal | household | team)  租户根；默认语言、共享
 - **隔离不只靠应用层 `WHERE`**：外键是复合的（`sessions → profiles` 用 `(workspace_id,user_id,profile_id)`，`scheduled_tasks`、`memories` 同理），数据库本身拒绝「别人的 profile 挂到我的 session」这类跨租户/跨用户写入。
 - 不做（本期）：SSO、细粒度 RBAC、按人计费。用量按人**记录**（`usage_records`），但没有价格/配额逻辑。
 
-## 2. 角色与授权（`hestor_protocol::authz`，纯函数，hestd 与客户端共用）
+## 2. 角色与授权（`kith_protocol::authz`，纯函数，kithd 与客户端共用）
 
 只有两种角色：`admin`、`member`。原先草案里的 owner / restricted 删除：「孩子」靠 **模板（`kids_homework`：Plan 模式、deny 联网）+ `profiles.locked`（管理员锁定，成员不可改）** 表达。每个 workspace 至少有一个未禁用的 admin（触发器保证）。
 
@@ -56,9 +56,9 @@ Workspace (kind: personal | household | team)  租户根；默认语言、共享
 | 用途 | 优先级（高→低） |
 |---|---|
 | **内容语言**（agent 回复语言、系统提示词、模板文本） | 请求显式指定 > Profile > User > Workspace 默认 > `en` |
-| **界面语言**（客户端文案、hestd 错误消息） | 请求显式指定 > User > Workspace 默认 > `en` |
+| **界面语言**（客户端文案、kithd 错误消息） | 请求显式指定 > User > Workspace 默认 > `en` |
 
-Profile 的语言只影响 agent 说话的语言，不改变界面语言（用户的界面语言是个人偏好）。实现：`hestor_protocol::locale::{resolve_content_locale, resolve_ui_locale, from_accept_language}`；仓库层 `resolve_locales(principal)` 一次取齐。
+Profile 的语言只影响 agent 说话的语言，不改变界面语言（用户的界面语言是个人偏好）。实现：`kith_protocol::locale::{resolve_content_locale, resolve_ui_locale, from_accept_language}`；仓库层 `resolve_locales(principal)` 一次取齐。
 
 ## 4. SQLite 与文件各放什么
 
@@ -79,13 +79,13 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 | 密钥（API key） | 系统钥匙串 / `0600` 文件，**不入 SQLite、不入 config.toml** | 配置里只引用环境变量名（如 `DEEPSEEK_API_KEY`） |
 | 附件、导出、用户文件、会话工作目录 | 文件系统 | 见下目录树 |
 
-### 目录布局（`hestor_store::layout::DataLayout`）
+### 目录布局（`kith_store::layout::DataLayout`）
 
 对最初草案（`data/household/…`）的调整：**`data/workspace/`**（通用命名，team 也适用）。
 
 ```
-<HESTOR_HOME>/
-  hestor.db                                  SQLite（WAL）
+<KITH_HOME>/
+  kith.db                                  SQLite（WAL）
   data/
     workspace/                               工作区共享（附件、共享记忆的附件/导出）      0700
     users/<user_id>/                         每用户一个根                                0700
@@ -121,7 +121,7 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 - 私有层：agent 的提议默认 `pending_review`，profile 开启 `auto_adopt` 后直接 active（私有层只能由所有者本人写，`CHECK` 保证）。
 - 检索顺序：Profile > User > Workspace（窄层覆盖宽层）；FTS5 `trigram` 分词使中文可检索，**FTS 查询需 ≥3 个字符**，更短的（如两字中文词）自动退化为 `LIKE`（通配符按字面处理）（决定项 D7）。
 
-## 6. 模板（`hestor_protocol::profile::builtin_templates`）
+## 6. 模板（`kith_protocol::profile::builtin_templates`）
 
 模板 = 一份预置的 `ProfileConfig` + 权限规则 + `locked` 初值。创建 profile 时拷贝（之后与模板脱钩，只记 `template_id`）。
 
@@ -132,7 +132,7 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 | `office_assistant` | 办公助手 | `builtin.memory`、`builtin.scheduler` | Manual | |
 | `kids_homework` | 儿童作业辅导 | 全部关闭（含记忆） | Plan；deny `net.*` | `locked=true`，仅管理员可改；不读 User/Workspace 记忆 |
 
-模板的名称/描述/人设文本由 `hestor-i18n` 按语言提供（见 architecture.md §18）；行为部分（插件、权限、锁）不随语言变化。内置工具到插件的映射：`plugin_for_builtin_tool`（read/write/edit/glob/grep → `builtin.coding`，bash → `builtin.shell` 等）；`ProfileConfig::allows_tool` 在下发工具列表时过滤。
+模板的名称/描述/人设文本由 `kith-i18n` 按语言提供（见 architecture.md §18）；行为部分（插件、权限、锁）不随语言变化。内置工具到插件的映射：`plugin_for_builtin_tool`（read/write/edit/glob/grep → `builtin.coding`，bash → `builtin.shell` 等）；`ProfileConfig::allows_tool` 在下发工具列表时过滤。
 
 ## 7. 定时任务
 
@@ -141,8 +141,8 @@ Profile 的语言只影响 agent 说话的语言，不改变界面语言（用�
 ## 8. 工具调用审计
 
 - `tool_calls`：每次工具调用一行 —— 谁（`user_id`）、哪个 profile、哪个 session、什么工具/动作/资源、风险级别、决定（allow/deny）、**谁决定**（规则/模式/人工）、状态（pending→ok/error/denied/interrupted）、输出摘要。触发器：不可删除；只能「完成一次」（pending 才可更新，且不可改身份列）。进程崩溃遗留的 pending 由 `reconcile_abandoned_tool_calls` 标为 interrupted。
-- `audit_log`：管理/安全类事件（建用户、改角色、改配置、共享记忆确认、锁定…），事件名常量在 `hestor_protocol::audit::events`。追加式。
-- 接入：`hestor_core::audit::ToolAudit`（`begin`/`finish`）由 agent 在 `execute` 内调用（allow 与 deny 都记录）；`SessionState.identity` 为空（单机 demo）则不记。子 agent 继承父会话身份。**目前只有内存实现（`MemoryAudit`）；Store 版适配器未写**（`rusqlite::Connection` 非 `Sync`，需要一个专用写线程/通道，列入 M1）。
+- `audit_log`：管理/安全类事件（建用户、改角色、改配置、共享记忆确认、锁定…），事件名常量在 `kith_protocol::audit::events`。追加式。
+- 接入：`kith_core::audit::ToolAudit`（`begin`/`finish`）由 agent 在 `execute` 内调用（allow 与 deny 都记录）；`SessionState.identity` 为空（单机 demo）则不记。子 agent 继承父会话身份。**目前只有内存实现（`MemoryAudit`）；Store 版适配器未写**（`rusqlite::Connection` 非 `Sync`，需要一个专用写线程/通道，列入 M1）。
 - 可升级为正式审计日志：保留期、导出、哈希链可在不改表结构的前提下追加。
 
 ## 9. 决定记录

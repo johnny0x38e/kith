@@ -1,4 +1,4 @@
-# Hestor 架构文档（v0.1 草案）
+# Kith 架构文档（v0.1 草案）
 
 > 状态：初版草案，供 Johnny 评审。日期：2026-12-06。
 > 范围：整体架构 + MVP 路线；代码骨架见 `crates/`，本文中的 trait / 枚举名与骨架一致。
@@ -12,7 +12,7 @@
 
 1. **通用 agent 应用**：办公 + 编码为主，也能当家人日常助手，未来可用于小企业内部（Workspace `kind = personal | household | team`；首次启动默认 `personal`）。
 2. **纯 Rust**：core、CLI、客户端、插件宿主全是 Rust；客户端 UI 用 GPUI Kit（桌面 + WASM Web）。不引入 Node / Python 运行时依赖。
-3. **core 作为独立服务 `hestd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、定时任务、多端接力）。
+3. **core 作为独立服务 `kithd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、定时任务、多端接力）。
 4. **core 从零自写**，借鉴 Pi（极简 loop + 会话树）、Claude Code（权限模式 + auto 分类器 + subagent 隔离上下文）、Codex（线程/轮次/item 协议、审批 + 沙箱）、OpenCode（C/S + SSE + SQLite + 通配规则）、Goose（inspector 链、MCP 化扩展）。**不使用 ACP**。
 5. core 只含：主循环、上下文压缩、subagent、自动权限、常用编码工具（read/write/edit/glob/grep/bash…）。其余能力（文档、记忆、浏览器/桌面控制、定时任务）为**热插拔插件**。
 6. 数据模型三层：**Workspace → User → Profile**；记忆三层：**Profile / User / Workspace**。
@@ -21,7 +21,7 @@
 ### 1.2 非目标（至少 M3 之前）
 
 - 不做原生移动端（iOS/Android）；Web/PWA 先顶上。
-- 不做 SaaS 多租户云服务（team 模式是「一个团队自建一个 hestd」）。
+- 不做 SaaS 多租户云服务（team 模式是「一个团队自建一个 kithd」）。
 - 不兼容 ACP；MCP 仅作为**可选适配**（见 §9、开放问题 Q1），不是内部协议。
 - 不自研模型、不做模型微调、不做向量数据库产品（记忆检索先 FTS5，向量可选）。
 - 不追求在 M0–M2 提供强隔离的 OS 沙箱（先用权限模型 + 风险分级；沙箱列入 M3，见 Q7）。
@@ -36,13 +36,13 @@
 ```mermaid
 flowchart LR
   subgraph Clients
-    CLI["hest (CLI)"]
-    DESK["hestor-desktop<br/>(GPUI, macOS/Win/Linux)"]
+    CLI["kith (CLI)"]
+    DESK["kith-desktop<br/>(GPUI, macOS/Win/Linux)"]
     WEB["Web client<br/>(GPUI WASM / PWA)"]
   end
   subgraph Host["同一台机器或自建服务器"]
-    HESTD["hestd<br/>(hestor-core + store + plugin host)"]
-    DB[("SQLite<br/>hestor.db")]
+    KITHD["kithd<br/>(kith-core + store + plugin host)"]
+    DB[("SQLite<br/>kith.db")]
     subgraph Plugins
       P1["plugin: docs (process)"]
       P2["plugin: browser/desktop (process)"]
@@ -52,22 +52,22 @@ flowchart LR
   end
   LLM[("LLM providers<br/>Anthropic / OpenAI-compat / Ollama ...")]
 
-  CLI -- "HTTP + SSE (loopback / UDS)" --> HESTD
-  DESK -- "HTTP + SSE" --> HESTD
-  WEB -- "HTTPS fetch + SSE (WS 可选)" --> HESTD
-  HESTD --- DB
-  HESTD -- "stdio JSON-RPC" --> P1
-  HESTD -- "stdio JSON-RPC" --> P2
-  HESTD -. "in-process trait" .- P3
-  HESTD -. "in-process trait" .- P4
-  HESTD -- "HTTPS streaming" --> LLM
+  CLI -- "HTTP + SSE (loopback / UDS)" --> KITHD
+  DESK -- "HTTP + SSE" --> KITHD
+  WEB -- "HTTPS fetch + SSE (WS 可选)" --> KITHD
+  KITHD --- DB
+  KITHD -- "stdio JSON-RPC" --> P1
+  KITHD -- "stdio JSON-RPC" --> P2
+  KITHD -. "in-process trait" .- P3
+  KITHD -. "in-process trait" .- P4
+  KITHD -- "HTTPS streaming" --> LLM
 ```
 
 要点：
 
-- **hestd 是唯一有状态进程**；`hest` / desktop / web 都不跑 agent loop。`hest --in-process` 作为调试/嵌入模式（直接嵌入 `hestor-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）。
-- 桌面端首次启动：探测 `hestd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
-- 工具在 **hestd 所在机器** 上执行（read/write/bash 作用于 hestd 主机的文件系统）。Web 端因此只能操作 hestd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.3）。
+- **kithd 是唯一有状态进程**；`kith` / desktop / web 都不跑 agent loop。`kith --in-process` 作为调试/嵌入模式（直接嵌入 `kith-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）。
+- 桌面端首次启动：探测 `kithd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
+- 工具在 **kithd 所在机器** 上执行（read/write/bash 作用于 kithd 主机的文件系统）。Web 端因此只能操作 kithd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.3）。
 
 ### 2.2 传输选型
 
@@ -78,7 +78,7 @@ flowchart LR
 | gRPC | 强类型、流式 | 浏览器要 grpc-web；调试差；依赖重 | 否决 |
 | Unix socket / named pipe 上的 HTTP | 本机免端口、靠文件权限鉴权 | Windows/WASM 差异；非必需 | 作为本机**附加监听**（M1），协议仍是 HTTP |
 
-**推荐**：REST 风格的 HTTP/JSON（命令）+ SSE（事件）；事件体与命令体全部是 `hestor-protocol` 里的 serde 类型，单一事实来源。可选用 `schemars` 导出 JSON Schema / OpenAPI，给第三方客户端和插件用。
+**推荐**：REST 风格的 HTTP/JSON（命令）+ SSE（事件）；事件体与命令体全部是 `kith-protocol` 里的 serde 类型，单一事实来源。可选用 `schemars` 导出 JSON Schema / OpenAPI，给第三方客户端和插件用。
 
 事件流语义：
 
@@ -108,8 +108,8 @@ GET/PUT /v1/profiles/{id}, /v1/rules, /v1/memory/*, /v1/plugins/*, /v1/admin/*
 ### 2.4 WASM 客户端可用的传输
 
 - 浏览器端只用 `fetch`（POST + 流式 `ReadableStream` 解析 SSE）。不用 `EventSource`（无法带 `Authorization`；同源可用 cookie 时可退而求其次）。
-- `hestor-client` 的 `Transport` trait 是 `?Send`，原生实现（reqwest）与 WASM 实现（`web-sys` fetch）共用；`hestor-protocol` 无任何 IO 依赖，可编到 `wasm32-unknown-unknown`。
-- Web 客户端由 `hestd` 作为静态资源托管（同源，免 CORS）；跨域部署需显式配置 CORS allow-list。
+- `kith-client` 的 `Transport` trait 是 `?Send`，原生实现（reqwest）与 WASM 实现（`web-sys` fetch）共用；`kith-protocol` 无任何 IO 依赖，可编到 `wasm32-unknown-unknown`。
+- Web 客户端由 `kithd` 作为静态资源托管（同源，免 CORS）；跨域部署需显式配置 CORS allow-list。
 - 鉴权：同源用 `HttpOnly; SameSite=Strict` cookie；CLI/桌面用 bearer token。
 
 ---
@@ -118,17 +118,17 @@ GET/PUT /v1/profiles/{id}, /v1/rules, /v1/memory/*, /v1/plugins/*, /v1/admin/*
 
 ```mermaid
 flowchart TD
-  proto["hestor-protocol<br/>(纯数据, wasm OK)"]
-  tools["hestor-tools<br/>(Tool trait + 内置工具)"]
-  papi["hestor-plugin-api<br/>(Plugin/Hook/Memory trait, manifest)"]
-  core["hestor-core<br/>(loop, provider, permission,<br/>compaction, subagent)"]
-  store["hestor-store<br/>(SQLite, migrations)"]
-  i18n["hestor-i18n<br/>(Fluent, en + zh-CN, wasm OK)"]
-  client["hestor-client<br/>(Transport trait, wasm OK)"]
-  hestd["hestd (bin)"]
-  hest["hest (bin)"]
-  desk["hestor-desktop (bin, GPUI)"]
-  web["hestor-web (M2, cdylib wasm)"]
+  proto["kith-protocol<br/>(纯数据, wasm OK)"]
+  tools["kith-tools<br/>(Tool trait + 内置工具)"]
+  papi["kith-plugin-api<br/>(Plugin/Hook/Memory trait, manifest)"]
+  core["kith-core<br/>(loop, provider, permission,<br/>compaction, subagent)"]
+  store["kith-store<br/>(SQLite, migrations)"]
+  i18n["kith-i18n<br/>(Fluent, en + zh-CN, wasm OK)"]
+  client["kith-client<br/>(Transport trait, wasm OK)"]
+  kithd["kithd (bin)"]
+  kith["kith (bin)"]
+  desk["kith-desktop (bin, GPUI)"]
+  web["kith-web (M2, cdylib wasm)"]
 
   tools --> proto
   papi --> proto
@@ -140,40 +140,40 @@ flowchart TD
   store --> core
   client --> proto
   i18n --> proto
-  hestd --> i18n
-  hest --> i18n
+  kithd --> i18n
+  kith --> i18n
   desk --> i18n
   web --> i18n
-  hestd --> core
-  hestd --> store
-  hestd --> papi
-  hest --> client
+  kithd --> core
+  kithd --> store
+  kithd --> papi
+  kith --> client
   desk --> client
   web --> client
 ```
 
 | Crate | 职责 | 备注 |
 |---|---|---|
-| `hestor-protocol` | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`Workspace/User/Profile/Principal`、`MemoryScope` | 只依赖 serde；**必须保持 wasm 可编译** |
-| `hestor-tools` | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash | glob/grep 在骨架中为 stub（M0 实现） |
-| `hestor-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi` | 与运行时无关；子进程/WASM 适配器在 hestd 内实现 |
-| `hestor-core` | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测 |
-| `hestor-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
-| `hestor-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
-| `hestor-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
-| `hestd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
-| `hest` | CLI（clap） | 骨架：命令解析 + stub |
-| `hestor-desktop` | GPUI Kit 桌面端 | `gpui` feature 默认关闭，原因见 §14 |
+| `kith-protocol` | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`Workspace/User/Profile/Principal`、`MemoryScope` | 只依赖 serde；**必须保持 wasm 可编译** |
+| `kith-tools` | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash | glob/grep 在骨架中为 stub（M0 实现） |
+| `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi` | 与运行时无关；子进程/WASM 适配器在 kithd 内实现 |
+| `kith-core` | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测 |
+| `kith-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
+| `kith-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
+| `kith-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
+| `kithd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
+| `kith` | CLI（clap） | 骨架：命令解析 + stub |
+| `kith-desktop` | GPUI Kit 桌面端 | `gpui` feature 默认关闭，原因见 §14 |
 
-后续新增：`hestor-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`hestor-web`（WASM 入口，M2）、`hestor-plugin-*`（官方插件）。
+后续新增：`kith-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`kith-web`（WASM 入口，M2）、`kith-plugin-*`（官方插件）。
 
-依赖方向原则：**UI 层只依赖 `hestor-client` + `hestor-protocol`**，永远不依赖 core；这样 WASM 构建不会拖入 tokio/sqlite/进程 API。
+依赖方向原则：**UI 层只依赖 `kith-client` + `kith-protocol`**，永远不依赖 core；这样 WASM 构建不会拖入 tokio/sqlite/进程 API。
 
 ---
 
 ## 4. Core 主循环与事件流
 
-### 4.1 循环（`hestor_core::agent::Agent::run_turn`）
+### 4.1 循环（`kith_core::agent::Agent::run_turn`）
 
 一个 *turn* = 一次用户输入到模型不再调用工具为止；一个 *step* = 一次模型请求 + 它发起的所有工具调用。
 
@@ -181,7 +181,7 @@ flowchart TD
 sequenceDiagram
   autonumber
   participant C as Client
-  participant D as hestd
+  participant D as kithd
   participant L as Agent loop
   participant P as Provider
   participant PE as PermissionEngine
@@ -226,13 +226,13 @@ sequenceDiagram
 
 ### 4.2 事件模型
 
-`AgentEvent`（见 `hestor-protocol::event`）：`TurnStarted` · `MessageCommitted` · `TextDelta` · `ThinkingDelta` · `ToolCallStarted/Output/Finished` · `PermissionRequested/Resolved` · `CompactionStarted/Finished` · `SubagentStarted/Finished` · `UsageUpdated` · `TurnFinished(StopReason)` · `Error`。
+`AgentEvent`（见 `kith-protocol::event`）：`TurnStarted` · `MessageCommitted` · `TextDelta` · `ThinkingDelta` · `ToolCallStarted/Output/Finished` · `PermissionRequested/Resolved` · `CompactionStarted/Finished` · `SubagentStarted/Finished` · `UsageUpdated` · `TurnFinished(StopReason)` · `Error`。
 
-`EventSink` 由 hestd 实现：加 `seq` → 稳定事件落库 → 广播给订阅者。这使 loop 本身对传输层一无所知，也便于测试（`VecSink`）。
+`EventSink` 由 kithd 实现：加 `seq` → 稳定事件落库 → 广播给订阅者。这使 loop 本身对传输层一无所知，也便于测试（`VecSink`）。
 
 ### 4.3 System prompt 组成
 
-`base instructions` + 项目指令文件（`HESTOR.md`，兼容读取 `AGENTS.md`/`CLAUDE.md`；按目录层级合并）+ **三层记忆注入块**（§12）+ 工具 spec + skill 描述（按需加载全文，Pi 做法）。每段按内容 hash 记录，变更时发增量更新而非整段重发（利于 prompt cache）。
+`base instructions` + 项目指令文件（`KITH.md`，兼容读取 `AGENTS.md`/`CLAUDE.md`；按目录层级合并）+ **三层记忆注入块**（§12）+ 工具 spec + skill 描述（按需加载全文，Pi 做法）。每段按内容 hash 记录，变更时发增量更新而非整段重发（利于 prompt cache）。
 
 ---
 
@@ -240,7 +240,7 @@ sequenceDiagram
 
 **定义**：subagent = 一个**子 session**（`sessions.parent_session_id` 非空），拥有独立上下文窗口、收窄的工具集、不会比父更宽松的权限；只有它的**最终消息**回到父上下文（Claude Code / OpenCode / Goose 共识）。
 
-实现（`hestor_core::subagent` + `Agent::run_subagent`）：
+实现（`kith_core::subagent` + `Agent::run_subagent`）：
 
 - 触发：模型调用 loop 内置工具 `task { agent, prompt }`（由 loop 拦截，不是普通 `Tool`）。
 - `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep，`Plan` 模式，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，按 profile/workspace 加载。
@@ -257,7 +257,7 @@ sequenceDiagram
 
 参考：Claude Code（多阶段：预算裁剪 → snip → microcompact → context collapse → 自动摘要）、OpenCode（窗口 − max(15%, 16k) 触发，保留最近 ~15k tokens，溢出时压一次重试）、Goose（80% 阈值，摘要 + 隐藏旧消息）、Pi（压缩 = 在树里插入 summary entry，原文保留）。
 
-**Hestor 采用「由便宜到昂贵」的阶段式策略**（`hestor_core::compaction`）：
+**Kith 采用「由便宜到昂贵」的阶段式策略**（`kith_core::compaction`）：
 
 | 阶段 | 触发 | 动作 | 有损? |
 |---|---|---|---|
@@ -318,11 +318,11 @@ flowchart TD
 
 - **deny 绝对优先**（跨层、任何 mode，包括 Auto），借鉴 Claude Code「deny 规则在所有模式下生效」。
 - workspace 层规则由 Admin/Owner 写；household 默认带一个「Restricted 用户地板」规则集（如禁止 R2 以上、禁止网络写）。
-- 受保护路径（`.git/`、`~/.ssh`、`~/.hestor`、shell rc 文件、浏览器 profile）写入永远 `Ask`，除非 workspace 级显式 allow。
-- 「Always allow」产生规则：客户端选择 scope（session/profile/user/workspace）与 pattern；**hestd 必须校验调用者是否有权写该 scope**（Workspace 需 Admin）。
+- 受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件、浏览器 profile）写入永远 `Ask`，除非 workspace 级显式 allow。
+- 「Always allow」产生规则：客户端选择 scope（session/profile/user/workspace）与 pattern；**kithd 必须校验调用者是否有权写该 scope**（Workspace 需 Admin）。
 - 所有判决写入 `audit_log`（谁/什么/为什么/由谁决定：rule|mode|classifier|human）。
 
-模式（`PermissionMode`）：`Plan`（只读探索）· `Manual`（默认）· `AcceptEdits` · `Auto` · `DontAsk`（无头/定时任务：未预批准即拒绝，不卡死）。**没有 bypass 模式**（Claude Code 的 `bypassPermissions` 仅限隔离容器；Hestor 若要加，只能在 CLI 且需沙箱存在，见 Q7）。
+模式（`PermissionMode`）：`Plan`（只读探索）· `Manual`（默认）· `AcceptEdits` · `Auto` · `DontAsk`（无头/定时任务：未预批准即拒绝，不卡死）。**没有 bypass 模式**（Claude Code 的 `bypassPermissions` 仅限隔离容器；Kith 若要加，只能在 CLI 且需沙箱存在，见 Q7）。
 
 ### 7.3 Bash 命令分析（M1）
 
@@ -349,7 +349,7 @@ flowchart TD
 - **无头/定时任务**：只允许 `DontAsk`（或 Auto 且无 R3），任务创建时由用户一次性批准其规则集（类似「任务级授权」）。
 - **household**：`Restricted` 角色（如孩子）默认 `Plan`/`Manual`，workspace 规则对其更严。
 - **team**：权限变更、插件安装、workspace 规则变更均写 audit_log；敏感目录/凭据文件通过 workspace deny 规则统一封禁。
-- 与 **OS 沙箱** 的关系：Codex 把「沙箱策略 × 审批策略」正交组合；Hestor 先做审批，沙箱（seatbelt / Landlock / Job Object）作为 M3 的 bash/插件进程加固（Q7）。
+- 与 **OS 沙箱** 的关系：Codex 把「沙箱策略 × 审批策略」正交组合；Kith 先做审批，沙箱（seatbelt / Landlock / Job Object）作为 M3 的 bash/插件进程加固（Q7）。
 
 ---
 
@@ -385,7 +385,7 @@ pub trait Tool: Send + Sync {
 
 | 维度 | A. WASM component（wasmtime + WIT） | B. 子进程 RPC（stdio JSON-RPC） | C. 动态库（cdylib / libloading） |
 |---|---|---|---|
-| 隔离 | **强**（线性内存隔离 + WASI 能力模型，默认无 fs/net） | 中（OS 进程隔离；权限靠 OS/沙箱） | **无**（同进程，崩溃/内存破坏拖垮 hestd） |
+| 隔离 | **强**（线性内存隔离 + WASI 能力模型，默认无 fs/net） | 中（OS 进程隔离；权限靠 OS/沙箱） | **无**（同进程，崩溃/内存破坏拖垮 kithd） |
 | 热插拔 | 好（实例化/丢弃实例，毫秒级） | 好（启停进程，百毫秒级；崩溃自动重启） | **差**（Rust 无稳定 ABI；`dlclose` 卸载不安全；需 abi_stable/C ABI） |
 | 能否用 OS 能力（浏览器/桌面控制、截屏、辅助功能 API） | **不能**直接用，只能经宿主导入函数 | **能**（它就是普通进程，权限由用户授予） | 能 |
 | 开发体验 | WIT 工具链新；`wasm32-wasip2` 生态仍在成熟，很多 crate 不能编 | **最简单**：任何 Rust 二进制；可 `cargo run` 调试 | 版本耦合、需同编译器版本 |
@@ -396,9 +396,9 @@ pub trait Tool: Send + Sync {
 
 ### 9.3 推荐：同一 `Plugin` trait 下的三种 runtime，按阶段落地
 
-1. **`Builtin`（M1，官方插件）**：编进 hestd 的 Rust crate，走与第三方完全相同的 `Plugin` trait / manifest / 权限路径（吃自己的狗粮）。记忆、定时任务先走这种，避免过早引入 IPC。
-2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `hestor-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。附带一个 **MCP 适配器**（把 MCP server 当作 `Process` 插件接入），拿到现成生态（Q1）。
-3. **`Wasm`（M3，沙箱化的纯逻辑插件）**：wasmtime + WIT world `hestor:plugin`，默认零权限，能力由 manifest 授权并映射到宿主导入。适合第三方不可信代码、纯计算/文本处理类插件。
+1. **`Builtin`（M1，官方插件）**：编进 kithd 的 Rust crate，走与第三方完全相同的 `Plugin` trait / manifest / 权限路径（吃自己的狗粮）。记忆、定时任务先走这种，避免过早引入 IPC。
+2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `kith-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。附带一个 **MCP 适配器**（把 MCP server 当作 `Process` 插件接入），拿到现成生态（Q1）。
+3. **`Wasm`（M3，沙箱化的纯逻辑插件）**：wasmtime + WIT world `kith:plugin`，默认零权限，能力由 manifest 授权并映射到宿主导入。适合第三方不可信代码、纯计算/文本处理类插件。
 
 **不选动态库**：无稳定 ABI、无法安全卸载（与「热插拔」目标相冲）、无隔离、与 macOS 签名/公证冲突。
 
@@ -416,7 +416,7 @@ stateDiagram-v2
   Disabled --> [*]: uninstall
 ```
 
-- 插件目录 `~/.hestor/plugins/<id>/plugin.toml`（Team：`<workspace>/plugins`）；`notify` 监听变更或 `hest plugin reload <id>`。
+- 插件目录 `~/.kith/plugins/<id>/plugin.toml`（Team：`<workspace>/plugins`）；`notify` 监听变更或 `kith plugin reload <id>`。
 - **原子替换**：新实例 `activate` 成功 → 生成新的 `ToolRegistry` generation → 原子切换；进行中的 turn 持有旧 snapshot，旧实例在在途调用排空或超时后才 `deactivate`。
 - 按作用域启用：workspace 默认 → user/profile 可收窄（表 `plugin_enablement`）。
 - 崩溃隔离：进程插件崩溃只让其工具返回 `Unavailable`；指数退避重启；超过阈值标 `Failed` 并通知。
@@ -445,7 +445,7 @@ pub trait Provider: Send + Sync {
   - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
   - **未实现：Anthropic Messages**（仅决定要做，尚无代码）。
   - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
-- 密钥存放：系统钥匙串（macOS Keychain / Windows Credential Manager / libsecret）；hestd 无钥匙串环境时退化为 `0600` 文件。**密钥不进 SQLite**。
+- 密钥存放：系统钥匙串（macOS Keychain / Windows Credential Manager / libsecret）；kithd 无钥匙串环境时退化为 `0600` 文件。**密钥不进 SQLite**。
 - `MockProvider`（已在骨架）用于单测与离线 demo。
 
 ---
@@ -454,7 +454,7 @@ pub trait Provider: Send + Sync {
 
 ### 11.1 选型
 
-**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5；与「household 一台机器、team 一台小服务器」的规模匹配。迁移由 `hestor-store::MIGRATIONS` 顺序管理（只追加）。未来 team 需要多实例/HA 再评估 Postgres，仓库层用 trait 隔离。
+**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5；与「household 一台机器、team 一台小服务器」的规模匹配。迁移由 `kith-store::MIGRATIONS` 顺序管理（只追加）。未来 team 需要多实例/HA 再评估 Postgres，仓库层用 trait 隔离。
 
 ### 11.2 实体关系
 
@@ -478,7 +478,7 @@ erDiagram
 
 > **已决定。** 本节为概览；完整设计、授权矩阵、目录布局、SQLite 与文件的分工见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。核心是 **Workspace(personal/household/team) → User(admin/member，安全边界) → Profile(由模板创建)**；所有数据带 `workspace_id` 与 `user_id` 并严格隔离，隔离由复合外键 + 仓库层 `&Principal` 双重保证。首次启动默认 `personal`（恰好一个 admin；可原地升级为 household，见 `docs/data-model.md` §2.1）。D1–D5 已于 2026-12-06 由 Johnny 确认。
 
-### 11.3 表结构概览（完整 DDL 见 `crates/hestor-store/migrations/0001_init.sql`，由集成测试覆盖）
+### 11.3 表结构概览（完整 DDL 见 `crates/kith-store/migrations/0001_init.sql`，由集成测试覆盖）
 
 | 表 | 关键列 | 说明 |
 |---|---|---|
@@ -497,7 +497,7 @@ erDiagram
 | `plugins` / `plugin_enablement` / `plugin_kv` | manifest、已授予能力、按 scope 启用、插件私有 KV | |
 | `schema_migrations` | `version` | |
 
-约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.hestor/hestor.db`（可 `HESTOR_HOME` 覆盖），用户文件在 `~/.hestor/data/`（见 data-model.md §4），定期 `VACUUM INTO` 备份。
+约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.kith/kith.db`（可 `KITH_HOME` 覆盖），用户文件在 `~/.kith/data/`（见 data-model.md §4），定期 `VACUUM INTO` 备份。
 
 ---
 
@@ -523,7 +523,7 @@ flowchart BT
 - **记忆是插件**：core 只提供注入点——会话开始调用 `MemoryProvider::recall(ctx, query, limit)` 把结果放进 system prompt 的记忆块；`remember/forget` 由插件暴露为 `memory.*` 工具。`MemoryContext{workspace,user,profile}` 由宿主按鉴权主体填充，**插件无法自选身份**，从机制上避免越权读他人记忆。
 - 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（Workspace 写入属 R2 并走审批）；② `PreCompact` / `SessionEnd` 钩子自动抽取候选记忆，**默认进 `pending_review`**，用户确认后生效（避免模型把错误事实固化）。
 - 检索：M1 用 FTS5 + 标签；向量检索（sqlite-vec 或外置）为可选升级。每条记忆有来源（user/agent/import）与时间，可审计、可一键清除。
-- 与项目指令文件区分：`HESTOR.md` / `AGENTS.md` 是**随代码仓库走**的指令；记忆是**随人/工作区走**的事实。
+- 与项目指令文件区分：`KITH.md` / `AGENTS.md` 是**随代码仓库走**的指令；记忆是**随人/工作区走**的事实。
 - 隐私：记忆块注入前由宿主按当前 principal 过滤；Workspace 记忆的提议与确认写 audit_log。
 - 已决定的实现细节（来源列、确认策略、中文检索）见 `docs/data-model.md` §5。
 
@@ -535,14 +535,14 @@ flowchart BT
 
 | 场景 | 方案 |
 |---|---|
-| **本机单用户（默认）** | 首次启动自动创建 `personal` workspace（恰好一个 admin）+ 1 个默认 profile（`daily_assistant` 模板）；需要加人时由 admin 原地升级为 `household`（不迁移数据）。hestd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.hestor/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
+| **本机单用户（默认）** | 首次启动自动创建 `personal` workspace（恰好一个 admin）+ 1 个默认 profile（`daily_assistant` 模板）；需要加人时由 admin 原地升级为 `household`（不迁移数据）。kithd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.kith/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
 | **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；孩子用 `kids_homework` 模板 + 管理员锁定（`profiles.locked`）。 |
 | **团队（Team）** | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。 |
 | **远程访问** | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。 |
 
-授权 = **角色（Admin/Member）管「谁能管理什么」**（纯函数 `hestor_protocol::authz`，矩阵见 data-model.md §2；家庭级配置与定时任务仅 Admin 可改，Admin 也读不了他人的会话与私有记忆），**权限规则（§7）管「agent 能做什么」**，两者独立。
+授权 = **角色（Admin/Member）管「谁能管理什么」**（纯函数 `kith_protocol::authz`，矩阵见 data-model.md §2；家庭级配置与定时任务仅 Admin 可改，Admin 也读不了他人的会话与私有记忆），**权限规则（§7）管「agent 能做什么」**，两者独立。
 
-团队模式的执行隔离风险（重要）：bash/文件工具在 hestd 主机上以 hestd 进程身份运行。**多用户共享同一 hestd 时，没有 OS 沙箱就不应对非 Admin 开放 R2+ 工具**（默认策略），每用户独立工作目录；真正隔离靠 M3 的沙箱/每用户子进程（Q9）。
+团队模式的执行隔离风险（重要）：bash/文件工具在 kithd 主机上以 kithd 进程身份运行。**多用户共享同一 kithd 时，没有 OS 沙箱就不应对非 Admin 开放 R2+ 工具**（默认策略），每用户独立工作目录；真正隔离靠 M3 的沙箱/每用户子进程（Q9）。
 
 ---
 
@@ -564,7 +564,7 @@ flowchart BT
 | 不建议用的部分 | `gpui-shell`（JS 扩展运行时）——与「不用 Node/JS」冲突，插件走 §9 |
 | Linux 系统依赖 | wayland / xcb / xkbcommon / fontconfig / vulkan 等开发库（`gpui_platform` 的 `wayland`、`x11` feature） |
 
-最小代码（来自其 `hello_world` 示例，已放进 `crates/hestor-desktop/src/ui.rs`）：
+最小代码（来自其 `hello_world` 示例，已放进 `crates/kith-desktop/src/ui.rs`）：
 
 ```rust
 gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
@@ -576,18 +576,18 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 ### 14.2 本骨架里 GPUI 的状态（已在 box 上验证，2026-12-06）
 
 - 工具链：rustup 装 stable **1.100.1**（`rust-toolchain.toml` 已固定该版本，含 clippy / rustfmt / `wasm32-unknown-unknown`）。
-- `cargo check -p hestor-desktop --features gpui`：**通过**（Debian 13，首次 42 秒；`cargo build` 约 1 分 07 秒，debug 二进制 ~770MB）。`ui.rs` 无需改动即编过。
-- **能跑**：在独立 Xvfb 上用 lavapipe（软件 Vulkan）启动，窗口正常渲染（标签 "Hestor" + 按钮 "Connect to hestd"），截图 `/workspace/hestor-research/desktop-hello-window.png`。
+- `cargo check -p kith-desktop --features gpui`：**通过**（Debian 13，首次 42 秒；`cargo build` 约 1 分 07 秒，debug 二进制 ~770MB）。`ui.rs` 无需改动即编过。
+- **能跑**：在独立 Xvfb 上用 lavapipe（软件 Vulkan）启动，窗口正常渲染（标签 "Kith" + 按钮 "Connect to kithd"），截图 `/workspace/kith-research/desktop-hello-window.png`。
 - Linux 需要的系统包（Debian/Ubuntu）：`pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake`（是否全部必需未逐个剔除验证）。
 - `gpui` feature 仍默认关闭，保证 `cargo check --workspace` 不依赖图形库。
-- **WASM 探针**：scratch crate 依赖 `gpui-kit = { default-features = false, features = ["gpui-pre","component","assets"] }`，`cargo check --target wasm32-unknown-unknown` 在 **stable 1.100.1 上通过**（渲染经 `gpui-pre-wgpu`/`gpui-pre-web`，即 wgpu；浏览器里实际运行与性能尚未验证）。`hestor-protocol`、`hestor-client` 的 wasm32 check 也通过。
+- **WASM 探针**：scratch crate 依赖 `gpui-kit = { default-features = false, features = ["gpui-pre","component","assets"] }`，`cargo check --target wasm32-unknown-unknown` 在 **stable 1.100.1 上通过**（渲染经 `gpui-pre-wgpu`/`gpui-pre-web`，即 wgpu；浏览器里实际运行与性能尚未验证）。`kith-protocol`、`kith-client` 的 wasm32 check 也通过。
 
 ### 14.3 UI 代码组织建议
 
-- M1 起新增 **`hestor-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`hestor-desktop` 与 `hestor-web` 只是各自的薄入口。UI 状态只依赖 `hestor-client::Transport`。
+- M1 起新增 **`kith-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`kith-desktop` 与 `kith-web` 只是各自的薄入口。UI 状态只依赖 `kith-client::Transport`。
 - Web 构建链用 Rust 工具（`wasm-bindgen-cli` / `trunk`），不引入 Node；具体可照抄 `gpui-kit/crates/story-web`（**其构建脚本未逐行核实**）。
-- **Web 端局限**：工具在 hestd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
-- 风险管控（Q3）：对 gpui-kit 加一层薄的 `hestor-ui` 抽象，固定 `=0.12.x`，升级走专门分支；保留回退方案（桌面端 Web 视图、或改用别的 UI）的可能性。
+- **Web 端局限**：工具在 kithd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
+- 风险管控（Q3）：对 gpui-kit 加一层薄的 `kith-ui` 抽象，固定 `=0.12.x`，升级走专门分支；保留回退方案（桌面端 Web 视图、或改用别的 UI）的可能性。
 
 ---
 
@@ -599,17 +599,17 @@ flowchart LR
 ```
 
 **M0 — Walking skeleton（约 2–3 周）**：单用户本机。
-- `hestor-provider`：Anthropic + OpenAI-compatible 流式适配（含工具调用）。
+- `kith-provider`：Anthropic + OpenAI-compatible 流式适配（含工具调用）。
 - 工具：`glob`/`grep` 实现；`read`-before-`write` 校验；输出截断。
 - 权限：`Manual` + 规则（session/profile）+ 审批 round-trip。
-- `hestor-store`：`SessionStore` 实现（entries 树、seq）、会话恢复。
-- `hestd`：HTTP + SSE（§2.3 加粗子集）、loopback + token 文件；`hest run "<prompt>"` 与简易 `hest chat`。
-- 验收：`hest run "把 README 里的拼写错误改掉"` 完整走通读→改→审批→完成；断线重连事件不丢。
+- `kith-store`：`SessionStore` 实现（entries 树、seq）、会话恢复。
+- `kithd`：HTTP + SSE（§2.3 加粗子集）、loopback + token 文件；`kith run "<prompt>"` 与简易 `kith chat`。
+- 验收：`kith run "把 README 里的拼写错误改掉"` 完整走通读→改→审批→完成；断线重连事件不丢。
 
 **M1 — 可日用的单机版（约 4–6 周）**
 - 压缩（microcompact + 摘要 + 溢出恢复）、subagent（explore/general，并行）、`Plan/AcceptEdits` 模式、bash AST 分析、`web_fetch`/`todo`/`ask_user`。
-- 插件：`Builtin` runtime + **记忆插件**（Profile/User/Workspace 三层，FTS5）+ **Process runtime** 初版 + `hest plugin *`。
-- `hestor-ui` + 桌面端（macOS/Linux 先行，Windows 随后）：聊天、Markdown、权限弹窗、会话列表。
+- 插件：`Builtin` runtime + **记忆插件**（Profile/User/Workspace 三层，FTS5）+ **Process runtime** 初版 + `kith plugin *`。
+- `kith-ui` + 桌面端（macOS/Linux 先行，Windows 随后）：聊天、Markdown、权限弹窗、会话列表。
 - UDS/named pipe 本机监听；服务托管（launchd/systemd --user）。
 
 **M2 — 多端 + 多用户 + 插件生态（约 6–8 周）**
@@ -631,23 +631,23 @@ flowchart LR
 
 | # | 问题 | 选项 | **推荐** |
 |---|---|---|---|
-| **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `hestor-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
+| **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
 | **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
-| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | **B**：`hestor-ui` 薄层 + `=0.12.x` + `Cargo.lock`；M1 前先做 1–2 天 spike（聊天列表 + Markdown + 流式输出）验证性能/输入法/WASM，不行再回退。 |
+| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | **B**：`kith-ui` 薄层 + `=0.12.x` + `Cargo.lock`；M1 前先做 1–2 天 spike（聊天列表 + Markdown + 流式输出）验证性能/输入法/WASM，不行再回退。 |
 | **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
-| **Q5** | 本机 hestd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
+| **Q5** | 本机 kithd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
 | **Q6** | 一个人能否同时属于多个 workspace（家庭 + 公司）？ | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。 |
 | **Q7** | OS 沙箱何时做？是否提供 bypass 模式？ | M1 / M3；有 / 无 bypass | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。 |
 | **Q8** | Auto 模式的分类器与注入探针？ | 用主模型 / 独立便宜模型；要不要探针 | **独立便宜模型**（profile 可配，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。 |
-| **Q9** | Team 模式多人共享 hestd 的执行隔离？ | 无沙箱时对 Member 开放 bash? | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。 |
+| **Q9** | Team 模式多人共享 kithd 的执行隔离？ | 无沙箱时对 Member 开放 bash? | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。 |
 | **Q10** | 记忆自动写入策略？ | 自动生效 / 默认待审 | **默认 `pending_review`**，用户可对某 profile 开启「自动采纳」；Workspace 层始终需审。 |
 | **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。 |
-| **Q12** | 项目指令文件命名？ | `HESTOR.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | **`HESTOR.md` 为主，同时读取 `AGENTS.md`、`CLAUDE.md`**，减少迁移成本。 |
+| **Q12** | 项目指令文件命名？ | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | **`KITH.md` 为主，同时读取 `AGENTS.md`、`CLAUDE.md`**，减少迁移成本。 |
 | **Q13** | 许可证与可见性？ | Apache-2.0 / MIT / 闭源 | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。 |
-| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **已决（待确认）**：`rust-toolchain.toml` 固定 **1.100.1**（已验证 GPUI native + wasm 可编）；`hestor-desktop` 声明 `rust-version = "1.92"`（推定最低值），其余 crate MSRV 1.85。升级工具链走单独提交 + CI。 |
+| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | **已决（待确认）**：`rust-toolchain.toml` 固定 **1.100.1**（已验证 GPUI native + wasm 可编）；`kith-desktop` 声明 `rust-version = "1.92"`（推定最低值），其余 crate MSRV 1.85。升级工具链走单独提交 + CI。 |
 | **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |
 | **Q16** | 数据库静态加密？ | 无 / SQLCipher / 文件系统加密 | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。 |
-| **Q17** | 国际化（i18n）？ | Fluent / rust-i18n / 自写 | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`hestor-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。 |
+| **Q17** | 国际化（i18n）？ | Fluent / rust-i18n / 自写 | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`kith-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。 |
 
 ---
 
@@ -668,16 +668,16 @@ flowchart LR
 
 | 方案 | 版本 / 状态 | wasm32 | 评价 |
 |---|---|---|---|
-| **`fluent-bundle`**（Project Fluent，fluent-rs） | **0.16.0**（2025-05-22；MSRV 1.67；纯 Rust；依赖 `unic-langid`、`fluent-langneg`、`intl_pluralrules`） | **可**：纯计算、无 IO；项目 issue #151 有人在 wasm 中直接使用；本仓库实测 `cargo check -p hestor-i18n --target wasm32-unknown-unknown` 通过 | 复数/性别/语法变体写在翻译文件里（译者可控）；**每次调用显式传 locale**（无全局状态）；可嵌入 `include_str!` |
-| `rust-i18n` | **4.2.4**（2026-09-29） | 可（编译期内嵌） | `t!()` 宏好用，但**依赖全局当前 locale（`set_locale`）**，与「同一个 hestd 同时服务多个语言不同的用户」冲突；复数能力弱于 Fluent |
+| **`fluent-bundle`**（Project Fluent，fluent-rs） | **0.16.0**（2025-05-22；MSRV 1.67；纯 Rust；依赖 `unic-langid`、`fluent-langneg`、`intl_pluralrules`） | **可**：纯计算、无 IO；项目 issue #151 有人在 wasm 中直接使用；本仓库实测 `cargo check -p kith-i18n --target wasm32-unknown-unknown` 通过 | 复数/性别/语法变体写在翻译文件里（译者可控）；**每次调用显式传 locale**（无全局状态）；可嵌入 `include_str!` |
+| `rust-i18n` | **4.2.4**（2026-09-29） | 可（编译期内嵌） | `t!()` 宏好用，但**依赖全局当前 locale（`set_locale`）**，与「同一个 kithd 同时服务多个语言不同的用户」冲突；复数能力弱于 Fluent |
 | `fluent-templates` 0.15.1 / `i18n-embed` 0.16.0 | 活跃 | 部分（含文件系统/系统 locale 探测的特性需关闭） | 只是 fluent-bundle 上的封装，对我们收益小，且多出依赖 |
 | **gpui-kit 自带 i18n** | gpui-kit 文档 <https://gpui-kit.com/docs/i18n/>：**组件内置文案（日期选择器、分页等）基于 `rust-i18n` ≥ 4.2**，内置 en、zh-CN、zh-HK、zh-TW、it 等；应用用 `rust_i18n::extend!(gpui_component)` 叠加自己的 `ui.yml`；`gpui_kit::component::set_locale("zh-CN")` 切换（**全局状态，切换后需手动通知视图重绘**） | — | 只覆盖**组件自带字符串**，不提供应用文案/系统提示词/服务端消息的方案；应用文案需自己选 |
 
-### 18.2 推荐：**Fluent（`hestor-i18n` crate）为主；桌面端仅为 gpui-kit 组件字符串另挂 rust-i18n**
+### 18.2 推荐：**Fluent（`kith-i18n` crate）为主；桌面端仅为 gpui-kit 组件字符串另挂 rust-i18n**
 
 理由：
-1. **多用户并发、各自语言**：hestd 的错误消息、模板、系统提示词都是「每个请求/每个用户」的语言，需要显式传 locale；`rust-i18n` 的全局 locale 在服务端是隐患，Fluent 的 bundle 不可变、`Sync`，天然合适。
-2. **一套资源，所有端共用**：CLI、hestd、桌面、Web（wasm）都能用同一份 `.ftl` 与同一个 crate（`hestor-i18n` 只依赖 `hestor-protocol` 的 locale 解析，wasm 可编）。
+1. **多用户并发、各自语言**：kithd 的错误消息、模板、系统提示词都是「每个请求/每个用户」的语言，需要显式传 locale；`rust-i18n` 的全局 locale 在服务端是隐患，Fluent 的 bundle 不可变、`Sync`，天然合适。
+2. **一套资源，所有端共用**：CLI、kithd、桌面、Web（wasm）都能用同一份 `.ftl` 与同一个 crate（`kith-i18n` 只依赖 `kith-protocol` 的 locale 解析，wasm 可编）。
 3. **语言学表达力**：复数（en 有单复数，zh 无）、变量位置（「{ $tool } 想要对 { $resource } 执行 { $action }」）由译者在 `.ftl` 里决定，不在 Rust 里拼字符串。
 4. **纯 Rust、无系统依赖**，符合「不引入 Node/Python」的约束。
 5. 代价：Fluent 比 `t!()` 啰嗦、`.ftl` 语法需要学一下；用测试（en/zh-CN 键集一致、缺 key 回退）弥补。桌面端会同时有两个 i18n 系统：只有 gpui-kit 组件内部字符串走 rust-i18n，且其 locale 由我们的「界面语言」解析结果驱动（`set_locale`），应用文案仍走 Fluent。
@@ -690,10 +690,10 @@ flowchart LR
 
 | 表面 | 策略 |
 |---|---|
-| **CLI（hest）** | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。 |
+| **CLI（kith）** | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。 |
 | **桌面（GPUI）** | 应用文案走 Fluent；组件字符串走 gpui-kit 的 rust-i18n，登录后/切换语言时同时调用 `set_locale` 并触发重绘。字体回退（中文）需在 UI 层配置（见 §14）。 |
-| **Web（wasm）** | 与桌面同一 `hestor-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。 |
-| **hestd 错误信息** | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 hestd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
+| **Web（wasm）** | 与桌面同一 `kith-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。 |
+| **kithd 错误信息** | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 kithd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
 | **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ Profile 人设（用户/模板写的原文，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。 |
 | **模板** | 内置模板的行为（插件、权限、锁）与语言无关，只有 `name / description / persona prompt` 三段文本走 `template-<id>-{name,description,prompt}`；**创建 profile 时按创建者的内容语言拷贝一份文本**，之后属于用户自己的数据，不会因语言切换而改变。`I18n::localize_template` 已实现并有测试。 |
 | **工具与记忆内容** | 用户数据原样保存，不翻译。工具描述（给模型看的 schema 描述）保持英文（模型对英文工具描述更稳），仅人类可见的权限确认文案本地化。 |
@@ -701,8 +701,8 @@ flowchart LR
 ### 18.5 资源位置与约定
 
 ```
-crates/hestor-i18n/
-  locales/<locale>/main.ftl        界面、CLI、hestd 错误（键：<区域>-<名称>，如 chat-send、error-forbidden）
+crates/kith-i18n/
+  locales/<locale>/main.ftl        界面、CLI、kithd 错误（键：<区域>-<名称>，如 chat-send、error-forbidden）
   locales/<locale>/templates.ftl   内置模板文本（template-<id>-name|description|prompt）
   locales/<locale>/prompts.ftl     agent 系统提示词片段、语言名称
   src/lib.rs                       I18n（内嵌 include_str!，全局单例，t / t_args / lookup / localize_template / system_prompt）
@@ -713,7 +713,7 @@ crates/hestor-i18n/
 - 新增语言步骤：加 `locales/<tag>/` 三个文件 → `SUPPORTED_LOCALES` 与归一化表 → DB `locale` 的 CHECK（新迁移）→ gpui-kit 若无该语言的组件翻译，用 `ui.yml` 补。
 - 不使用 Fluent 的 bidi 隔离符（当前均为 LTR）；加入 RTL 语言时再启用。
 - 日期、数字、货币格式：本期不做（Fluent 的 `NUMBER` 已有，`DATETIME` 未实现）；需要时由客户端用平台能力或 `icu` 家族处理。
-- **本期范围**：只建好 crate 骨架、示例资源、解析规则与测试；**实际改造 UI/CLI/hestd 的文案以后做**。
+- **本期范围**：只建好 crate 骨架、示例资源、解析规则与测试；**实际改造 UI/CLI/kithd 的文案以后做**。
 
 ### 18.6 参考
 

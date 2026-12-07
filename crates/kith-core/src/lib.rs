@@ -1,0 +1,14 @@
+//! kith-core: everything that makes Kith an *agent*, with no network server and no UI.
+//!
+//! kithd embeds this crate; tests and `kith --in-process` can embed it too.
+
+pub mod agent;
+pub mod audit;
+pub mod compaction;
+pub mod permission;
+pub mod provider;
+pub mod session;
+pub mod subagent;
+
+pub use agent::{Agent, AgentConfig, AgentError, EventSink};
+pub use session::SessionState;

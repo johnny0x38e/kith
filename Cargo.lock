@@ -3377,128 +3377,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
-name = "hest"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "clap",
- "hestor-client",
- "hestor-protocol",
- "tokio",
-]
-
-[[package]]
-name = "hestd"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "axum",
- "hestor-core",
- "hestor-plugin-api",
- "hestor-protocol",
- "hestor-store",
- "hestor-tools",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "hestor-client"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "futures",
- "hestor-protocol",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hestor-core"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "futures",
- "hestor-plugin-api",
- "hestor-protocol",
- "hestor-tools",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "hestor-desktop"
-version = "0.0.1"
-dependencies = [
- "gpui-kit",
- "hestor-client",
- "hestor-protocol",
-]
-
-[[package]]
-name = "hestor-i18n"
-version = "0.0.1"
-dependencies = [
- "fluent-bundle",
- "fluent-syntax",
- "hestor-protocol",
- "unic-langid",
-]
-
-[[package]]
-name = "hestor-plugin-api"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "hestor-protocol",
- "hestor-tools",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hestor-protocol"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hestor-store"
-version = "0.0.1"
-dependencies = [
- "hestor-core",
- "hestor-protocol",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "hestor-tools"
-version = "0.0.1"
-dependencies = [
- "async-trait",
- "hestor-protocol",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4155,6 +4033,128 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kith"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "kith-client",
+ "kith-protocol",
+ "tokio",
+]
+
+[[package]]
+name = "kith-client"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures",
+ "kith-protocol",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kith-core"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "futures",
+ "kith-plugin-api",
+ "kith-protocol",
+ "kith-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "kith-desktop"
+version = "0.0.1"
+dependencies = [
+ "gpui-kit",
+ "kith-client",
+ "kith-protocol",
+]
+
+[[package]]
+name = "kith-i18n"
+version = "0.0.1"
+dependencies = [
+ "fluent-bundle",
+ "fluent-syntax",
+ "kith-protocol",
+ "unic-langid",
+]
+
+[[package]]
+name = "kith-plugin-api"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "kith-protocol",
+ "kith-tools",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kith-protocol"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kith-store"
+version = "0.0.1"
+dependencies = [
+ "kith-core",
+ "kith-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "kith-tools"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "kith-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "kithd"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "kith-core",
+ "kith-plugin-api",
+ "kith-protocol",
+ "kith-store",
+ "kith-tools",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "kqueue"
