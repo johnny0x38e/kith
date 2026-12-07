@@ -82,8 +82,9 @@ flowchart LR
 
 事件流语义：
 
-- `EventEnvelope { session_id, seq, ts, event }`，`seq` 在 session 内**无空洞单调递增**，同时落库为 `entries.seq`；SSE 的 `id:` = `seq`，客户端断线重连带 `Last-Event-ID` 即可补发。
-- 流式增量（`TextDelta`、`ToolCallOutput`）**不落库**，只落库 `MessageCommitted` 等稳定事件；重连时客户端拿到最新已提交状态 + 之后的增量。
+- `EventEnvelope { session_id, seq, ts, event }` 使用独立的会话级事件序号（`events.seq`），与状态树序号（`entries.seq`）拆分；SSE 的 `id:` = 事件 `seq`，客户端断线重连带 `Last-Event-ID` 即可从 `session_events` 补发 `seq > Last-Event-ID` 的持久事件。
+- 瞬时流式增量（`ItemDelta`）占用事件 `seq` 以保证实时流有序，但**不落库**；持久事件（`TurnStarted`、`ItemStarted`、`ItemCompleted`、`PermissionRequested` 等）写入 `session_events`；重连时客户端用持久事件（尤其是 `ItemCompleted`）对账，再接上实时增量。
+- `entries.seq` 仅用于会话状态树，保持会话内无空洞单调递增，不受瞬时增量影响。
 - 反压：每个订阅者有有界队列，慢订阅者被丢弃增量并收到 `resync` 提示（客户端重新 GET 会话快照）。
 
 ### 2.3 API 草案（M0 子集加粗）
@@ -486,8 +487,9 @@ erDiagram
 | `users` | `id, workspace_id, display_name, role('admin','member'), locale, disabled_at` | 用户只属于一个 workspace（MVP，见 Q6）；触发器保证至少留一个启用的 admin |
 | `profiles` | `id, workspace_id, user_id, name, template_id, locked, config_toml, config_version, archived_at` | 配置为 TOML 文本（人格、插件 allow-list、权限、模型、记忆偏好、语言覆盖），磁盘 `config.toml` 为镜像 |
 | `credentials` | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at` | 只存哈希（argon2id / sha256 token） |
-| `sessions` | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, status` | 子 agent = 带 `parent_session_id` 的 session |
-| `entries` | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON` | **追加式树**（Pi）；`seq` 无空洞，兼作 SSE event id；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
+| `sessions` | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status` | 子 agent = 带 `parent_session_id` 的 session；`last_event_seq` 记录会话已持久化的最高事件序号 |
+| `entries` | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON` | **追加式树**（Pi）；`seq` 为会话内无空洞状态序号（独立于 SSE 事件序号）；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
+| `session_events` | `session_id, seq, ts, payload JSON` | 会话级持久事件日志，供 SSE `Last-Event-ID` 补发；瞬时增量（`ItemDelta`）占用事件 `seq` 但不落此表 |
 | `permission_rules` | `scope('workspace','user','profile','session'), owner_id, effect, action, resource, position` | 分层规则；同层 `position` 大者后写 |
 | `tool_calls` | `workspace_id, user_id, profile_id, session_id, tool, action, resource, risk, decision, decided_by, status, output_summary` | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改 |
 | `audit_log` | `workspace_id, actor_user_id, event, target_type, target_id, detail_json` | 管理/安全事件；追加式，无外键，删人后仍保留 |

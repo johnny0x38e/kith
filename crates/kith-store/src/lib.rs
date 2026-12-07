@@ -13,7 +13,7 @@ pub mod session;
 
 pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;
-pub use session::{SessionMeta, SessionStatus};
+pub use session::{EventSequencer, SessionMeta, SessionStatus};
 
 use rusqlite::Connection;
 use std::path::Path;

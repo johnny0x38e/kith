@@ -108,6 +108,7 @@ CREATE TABLE sessions (
   model              TEXT,
   permission_mode    TEXT NOT NULL DEFAULT 'manual',
   leaf_entry_id      TEXT,                           -- active branch tip (Pi-style tree)
+  last_event_seq     INTEGER NOT NULL DEFAULT 0,     -- highest durable SSE event seq allocated for this session
   status             TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting_permission','interrupted','error')),
   created_at         INTEGER NOT NULL,
   updated_at         INTEGER NOT NULL,
@@ -124,13 +125,23 @@ CREATE TABLE entries (
   id          TEXT PRIMARY KEY,
   session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   parent_id   TEXT REFERENCES entries(id),
-  seq         INTEGER NOT NULL,                      -- per-session gapless; doubles as SSE event id
+  seq         INTEGER NOT NULL,                      -- per-session gapless state sequence (separate from SSE event seq)
   kind        TEXT NOT NULL CHECK (kind IN ('message','compaction','mode_change','model_change','note')),
   payload     TEXT NOT NULL,                         -- JSON (kith-protocol types)
   created_at  INTEGER NOT NULL,
   UNIQUE (session_id, seq)
 );
 CREATE INDEX entries_parent ON entries(parent_id);
+
+-- Durable session event log for SSE `Last-Event-ID` replay (L5). Ephemeral events (`ItemDelta`)
+-- consume a per-session event `seq` in live broadcasts without being inserted here.
+CREATE TABLE session_events (
+  session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq         INTEGER NOT NULL,
+  ts          INTEGER NOT NULL,
+  payload     TEXT NOT NULL,                         -- JSON (kith_protocol::event::AgentEvent)
+  PRIMARY KEY (session_id, seq)
+);
 
 -- Permission rules, layered. owner_id = workspace_id | user_id | profile_id | session_id by scope
 -- (polymorphic, so no FK; the repo layer validates ownership). Workspace-scope rows: admin-only writes.

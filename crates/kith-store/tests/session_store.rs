@@ -8,13 +8,13 @@ use kith_core::permission::{DenyAll, PermissionEngine};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::{Entry, EntryKind, INTERRUPTED_TOOL_RESULT, SessionState, SessionStore};
 use kith_protocol::audit::{AuditDecision, ToolCallStatus};
-use kith_protocol::event::{AgentEvent, ResolvedBy};
-use kith_protocol::ids::{EntryId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
+use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy};
+use kith_protocol::ids::{EntryId, ItemId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
 use kith_protocol::permission::{PermissionMode, Risk};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
-use kith_store::{SessionStatus, Store, StoreError, StoreHandle, StoreToolAudit};
+use kith_store::{EventSequencer, SessionStatus, Store, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -587,4 +587,93 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
     assert_eq!(read_rec.status, ToolCallStatus::Ok);
     assert!(read_rec.finished_at.is_some());
     assert!(read_rec.output_summary.as_deref().unwrap().contains("hello audit"));
+}
+
+#[tokio::test]
+async fn event_seq_is_separate_from_entries_seq_and_skips_ephemeral_deltas() {
+    let (handle, _dad, mom, sid) = setup();
+
+    // Write two entries so entries.seq = 1, 2.
+    let sid_c = sid.clone();
+    let (seq1, seq2) = handle
+        .call(move |s| {
+            let s1 = s.append_entry(&sid_c, &msg_entry("e1", None, Role::User, "hi"), T)?;
+            let s2 = s.append_entry(&sid_c, &msg_entry("e2", Some("e1"), Role::Assistant, "hello"), T + 1)?;
+            Ok((s1, s2))
+        })
+        .await
+        .unwrap();
+    assert_eq!((seq1, seq2), (1, 2));
+
+    // Sequence a mix of durable and ephemeral events:
+    // 1: TurnStarted (durable)
+    // 2: ItemStarted (durable)
+    // 3: ItemDelta (ephemeral -> consumes seq 3, NOT persisted)
+    // 4: ItemDelta (ephemeral -> consumes seq 4, NOT persisted)
+    // 5: ItemCompleted (durable)
+    let sid_c = sid.clone();
+    let last = handle.call(move |s| s.last_event_seq(&sid_c)).await.unwrap();
+    assert_eq!(last, 0);
+
+    let seqr = EventSequencer::new(sid.clone(), last);
+    let item = ItemId::new("item-1");
+    let envs = vec![
+        seqr.wrap(AgentEvent::TurnStarted { turn: 1 }, T),
+        seqr.wrap(
+            AgentEvent::ItemStarted { item_id: item.clone(), item: ItemStart::Message { role: Role::Assistant } },
+            T + 1,
+        ),
+        seqr.wrap(
+            AgentEvent::ItemDelta { item_id: item.clone(), delta: ItemDelta::Text { text: "hel".into() } },
+            T + 2,
+        ),
+        seqr.wrap(AgentEvent::ItemDelta { item_id: item.clone(), delta: ItemDelta::Text { text: "lo".into() } }, T + 3),
+        seqr.wrap(
+            AgentEvent::ItemCompleted {
+                item_id: item.clone(),
+                item: ItemDone::Message {
+                    entry: EntryId::new("e2"),
+                    message: Message::assistant(vec![ContentBlock::Text { text: "hello".into() }]),
+                },
+            },
+            T + 4,
+        ),
+    ];
+    let assigned: Vec<u64> = envs.iter().map(|e| e.seq).collect();
+    assert_eq!(assigned, vec![1, 2, 3, 4, 5]);
+
+    let envs_c = envs.clone();
+    let persisted_flags: Vec<bool> =
+        handle.call(move |s| envs_c.iter().map(|e| s.record_event(e)).collect()).await.unwrap();
+    assert_eq!(persisted_flags, vec![true, true, false, false, true]);
+
+    // Replay from 0 returns only durable events [1, 2, 5]; deltas 3 and 4 are not stored.
+    let sid_c = sid.clone();
+    let all_durable = handle.call(move |s| s.list_events_after(&sid_c, 0)).await.unwrap();
+    let all_seqs: Vec<u64> = all_durable.iter().map(|e| e.seq).collect();
+    assert_eq!(all_seqs, vec![1, 2, 5]);
+
+    // Reconnect with Last-Event-ID = 3 replays only seq 5 (ItemCompleted) for reconciliation.
+    let sid_c = sid.clone();
+    let resumed = handle.call(move |s| s.list_events_after(&sid_c, 3)).await.unwrap();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].seq, 5);
+    assert!(matches!(resumed[0].event, AgentEvent::ItemCompleted { .. }));
+
+    // Restarting the sequencer from stored last_event_seq continues monotonically at seq 6.
+    let sid_c = sid.clone();
+    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    assert_eq!(meta.last_event_seq, 5);
+    let seqr_restarted = EventSequencer::new(sid.clone(), meta.last_event_seq);
+    let next =
+        seqr_restarted.wrap(AgentEvent::TurnFinished { reason: kith_protocol::event::StopReason::EndTurn }, T + 5);
+    assert_eq!(next.seq, 6);
+
+    // entries.seq remains gapless (next entry gets seq 3, unaffected by event seq 1..6).
+    let sid_c = sid.clone();
+    let seq3 = handle
+        .call(move |s| s.append_entry(&sid_c, &msg_entry("e3", Some("e2"), Role::User, "more"), T + 6))
+        .await
+        .unwrap();
+    assert_eq!(seq3, 3);
 }

@@ -3,12 +3,14 @@
 use crate::{Store, StoreError};
 use kith_core::session::{Entry, EntryKind, rebuild_branch};
 use kith_protocol::authz::{Action, authorize};
+use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, ProfileId, SessionId, UserId, WorkspaceId};
 use kith_protocol::message::Message;
 use kith_protocol::model::Principal;
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type Result<T> = std::result::Result<T, StoreError>;
 
@@ -35,9 +37,32 @@ pub struct SessionMeta {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub leaf_entry_id: Option<EntryId>,
+    pub last_event_seq: u64,
     pub status: SessionStatus,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Per-session monotonic event sequence generator (SSE `Last-Event-ID`, separate from `entries.seq`).
+///
+/// Both durable and ephemeral (`ItemDelta`) events consume a sequence number so live clients see a
+/// single ordered stream; only durable events are written to `session_events`.
+pub struct EventSequencer {
+    session_id: SessionId,
+    next_seq: AtomicU64,
+}
+
+impl EventSequencer {
+    /// Start allocating strictly after `last_seq` (loaded from [`Store::last_event_seq`]).
+    pub fn new(session_id: SessionId, last_seq: u64) -> Self {
+        Self { session_id, next_seq: AtomicU64::new(last_seq.saturating_add(1)) }
+    }
+
+    /// Wrap `event` in an [`EventEnvelope`] with the next per-session sequence number.
+    pub fn wrap(&self, event: AgentEvent, ts: i64) -> EventEnvelope {
+        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
+        EventEnvelope { session_id: self.session_id.clone(), seq, ts, event }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -150,7 +175,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, status, created_at, updated_at
+                "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
                  FROM sessions WHERE workspace_id = ?1 AND id = ?2",
                 params![p.workspace_id.as_str(), id.as_str()],
                 |r| {
@@ -166,9 +191,10 @@ impl Store {
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, String>(9)?,
                         r.get::<_, Option<String>>(10)?,
-                        r.get::<_, String>(11)?,
-                        r.get::<_, i64>(12)?,
+                        r.get::<_, i64>(11)?,
+                        r.get::<_, String>(12)?,
                         r.get::<_, i64>(13)?,
+                        r.get::<_, i64>(14)?,
                     ))
                 },
             )
@@ -192,9 +218,10 @@ impl Store {
             model: row.8,
             permission_mode: from_json_enum(&row.9)?,
             leaf_entry_id: row.10.map(EntryId::new),
-            status: from_json_enum(&row.11)?,
-            created_at: row.12,
-            updated_at: row.13,
+            last_event_seq: row.11 as u64,
+            status: from_json_enum(&row.12)?,
+            created_at: row.13,
+            updated_at: row.14,
         })
     }
 
@@ -304,5 +331,61 @@ impl Store {
     pub fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>> {
         let entries = self.load_branch_entries(session, leaf)?;
         rebuild_branch(&entries).map_err(StoreError::Invalid)
+    }
+
+    /// Return the highest event `seq` recorded for `session` (0 if none yet).
+    pub fn last_event_seq(&self, session: &SessionId) -> Result<u64> {
+        let seq: Option<i64> = self
+            .conn
+            .query_row("SELECT last_event_seq FROM sessions WHERE id = ?1", [session.as_str()], |r| r.get(0))
+            .optional()?;
+        Ok(seq.ok_or(StoreError::NotFound("session"))? as u64)
+    }
+
+    /// Persist a durable [`EventEnvelope`] to `session_events` and advance `sessions.last_event_seq`.
+    ///
+    /// Ephemeral events (`!envelope.event.is_durable()`, i.e. `ItemDelta`) are intentionally NOT
+    /// persisted and return `Ok(false)`. Durable events return `Ok(true)`.
+    pub fn record_event(&self, envelope: &EventEnvelope) -> Result<bool> {
+        if envelope.seq == 0 {
+            return Err(StoreError::Invalid("event seq must be >= 1".into()));
+        }
+        if !envelope.event.is_durable() {
+            return Ok(false);
+        }
+        let payload = serde_json::to_string(&envelope.event).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
+            "UPDATE sessions SET last_event_seq = MAX(last_event_seq, ?2) WHERE id = ?1",
+            params![envelope.session_id.as_str(), envelope.seq as i64],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        tx.execute(
+            "INSERT INTO session_events(session_id, seq, ts, payload) VALUES (?1, ?2, ?3, ?4)",
+            params![envelope.session_id.as_str(), envelope.seq as i64, envelope.ts, payload],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Replay durable events for `session` strictly after `after_seq` (`Last-Event-ID`), ordered by
+    /// ascending `seq`.
+    pub fn list_events_after(&self, session: &SessionId, after_seq: u64) -> Result<Vec<EventEnvelope>> {
+        let mut st = self.conn.prepare(
+            "SELECT seq, ts, payload FROM session_events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+        )?;
+        let rows = st.query_map(params![session.as_str(), after_seq as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, ts, payload) = row?;
+            let event: AgentEvent =
+                serde_json::from_str(&payload).map_err(|e| StoreError::Invalid(format!("bad session event: {e}")))?;
+            out.push(EventEnvelope { session_id: session.clone(), seq: seq as u64, ts, event });
+        }
+        Ok(out)
     }
 }

@@ -5,7 +5,7 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 3：`K-022` 拆分 `entries.seq` 与事件序号、`K-023` Steering 三种形态与队列落库、`K-024`/`K-025` hooks。
+1. 继续 M1 批次 3：`K-023` Steering 三种形态与队列落库、`K-024` hooks 接入主循环、`K-025` `PreToolUse` 改写参数。
 2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
@@ -13,7 +13,13 @@
 
 ## 2026-12-07
 
-### K-021：item 生命周期事件（本提交）
+### K-022：拆分 `entries.seq` 与会话事件序号（本提交）
+
+- `0001_init.sql` 新增 `sessions.last_event_seq` 与 `session_events(session_id, seq, ts, payload)` 表，使状态树序号（`entries.seq`）与 SSE 事件序号彻底拆分。
+- `kith-store` 新增 `EventSequencer`、`last_event_seq`、`record_event`、`list_events_after`：`ItemDelta` 占用会话事件序号但不写入 `session_events`，仅持久事件落库并支持 `Last-Event-ID` 补发，重启后按 `last_event_seq` 续编。
+- 同步更新 `docs/architecture.md` §2.2 和 §11.3，补充集成测试；下一步 `K-023` Steering 三种形态与 SQLite 队列。
+
+### K-021：item 生命周期事件（`4548261`）
 
 - `kith-protocol` 新增 `ItemId`、`EventDurability`（`Durable` / `Ephemeral`）、`ItemStart`、`ItemDelta`、`ItemDone`；`AgentEvent` 引入 `ItemStarted` / `ItemDelta` / `ItemCompleted` 并提供 `durability()` / `is_durable()` 分类（`ItemDelta` 为瞬时事件，其余为持久事件）。
 - 迁移方案：仓库尚在 M2 前，同步迁移 `kith-core` 与全部测试消费者（原 `TextDelta`/`ThinkingDelta`/`ToolCallOutput` → `ItemDelta`，`ToolCallStarted`/`CompactionStarted`/`SubagentStarted` → `ItemStarted`，`MessageCommitted`/`ToolCallFinished`/`CompactionFinished`/`SubagentFinished` → `ItemCompleted`）。
