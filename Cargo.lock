@@ -4140,6 +4140,7 @@ dependencies = [
  "globset",
  "ignore",
  "kith-protocol",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

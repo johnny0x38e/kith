@@ -5,14 +5,19 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 其余项：`K-031` `grep` 工具、`K-032` read-before-write 与输出截断、`K-033` 录制回放、`K-036` 文档同步。
+1. 继续 M1 其余项：`K-032` read-before-write 与输出截断、`K-033` 录制回放、`K-036` 文档同步。
 2. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
 ---
 
 ## 2026-12-07
 
-### K-030：实现 `glob` 工具（本提交）
+### K-031：实现 `grep` 工具（本提交）
+
+- `kith-tools` 复用已在 `Cargo.lock` 中的 `regex`、`ignore` 和 `globset`，实现进程内正则搜索 `GrepTool`：支持单文件或目录 `path`、`glob` 过滤、`case_insensitive`、`.gitignore` 遵守、NUL 字节二进制文件跳过、单行截断及匹配数（默认 200）/字符数（30k）双上限截断。
+- 在 `crates/kith-tools/src/builtin/grep.rs` 补充单元测试，覆盖正则、大小写、glob 过滤、`.gitignore`、二进制跳过、数量与字符上限及错误输入；下一步 `K-032` read-before-write 校验与工具输出截断。
+
+### K-030：实现 `glob` 工具（`679f841`）
 
 - `kith-tools` 引入已在 `Cargo.lock` 中的 `ignore` 与 `globset`，实现 `GlobTool`：遵守 `.gitignore`（含非 git 仓库目录）与 `.ignore`，跳过 `.git`，按修改时间倒序排列（相同时按路径字典序稳定排序），默认上限 500 条并支持可选 `limit` 参数与截断提示。
 - 在 `crates/kith-tools/src/builtin/glob.rs` 补充单元测试，覆盖 `.gitignore` 过滤、mtime 排序、子目录匹配、数量上限截断及无效路径/模式处理；下一步 `K-031` 实现 `grep` 工具。

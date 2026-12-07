@@ -67,8 +67,8 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-030 | 实现 `glob` 工具 | done | - | kith-tools | 遵守 `.gitignore`，按修改时间排序，输出有上限；单测覆盖 | 本提交；使用 `ignore` + `globset` |
-| K-031 | 实现 `grep` 工具 | todo | - | kith-tools | 进程内正则搜索，支持 `path`、`glob`、大小写；输出有上限；单测覆盖 | 建议用 `grep-searcher` / `grep-regex`，见源码里的 TODO |
+| K-030 | 实现 `glob` 工具 | done | - | kith-tools | 遵守 `.gitignore`，按修改时间排序，输出有上限；单测覆盖 | `679f841`；使用 `ignore` + `globset` |
+| K-031 | 实现 `grep` 工具 | done | - | kith-tools | 进程内正则搜索，支持 `path`、`glob`、大小写；输出有上限；单测覆盖 | 本提交；使用 `regex` + `ignore` + `globset` |
 | K-032 | read-before-write 校验与工具输出截断 | todo | - | kith-tools | 没读过的文件不能直接覆盖；bash 输出上限 30k 字符，read 默认 2000 行，超出落临时文件并给出路径 | 来自 architecture §6 阶段 0 和 §15 M0 |
 
 ### 测试与文档
