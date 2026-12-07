@@ -291,8 +291,11 @@ impl Agent {
             // Tool execution has started for this step: the model request must not be replayed.
             // Each tool result is persisted individually as soon as it finishes; in-memory history
             // holds one merged user message in model `tool_use` order.
-            let results = self.run_tool_calls(session, sample.calls, &cancel).await?;
+            let (results, denied_stop) = self.run_tool_calls(session, sample.calls, &cancel).await?;
             session.messages.push(Message { role: Role::User, content: results });
+            if denied_stop {
+                break StopReason::Denied;
+            }
         };
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
@@ -536,12 +539,15 @@ impl Agent {
     /// Execute a step's tool calls (L2): consecutive `read_only` + `Risk::ReadOnly` calls run in
     /// parallel, and all other calls run exclusively. Approvals run serially in model order, each
     /// tool result is persisted as soon as it finishes (L9), and results are returned in model order.
+    ///
+    /// Returns `(tool_results, denied_stop)` where `denied_stop` is `true` when the human replied
+    /// `Deny { reason: None }` (L3), stopping the turn after pairing all remaining `tool_use` ids.
     async fn run_tool_calls(
         &self,
         session: &mut SessionState,
         calls: Vec<(String, String, Value)>,
         cancel: &CancellationToken,
-    ) -> Result<Vec<ContentBlock>, AgentError> {
+    ) -> Result<(Vec<ContentBlock>, bool), AgentError> {
         let mut results: Vec<Option<ContentBlock>> = vec![None; calls.len()];
         let classified: Vec<ClassifiedCall> = calls
             .into_iter()
@@ -576,43 +582,89 @@ impl Agent {
             .collect();
 
         let mut concurrent_batch = Vec::new();
+        let mut denied_stop = false;
         for item in classified {
+            if denied_stop {
+                let (index, id, name, input) = match item {
+                    ClassifiedCall::Concurrent(c) => (c.index, c.id, c.name, c.input),
+                    ClassifiedCall::Exclusive { index, id, name, input } => (index, id, name, input),
+                };
+                self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name, input });
+                let msg = "skipped: turn stopped after permission denial".to_string();
+                self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error: true, summary: msg.clone() });
+                let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                self.persist_tool_result(session, block.clone()).await?;
+                results[index] = Some(block);
+                continue;
+            }
             match item {
                 ClassifiedCall::Concurrent(candidate) => concurrent_batch.push(candidate),
                 ClassifiedCall::Exclusive { index, id, name, input } => {
                     if !concurrent_batch.is_empty() {
-                        self.run_concurrent_batch(session, std::mem::take(&mut concurrent_batch), cancel, &mut results)
+                        denied_stop = self
+                            .run_concurrent_batch(session, std::mem::take(&mut concurrent_batch), cancel, &mut results)
                             .await?;
+                        if denied_stop {
+                            self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name, input });
+                            let msg = "skipped: turn stopped after permission denial".to_string();
+                            self.sink.emit(AgentEvent::ToolCallFinished {
+                                id: id.clone(),
+                                is_error: true,
+                                summary: msg.clone(),
+                            });
+                            let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                            self.persist_tool_result(session, block.clone()).await?;
+                            results[index] = Some(block);
+                            continue;
+                        }
                     }
-                    let (content, is_error) = self.run_tool_call(session, &id, &name, &input, cancel).await;
+                    let (content, is_error, stop_turn) = self.run_tool_call(session, &id, &name, &input, cancel).await;
                     let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
                     self.persist_tool_result(session, block.clone()).await?;
                     results[index] = Some(block);
+                    if stop_turn {
+                        denied_stop = true;
+                    }
                 }
             }
         }
-        if !concurrent_batch.is_empty() {
-            self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results).await?;
+        if !concurrent_batch.is_empty() && !denied_stop {
+            denied_stop = self.run_concurrent_batch(session, concurrent_batch, cancel, &mut results).await?;
         }
 
-        Ok(results.into_iter().map(|r| r.expect("every tool call produces a result")).collect())
+        let ordered = results.into_iter().map(|r| r.expect("every tool call produces a result")).collect();
+        Ok((ordered, denied_stop))
     }
 
+    /// Returns `true` when a plain user denial (`Deny { reason: None }`) requested stopping the turn.
     async fn run_concurrent_batch(
         &self,
         session: &mut SessionState,
         batch: Vec<ConcurrentCandidate>,
         cancel: &CancellationToken,
         results: &mut [Option<ContentBlock>],
-    ) -> Result<(), AgentError> {
+    ) -> Result<bool, AgentError> {
         // Authorize serially in model order so prompts and `AllowAlways` rules remain ordered.
         let mut prepared = Vec::new();
+        let mut denied_stop = false;
         for item in batch {
             self.sink.emit(AgentEvent::ToolCallStarted {
                 id: item.id.clone(),
                 name: item.name.clone(),
                 input: item.input.clone(),
             });
+            if denied_stop {
+                let msg = "skipped: turn stopped after permission denial".to_string();
+                self.sink.emit(AgentEvent::ToolCallFinished {
+                    id: item.id.clone(),
+                    is_error: true,
+                    summary: msg.clone(),
+                });
+                let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                self.persist_tool_result(session, block.clone()).await?;
+                results[item.index] = Some(block);
+                continue;
+            }
             if cancel.is_cancelled() {
                 let msg = "tool error: cancelled".to_string();
                 self.sink.emit(AgentEvent::ToolCallFinished {
@@ -649,16 +701,38 @@ impl Agent {
                         audit_id,
                     });
                 }
-                Err((reason, by)) => {
-                    let msg = format!("permission denied: {reason}");
-                    self.audit_denied(record, by, &msg);
+                Err(denied) => {
+                    let msg = format!("permission denied: {}", denied.message);
+                    self.audit_denied(record, denied.by, &msg);
                     let summary: String = msg.chars().take(200).collect();
                     self.sink.emit(AgentEvent::ToolCallFinished { id: item.id.clone(), is_error: true, summary });
                     let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
                     self.persist_tool_result(session, block.clone()).await?;
                     results[item.index] = Some(block);
+                    if denied.stop_turn {
+                        denied_stop = true;
+                    }
                 }
             }
+        }
+
+        if denied_stop {
+            // Do not execute tools that were authorized earlier in the same batch after a plain deny.
+            for call in prepared {
+                let msg = "skipped: turn stopped after permission denial".to_string();
+                if let (Some(audit), Some(aid)) = (&self.audit, call.audit_id) {
+                    audit.finish(&aid, ToolCallStatus::Interrupted, msg.clone());
+                }
+                self.sink.emit(AgentEvent::ToolCallFinished {
+                    id: call.id.clone(),
+                    is_error: true,
+                    summary: msg.clone(),
+                });
+                let block = ContentBlock::ToolResult { tool_use_id: call.id, content: msg, is_error: true };
+                self.persist_tool_result(session, block.clone()).await?;
+                results[call.index] = Some(block);
+            }
+            return Ok(true);
         }
 
         let mut in_flight: FuturesUnordered<_> = prepared
@@ -679,10 +753,10 @@ impl Agent {
             self.persist_tool_result(session, block.clone()).await?;
             results[index] = Some(block);
         }
-        Ok(())
+        Ok(false)
     }
 
-    /// Returns `(content_for_model, is_error)`.
+    /// Returns `(content_for_model, is_error, stop_turn)`.
     async fn run_tool_call(
         &self,
         session: &mut SessionState,
@@ -690,16 +764,16 @@ impl Agent {
         name: &str,
         input: &Value,
         cancel: &CancellationToken,
-    ) -> (String, bool) {
+    ) -> (String, bool, bool) {
         self.sink.emit(AgentEvent::ToolCallStarted { id: id.clone(), name: name.to_string(), input: input.clone() });
-        let (content, is_error) = if cancel.is_cancelled() {
-            ("tool error: cancelled".to_string(), true)
+        let (content, is_error, stop_turn) = if cancel.is_cancelled() {
+            ("tool error: cancelled".to_string(), true, false)
         } else {
             self.execute(session, id, name, input, cancel).await
         };
         let summary: String = content.chars().take(200).collect();
         self.sink.emit(AgentEvent::ToolCallFinished { id: id.clone(), is_error, summary });
-        (content, is_error)
+        (content, is_error, stop_turn)
     }
 
     async fn execute(
@@ -709,23 +783,23 @@ impl Agent {
         name: &str,
         input: &Value,
         cancel: &CancellationToken,
-    ) -> (String, bool) {
+    ) -> (String, bool, bool) {
         if name == TASK_TOOL {
             if session.depth >= MAX_SUBAGENT_DEPTH {
-                return ("subagents cannot spawn subagents".into(), true);
+                return ("subagents cannot spawn subagents".into(), true, false);
             }
             return match self.run_subagent(session, input, cancel).await {
-                Ok(summary) => (summary, false),
-                Err(e) => (e, true),
+                Ok(summary) => (summary, false, false),
+                Err(e) => (e, true, false),
             };
         }
         let Some(tool) = self.tools.get(name) else {
-            return (format!("unknown tool `{name}`"), true);
+            return (format!("unknown tool `{name}`"), true, false);
         };
         let ctx = ToolContext { session_id: session.id.clone(), cwd: session.cwd.clone(), cancel: cancel.clone() };
         let assessment = match tool.assess(input, &ctx) {
             Ok(a) => a,
-            Err(e) => return (format!("invalid tool call: {e}"), true),
+            Err(e) => return (format!("invalid tool call: {e}"), true, false),
         };
         let req = PermissionRequest {
             id: PermissionRequestId::new(session.fresh_id("perm")),
@@ -741,10 +815,10 @@ impl Agent {
         let record = self.audit_record(session, &req);
         let by = match self.authorize(session, req, cancel).await {
             Ok(by) => by,
-            Err((reason, by)) => {
-                let msg = format!("permission denied: {reason}");
-                self.audit_denied(record, by, &msg);
-                return (msg, true);
+            Err(denied) => {
+                let msg = format!("permission denied: {}", denied.message);
+                self.audit_denied(record, denied.by, &msg);
+                return (msg, true, denied.stop_turn);
             }
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
@@ -752,7 +826,7 @@ impl Agent {
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
             audit.finish(&aid, status, content.chars().take(500).collect());
         }
-        (content, is_error)
+        (content, is_error, false)
     }
 
     fn audit_record(&self, session: &SessionState, req: &PermissionRequest) -> Option<ToolCallRecord> {
@@ -800,10 +874,10 @@ impl Agent {
         session: &mut SessionState,
         req: PermissionRequest,
         cancel: &CancellationToken,
-    ) -> Result<ResolvedBy, (String, ResolvedBy)> {
+    ) -> Result<ResolvedBy, AuthDenied> {
         match session.permissions.evaluate(&req) {
             Verdict::Allow(by) => Ok(by),
-            Verdict::Deny(reason) => Err((reason, ResolvedBy::Rule)),
+            Verdict::Deny(reason) => Err(AuthDenied { message: reason, by: ResolvedBy::Rule, stop_turn: false }),
             Verdict::Ask => self.ask_human(session, req, cancel).await,
             Verdict::Classify => match &self.auto {
                 None => self.ask_human(session, req, cancel).await,
@@ -822,7 +896,11 @@ impl Agent {
                             allowed: false,
                             by: ResolvedBy::Classifier,
                         });
-                        Err((format!("blocked by auto-review: {reason}"), ResolvedBy::Classifier))
+                        Err(AuthDenied {
+                            message: format!("blocked by auto-review: {reason}"),
+                            by: ResolvedBy::Classifier,
+                            stop_turn: false,
+                        })
                     }
                     // TODO(M2): after N consecutive blocks/unsure, escalate to the human.
                     ClassifierVerdict::Unsure => self.ask_human(session, req, cancel).await,
@@ -836,7 +914,7 @@ impl Agent {
         session: &mut SessionState,
         req: PermissionRequest,
         cancel: &CancellationToken,
-    ) -> Result<ResolvedBy, (String, ResolvedBy)> {
+    ) -> Result<ResolvedBy, AuthDenied> {
         self.sink.emit(AgentEvent::PermissionRequested { request: req.clone() });
         let reply = tokio::select! {
             _ = cancel.cancelled() => PermissionReply::Deny { reason: Some("interrupted".into()) },
@@ -849,8 +927,11 @@ impl Agent {
                 session.permissions.add_rule(Rule::new(Effect::Allow, rule_scope, &req.action, &pattern));
                 (true, Ok(ResolvedBy::Human))
             }
-            PermissionReply::Deny { reason } => {
-                (false, Err((reason.unwrap_or_else(|| "denied by user".into()), ResolvedBy::Human)))
+            PermissionReply::Deny { reason: None } => {
+                (false, Err(AuthDenied { message: "denied by user".into(), by: ResolvedBy::Human, stop_turn: true }))
+            }
+            PermissionReply::Deny { reason: Some(reason) } => {
+                (false, Err(AuthDenied { message: reason, by: ResolvedBy::Human, stop_turn: false }))
             }
         };
         self.sink.emit(AgentEvent::PermissionResolved { request_id: req.id, allowed, by: ResolvedBy::Human });
@@ -959,6 +1040,12 @@ struct ConcurrentCandidate {
 enum ClassifiedCall {
     Concurrent(ConcurrentCandidate),
     Exclusive { index: usize, id: ToolCallId, name: String, input: Value },
+}
+
+struct AuthDenied {
+    message: String,
+    by: ResolvedBy,
+    stop_turn: bool,
 }
 
 struct PreparedToolCall {

@@ -24,6 +24,8 @@ pub enum StopReason {
     MaxTokens,
     /// A configured token or cost budget for this turn or session was exceeded.
     BudgetExceeded,
+    /// The user denied a tool call without providing alternative guidance (L3).
+    Denied,
     Interrupted,
     Error,
 }

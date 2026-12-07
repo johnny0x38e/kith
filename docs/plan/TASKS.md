@@ -46,8 +46,8 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-019 | `between_steps()` 固定顺序（L1） | done | K-012 | kith-core | step 之间按固定顺序：取 steer → 预算和步数 → 压缩 → `PreStep` hooks；原有测试不变 | 本提交 |
-| K-020 | 拒绝语义（L3） | todo | K-012 | kith-protocol, kith-core | `Deny { reason: None }` 结束 turn 并发 `StopReason::Denied`；有理由的拒绝作为 tool_result 继续；规则 deny 与分类器 block 行为不变 | 排在批次 3 是建议，待定 |
+| K-019 | `between_steps()` 固定顺序（L1） | done | K-012 | kith-core | step 之间按固定顺序：取 steer → 预算和步数 → 压缩 → `PreStep` hooks；原有测试不变 | `d6b2629` |
+| K-020 | 拒绝语义（L3） | done | K-012 | kith-protocol, kith-core | `Deny { reason: None }` 结束 turn 并发 `StopReason::Denied`；有理由的拒绝作为 tool_result 继续；规则 deny 与分类器 block 行为不变 | 本提交 |
 | K-021 | item 生命周期事件（L5） | todo | K-019 | kith-protocol, kith-core | 消息、工具调用、压缩、subagent 有 `item_id`；`ItemStarted` / `ItemDelta` / `ItemCompleted`；持久事件和瞬时事件分类 | 兼容现有事件消费者要有迁移方案 |
 | K-022 | 拆分 `entries.seq` 与事件序号 | todo | K-015, K-021 | kith-protocol, kith-store | 新增会话级事件序号，SSE `Last-Event-ID` 用它；delta 占序号但不落库；更新 architecture §2.2 和 §11.3 | 如果动了表结构：`0001_init.sql` 发布前可原地改（data-model D8） |
 | K-023 | Steering 三种形态与队列落库（L4） | todo | K-019, K-015 | kith-protocol, kith-core, kith-store | `Interrupt`、`Steer`（全部一次注入）、`SendMessage`（忙时排队，一条一个 turn）、「立即发送」；队列在 SQLite，重启不丢；被中断的 turn 里排队消息紧接着发 | |

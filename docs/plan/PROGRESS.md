@@ -5,7 +5,7 @@
 
 ## 下一步（next up）
 
-1. 继续 M1 批次 3：`K-020` 拒绝语义（L3），然后 `K-021`–`K-025`。
+1. 继续 M1 批次 3：`K-021` item 生命周期事件（L5）、`K-022` 拆分 `entries.seq` 与事件序号，然后 `K-023`–`K-025`。
 2. 独立工具和文档任务（`K-030` `glob`、`K-031` `grep`、`K-032`、`K-036`）可穿插推进。
 3. 需要 Johnny 提供 DeepSeek API key，才能做 `K-034`、`K-035`（真实样本和评测）。
 
@@ -13,7 +13,13 @@
 
 ## 2026-12-07
 
-### K-019：`between_steps()` 固定顺序重构（本提交）
+### K-020：拒绝语义与 `StopReason::Denied`（本提交）
+
+- `kith-protocol` 新增 `StopReason::Denied`。
+- `kith-core` 区分人类无理由拒绝（`PermissionReply::Deny { reason: None }`）与带理由拒绝：无理由拒绝跳过同批剩余工具调用（保留 `tool_use`/`tool_result` 配对）、取消同批尚未执行的并发预授权调用，并以 `StopReason::Denied` 结束当前 turn；带理由拒绝、规则 deny 与分类器 block 仍作为错误 `tool_result` 返回并继续循环。
+- 新增 `crates/kith-core/tests/deny_semantics.rs` 覆盖上述四类场景；下一步 `K-021` item 生命周期事件。
+
+### K-019：`between_steps()` 固定顺序重构（`d6b2629`）
 
 - `kith-core` 将 `Agent::run_turn` 的 step 边界检查抽出为 `between_steps()`，按 L1 固定顺序执行：取消检查与 steer 排空占位 → 步数与费用/token 预算检查 → 压缩检查 → `PreStep` hooks 占位。
 - 不改变现有行为，所有测试原样通过；下一步 `K-020` 拒绝语义（L3）。
