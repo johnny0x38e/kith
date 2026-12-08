@@ -8,10 +8,44 @@ use kith_core::audit::now_ms;
 use kith_core::provider::{ProviderRegistry, ProvidersConfig};
 use kith_store::layout::DataLayout;
 use kith_store::{Store, StoreHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Name of the optional non-secret provider configuration file under `$KITH_HOME`.
 pub const PROVIDERS_CONFIG_FILE: &str = "providers.toml";
+
+/// Name of the daemon PID file under `$KITH_HOME`.
+pub const PID_FILE_NAME: &str = "kithd.pid";
+
+/// RAII guard that writes `<home>/kithd.pid` on creation and removes it on drop (if it still
+/// belongs to this process).
+pub struct PidFileGuard {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl PidFileGuard {
+    pub fn acquire(home: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(home)?;
+        let path = home.join(PID_FILE_NAME);
+        let pid = std::process::id();
+        std::fs::write(&path, format!("{pid}\n"))?;
+        Ok(Self { path, pid })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PidFileGuard {
+    fn drop(&mut self) {
+        if let Ok(text) = std::fs::read_to_string(&self.path)
+            && text.trim().parse::<u32>().ok() == Some(self.pid)
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
 
 /// Load provider configuration from `<home>/providers.toml` if present, otherwise auto-discover
 /// from process environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `KITH_MODEL`).

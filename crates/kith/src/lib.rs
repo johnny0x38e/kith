@@ -1,5 +1,6 @@
-//! Kith CLI library: `kith run` execution and shared endpoint/locale helpers.
+//! Kith CLI library: `kith run`, `kith daemon`, and shared endpoint/locale helpers.
 
+pub mod daemon;
 pub mod run;
 
 use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};

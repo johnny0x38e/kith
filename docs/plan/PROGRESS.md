@@ -5,13 +5,23 @@
 
 ## 下一步（next up）
 
-1. **`K-045` `kith daemon start/stop/status`**，随后推进 **`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
+1. **`K-046` Anthropic Messages provider**，随后推进 **`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收（`kith run` 修拼写错误）**与 **`K-050` GitHub Actions CI**。
 
 ---
 
 ## 2026-12-08
 
-### K-044：`kith run` 命令（本提交）
+### K-045：`kith daemon start/stop/status`（本提交）
+
+- 在 `crates/kithd/src/lib.rs` 新增 `PidFileGuard`（写入 `$KITH_HOME/kithd.pid` 并在退出时仅删除属于当前 PID 的文件），在 `crates/kithd/src/main.rs` 增加 Unix `SIGTERM` 监听以支持优雅停止。
+- 在 `crates/kith/src/daemon.rs` 实现 `daemon_start`、`daemon_stop`、`daemon_status` 并接入 `kith daemon start/stop/status`（文案接入 `kith-i18n` 双语 `cli-daemon-*` 键）：
+  - `start`：若目标 `/healthz` 已就绪则幂等返回；否则后台拉起 `kithd`（日志写 `<home>/kithd.log`，附带后台回收线程防止长驻调用方留下僵尸进程）并轮询 `/healthz` 至就绪。
+  - `status`：结合 `/v1/version` 探测与 PID 文件存活检查输出运行状态（未运行时返回退出码 1）。
+  - `stop`：向 PID 文件记录的进程发送 `SIGTERM` 并等待退出，自动清理陈旧 PID 文件。
+- 新增 `crates/kith/tests/daemon_lifecycle.rs`（4 个集成测试，含真实 `kithd` 二进制拉起、幂等重复启动、状态探测、优雅停止与陈旧 PID 清理）与 2 个单测，全部通过。
+- 下一步：`K-046` Anthropic Messages provider。
+
+### K-044：`kith run` 命令（`f3be6bc`）
 
 - 在 `crates/kith-i18n/locales/{en,zh-CN}/main.ftl` 成对新增 `cli-*` 文案键（审批提示、风险级别、子代理归属、工具起止、重试提示、停止原因与错误），并通过 `kith-i18n` 双语键集一致测试。
 - 新增 `crates/kith/src/lib.rs` 与 `crates/kith/src/run.rs` 并接入 `crates/kith/src/main.rs`：

@@ -11,7 +11,7 @@
 use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, ensure_personal_principal, load_or_create_token};
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
-use kithd::{load_provider_registry, open_and_reconcile_store};
+use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -49,12 +49,24 @@ async fn main() -> anyhow::Result<()> {
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token, principal));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "kithd listening");
+    let _pid_guard = PidFileGuard::acquire(&home)?;
+    tracing::info!(%addr, pid = std::process::id(), "kithd listening");
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }
 
 async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
     let _ = tokio::signal::ctrl_c().await;
 }
 

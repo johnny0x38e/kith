@@ -71,7 +71,7 @@ enum Cmd {
     },
     /// Interactive chat in the terminal. (M3)
     Chat,
-    /// Daemon lifecycle. (M2: K-045)
+    /// Daemon lifecycle (`start` / `stop` / `status`).
     Daemon {
         #[command(subcommand)]
         action: DaemonCmd,
@@ -85,7 +85,11 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum DaemonCmd {
-    Start,
+    Start {
+        /// Optional path to the `kithd` executable.
+        #[arg(long)]
+        bin: Option<PathBuf>,
+    },
     Stop,
     Status,
 }
@@ -135,15 +139,7 @@ async fn main() -> ExitCode {
             }
         }
         Cmd::Chat => todo_cmd("chat", "M3", ""),
-        Cmd::Daemon { action } => todo_cmd(
-            match action {
-                DaemonCmd::Start => "daemon start",
-                DaemonCmd::Stop => "daemon stop",
-                DaemonCmd::Status => "daemon status",
-            },
-            "M2",
-            "",
-        ),
+        Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
         Cmd::Plugin { action } => todo_cmd(
             match action {
                 PluginCmd::List => "plugin list",
@@ -154,6 +150,92 @@ async fn main() -> ExitCode {
             "M3",
             "",
         ),
+    }
+}
+
+async fn handle_daemon(action: DaemonCmd, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
+    use kith::daemon::{DaemonStatus, StartOutcome, StopOutcome, daemon_start, daemon_status, daemon_stop};
+    use kith_i18n::{FluentValue, I18n};
+    use std::time::Duration;
+
+    let i18n = I18n::global();
+    match action {
+        DaemonCmd::Start { bin } => match daemon_start(home, ep, bin.as_deref(), Duration::from_secs(5)).await {
+            Ok(StartOutcome::Started { pid, url }) => {
+                println!(
+                    "{}",
+                    i18n.t_args(
+                        locale,
+                        "cli-daemon-started",
+                        &[("pid", FluentValue::from(pid)), ("url", FluentValue::from(url.as_str()))],
+                    )
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(StartOutcome::AlreadyRunning { url }) => {
+                println!(
+                    "{}",
+                    i18n.t_args(locale, "cli-daemon-already-running", &[("url", FluentValue::from(url.as_str()))])
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
+                );
+                ExitCode::from(1)
+            }
+        },
+        DaemonCmd::Stop => match daemon_stop(home, Duration::from_secs(5)).await {
+            Ok(StopOutcome::Stopped { pid }) => {
+                println!("{}", i18n.t_args(locale, "cli-daemon-stopped-ok", &[("pid", FluentValue::from(pid))]));
+                ExitCode::SUCCESS
+            }
+            Ok(StopOutcome::NotRunning) => {
+                println!("{}", i18n.t(locale, "cli-daemon-not-running"));
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
+                );
+                ExitCode::from(1)
+            }
+        },
+        DaemonCmd::Status => match daemon_status(home, ep).await {
+            DaemonStatus::Running { pid: Some(pid), version, url } => {
+                println!(
+                    "{}",
+                    i18n.t_args(
+                        locale,
+                        "cli-daemon-running",
+                        &[
+                            ("pid", FluentValue::from(pid)),
+                            ("version", FluentValue::from(version.as_str())),
+                            ("url", FluentValue::from(url.as_str())),
+                        ],
+                    )
+                );
+                ExitCode::SUCCESS
+            }
+            DaemonStatus::Running { pid: None, version, url } => {
+                println!(
+                    "{}",
+                    i18n.t_args(
+                        locale,
+                        "cli-daemon-running-no-pid",
+                        &[("version", FluentValue::from(version.as_str())), ("url", FluentValue::from(url.as_str()))],
+                    )
+                );
+                ExitCode::SUCCESS
+            }
+            DaemonStatus::Stopped { url, .. } => {
+                println!("{}", i18n.t_args(locale, "cli-daemon-stopped", &[("url", FluentValue::from(url.as_str()))]));
+                ExitCode::from(1)
+            }
+        },
     }
 }
 
