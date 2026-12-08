@@ -78,16 +78,16 @@
 ### K-048：断线重连不丢事件的集成测试（`a999df8`）
 
 - 在 `crates/kithd/tests/client_http_sse.rs` 新增 2 个基于真实回环 TCP 与 `HttpSseTransport` 的断线重连测试：
-  - `reconnect_mid_multi_step_turn_preserves_every_durable_event_without_duplicates`：在 `read` → `write`（人工审批）→ 最终回复的多步 turn 中，客户端中途主动断开并携带 `Last-Event-ID` 重连两次；断言每次收到的 `seq` 严格递增无重复，且合并后的持久事件序列与全程在线的参考观察者逐条完全一致。
-  - `slow_http_sse_client_recovers_via_resync_and_snapshot`：在通道容量为 2 时触发慢订阅者滞后，验证 `HttpSseTransport` 收到 `ClientError::ResyncRequired`，通过 `get_session` 对账并从 `last_event_seq` 重新订阅后正常接收下一轮事件。
+    - `reconnect_mid_multi_step_turn_preserves_every_durable_event_without_duplicates`：在 `read` → `write`（人工审批）→ 最终回复的多步 turn 中，客户端中途主动断开并携带 `Last-Event-ID` 重连两次；断言每次收到的 `seq` 严格递增无重复，且合并后的持久事件序列与全程在线的参考观察者逐条完全一致。
+    - `slow_http_sse_client_recovers_via_resync_and_snapshot`：在通道容量为 2 时触发慢订阅者滞后，验证 `HttpSseTransport` 收到 `ClientError::ResyncRequired`，通过 `get_session` 对账并从 `last_event_seq` 重新订阅后正常接收下一轮事件。
 - 下一步：`K-049` 端到端验收（`kith run` 修拼写错误）。
 
 ### K-046：Anthropic Messages provider（`608a00b`）
 
 - 在 `crates/kith-core/src/provider/anthropic.rs`（含 `anthropic/request.rs`、`anthropic/stream.rs`）实现 Anthropic Messages API 适配层（`/v1/messages`，`x-api-key`、`anthropic-version: 2023-06-01`）：
-  - 请求构造：支持 `system`、`tools`、`thinking.budget_tokens`（开启思考时省略 `temperature`）、相邻同角色消息合并；按 L11 规则仅在 `(provider, model)` 完全一致时回放带 `signature` 的 `thinking` 块或带 `encrypted` 的 `redacted_thinking` 块，跨模型/跨 provider 或无签名时丢弃。
-  - 流式解码：解析 `message_start`（汇总 `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`）、`content_block_start/delta/stop`（`text_delta`、`thinking_delta`、`signature_delta`、`redacted_thinking`、分片 `input_json_delta` 工具调用）、`message_delta`、`message_stop`、流中途 `overloaded_error`（映射为可重试 529）及截断流检测。
-  - 接入 `ProviderRegistry`（`ProviderKind::Anthropic` 与 `ANTHROPIC_API_KEY` 自动发现），`Debug` 输出脱敏 API key。
+    - 请求构造：支持 `system`、`tools`、`thinking.budget_tokens`（开启思考时省略 `temperature`）、相邻同角色消息合并；按 L11 规则仅在 `(provider, model)` 完全一致时回放带 `signature` 的 `thinking` 块或带 `encrypted` 的 `redacted_thinking` 块，跨模型/跨 provider 或无签名时丢弃。
+    - 流式解码：解析 `message_start`（汇总 `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`）、`content_block_start/delta/stop`（`text_delta`、`thinking_delta`、`signature_delta`、`redacted_thinking`、分片 `input_json_delta` 工具调用）、`message_delta`、`message_stop`、流中途 `overloaded_error`（映射为可重试 529）及截断流检测。
+    - 接入 `ProviderRegistry`（`ProviderKind::Anthropic` 与 `ANTHROPIC_API_KEY` 自动发现），`Debug` 输出脱敏 API key。
 - 新增 3 份离线 SSE 样本（`crates/kith-core/tests/fixtures/anthropic/*.sse`）与 5 个测试（`crates/kith-core/tests/anthropic_provider.rs`），全部离线通过，`FakeProvider` 不受影响。
 - 下一步：`K-048` 断线重连不丢事件的集成测试。
 
@@ -95,9 +95,9 @@
 
 - 在 `crates/kithd/src/lib.rs` 新增 `PidFileGuard`（写入 `$KITH_HOME/kithd.pid` 并在退出时仅删除属于当前 PID 的文件），在 `crates/kithd/src/main.rs` 增加 Unix `SIGTERM` 监听以支持优雅停止。
 - 在 `crates/kith/src/daemon.rs` 实现 `daemon_start`、`daemon_stop`、`daemon_status` 并接入 `kith daemon start/stop/status`（文案接入 `kith-i18n` 双语 `cli-daemon-*` 键）：
-  - `start`：若目标 `/healthz` 已就绪则幂等返回；否则后台拉起 `kithd`（日志写 `<home>/kithd.log`，附带后台回收线程防止长驻调用方留下僵尸进程）并轮询 `/healthz` 至就绪。
-  - `status`：结合 `/v1/version` 探测与 PID 文件存活检查输出运行状态（未运行时返回退出码 1）。
-  - `stop`：向 PID 文件记录的进程发送 `SIGTERM` 并等待退出，自动清理陈旧 PID 文件。
+    - `start`：若目标 `/healthz` 已就绪则幂等返回；否则后台拉起 `kithd`（日志写 `<home>/kithd.log`，附带后台回收线程防止长驻调用方留下僵尸进程）并轮询 `/healthz` 至就绪。
+    - `status`：结合 `/v1/version` 探测与 PID 文件存活检查输出运行状态（未运行时返回退出码 1）。
+    - `stop`：向 PID 文件记录的进程发送 `SIGTERM` 并等待退出，自动清理陈旧 PID 文件。
 - 新增 `crates/kith/tests/daemon_lifecycle.rs`（4 个集成测试，含真实 `kithd` 二进制拉起、幂等重复启动、状态探测、优雅停止与陈旧 PID 清理）与 2 个单测，全部通过。
 - 下一步：`K-046` Anthropic Messages provider。
 
@@ -105,9 +105,9 @@
 
 - 在 `crates/kith-i18n/locales/{en,zh-CN}/main.ftl` 成对新增 `cli-*` 文案键（审批提示、风险级别、子代理归属、工具起止、重试提示、停止原因与错误），并通过 `kith-i18n` 双语键集一致测试。
 - 新增 `crates/kith/src/lib.rs` 与 `crates/kith/src/run.rs` 并接入 `crates/kith/src/main.rs`：
-  - 自动读取 `$KITH_HOME/token`（支持 `--token`/`KITH_TOKEN` 覆盖）与 `--locale`/`KITH_LOCALE`/`LC_ALL`/`LANG`。
-  - `kith run <PROMPT>` 支持 `--session`、`--profile`、`--model`、`--cwd`、`--mode`，向 `stdout` 实时流式输出模型文本，向 `stderr` 输出本地化工具状态与重试提示；遇到 `PermissionRequested` 时在终端交互询问（`a` 仅此一次 / `A` 本会话总是允许 / `d` 拒绝 / `d <理由>`），并支持 `Ctrl+C` 发送 `interrupt` 与 `ResyncRequired` 自动拉取快照重连。
-  - 退出码映射：`EndTurn -> 0`、`Error -> 1`、`Denied -> 2`、`MaxSteps`/`MaxTokens`/`BudgetExceeded -> 3`、`Interrupted -> 130`。
+    - 自动读取 `$KITH_HOME/token`（支持 `--token`/`KITH_TOKEN` 覆盖）与 `--locale`/`KITH_LOCALE`/`LC_ALL`/`LANG`。
+    - `kith run <PROMPT>` 支持 `--session`、`--profile`、`--model`、`--cwd`、`--mode`，向 `stdout` 实时流式输出模型文本，向 `stderr` 输出本地化工具状态与重试提示；遇到 `PermissionRequested` 时在终端交互询问（`a` 仅此一次 / `A` 本会话总是允许 / `d` 拒绝 / `d <理由>`），并支持 `Ctrl+C` 发送 `interrupt` 与 `ResyncRequired` 自动拉取快照重连。
+    - 退出码映射：`EndTurn -> 0`、`Error -> 1`、`Denied -> 2`、`MaxSteps`/`MaxTokens`/`BudgetExceeded -> 3`、`Interrupted -> 130`。
 - 新增 `crates/kith/tests/run_cmd.rs`（2 个端到端集成测试）与 `run::tests`（2 个单测），覆盖中文审批写文件（退出码 0）与英文拒绝（退出码 2）。
 - 下一步：`K-045` `kith daemon start/stop/status`。
 
@@ -128,9 +128,9 @@
 ### K-042：provider 配置与密钥读取（`888e93f`）
 
 - 在 `crates/kith-core/src/provider/registry.rs` 新增 `ProvidersConfig`、`ProviderEntryConfig`、`ProviderKind`、`ProviderRegistry`、`UnconfiguredProvider` 与 `parse_model_spec`：
-  - 配置（`$KITH_HOME/providers.toml`）仅记录非敏感字段和环境变量名（`api_key_env`，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`），原始密钥只从进程环境变量读取，不写入配置文件或 SQLite；支持本地无密钥 OpenAI-compatible 服务（`require_api_key = false`）。
-  - 无 `providers.toml` 时从环境变量自动发现 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 及可选 `KITH_MODEL` 覆盖；无任何密钥时回退到 `UnconfiguredProvider`（允许 `kithd` 正常启动并在发起 turn 时返回清晰的 `Auth` 错误）。
-  - `ProviderRegistry::resolve` 解析 `provider/model` 或裸模型名，返回对应 `Arc<dyn Provider>`、裸模型名和规范 `provider/model` 字符串。
+    - 配置（`$KITH_HOME/providers.toml`）仅记录非敏感字段和环境变量名（`api_key_env`，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`），原始密钥只从进程环境变量读取，不写入配置文件或 SQLite；支持本地无密钥 OpenAI-compatible 服务（`require_api_key = false`）。
+    - 无 `providers.toml` 时从环境变量自动发现 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 及可选 `KITH_MODEL` 覆盖；无任何密钥时回退到 `UnconfiguredProvider`（允许 `kithd` 正常启动并在发起 turn 时返回清晰的 `Auth` 错误）。
+    - `ProviderRegistry::resolve` 解析 `provider/model` 或裸模型名，返回对应 `Arc<dyn Provider>`、裸模型名和规范 `provider/model` 字符串。
 - 接入 `kithd`：`SessionManagerConfig` 改为持有 `ProviderRegistry`，会话按 `provider/model` 路由到对应 provider 并将规范 `provider/model` 存入 `sessions.model`；`kithd` 启动入口 `main.rs` 现已加载 provider 配置并直接挂载带安全与 Bearer 鉴权的完整 `api_router_with_auth`。
 - 补充 `kith-core` 单测（3 项）与 `kithd` 多 provider 路由/未知 provider 返回 400 集成测试；格式、`clippy`、`check-desktop`、`check-wasm` 与测试全部通过。
 - 下一步：`K-047` 会话列表和重启后恢复。
@@ -140,26 +140,26 @@
 - Johnny 确认 Q5（M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS）、Q4（M2 仅 HTTP+SSE）与 `K-050`（添加 GitHub Actions CI），同步更新 `docs/plan/ROADMAP.md` 与 `docs/plan/TASKS.md`。
 - 在 `crates/kith-store/src/repo.rs` 新增 `Store::ensure_personal_principal`，首次启动自动创建 `personal` 工作区（`default`）、管理员（`local`）与 `daily_assistant` 默认 profile（`default`），重复调用幂等返回现有管理员 `Principal`。
 - 在 `crates/kithd/src/auth.rs` 与 `routes.rs` 实现：
-  - `ListenConfig`：默认监听 `127.0.0.1:7433`，未显式开启远程暴露时拒绝绑定非回环地址。
-  - `load_or_create_token`：在 `$KITH_HOME/token`（默认 `~/.kith/token`）以 `0600` 权限原子生成或复用 32 字节随机 hex token。
-  - `security_and_auth_middleware` 与 `api_router_with_auth`：校验 `Host`（防 DNS rebinding）、校验 `Origin`（防跨站请求）、拒绝写操作非 `application/json` 的 `Content-Type`（允许无请求体的 `POST .../interrupt`），除 `/healthz` 与 `/v1/version` 外要求 `Authorization: Bearer <token>`（常量时间比对）并将解析出的 `Principal` 写入请求扩展。
+    - `ListenConfig`：默认监听 `127.0.0.1:7433`，未显式开启远程暴露时拒绝绑定非回环地址。
+    - `load_or_create_token`：在 `$KITH_HOME/token`（默认 `~/.kith/token`）以 `0600` 权限原子生成或复用 32 字节随机 hex token。
+    - `security_and_auth_middleware` 与 `api_router_with_auth`：校验 `Host`（防 DNS rebinding）、校验 `Origin`（防跨站请求）、拒绝写操作非 `application/json` 的 `Content-Type`（允许无请求体的 `POST .../interrupt`），除 `/healthz` 与 `/v1/version` 外要求 `Authorization: Bearer <token>`（常量时间比对）并将解析出的 `Principal` 写入请求扩展。
 - 新增 `crates/kithd/tests/auth_security.rs`（4 个集成测试）与 `auth::tests`（4 个新单测），`kithd` 共 33 个测试与 `kith-store` 47 个测试全部通过。
 - 下一步：`K-042` provider 配置与密钥读取。
 
 ### K-040：审批、中断、steer 接口（`27d723a`）
 
 - 在 `crates/kithd/src/routes.rs` 新增三个会话控制端点：
-  - `POST /v1/sessions/{id}/permissions/{pid}`：接收 `PermissionReply` JSON，委托 `SessionManager::resolve_permission` 校验规则作用域权限并解除审批等待；已处理或不存在的 `pid` 返回 `404`，非管理员尝试授予 `Workspace` 级永久规则返回 `403`。
-  - `POST /v1/sessions/{id}/interrupt`：取消运行中的 turn 及挂起的审批等待，返回 `{ session_id, interrupted }`。
-  - `POST /v1/sessions/{id}/steer`：接收 `{ text, now? }`（空文本返回 `400`），默认按 `steer` 在下次 step 边界注入，`now: true` 时按 L4 `SendNow` 先中断当前 turn 再投递，返回 `202 Accepted`。
+    - `POST /v1/sessions/{id}/permissions/{pid}`：接收 `PermissionReply` JSON，委托 `SessionManager::resolve_permission` 校验规则作用域权限并解除审批等待；已处理或不存在的 `pid` 返回 `404`，非管理员尝试授予 `Workspace` 级永久规则返回 `403`。
+    - `POST /v1/sessions/{id}/interrupt`：取消运行中的 turn 及挂起的审批等待，返回 `{ session_id, interrupted }`。
+    - `POST /v1/sessions/{id}/steer`：接收 `{ text, now? }`（空文本返回 `400`），默认按 `steer` 在下次 step 边界注入，`now: true` 时按 L4 `SendNow` 先中断当前 turn 再投递，返回 `202 Accepted`。
 - 在 `crates/kithd/tests/session_routes.rs` 补充 3 个集成测试（`kithd` 共 25 个测试全部通过），覆盖 HTTP 审批通过与重复审批 404、审批等待被 `interrupt` 取消及非管理员 `403` 拦截、`steer` 注入与 `now: true` 抢占。
 - 下一步：确认 Q5 后推进 `K-041`（loopback 监听与 token 鉴权），或先推进 `K-042` / `K-043` / `K-046`。
 
 ### K-039：SSE 事件流与断线续传（`7bb9191`）
 
 - 在 `crates/kithd/src/routes.rs` 新增 `GET /v1/sessions/{id}/events` SSE 端点：
-  - 解析 `Last-Event-ID` 请求头（并支持 `?after_seq` 查询参数，非法值返回 `400 Bad Request`），在升级为 `text/event-stream` 前先通过 `SessionManager::subscribe` 完成权限和会话存在性校验（缺失或跨用户返回 `404`）。
-  - 正常事件帧以事件 `seq` 作为 SSE `id:`、`EventEnvelope` JSON 作为 `data:`；收到 `SubscriptionError::ResyncRequired` 时发出 `event: resync`（携带 `session_id` 与 `skipped`）并主动结束流，提示客户端拉取快照后重连；附带 15s keep-alive 注释心跳。
+    - 解析 `Last-Event-ID` 请求头（并支持 `?after_seq` 查询参数，非法值返回 `400 Bad Request`），在升级为 `text/event-stream` 前先通过 `SessionManager::subscribe` 完成权限和会话存在性校验（缺失或跨用户返回 `404`）。
+    - 正常事件帧以事件 `seq` 作为 SSE `id:`、`EventEnvelope` JSON 作为 `data:`；收到 `SubscriptionError::ResyncRequired` 时发出 `event: resync`（携带 `session_id` 与 `skipped`）并主动结束流，提示客户端拉取快照后重连；附带 15s keep-alive 注释心跳。
 - 新增 `crates/kithd/tests/session_sse.rs`（4 个集成测试），覆盖实时流与 `id:` 序号校验、客户端中途断开后经 `Last-Event-ID` 补发持久事件并继续接收下一轮实时事件、慢订阅者收到 `resync` 帧后流关闭，以及非法 `Last-Event-ID` / 跨用户 / 不存在会话的错误响应。
 - 下一步：`K-040` 审批、中断、steer 接口。
 
@@ -167,19 +167,19 @@
 
 - 在 `crates/kithd/src/auth.rs` 新增 `RequestPrincipal` 提取器：优先读取认证中间件写入请求扩展的 `Principal`，无中间件时回退到 `AppState::default_principal`，两者均缺省时返回 `401 Unauthorized`。
 - 在 `crates/kithd/src/routes.rs` 实现 `AppState`、统一 JSON 错误映射 `ApiError` 及 `api_router`：
-  - `POST /v1/sessions`（`201 Created`）：支持显式指定当前用户自己的 `profile_id`（通过 `Store::principal` 校验归属，防止跨用户越权）及可选 `cwd` / `model` / `permission_mode`。
-  - `GET /v1/sessions/{id}`（`200 OK`）：返回 `SessionSnapshot`（元数据、活跃分支已提交消息与挂起审批列表）。
-  - `POST /v1/sessions/{id}/messages`（`202 Accepted`）：校验非空消息体后投递给 `SessionManager::send_message`，返回 `started` 或 `queued`。
+    - `POST /v1/sessions`（`201 Created`）：支持显式指定当前用户自己的 `profile_id`（通过 `Store::principal` 校验归属，防止跨用户越权）及可选 `cwd` / `model` / `permission_mode`。
+    - `GET /v1/sessions/{id}`（`200 OK`）：返回 `SessionSnapshot`（元数据、活跃分支已提交消息与挂起审批列表）。
+    - `POST /v1/sessions/{id}/messages`（`202 Accepted`）：校验非空消息体后投递给 `SessionManager::send_message`，返回 `started` 或 `queued`。
 - 新增 `crates/kithd/tests/session_routes.rs`（4 个集成测试，使用 `FakeProvider` 与 `tower::ServiceExt::oneshot`），覆盖创建会话、202 投递与快照校验、显式 profile 选择与跨用户 profile 拒绝、401/400/404 错误映射与跨用户会话隔离，以及 `/healthz`、`/v1/version` 免鉴权访问。
 - 下一步：`K-039` SSE 事件流与断线续传。
 
 ### K-037：kithd 会话管理器（`68d8710`）
 
 - 为 `kithd` 增加库入口 `crates/kithd/src/lib.rs` 并实现 `crates/kithd/src/session.rs`：
-  - `SessionManager` 负责创建会话（按 `Principal` 校验租户与 profile 归属、应用 profile 的默认权限模式、模型与 `RunLimits`）、按需从 SQLite 恢复既有会话，以及后台运行 turn（`send_message`、`steer`、`send_now`、`interrupt`、`resolve_permission`、`snapshot`、`subscribe`、`wait_idle`）。
-  - `EventHub` 实现 `EventSink`：在同一把短临界区锁内依次分配会话级单调 `seq`、向 `StoreHandle` 入队持久化事件（`ItemDelta` 仅广播不写库）并向有界 `broadcast` 通道发送事件；忽略无订阅者时的发送错误，保证客户端全部断开后后台 turn 继续运行。
-  - `EventSubscription` 先订阅实时通道再查 `session_events`，通过 `replayed_through` 去重完成 `Last-Event-ID` 补发到实时流的衔接；慢订阅者滞后时返回 `SubscriptionError::ResyncRequired`。
-  - `SessionApprover` 桥接 `Approver` trait 与挂起审批表，等待审批时更新状态为 `waiting_permission`，取消或超时通过 drop guard 清理挂起项并恢复状态；转发 `AllowAlways` 前按 `kith_protocol::authz` 校验 `Workspace` / `Profile` 规则作用域权限。
+    - `SessionManager` 负责创建会话（按 `Principal` 校验租户与 profile 归属、应用 profile 的默认权限模式、模型与 `RunLimits`）、按需从 SQLite 恢复既有会话，以及后台运行 turn（`send_message`、`steer`、`send_now`、`interrupt`、`resolve_permission`、`snapshot`、`subscribe`、`wait_idle`）。
+    - `EventHub` 实现 `EventSink`：在同一把短临界区锁内依次分配会话级单调 `seq`、向 `StoreHandle` 入队持久化事件（`ItemDelta` 仅广播不写库）并向有界 `broadcast` 通道发送事件；忽略无订阅者时的发送错误，保证客户端全部断开后后台 turn 继续运行。
+    - `EventSubscription` 先订阅实时通道再查 `session_events`，通过 `replayed_through` 去重完成 `Last-Event-ID` 补发到实时流的衔接；慢订阅者滞后时返回 `SubscriptionError::ResyncRequired`。
+    - `SessionApprover` 桥接 `Approver` trait 与挂起审批表，等待审批时更新状态为 `waiting_permission`，取消或超时通过 drop guard 清理挂起项并恢复状态；转发 `AllowAlways` 前按 `kith_protocol::authz` 校验 `Workspace` / `Profile` 规则作用域权限。
 - 在 `kith-core` 为 `SessionState` 新增 `advance_id_counter()`，防止守护进程重启后加载旧会话时新生成的 entry / item / permission ID 与 SQLite 已有主键冲突。
 - 新增 `crates/kithd/tests/session_manager.rs`（11 个集成测试），覆盖租户隔离、事件持久化与顺序广播、客户端中途断开后 turn 继续及重连补发、慢订阅者 `ResyncRequired`、审批通过与审计、审批中断与非管理员越权拦截、follow-up 排队、`steer`、`send_now`、provider 报错收尾及重启恢复；全量测试、`clippy`、`check-desktop` 与 `check-wasm` 均通过。
 - 另记录决定：暂不升级 `gpui-kit`（保持 `=0.12.0`），留待 M3 启动 `K-051` GUI 调研时再一并评估升级至 ≥ `0.13.x`。
@@ -200,14 +200,14 @@
 - 新增 `crates/kith-core/examples/eval_deepseek.rs`（支持环境变量或本地 gitignored `env.development`/`.env` 读取 `DEEPSEEK_API_KEY`，不参与离线 `cargo test`），覆盖 5 类端到端任务：读改拼写错误（`read` + `edit` + read-before-write）、`glob` + `grep` 统计（含 `.gitignore` 过滤）、多文件并行读取汇总、新建脚本并执行验证（`write` + `bash`）、并行 `task` subagent 委派与用量汇总。
 - 在 `deepseek-flash` 上实测基线结果（2026-12-07）：
 
-| 任务 | 结果 | 步数 | 工具调用 | input tokens | output tokens | cache read | reasoning tokens | 耗时 (ms) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `typo_fix` | PASS | 3 | 2 | 3,013 | 167 | 1,664 | 23 | 2,495 |
-| `glob_grep_count` | PASS | 3 | 4 | 3,398 | 472 | 2,688 | 72 | 4,043 |
-| `multi_file_read` | PASS | 3 | 4 | 3,009 | 259 | 2,304 | 4 | 2,750 |
-| `create_and_run_script` | PASS | 5 | 4 | 6,129 | 464 | 4,992 | 185 | 5,208 |
-| `subagent_delegation` | PASS | 4 | 4 | 10,403 | 1,150 | 7,168 | 167 | 7,294 |
-| **合计** | **5/5 (100%)** | **18** | **18** | **25,952** | **2,512** | **18,816 (72.5%)** | **451** | **21,790** |
+| 任务                    | 结果           |   步数 | 工具调用 | input tokens | output tokens |         cache read | reasoning tokens |  耗时 (ms) |
+| ----------------------- | -------------- | -----: | -------: | -----------: | ------------: | -----------------: | ---------------: | ---------: |
+| `typo_fix`              | PASS           |      3 |        2 |        3,013 |           167 |              1,664 |               23 |      2,495 |
+| `glob_grep_count`       | PASS           |      3 |        4 |        3,398 |           472 |              2,688 |               72 |      4,043 |
+| `multi_file_read`       | PASS           |      3 |        4 |        3,009 |           259 |              2,304 |                4 |      2,750 |
+| `create_and_run_script` | PASS           |      5 |        4 |        6,129 |           464 |              4,992 |              185 |      5,208 |
+| `subagent_delegation`   | PASS           |      4 |        4 |       10,403 |         1,150 |              7,168 |              167 |      7,294 |
+| **合计**                | **5/5 (100%)** | **18** |   **18** |   **25,952** |     **2,512** | **18,816 (72.5%)** |          **451** | **21,790** |
 
 - 同步更新 `.gitignore`（忽略 `env.development`、`.env`、`.env.*`）与 `docs/plan/ROADMAP.md`；**M1 全部 23 项任务完成**，下一步进入 M2（`K-037` kithd 会话管理器）。
 

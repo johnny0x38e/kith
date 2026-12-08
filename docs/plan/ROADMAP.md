@@ -11,12 +11,12 @@
 
 ### 1.1 编号对照（避免混淆）
 
-| 编号 | 出处 | 内容 |
-|---|---|---|
+| 编号   | 出处                                       | 内容                                                                                                       |
+| ------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | L1–L11 | 本路线图、`docs/research/agent-loop.md` §6 | 主循环的 11 个决策点，Johnny 于 2026-12-07 全部采纳推荐方案（原编号 D1–D11，已在 `K-036` 统一改为 L1–L11） |
-| D1–D10 | `docs/data-model.md` §9 | 数据模型的决定 |
-| Q1–Q17 | `docs/architecture.md` §16 | 架构开放问题 |
-| K-nnn | `TASKS.md` | 任务编号 |
+| D1–D10 | `docs/data-model.md` §9                    | 数据模型的决定                                                                                             |
+| Q1–Q17 | `docs/architecture.md` §16                 | 架构开放问题                                                                                               |
+| K-nnn  | `TASKS.md`                                 | 任务编号                                                                                                   |
 
 > `docs/research/agent-loop.md` §6 已通过 `K-036` 改为 L1–L11（保留与旧编号 D1–D11 的对照说明）。
 
@@ -24,14 +24,14 @@
 
 原来的 M0–M3 太粗，也没有把主循环加固单独列出来。这里拆成 M0–M5（拆分方式是建议，待定）：
 
-| 本路线图 | 对应 architecture §15 |
-|---|---|
-| M0 基础（已完成） | M0 的一部分（骨架、provider、数据模型） |
-| M1 Agent 核心 | M0 的工具、`SessionStore`，加上主循环调研的 L1–L11 |
-| M2 服务与 CLI 端到端 | M0 的 `kithd`、CLI、验收 |
-| M3 可日用的单机版 | M1 |
-| M4 多端、多用户、插件 | M2 |
-| M5 加固与扩展 | M3 |
+| 本路线图              | 对应 architecture §15                              |
+| --------------------- | -------------------------------------------------- |
+| M0 基础（已完成）     | M0 的一部分（骨架、provider、数据模型）            |
+| M1 Agent 核心         | M0 的工具、`SessionStore`，加上主循环调研的 L1–L11 |
+| M2 服务与 CLI 端到端  | M0 的 `kithd`、CLI、验收                           |
+| M3 可日用的单机版     | M1                                                 |
+| M4 多端、多用户、插件 | M2                                                 |
+| M5 加固与扩展         | M3                                                 |
 
 ## 2. 已决定事项汇总
 
@@ -51,19 +51,19 @@
 
 ### 2.2 主循环 L1–L11（2026-12-07 全部采纳，详见 `docs/research/agent-loop.md` §6）
 
-| 编号 | 决定 |
-|---|---|
-| L1 | 保持单函数 loop，step 之间抽成固定顺序的 `between_steps()`：取 steer → 检查预算和步数 → 检查压缩 → `PreStep` hooks |
-| L2 | 只读工具并发、其他工具独占：`ToolSpec.read_only` 且 `assess` 为 R0 才并发；审批串行、按模型顺序；结果按模型顺序提交；`task` 按读锁处理，上限 4 个。流式中途就开跑的做法先不做 |
-| L3 | 普通拒绝（无理由）结束 turn，新增 `StopReason::Denied`；带理由的拒绝作为 tool_result 返回，继续循环。规则 deny 和分类器 block 仍按错误返回 |
-| L4 | Steering 三种形态：`Interrupt`、`Steer`（同一 turn 内注入，一次注入全部）、`SendMessage`（忙时排队，一条一个 turn）；「立即发送」= 先 interrupt 再 steer；两个队列落 SQLite |
-| L5 | 事件引入 item 生命周期（start / delta / done），每条消息和工具调用有自己的 id；持久事件落库，delta 只广播不落库 |
-| L6 | 两层重试：最多 5 次，1s 起 ×2，单次封顶 30s，±20% 抖动；`Retry-After` 优先，最多认 5 分钟；只重试 429、5xx、529、传输错误、DeepSeek `insufficient_system_resource`；工具一旦开始执行，该 step 不再重放 |
-| L7 | 主会话 `max_steps` 提到 200；到上限后禁用工具，让模型写总结；加 token / 费用预算（含 subagent）；`MaxTokens` 带 tool call 时全部判失败不执行，不带时用新增的 `StopReason::MaxTokens` |
-| L8 | 压缩用 provider 返回的真实 usage，工具结果追加后也检查一次；窗口未知按 64k；加绝对上限 `compact_cap_tokens`（默认不设）；压缩请求本身溢出时从最旧条目开始删后重试；后台预先做摘要留到 M4 |
-| L9 | 每个工具结果完成就落一条 entry，发给模型时按 tool_use 顺序合并；加载时补齐没有结果的 tool_use（"interrupted"）；kithd 启动时把运行中的 turn 标成 `Interrupted` |
-| L10 | Subagent 深度保持 1，同一 step 的多个 `task` 可并发（上限 4）；返回结构化结果（最终文字、`child_session_id`、steps、tokens、`stop_reason`）；子会话有自己的 token 和墙钟预算；被截断时先拿总结；`resume` 留到 M4 |
-| L11 | `ContentBlock::Thinking` 增加 `origin { provider, model }` 和可选的 `signature` / `encrypted`；只对同一模型回放，换模型就丢；压缩摘要不写 thinking |
+| 编号 | 决定                                                                                                                                                                                                             |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1   | 保持单函数 loop，step 之间抽成固定顺序的 `between_steps()`：取 steer → 检查预算和步数 → 检查压缩 → `PreStep` hooks                                                                                               |
+| L2   | 只读工具并发、其他工具独占：`ToolSpec.read_only` 且 `assess` 为 R0 才并发；审批串行、按模型顺序；结果按模型顺序提交；`task` 按读锁处理，上限 4 个。流式中途就开跑的做法先不做                                    |
+| L3   | 普通拒绝（无理由）结束 turn，新增 `StopReason::Denied`；带理由的拒绝作为 tool_result 返回，继续循环。规则 deny 和分类器 block 仍按错误返回                                                                       |
+| L4   | Steering 三种形态：`Interrupt`、`Steer`（同一 turn 内注入，一次注入全部）、`SendMessage`（忙时排队，一条一个 turn）；「立即发送」= 先 interrupt 再 steer；两个队列落 SQLite                                      |
+| L5   | 事件引入 item 生命周期（start / delta / done），每条消息和工具调用有自己的 id；持久事件落库，delta 只广播不落库                                                                                                  |
+| L6   | 两层重试：最多 5 次，1s 起 ×2，单次封顶 30s，±20% 抖动；`Retry-After` 优先，最多认 5 分钟；只重试 429、5xx、529、传输错误、DeepSeek `insufficient_system_resource`；工具一旦开始执行，该 step 不再重放           |
+| L7   | 主会话 `max_steps` 提到 200；到上限后禁用工具，让模型写总结；加 token / 费用预算（含 subagent）；`MaxTokens` 带 tool call 时全部判失败不执行，不带时用新增的 `StopReason::MaxTokens`                             |
+| L8   | 压缩用 provider 返回的真实 usage，工具结果追加后也检查一次；窗口未知按 64k；加绝对上限 `compact_cap_tokens`（默认不设）；压缩请求本身溢出时从最旧条目开始删后重试；后台预先做摘要留到 M4                         |
+| L9   | 每个工具结果完成就落一条 entry，发给模型时按 tool_use 顺序合并；加载时补齐没有结果的 tool_use（"interrupted"）；kithd 启动时把运行中的 turn 标成 `Interrupted`                                                   |
+| L10  | Subagent 深度保持 1，同一 step 的多个 `task` 可并发（上限 4）；返回结构化结果（最终文字、`child_session_id`、steps、tokens、`stop_reason`）；子会话有自己的 token 和墙钟预算；被截断时先拿总结；`resume` 留到 M4 |
+| L11  | `ContentBlock::Thinking` 增加 `origin { provider, model }` 和可选的 `signature` / `encrypted`；只对同一模型回放，换模型就丢；压缩摘要不写 thinking                                                               |
 
 ### 2.3 需要回看的既有决定（调研 §7，同样已采纳）
 
@@ -80,19 +80,19 @@
 
 ## 3. 当前代码状态（M2 完成）
 
-| 方面 | 状态 |
-|---|---|
+| 方面                      | 状态                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 主循环 `kith_core::agent` | M1（L1–L11）已全部实现并通过离线测试与 DeepSeek 实测：固定顺序 `between_steps()`、只读 R0 工具与 `task` 并发（上限 4）、拒绝语义（`StopReason::Denied`）、item 生命周期事件、steering/follow-up 队列、hooks（含 `PreToolUse` 参数改写与重评估、`Stop`、`PostToolBatch`）、两层重试、200 步与 token/费用/墙钟上限及无工具总结、真实 usage 与 mid-turn 压缩、thinking 按 `(provider, model)` 回放 |
-| Provider | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）、Anthropic Messages（含流式、工具调用与 `thinking` 签名 / `redacted_thinking` 回放）已实现；`ProvidersConfig`/`ProviderRegistry` 支持 `$KITH_HOME/providers.toml` 或环境变量自动发现；`FakeProvider`、`CassetteProvider` 与 `eval_deepseek` 基线可用 |
-| 工具 | read / write / edit / glob / grep / bash 全部可用；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件 |
-| 存储 | 数据模型、SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复、`list_sessions`、`ensure_personal_principal`）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试 |
-| `kithd` | 完整 HTTP/JSON + SSE 服务：`SessionManager`、`EventHub`、`SessionApprover`、`/v1/sessions`（列表/创建/快照/消息/SSE 断线续传/审批/中断/steer）、loopback 守卫、`~/.kith/token`（0600）与 `Host`/`Origin`/`Content-Type` 安全中间件、PID 文件与 `SIGTERM` 优雅退出、重启对账与恢复 |
-| `kith-client` | 共享 `SseDecoder`（wasm 可编）+ 原生 `HttpSseTransport`（`native` feature，实现 `Transport`） |
-| `kith` CLI | `kith run`（流式输出、中英文终端审批、退出码、`Ctrl+C` 中断）与 `kith daemon start/stop/status` 已实现并通过离线 CI 与 DeepSeek 真机端到端验收；`chat` 与 `plugin` 留待 M3 |
-| 桌面端 | 连本地 kithd：真实会话、流式聊天、断线后用快照再续订。文案走 Fluent。审批弹窗和可展开工具调用还没做完 |
-| Web 端 | 没有。WASM 已验证 `kith-protocol`、`kith-client`、`kith-i18n` 可编译 |
-| 插件 | `kith-plugin-api` 有契约，主循环已接入 hooks；运行时与具体插件在 M3/M4 实现 |
-| CI | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`）已就绪 |
+| Provider                  | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）、Anthropic Messages（含流式、工具调用与 `thinking` 签名 / `redacted_thinking` 回放）已实现；`ProvidersConfig`/`ProviderRegistry` 支持 `$KITH_HOME/providers.toml` 或环境变量自动发现；`FakeProvider`、`CassetteProvider` 与 `eval_deepseek` 基线可用                                                                                       |
+| 工具                      | read / write / edit / glob / grep / bash 全部可用；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件                                                                                                                                                                                                                                                                                |
+| 存储                      | 数据模型、SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复、`list_sessions`、`ensure_personal_principal`）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试                                                                                                                                                                        |
+| `kithd`                   | 完整 HTTP/JSON + SSE 服务：`SessionManager`、`EventHub`、`SessionApprover`、`/v1/sessions`（列表/创建/快照/消息/SSE 断线续传/审批/中断/steer）、loopback 守卫、`~/.kith/token`（0600）与 `Host`/`Origin`/`Content-Type` 安全中间件、PID 文件与 `SIGTERM` 优雅退出、重启对账与恢复                                                                                                               |
+| `kith-client`             | 共享 `SseDecoder`（wasm 可编）+ 原生 `HttpSseTransport`（`native` feature，实现 `Transport`）                                                                                                                                                                                                                                                                                                   |
+| `kith` CLI                | `kith run`（流式输出、中英文终端审批、退出码、`Ctrl+C` 中断）与 `kith daemon start/stop/status` 已实现并通过离线 CI 与 DeepSeek 真机端到端验收；`chat` 与 `plugin` 留待 M3                                                                                                                                                                                                                      |
+| 桌面端                    | 连本地 kithd：真实会话、流式聊天、断线后用快照再续订。文案走 Fluent。审批弹窗和可展开工具调用还没做完                                                                                                                                                                                                                                                                                           |
+| Web 端                    | 没有。WASM 已验证 `kith-protocol`、`kith-client`、`kith-i18n` 可编译                                                                                                                                                                                                                                                                                                                            |
+| 插件                      | `kith-plugin-api` 有契约，主循环已接入 hooks；运行时与具体插件在 M3/M4 实现                                                                                                                                                                                                                                                                                                                     |
+| CI                        | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`）已就绪                                                                                                                                                                                                                                                                                                                            |
 
 ## 4. 里程碑
 
@@ -107,34 +107,34 @@
 
 - **目标**：主循环达到 L1–L11 的设计，并跑在真实存储上，工具齐全。
 - **范围**：
-  - 批次 2：工具并发（L2）、`SessionStore` 的 SQLite 实现、逐条持久化和中断补齐（L9）、Store 版审计。
-  - 批次 3：`between_steps()`（L1）、拒绝语义（L3）、item 事件和拆分 seq（L5）、steering（L4）、hooks 接入（含参数改写、`Stop`、`PostToolBatch`）。
-  - 其余：压缩改用真实 usage（L8）、subagent 并发和结构化返回（L10）、thinking 只回放给同一模型（L11）、glob / grep / read-before-write / 输出截断。
-  - 测试与文档：录制回放、真实 DeepSeek SSE 样本、评测基线、更新 architecture 文档。
+    - 批次 2：工具并发（L2）、`SessionStore` 的 SQLite 实现、逐条持久化和中断补齐（L9）、Store 版审计。
+    - 批次 3：`between_steps()`（L1）、拒绝语义（L3）、item 事件和拆分 seq（L5）、steering（L4）、hooks 接入（含参数改写、`Stop`、`PostToolBatch`）。
+    - 其余：压缩改用真实 usage（L8）、subagent 并发和结构化返回（L10）、thinking 只回放给同一模型（L11）、glob / grep / read-before-write / 输出截断。
+    - 测试与文档：录制回放、真实 DeepSeek SSE 样本、评测基线、更新 architecture 文档。
 - **完成标准**：
-  - L1–L11 都有离线测试（`FakeProvider`）覆盖；
-  - `just ci` 通过；
-  - 工具结果逐条落盘，进程被杀后恢复出来的历史合法；
-  - 评测在 DeepSeek 上跑出基线数据（`eval_deepseek`，`deepseek-flash` 5/5 通过，见 `PROGRESS.md`）。
+    - L1–L11 都有离线测试（`FakeProvider`）覆盖；
+    - `just ci` 通过；
+    - 工具结果逐条落盘，进程被杀后恢复出来的历史合法；
+    - 评测在 DeepSeek 上跑出基线数据（`eval_deepseek`，`deepseek-flash` 5/5 通过，见 `PROGRESS.md`）。
 - **任务**：`K-014`–`K-036`，全部 `done`。
 
 **实施顺序（Johnny 2026-12-07 定的大顺序：重试和截断 → 工具并发和持久化 → steering 和 hooks）**
 
-| 批次 | 内容 | 任务 | 状态 |
-|---|---|---|---|
-| 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider` | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
-| 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`） | `K-014`–`K-018` | **已完成**，`f4e9a21`–`6e185c3` |
-| 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26` |
-| 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步 | `K-026`–`K-036` | **已完成**，`75c289e`–`b2f7028` |
+| 批次   | 内容                                                                                                              | 任务            | 状态                                     |
+| ------ | ----------------------------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------- |
+| 批次 1 | L6 重试、L7 步数与预算、`MaxTokens` 修复、`FakeProvider`                                                          | `K-011`–`K-013` | **已完成**，`738a616`（PR #1，快进合并） |
+| 批次 2 | L2 工具并发，L9 逐条持久化与 interrupted 补齐（依赖 `SessionStore`）                                              | `K-014`–`K-018` | **已完成**，`f4e9a21`–`6e185c3`          |
+| 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26`          |
+| 其余   | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步                             | `K-026`–`K-036` | **已完成**，`75c289e`–`b2f7028`          |
 
 ### M2 服务与 CLI 端到端（已完成）
 
 - **目标**：`kithd` 真正能跑会话，`kith` 能从命令行完整用一遍。
 - **范围**：会话管理、REST 路由、SSE 与断线续传、审批 / 中断 / steer 接口、loopback + token 鉴权、provider 配置、HTTP+SSE 客户端、`kith run`、`kith daemon`、Anthropic provider、重启后恢复会话、GitHub Actions CI。
 - **完成标准**（沿用 architecture §15 的 M0 验收，已全部达成）：
-  - `kith run "把 README 里的拼写错误改掉"` 完整走通：读 → 改 → 审批 → 完成（离线 CI 与 DeepSeek 真机均已验收通过）；
-  - 断线重连事件不丢（`client_http_sse.rs` 多步 turn 两次中途断连重连测试通过）；
-  - 有一个用 `FakeProvider` 的端到端测试（`crates/kith/tests/e2e_typo_fix.rs`），在 CI 里跑。
+    - `kith run "把 README 里的拼写错误改掉"` 完整走通：读 → 改 → 审批 → 完成（离线 CI 与 DeepSeek 真机均已验收通过）；
+    - 断线重连事件不丢（`client_http_sse.rs` 多步 turn 两次中途断连重连测试通过）；
+    - 有一个用 `FakeProvider` 的端到端测试（`crates/kith/tests/e2e_typo_fix.rs`），在 CI 里跑。
 - **任务**：`K-037`–`K-050`，全部 `done`。
 - **已确认**：本机监听方式采用 Q5 推荐方案（2026-12-08）：M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS；GitHub Actions CI（`K-050`）已确认添加。
 
@@ -142,11 +142,11 @@
 
 - **目标**：Johnny 和家人可以在自己的电脑上日常使用。
 - **范围**：
-  - 桌面端：抽出 `kith-ui`、先做 GPUI 性能与输入法 spike（Q3）、接入 `kith-i18n`、连真实 kithd、审批弹窗、会话列表和 Markdown、设置页、命令面板；
-  - 编码模式：文件树、diff、终端；
-  - 工具与模式：bash 命令分析、`web_fetch` / `todo` / `ask_user`、Plan / AcceptEdits 模式；
-  - 插件：记忆插件（三层，FTS5）、Process runtime 初版、`kith plugin *`；
-  - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user / Windows）、项目指令文件（只读 `AGENTS.md`、`CLAUDE.md`，Q12 已决定）。
+    - 桌面端：抽出 `kith-ui`、先做 GPUI 性能与输入法 spike（Q3）、接入 `kith-i18n`、连真实 kithd、审批弹窗、会话列表和 Markdown、设置页、命令面板；
+    - 编码模式：文件树、diff、终端；
+    - 工具与模式：bash 命令分析、`web_fetch` / `todo` / `ask_user`、Plan / AcceptEdits 模式；
+    - 插件：记忆插件（三层，FTS5）、Process runtime 初版、`kith plugin *`；
+    - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user / Windows）、项目指令文件（只读 `AGENTS.md`、`CLAUDE.md`，Q12 已决定）。
 - **完成标准**：桌面端能连 kithd 完成一次带审批的对话，会话可恢复；记忆插件能记住并检索；中文和英文界面都不出现占位文案；`just ci` 通过。
 - **任务**：`K-051`–`K-073`。
 - **已确认**（2026-12-08）：做 GPUI spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审；不引入 `KITH.md`；桌面端包含 Windows。
@@ -173,14 +173,14 @@
 
 ### 5.1 需要 Johnny 拍板
 
-| # | 问题 | 当前建议 |
-|---|---|---|
-| 1 | M1 里批次 3 与「L8 压缩、L10 subagent、L11 thinking」谁先谁后 | 先批次 3（他定的大顺序里只列到 steering 和 hooks）；其余按需要提前，待定 |
-| 2 | 里程碑拆成 M0–M5 的方式（第 1.2 节） | 按上面拆，待定 |
-| 3 | GitHub 上是否加 CI（Actions 跑 `just ci`） | 已确认添加（2026-12-08，`K-050`） |
-| 4 | DeepSeek API key | 已就绪（本地 `env.development`，已 gitignore）；`K-034`、`K-035` 已完成 |
-| 5 | 评测代码放哪里 | 已放在 `crates/kith-core/examples/eval_deepseek.rs`（`K-035`） |
-| 6 | 优先级：M2（先把 kithd + CLI 打通）和 M3 桌面端哪个先 | 建议先 M2，再 M3 |
+| #   | 问题                                                          | 当前建议                                                                 |
+| --- | ------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 1   | M1 里批次 3 与「L8 压缩、L10 subagent、L11 thinking」谁先谁后 | 先批次 3（他定的大顺序里只列到 steering 和 hooks）；其余按需要提前，待定 |
+| 2   | 里程碑拆成 M0–M5 的方式（第 1.2 节）                          | 按上面拆，待定                                                           |
+| 3   | GitHub 上是否加 CI（Actions 跑 `just ci`）                    | 已确认添加（2026-12-08，`K-050`）                                        |
+| 4   | DeepSeek API key                                              | 已就绪（本地 `env.development`，已 gitignore）；`K-034`、`K-035` 已完成  |
+| 5   | 评测代码放哪里                                                | 已放在 `crates/kith-core/examples/eval_deepseek.rs`（`K-035`）           |
+| 6   | 优先级：M2（先把 kithd + CLI 打通）和 M3 桌面端哪个先         | 建议先 M2，再 M3                                                         |
 
 ### 5.2 architecture §16 里仍是「推荐、未见确认」的问题
 
@@ -194,13 +194,13 @@ D6（定时任务无头模式用 `dont_ask`）、D7（记忆 FTS 用 trigram）�
 
 ## 6. 从仓库里收进来的 TODO
 
-| 位置 | 内容 | 任务 |
-|---|---|---|
-| `docs/architecture.md` §4.1 | 同一 step 内只读工具并发（骨架全串行） | `K-014` |
-| `docs/architecture.md` §6 | 窗口未知时改为保守值（64k） | `K-027` |
-| `crates/kith-tools/src/builtin/glob.rs`、`grep.rs` | 实现 glob、grep | `K-030`、`K-031` |
-| `crates/kith-tools/src/builtin/bash.rs` | 命令解析成子命令分别评估；OS 沙箱 | `K-063`、`K-097`–`K-099` |
-| `crates/kith-core/src/agent.rs` | 分类器连续拦截 / 拿不准 N 次后转人工 | `K-088` |
-| `docs/data-model.md` §8 | Store 版审计适配器（需专用写线程） | `K-018` |
-| `docs/architecture.md` §18.5 | 界面、CLI、kithd 文案还没接 i18n | `K-053`（桌面端）、`K-044`/`K-069`（CLI） |
-| `crates/kith-core/tests/fixtures/deepseek/README.md` | 现有 SSE 样本是手写的，不是真实录制 | `K-034` |
+| 位置                                                 | 内容                                   | 任务                                      |
+| ---------------------------------------------------- | -------------------------------------- | ----------------------------------------- |
+| `docs/architecture.md` §4.1                          | 同一 step 内只读工具并发（骨架全串行） | `K-014`                                   |
+| `docs/architecture.md` §6                            | 窗口未知时改为保守值（64k）            | `K-027`                                   |
+| `crates/kith-tools/src/builtin/glob.rs`、`grep.rs`   | 实现 glob、grep                        | `K-030`、`K-031`                          |
+| `crates/kith-tools/src/builtin/bash.rs`              | 命令解析成子命令分别评估；OS 沙箱      | `K-063`、`K-097`–`K-099`                  |
+| `crates/kith-core/src/agent.rs`                      | 分类器连续拦截 / 拿不准 N 次后转人工   | `K-088`                                   |
+| `docs/data-model.md` §8                              | Store 版审计适配器（需专用写线程）     | `K-018`                                   |
+| `docs/architecture.md` §18.5                         | 界面、CLI、kithd 文案还没接 i18n       | `K-053`（桌面端）、`K-044`/`K-069`（CLI） |
+| `crates/kith-core/tests/fixtures/deepseek/README.md` | 现有 SSE 样本是手写的，不是真实录制    | `K-034`                                   |

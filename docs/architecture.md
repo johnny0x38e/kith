@@ -71,12 +71,12 @@ flowchart LR
 
 ### 2.2 传输选型
 
-| 方案 | 优点 | 缺点 | 结论 |
-|---|---|---|---|
-| **HTTP/JSON + SSE** | 浏览器/WASM 原生可用（`fetch` 流式读取）；穿透代理/CDN 简单；可 `curl` 调试；`Last-Event-ID` 天然断点续传；OpenCode 同款 | 单向流（客户端→服务端靠 POST）；EventSource 不能带自定义 header | **默认，M0 起** |
-| WebSocket（JSON 帧） | 双向低延迟；Codex app-server 采用；适合终端 PTY 流 | 代理/鉴权/重连要自己做；WASM 需 `web-sys::WebSocket` | 作为**可选升级**，M2 视需要加（同一 `ClientCommand`/`EventEnvelope` 帧） |
-| gRPC | 强类型、流式 | 浏览器要 grpc-web；调试差；依赖重 | 否决 |
-| Unix socket / named pipe 上的 HTTP | 本机免端口、靠文件权限鉴权 | Windows/WASM 差异；非必需 | 作为本机**附加监听**（M1），协议仍是 HTTP |
+| 方案                               | 优点                                                                                                                     | 缺点                                                            | 结论                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **HTTP/JSON + SSE**                | 浏览器/WASM 原生可用（`fetch` 流式读取）；穿透代理/CDN 简单；可 `curl` 调试；`Last-Event-ID` 天然断点续传；OpenCode 同款 | 单向流（客户端→服务端靠 POST）；EventSource 不能带自定义 header | **默认，M0 起**                                                          |
+| WebSocket（JSON 帧）               | 双向低延迟；Codex app-server 采用；适合终端 PTY 流                                                                       | 代理/鉴权/重连要自己做；WASM 需 `web-sys::WebSocket`            | 作为**可选升级**，M2 视需要加（同一 `ClientCommand`/`EventEnvelope` 帧） |
+| gRPC                               | 强类型、流式                                                                                                             | 浏览器要 grpc-web；调试差；依赖重                               | 否决                                                                     |
+| Unix socket / named pipe 上的 HTTP | 本机免端口、靠文件权限鉴权                                                                                               | Windows/WASM 差异；非必需                                       | 作为本机**附加监听**（M1），协议仍是 HTTP                                |
 
 **推荐**：REST 风格的 HTTP/JSON（命令）+ SSE（事件）；事件体与命令体全部是 `kith-protocol` 里的 serde 类型，单一事实来源。可选用 `schemars` 导出 JSON Schema / OpenAPI，给第三方客户端和插件用。
 
@@ -155,19 +155,19 @@ flowchart TD
   web --> client
 ```
 
-| Crate | 职责 | 备注 |
-|---|---|---|
-| `kith-protocol` | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`Workspace/User/Profile/Principal`、`MemoryScope` | 只依赖 serde；**必须保持 wasm 可编译** |
-| `kith-tools` | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash | glob/grep 在骨架中为 stub（M0 实现） |
-| `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi` | 与运行时无关；子进程/WASM 适配器在 kithd 内实现 |
-| `kith-core` | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测 |
-| `kith-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
-| `kith-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
-| `kith-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
-| `kith-ui` | 桌面和浏览器共用的 GPUI 视图 | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd |
-| `kithd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
-| `kith` | CLI（clap） | 骨架：命令解析 + stub |
-| `kith-desktop` | 桌面窗口入口 | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14 |
+| Crate             | 职责                                                                                                                                           | 备注                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `kith-protocol`   | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`Workspace/User/Profile/Principal`、`MemoryScope`        | 只依赖 serde；**必须保持 wasm 可编译**                                                                          |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash                                                          | glob/grep 在骨架中为 stub（M0 实现）                                                                            |
+| `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi`                                                    | 与运行时无关；子进程/WASM 适配器在 kithd 内实现                                                                 |
+| `kith-core`       | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测                                                                      |
+| `kith-store`      | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                     | 含 27 个集成测试                                                                                                |
+| `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化                                                             | 纯 Rust，**wasm32 可编**；详见 §18                                                                              |
+| `kith-client`     | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现                                                                                | 前端共享                                                                                                        |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd |
+| `kithd`           | axum 服务、鉴权、会话调度、事件扇出、插件宿主                                                                                                  | 骨架：`/healthz`、`/v1/version`                                                                                 |
+| `kith`            | CLI（clap）                                                                                                                                    | 骨架：命令解析 + stub                                                                                           |
+| `kith-desktop`    | 桌面窗口入口                                                                                                                                   | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14                                                           |
 
 后续新增：`kith-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`kith-web`（WASM 入口，M2）、`kith-plugin-*`（官方插件）。
 
@@ -179,7 +179,7 @@ flowchart TD
 
 ### 4.1 循环（`kith_core::agent::Agent::run_turn`）
 
-一个 *turn* = 一次用户输入到模型不再调用工具为止；一个 *step* = 一次模型请求 + 它发起的所有工具调用。
+一个 _turn_ = 一次用户输入到模型不再调用工具为止；一个 _step_ = 一次模型请求 + 它发起的所有工具调用。
 
 ```mermaid
 sequenceDiagram
@@ -264,12 +264,12 @@ sequenceDiagram
 
 **Kith 采用「由便宜到昂贵」的阶段式策略**（`kith_core::compaction`）：
 
-| 阶段 | 触发 | 动作 | 有损? |
-|---|---|---|---|
-| 0. 入口限流 | 每次工具返回 | 工具自带输出上限（bash 30k 字符，read 默认 2000 行），超出落临时文件并给出路径提示 | 否（可再读） |
-| 1. Microcompact | `used ≥ threshold` | 除最近 `keep_tool_results`（默认 6）条外，旧 `tool_result` 内容替换为 `[cleared old tool result: N chars]`，保留 `tool_use` 与配对 | 轻（可重新执行工具） |
-| 2. 摘要压缩 | 阶段 1 后仍 `≥ threshold`，或用户 `/compact` | LLM 生成结构化摘要替换头部，保留尾部约 `keep_recent_tokens`（默认 20k）原文 | 有损 |
-| 3. 溢出恢复 | provider 返回 `ContextOverflow` | 强制执行 1→2，重试同一 step 一次；再失败则终止并提示 | 有损 |
+| 阶段            | 触发                                         | 动作                                                                                                                               | 有损?                |
+| --------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| 0. 入口限流     | 每次工具返回                                 | 工具自带输出上限（bash 30k 字符，read 默认 2000 行），超出落临时文件并给出路径提示                                                 | 否（可再读）         |
+| 1. Microcompact | `used ≥ threshold`                           | 除最近 `keep_tool_results`（默认 6）条外，旧 `tool_result` 内容替换为 `[cleared old tool result: N chars]`，保留 `tool_use` 与配对 | 轻（可重新执行工具） |
+| 2. 摘要压缩     | 阶段 1 后仍 `≥ threshold`，或用户 `/compact` | LLM 生成结构化摘要替换头部，保留尾部约 `keep_recent_tokens`（默认 20k）原文                                                        | 有损                 |
+| 3. 溢出恢复     | provider 返回 `ContextOverflow`              | 强制执行 1→2，重试同一 step 一次；再失败则终止并提示                                                                               | 有损                 |
 
 - `threshold = window − max(window × 15%, 16k)`（窗口 < 32k 时只用比例）。`window` 取自 `ModelInfo.context_window`；未知窗口时骨架暂按 200k 处理，TODO：改为保守值（如 64k）并提示用户配置。
 - **切分点规则**：尾部起点必须是「普通 user 消息」（不含 `tool_result`），保证不拆开 `tool_use/tool_result`；找不到合法切点则不压缩（骨架里有单测）。
@@ -286,12 +286,12 @@ sequenceDiagram
 
 ### 7.1 风险分级（`Risk`）
 
-| 级别 | 含义 | 例子 |
-|---|---|---|
-| **R0 ReadOnly** | 只读、在允许根目录内 | read/glob/grep；`git status/diff/log` |
-| **R1 LocalWrite** | 项目内可撤销的修改 | write/edit；`mkdir/mv/cp` |
-| **R2 Exec** | 任意命令执行、联网出站、项目外写入、装包 | 一般 bash、`curl`、`cargo install`、插件的浏览器点击 |
-| **R3 Critical** | 破坏性或对外可见/不可撤销 | `rm -rf`、`git push --force`、发消息/邮件、付款、修改凭据、删除记忆/工作区数据 |
+| 级别              | 含义                                     | 例子                                                                           |
+| ----------------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
+| **R0 ReadOnly**   | 只读、在允许根目录内                     | read/glob/grep；`git status/diff/log`                                          |
+| **R1 LocalWrite** | 项目内可撤销的修改                       | write/edit；`mkdir/mv/cp`                                                      |
+| **R2 Exec**       | 任意命令执行、联网出站、项目外写入、装包 | 一般 bash、`curl`、`cargo install`、插件的浏览器点击                           |
+| **R3 Critical**   | 破坏性或对外可见/不可撤销                | `rm -rf`、`git push --force`、发消息/邮件、付款、修改凭据、删除记忆/工作区数据 |
 
 工具的 `assess()` 给出初始风险，**权限引擎只能抬高、不能压低**。插件工具必须在 manifest 里声明默认风险。
 
@@ -342,11 +342,11 @@ flowchart TD
 1. **规则**（allow/deny/ask）。
 2. **静态分析**（§7.3；路径是否在项目根内；URL 是否在白名单域）。
 3. **LLM 分类器**（`AutoApprover`）：参考 Claude Code auto mode ——
-   - 两阶段：先单 token 快判（偏召回、允许高误报），仅被标记时再走带推理的二阶段复核；
-   - **reasoning-blind**：分类器只看「用户消息 + agent 的工具调用」，**看不到 agent 自己的文字和工具输出**，以降低被提示词注入带偏的概率；
-   - 输入层另有**注入探针**：工具输出（网页、文件、shell 输出）进入上下文前扫描，可疑则附加警告（M2，可选，见 Q8）；
-   - 公开数据表明它不是银弹（其「真实越权」漏报率仍有两位数百分比），所以 **R3 永不由分类器放行**，必须有用户在本会话中的明确授权信号或人工确认；
-   - 连续 N 次 block / unsure 后升级为人工确认（避免死循环）；无头场景降级为 deny + 通知。
+    - 两阶段：先单 token 快判（偏召回、允许高误报），仅被标记时再走带推理的二阶段复核；
+    - **reasoning-blind**：分类器只看「用户消息 + agent 的工具调用」，**看不到 agent 自己的文字和工具输出**，以降低被提示词注入带偏的概率；
+    - 输入层另有**注入探针**：工具输出（网页、文件、shell 输出）进入上下文前扫描，可疑则附加警告（M2，可选，见 Q8）；
+    - 公开数据表明它不是银弹（其「真实越权」漏报率仍有两位数百分比），所以 **R3 永不由分类器放行**，必须有用户在本会话中的明确授权信号或人工确认；
+    - 连续 N 次 block / unsure 后升级为人工确认（避免死循环）；无头场景降级为 deny + 通知。
 4. 分类器模型独立配置（便宜、快），不可用时回退到 `Ask`。
 
 ### 7.5 其他场景
@@ -388,16 +388,16 @@ pub trait Tool: Send + Sync {
 
 ### 9.2 实现方案对比
 
-| 维度 | A. WASM component（wasmtime + WIT） | B. 子进程 RPC（stdio JSON-RPC） | C. 动态库（cdylib / libloading） |
-|---|---|---|---|
-| 隔离 | **强**（线性内存隔离 + WASI 能力模型，默认无 fs/net） | 中（OS 进程隔离；权限靠 OS/沙箱） | **无**（同进程，崩溃/内存破坏拖垮 kithd） |
-| 热插拔 | 好（实例化/丢弃实例，毫秒级） | 好（启停进程，百毫秒级；崩溃自动重启） | **差**（Rust 无稳定 ABI；`dlclose` 卸载不安全；需 abi_stable/C ABI） |
-| 能否用 OS 能力（浏览器/桌面控制、截屏、辅助功能 API） | **不能**直接用，只能经宿主导入函数 | **能**（它就是普通进程，权限由用户授予） | 能 |
-| 开发体验 | WIT 工具链新；`wasm32-wasip2` 生态仍在成熟，很多 crate 不能编 | **最简单**：任何 Rust 二进制；可 `cargo run` 调试 | 版本耦合、需同编译器版本 |
-| 性能 | 近原生，调用有拷贝开销 | IPC 开销（对 LLM 工具调用可忽略） | 最快 |
-| 分发 | 单个 `.wasm`，跨平台一份 | 每平台一个二进制（需签名/公证） | 每平台一个库 |
-| 跨平台/macOS 签名 | 无问题 | 需签名/公证 | 更麻烦 |
-| 生态 | WIT / component model | 可适配 MCP（stdio）生态 | — |
+| 维度                                                  | A. WASM component（wasmtime + WIT）                           | B. 子进程 RPC（stdio JSON-RPC）                   | C. 动态库（cdylib / libloading）                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------- |
+| 隔离                                                  | **强**（线性内存隔离 + WASI 能力模型，默认无 fs/net）         | 中（OS 进程隔离；权限靠 OS/沙箱）                 | **无**（同进程，崩溃/内存破坏拖垮 kithd）                            |
+| 热插拔                                                | 好（实例化/丢弃实例，毫秒级）                                 | 好（启停进程，百毫秒级；崩溃自动重启）            | **差**（Rust 无稳定 ABI；`dlclose` 卸载不安全；需 abi_stable/C ABI） |
+| 能否用 OS 能力（浏览器/桌面控制、截屏、辅助功能 API） | **不能**直接用，只能经宿主导入函数                            | **能**（它就是普通进程，权限由用户授予）          | 能                                                                   |
+| 开发体验                                              | WIT 工具链新；`wasm32-wasip2` 生态仍在成熟，很多 crate 不能编 | **最简单**：任何 Rust 二进制；可 `cargo run` 调试 | 版本耦合、需同编译器版本                                             |
+| 性能                                                  | 近原生，调用有拷贝开销                                        | IPC 开销（对 LLM 工具调用可忽略）                 | 最快                                                                 |
+| 分发                                                  | 单个 `.wasm`，跨平台一份                                      | 每平台一个二进制（需签名/公证）                   | 每平台一个库                                                         |
+| 跨平台/macOS 签名                                     | 无问题                                                        | 需签名/公证                                       | 更麻烦                                                               |
+| 生态                                                  | WIT / component model                                         | 可适配 MCP（stdio）生态                           | —                                                                    |
 
 ### 9.3 推荐：同一 `Plugin` trait 下的三种 runtime，按阶段落地
 
@@ -447,21 +447,22 @@ pub trait Provider: Send + Sync {
 - 错误归一：`ContextOverflow`（触发压缩恢复）、`RateLimited(retry_after)`、`Auth`、`Transport`。
 - 计费/用量：`Usage` 事件累计到 `sessions` 与 profile 维度（用于预算与展示）。
 - 首批适配（**已决定，Q2**）：**Anthropic Messages**、**OpenAI-compatible Chat Completions**、**DeepSeek**；后续 Gemini。
-  - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
-  - **未实现：Anthropic Messages**（仅决定要做，尚无代码）。
-  - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
+    - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
+    - **未实现：Anthropic Messages**（仅决定要做，尚无代码）。
+    - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
 - 密钥只从进程环境变量读取，不进 SQLite，也不写进 `providers.toml`。没有该文件时，`kithd` 看到 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY` 就自动选用对应提供商。有文件时只认文件，格式是提供商条目加环境变量名，例如：
 
-  ```toml
-  default = "deepseek/deepseek-flash"
+    ```toml
+    default = "deepseek/deepseek-flash"
 
-  [providers.deepseek]
-  kind = "deepseek"
-  api_key_env = "DEEPSEEK_API_KEY"
-  default_model = "deepseek-flash"
-  ```
+    [providers.deepseek]
+    kind = "deepseek"
+    api_key_env = "DEEPSEEK_API_KEY"
+    default_model = "deepseek-flash"
+    ```
 
-  启动时再把密钥放进环境：`DEEPSEEK_API_KEY=... just kithd`。系统钥匙串还没做。
+    启动时再把密钥放进环境：`DEEPSEEK_API_KEY=... just kithd`。系统钥匙串还没做。
+
 - `MockProvider`（已在骨架）用于单测与离线 demo。
 
 ---
@@ -496,23 +497,23 @@ erDiagram
 
 ### 11.3 表结构概览（完整 DDL 见 `crates/kith-store/migrations/0001_init.sql`，由集成测试覆盖）
 
-| 表 | 关键列 | 说明 |
-|---|---|---|
-| `workspaces` | `id, kind CHECK('personal','household','team'), name, settings_json` | 租户根；首次启动默认 `personal`；只允许 `personal → household` 原地升级 |
-| `users` | `id, workspace_id, display_name, role('admin','member'), locale, disabled_at` | 用户只属于一个 workspace（MVP，见 Q6）；触发器保证至少留一个启用的 admin |
-| `profiles` | `id, workspace_id, user_id, name, template_id, locked, config_toml, config_version, archived_at` | 配置为 TOML 文本（人格、插件 allow-list、权限、模型、记忆偏好、语言覆盖），磁盘 `config.toml` 为镜像 |
-| `credentials` | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at` | 只存哈希（argon2id / sha256 token） |
-| `sessions` | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status` | 子 agent = 带 `parent_session_id` 的 session；`last_event_seq` 记录会话已持久化的最高事件序号 |
-| `entries` | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON` | **追加式树**（Pi）；`seq` 为会话内无空洞状态序号（独立于 SSE 事件序号）；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
-| `session_events` | `session_id, seq, ts, payload JSON` | 会话级持久事件日志，供 SSE `Last-Event-ID` 补发；瞬时增量（`ItemDelta`）占用事件 `seq` 但不落此表 |
-| `permission_rules` | `scope('workspace','user','profile','session'), owner_id, effect, action, resource, position` | 分层规则；同层 `position` 大者后写 |
-| `tool_calls` | `workspace_id, user_id, profile_id, session_id, tool, action, resource, risk, decision, decided_by, status, output_summary` | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改 |
-| `audit_log` | `workspace_id, actor_user_id, event, target_type, target_id, detail_json` | 管理/安全事件；追加式，无外键，删人后仍保留 |
-| `usage_records` | `workspace_id, user_id, profile_id, session_id, model, input/output/cache_read/reasoning_tokens` | 按用户记录用量（暂无价格/配额） |
-| `scheduled_tasks` | `workspace_id, user_id, profile_id, schedule_json, permission_mode, next_run_at` | 属于某个 profile；仅 admin 可改 |
-| `memories` | `scope, user_id, profile_id, content, tags, status, 来源/提议者/确认人列` + `memories_fts`（FTS5 trigram） | `CHECK` 保证 scope 与 owner 一致、共享层 active 必经确认 |
-| `plugins` / `plugin_enablement` / `plugin_kv` | manifest、已授予能力、按 scope 启用、插件私有 KV | |
-| `schema_migrations` | `version` | |
+| 表                                            | 关键列                                                                                                                                   | 说明                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaces`                                  | `id, kind CHECK('personal','household','team'), name, settings_json`                                                                     | 租户根；首次启动默认 `personal`；只允许 `personal → household` 原地升级                                                          |
+| `users`                                       | `id, workspace_id, display_name, role('admin','member'), locale, disabled_at`                                                            | 用户只属于一个 workspace（MVP，见 Q6）；触发器保证至少留一个启用的 admin                                                         |
+| `profiles`                                    | `id, workspace_id, user_id, name, template_id, locked, config_toml, config_version, archived_at`                                         | 配置为 TOML 文本（人格、插件 allow-list、权限、模型、记忆偏好、语言覆盖），磁盘 `config.toml` 为镜像                             |
+| `credentials`                                 | `id, user_id, kind(password/api_token/device/passkey), secret_hash, expires_at, revoked_at`                                              | 只存哈希（argon2id / sha256 token）                                                                                              |
+| `sessions`                                    | `id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status` | 子 agent = 带 `parent_session_id` 的 session；`last_event_seq` 记录会话已持久化的最高事件序号                                    |
+| `entries`                                     | `id, session_id, parent_id, seq, kind('message','compaction','mode_change','model_change','note'), payload JSON`                         | **追加式树**（Pi）；`seq` 为会话内无空洞状态序号（独立于 SSE 事件序号）；分支 = 新 entry 指向旧 parent；`UNIQUE(session_id,seq)` |
+| `session_events`                              | `session_id, seq, ts, payload JSON`                                                                                                      | 会话级持久事件日志，供 SSE `Last-Event-ID` 补发；瞬时增量（`ItemDelta`）占用事件 `seq` 但不落此表                                |
+| `permission_rules`                            | `scope('workspace','user','profile','session'), owner_id, effect, action, resource, position`                                            | 分层规则；同层 `position` 大者后写                                                                                               |
+| `tool_calls`                                  | `workspace_id, user_id, profile_id, session_id, tool, action, resource, risk, decision, decided_by, status, output_summary`              | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改                                                                     |
+| `audit_log`                                   | `workspace_id, actor_user_id, event, target_type, target_id, detail_json`                                                                | 管理/安全事件；追加式，无外键，删人后仍保留                                                                                      |
+| `usage_records`                               | `workspace_id, user_id, profile_id, session_id, model, input/output/cache_read/reasoning_tokens`                                         | 按用户记录用量（暂无价格/配额）                                                                                                  |
+| `scheduled_tasks`                             | `workspace_id, user_id, profile_id, schedule_json, permission_mode, next_run_at`                                                         | 属于某个 profile；仅 admin 可改                                                                                                  |
+| `memories`                                    | `scope, user_id, profile_id, content, tags, status, 来源/提议者/确认人列` + `memories_fts`（FTS5 trigram）                               | `CHECK` 保证 scope 与 owner 一致、共享层 active 必经确认                                                                         |
+| `plugins` / `plugin_enablement` / `plugin_kv` | manifest、已授予能力、按 scope 启用、插件私有 KV                                                                                         |                                                                                                                                  |
+| `schema_migrations`                           | `version`                                                                                                                                |                                                                                                                                  |
 
 约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；所有业务查询必须带 `workspace_id`（仓库层强制，见 §13）；会话文本以 JSON 存 `payload`，全文检索用 FTS5 外部内容表（M1，`entries_fts`）。数据库文件在 `~/.kith/kith.db`（可 `KITH_HOME` 覆盖），用户文件在 `~/.kith/data/`（见 data-model.md §4），定期 `VACUUM INTO` 备份。
 
@@ -531,11 +532,11 @@ flowchart BT
   M --> S["system prompt 记忆块<br/>+ memory.* 工具按需检索"]
 ```
 
-| 层 | 谁可读 | 谁可写 | 典型内容 |
-|---|---|---|---|
-| **Workspace** | 工作区全员 | **显式写入 + 用户确认 + 记录来源，按需检索**：写入先 `pending_review`；personal 与 household 由提议者确认，team 由 Admin 确认（`shared_memory_confirmation`） | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」 |
-| **User** | 仅本人（**连 Admin 也不可读**，只能删号） | 本人 / 该用户的 agent | 偏好、家庭成员生日、常用地点 |
-| **Profile** | 仅该 profile（用户可显式标记「与其他 profile 共享」） | 该 profile 的 agent | 「coding」里的项目约定；「家庭助手」的日程习惯 |
+| 层            | 谁可读                                                | 谁可写                                                                                                                                                        | 典型内容                                       |
+| ------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| **Workspace** | 工作区全员                                            | **显式写入 + 用户确认 + 记录来源，按需检索**：写入先 `pending_review`；personal 与 household 由提议者确认，team 由 Admin 确认（`shared_memory_confirmation`） | 「家里 Wi-Fi 名」「本店退货政策」「代码规范」  |
+| **User**      | 仅本人（**连 Admin 也不可读**，只能删号）             | 本人 / 该用户的 agent                                                                                                                                         | 偏好、家庭成员生日、常用地点                   |
+| **Profile**   | 仅该 profile（用户可显式标记「与其他 profile 共享」） | 该 profile 的 agent                                                                                                                                           | 「coding」里的项目约定；「家庭助手」的日程习惯 |
 
 - **记忆是插件**：core 只提供注入点——会话开始调用 `MemoryProvider::recall(ctx, query, limit)` 把结果放进 system prompt 的记忆块；`remember/forget` 由插件暴露为 `memory.*` 工具。`MemoryContext{workspace,user,profile}` 由宿主按鉴权主体填充，**插件无法自选身份**，从机制上避免越权读他人记忆。
 - 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（Workspace 写入属 R2 并走审批）；② `PreCompact` / `SessionEnd` 钩子自动抽取候选记忆，**默认进 `pending_review`**，用户确认后生效（避免模型把错误事实固化）。
@@ -550,12 +551,12 @@ flowchart BT
 
 **请求管线**：提取凭据（`Authorization: Bearer` / cookie）→ 解析为 `Principal{workspace, user, profile, role}` → 注入 handler → 仓库层每个调用都显式带 principal，查询自动加 `workspace_id`（及私有资源的 `user_id`）。把「忘记加租户过滤」变成编译期可见的接口约束（仓库方法签名必须收 `&Principal`）。
 
-| 场景 | 方案 |
-|---|---|
+| 场景                   | 方案                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **本机单用户（默认）** | 首次启动自动创建 `personal` workspace（恰好一个 admin）+ 1 个默认 profile（`daily_assistant` 模板）；需要加人时由 admin 原地升级为 `household`（不迁移数据）。kithd 只监听 `127.0.0.1`（+ 可选 UDS）；本机客户端用 `~/.kith/token`（`0600`）里的 token。防浏览器 DNS rebinding / CSRF：校验 `Host`、`Origin`，拒绝非 JSON 的 `Content-Type`。 |
-| **家庭多成员** | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；孩子用 `kids_homework` 模板 + 管理员锁定（`profiles.locked`）。 |
-| **团队（Team）** | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。 |
-| **远程访问** | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。 |
+| **家庭多成员**         | 同机/家庭服务器，成员用口令登录（argon2id）获得短期会话 token；孩子用 `kids_homework` 模板 + 管理员锁定（`profiles.locked`）。                                                                                                                                                                                                                |
+| **团队（Team）**       | 口令 + 可选 TOTP，M3 评估 passkey / OIDC SSO；管理员邀请制；全量 audit_log；插件安装与 workspace 规则仅 Admin；API token 用于 CLI（device-code 流程换取）。                                                                                                                                                                                   |
+| **远程访问**           | 必须 TLS（内置 rustls 或反向代理）；默认拒绝非 loopback 监听，需显式 `--listen` + 配置鉴权，否则启动失败。                                                                                                                                                                                                                                    |
 
 授权 = **角色（Admin/Member）管「谁能管理什么」**（纯函数 `kith_protocol::authz`，矩阵见 data-model.md §2；家庭级配置与定时任务仅 Admin 可改，Admin 也读不了他人的会话与私有记忆），**权限规则（§7）管「agent 能做什么」**，两者独立。
 
@@ -567,19 +568,19 @@ flowchart BT
 
 ### 14.1 GPUI Kit 核实结果（2026-12-06，来自 crates.io / GitHub 源码）
 
-| 项 | 结论 |
-|---|---|
-| 仓库 | <https://github.com/longbridge/gpui-kit>（Longbridge）；Apache-2.0；GitHub 页面抓取显示 0 star / 0 fork（数值可能不准，但说明**社区验证很少**） |
-| 是否「一个 crate」 | 是：**`gpui-kit`** 为唯一对外依赖，聚合 `gpui-base`（无样式的行为/状态基础设施）+ `gpui-component`（样式化组件，75+）+ 默认图标资源，并 **re-export GPUI**；应用只写一行依赖 |
-| 当前版本 | `gpui-kit = "=0.13.0"`（2026-12-08 从 `=0.12.0` 升级并精确锁定；0.13.0 于 2026-12-07 发布） |
-| GPUI 来源 | 不是 Zed 仓库里的 `gpui`，而是 **`gpui-pre`（`package = "gpui-pre"`）快照，0.13.0 精确锁定 `=0.3.16`**（`gpui-pre-platform / -web / -apple` 同版本）。官方在 Cargo.toml 注释里明说「快照间可能改 API，必须整体精确 bump」 → **我们只依赖 `gpui-kit`，绝不直接依赖 `gpui`** |
-| 可选引擎 | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.13.0 对应 0.1.22）。 |
-| 依赖方式 | crates.io：`gpui-kit = "=0.13.0"`（精确版本 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads` |
-| **WASM** | **支持**：README 标明 `wasm32-unknown-unknown`；仓库含 `crates/story-web`、`crates/base/examples/wasm`（`wasm-bindgen`、`console_error_panic_hook`、`gpui_web`）。**坑**：默认 feature `web-threads`（Web Worker 多线程）**需要 nightly + `build-std` + atomics**；要在 stable 上编 wasm，需 `default-features = false, features = ["gpui-pre","component","assets"]` |
-| Rust 版本 | workspace 统一 `edition = "2024"`、`rust-version = "1.100.1"`（与 `rust-toolchain.toml` 同步）。GPUI 依赖链要求高版本 rustc（如 `oo7 0.6.0` 需 ≥1.92）；实测在 **1.100.1** 上 native 与 wasm32 均可编。 |
-| 其他能力 | 虚拟列表/数据表（几十万行）、代码编辑器（tree-sitter）、Markdown/HTML 渲染、Dock 布局、AccessKit 无障碍、UI 集成测试（headless）。对 agent 聊天 UI（长消息列表、Markdown、diff、终端输出）很合适 |
-| 不建议用的部分 | `gpui-shell`（JS 扩展运行时）——与「不用 Node/JS」冲突，插件走 §9 |
-| Linux 系统依赖 | wayland / xcb / xkbcommon / fontconfig / vulkan 等开发库（`gpui_platform` 的 `wayland`、`x11` feature） |
+| 项                 | 结论                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 仓库               | <https://github.com/longbridge/gpui-kit>（Longbridge）；Apache-2.0；GitHub 页面抓取显示 0 star / 0 fork（数值可能不准，但说明**社区验证很少**）                                                                                                                                                                                                                       |
+| 是否「一个 crate」 | 是：**`gpui-kit`** 为唯一对外依赖，聚合 `gpui-base`（无样式的行为/状态基础设施）+ `gpui-component`（样式化组件，75+）+ 默认图标资源，并 **re-export GPUI**；应用只写一行依赖                                                                                                                                                                                          |
+| 当前版本           | `gpui-kit = "=0.13.0"`（2026-12-08 从 `=0.12.0` 升级并精确锁定；0.13.0 于 2026-12-07 发布）                                                                                                                                                                                                                                                                           |
+| GPUI 来源          | 不是 Zed 仓库里的 `gpui`，而是 **`gpui-pre`（`package = "gpui-pre"`）快照，0.13.0 精确锁定 `=0.3.16`**（`gpui-pre-platform / -web / -apple` 同版本）。官方在 Cargo.toml 注释里明说「快照间可能改 API，必须整体精确 bump」 → **我们只依赖 `gpui-kit`，绝不直接依赖 `gpui`**                                                                                            |
+| 可选引擎           | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.13.0 对应 0.1.22）。                                                                                                                                                                                                                                                                                            |
+| 依赖方式           | crates.io：`gpui-kit = "=0.13.0"`（精确版本 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads`                                                                                                                                                                                                                                     |
+| **WASM**           | **支持**：README 标明 `wasm32-unknown-unknown`；仓库含 `crates/story-web`、`crates/base/examples/wasm`（`wasm-bindgen`、`console_error_panic_hook`、`gpui_web`）。**坑**：默认 feature `web-threads`（Web Worker 多线程）**需要 nightly + `build-std` + atomics**；要在 stable 上编 wasm，需 `default-features = false, features = ["gpui-pre","component","assets"]` |
+| Rust 版本          | workspace 统一 `edition = "2024"`、`rust-version = "1.100.1"`（与 `rust-toolchain.toml` 同步）。GPUI 依赖链要求高版本 rustc（如 `oo7 0.6.0` 需 ≥1.92）；实测在 **1.100.1** 上 native 与 wasm32 均可编。                                                                                                                                                               |
+| 其他能力           | 虚拟列表/数据表（几十万行）、代码编辑器（tree-sitter）、Markdown/HTML 渲染、Dock 布局、AccessKit 无障碍、UI 集成测试（headless）。对 agent 聊天 UI（长消息列表、Markdown、diff、终端输出）很合适                                                                                                                                                                      |
+| 不建议用的部分     | `gpui-shell`（JS 扩展运行时）——与「不用 Node/JS」冲突，插件走 §9                                                                                                                                                                                                                                                                                                      |
+| Linux 系统依赖     | wayland / xcb / xkbcommon / fontconfig / vulkan 等开发库（`gpui_platform` 的 `wayland`、`x11` feature）                                                                                                                                                                                                                                                               |
 
 最小代码（来自其 `hello_world` 示例，已放进 `crates/kith-desktop/src/ui.rs`）：
 
@@ -618,6 +619,7 @@ flowchart LR
 ```
 
 **M0 — Walking skeleton（约 2–3 周）**：单用户本机。
+
 - `kith-provider`：Anthropic + OpenAI-compatible 流式适配（含工具调用）。
 - 工具：`glob`/`grep` 实现；`read`-before-`write` 校验；输出截断。
 - 权限：`Manual` + 规则（session/profile）+ 审批 round-trip。
@@ -626,18 +628,21 @@ flowchart LR
 - 验收：`kith run "把 README 里的拼写错误改掉"` 完整走通读→改→审批→完成；断线重连事件不丢。
 
 **M1 — 可日用的单机版（约 4–6 周）**
+
 - 压缩（microcompact + 摘要 + 溢出恢复）、subagent（explore/general，并行）、`Plan/AcceptEdits` 模式、bash AST 分析、`web_fetch`/`todo`/`ask_user`。
 - 插件：`Builtin` runtime + **记忆插件**（Profile/User/Workspace 三层，FTS5）+ **Process runtime** 初版 + `kith plugin *`。
 - `kith-ui` + 桌面端（macOS、Linux、Windows 都在这一阶段；2026-12-08 决定）：聊天、Markdown、权限弹窗、会话列表。
 - UDS/named pipe 本机监听；服务托管（launchd/systemd --user）。
 
 **M2 — 多端 + 多用户 + 插件生态（约 6–8 周）**
+
 - Web 客户端（GPUI WASM）+ 静态托管 + PWA；`Transport` 的 WASM 实现；可选 WebSocket。
 - 多用户：登录、角色、workspace 规则、audit_log UI；household 家庭模式；Restricted 地板规则。
 - 插件热插拔（目录监听、原子替换、崩溃恢复）；**文档插件**（docx/pdf/xlsx 读写）、**定时任务插件**（含任务级授权、DontAsk 无头运行）；MCP 适配器。
 - **Auto 模式**：规则 + 静态分析 + LLM 分类器；注入探针（可选）。
 
 **M3 — 加固与扩展（约 8 周+）**
+
 - 浏览器/桌面控制插件（进程插件，R3 逐动作审批）。
 - `Wasm` runtime（wasmtime + WIT）。
 - OS 沙箱（seatbelt / Landlock / Job Object）；Team：OIDC/passkey、审计导出、每用户隔离。
@@ -648,32 +653,32 @@ flowchart LR
 
 ## 16. 开放问题（需 Johnny 决策；每条附推荐）
 
-| # | 问题 | 选项 | **推荐** |
-|---|---|---|---|
-| **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
-| **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
-| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为快照、社区验证少）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。`gpui-kit` 已精确锁定 `=0.13.0`。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。 |
-| **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
-| **Q5** | 本机 kithd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
-| **Q6** | 一个人能否同时属于多个 workspace（家庭 + 公司）？ | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。 |
-| **Q7** | OS 沙箱何时做？是否提供 bypass 模式？ | M1 / M3；有 / 无 bypass | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。 |
-| **Q8** | Auto 模式的分类器与注入探针？ | 用主模型 / 独立便宜模型；要不要探针 | **独立便宜模型**（profile 可配，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。 |
-| **Q9** | Team 模式多人共享 kithd 的执行隔离？ | 无沙箱时对 Member 开放 bash? | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。 |
-| **Q10** | 记忆自动写入策略？ | 自动生效 / 默认待审 | ✅ **已决定**（2026-12-08）：默认 `pending_review`。profile 可单独开自动采纳；Workspace 层始终要人确认。 |
-| **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。 |
-| **Q12** | 项目指令文件命名？ | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。 |
-| **Q13** | 许可证与可见性？ | Apache-2.0 / MIT / 闭源 | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。 |
-| **Q14** | 工具链基线？ | 当前 stable / 固定版本 | ✅ **已决定**：`rust-toolchain.toml` 与 workspace `rust-version` 统一固定 **1.100.1**（`edition = "2024"`，已验证 GPUI native + wasm 可编）。升级工具链走单独提交 + CI。 |
-| **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |
-| **Q16** | 数据库静态加密？ | 无 / SQLCipher / 文件系统加密 | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。 |
-| **Q17** | 国际化（i18n）？ | Fluent / rust-i18n / 自写 | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`kith-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。 |
+| #       | 问题                                                                          | 选项                                                                                | **推荐**                                                                                                                                                                                                                                                         |
+| ------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Q1**  | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP）                              | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线）               | **B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。                                                                                   |
+| **Q2**  | 首批 LLM provider？                                                           | Anthropic / OpenAI-compat / Gemini / Ollama                                         | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
+| **Q3**  | GPUI Kit 太新（crate 2026-09 创建、GPUI 为快照、社区验证少）怎么控风险？      | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行                       | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。`gpui-kit` 已精确锁定 `=0.13.0`。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。                                                                                           |
+| **Q4**  | WebSocket 何时引入？                                                          | M0 就上 / 需要时再上                                                                | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。                                                                                                                                                                                                  |
+| **Q5**  | 本机 kithd 监听方式？                                                         | loopback TCP+token / UDS(named pipe)                                                | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。                                                                                                                                                                                                |
+| **Q6**  | 一个人能否同时属于多个 workspace（家庭 + 公司）？                             | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。                                                                                                                                                                                         |
+| **Q7**  | OS 沙箱何时做？是否提供 bypass 模式？                                         | M1 / M3；有 / 无 bypass                                                             | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。                                                                                                                                                                             |
+| **Q8**  | Auto 模式的分类器与注入探针？                                                 | 用主模型 / 独立便宜模型；要不要探针                                                 | **独立便宜模型**（profile 可配，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。                                                                                                                                                       |
+| **Q9**  | Team 模式多人共享 kithd 的执行隔离？                                          | 无沙箱时对 Member 开放 bash?                                                        | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。                                                                                                                                                                                        |
+| **Q10** | 记忆自动写入策略？                                                            | 自动生效 / 默认待审                                                                 | ✅ **已决定**（2026-12-08）：默认 `pending_review`。profile 可单独开自动采纳；Workspace 层始终要人确认。                                                                                                                                                         |
+| **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA                                                                     | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。                                                                                                                                                                       |
+| **Q12** | 项目指令文件命名？                                                            | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md`                                           | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。                                                                                                                                                                                 |
+| **Q13** | 许可证与可见性？                                                              | Apache-2.0 / MIT / 闭源                                                             | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。                                                                                                                                   |
+| **Q14** | 工具链基线？                                                                  | 当前 stable / 固定版本                                                              | ✅ **已决定**：`rust-toolchain.toml` 与 workspace `rust-version` 统一固定 **1.100.1**（`edition = "2024"`，已验证 GPUI native + wasm 可编）。升级工具链走单独提交 + CI。                                                                                         |
+| **Q15** | Web 端是否接受 `web-threads` 需 nightly？                                     | 用 nightly+build-std / 单线程 stable                                                | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。                                                                                                                                                                                                |
+| **Q16** | 数据库静态加密？                                                              | 无 / SQLCipher / 文件系统加密                                                       | **M0–M2 不加密 DB**，密钥进系统钥匙串；Team 模式 M3 评估 SQLCipher；建议用户开启磁盘加密。                                                                                                                                                                       |
+| **Q17** | 国际化（i18n）？                                                              | Fluent / rust-i18n / 自写                                                           | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`kith-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。                                                                                                                               |
 
 ---
 
 ## 17. 参考资料（本次调研用到）
 
 - 主循环专项调研（2026-12-07，固定 commit 的五项目源码对比与 L1–L11 决策点）：见 [`docs/research/agent-loop.md`](research/agent-loop.md)。
-- Claude Code：How Claude Code works（agentic loop）；Permission modes（default/acceptEdits/plan/auto/dontAsk/bypass，deny 规则全模式生效）；*How we built Claude Code auto mode*（Anthropic：两阶段 transcript 分类器、reasoning-blind、注入探针、17% 漏报等数据）；Custom subagents（独立上下文窗口、只回摘要）；论文 *Dive into Claude Code*（arXiv 2604.14228，五阶段压缩流水线）。
+- Claude Code：How Claude Code works（agentic loop）；Permission modes（default/acceptEdits/plan/auto/dontAsk/bypass，deny 规则全模式生效）；_How we built Claude Code auto mode_（Anthropic：两阶段 transcript 分类器、reasoning-blind、注入探针、17% 漏报等数据）；Custom subagents（独立上下文窗口、只回摘要）；论文 _Dive into Claude Code_（arXiv 2604.14228，五阶段压缩流水线）。
 - Codex：codex-rs 的 app-server（JSON-RPC 风格，thread/turn/item；in-process / 本地 daemon / remote 三种放置），`AskForApproval {Never, OnRequest, Granular, UnlessTrusted}` × 沙箱策略，execpolicy amendment。
 - Pi：minimal core（read/write/edit/bash 四工具）、agent loop + steering/follow-up、JSONL 会话树（`id/parentId/leafId`）、compaction 插入 summary entry、TS 扩展 API。
 - OpenCode：本地 HTTP server + SSE、SQLite、通配符 `allow|ask|deny` 规则（last-match-wins）、subagent = 子 session（有深度限制）、compaction（窗口 − max(15%,16k)；保留 ~15k；溢出压一次）、tool snapshot。
@@ -686,16 +691,17 @@ flowchart LR
 
 ### 18.1 调研结论（2026-12-06 核实）
 
-| 方案 | 版本 / 状态 | wasm32 | 评价 |
-|---|---|---|---|
-| **`fluent-bundle`**（Project Fluent，fluent-rs） | **0.16.0**（2025-05-22；MSRV 1.67；纯 Rust；依赖 `unic-langid`、`fluent-langneg`、`intl_pluralrules`） | **可**：纯计算、无 IO；项目 issue #151 有人在 wasm 中直接使用；本仓库实测 `cargo check -p kith-i18n --target wasm32-unknown-unknown` 通过 | 复数/性别/语法变体写在翻译文件里（译者可控）；**每次调用显式传 locale**（无全局状态）；可嵌入 `include_str!` |
-| `rust-i18n` | **4.2.4**（2026-09-29） | 可（编译期内嵌） | `t!()` 宏好用，但**依赖全局当前 locale（`set_locale`）**，与「同一个 kithd 同时服务多个语言不同的用户」冲突；复数能力弱于 Fluent |
-| `fluent-templates` 0.15.1 / `i18n-embed` 0.16.0 | 活跃 | 部分（含文件系统/系统 locale 探测的特性需关闭） | 只是 fluent-bundle 上的封装，对我们收益小，且多出依赖 |
-| **gpui-kit 自带 i18n** | gpui-kit 文档 <https://gpui-kit.com/docs/i18n/>：**组件内置文案（日期选择器、分页等）基于 `rust-i18n` ≥ 4.2**，内置 en、zh-CN、zh-HK、zh-TW、it 等；应用用 `rust_i18n::extend!(gpui_component)` 叠加自己的 `ui.yml`；`gpui_kit::component::set_locale("zh-CN")` 切换（**全局状态，切换后需手动通知视图重绘**） | — | 只覆盖**组件自带字符串**，不提供应用文案/系统提示词/服务端消息的方案；应用文案需自己选 |
+| 方案                                             | 版本 / 状态                                                                                                                                                                                                                                                                                                    | wasm32                                                                                                                                    | 评价                                                                                                                             |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **`fluent-bundle`**（Project Fluent，fluent-rs） | **0.16.0**（2025-05-22；MSRV 1.67；纯 Rust；依赖 `unic-langid`、`fluent-langneg`、`intl_pluralrules`）                                                                                                                                                                                                         | **可**：纯计算、无 IO；项目 issue #151 有人在 wasm 中直接使用；本仓库实测 `cargo check -p kith-i18n --target wasm32-unknown-unknown` 通过 | 复数/性别/语法变体写在翻译文件里（译者可控）；**每次调用显式传 locale**（无全局状态）；可嵌入 `include_str!`                     |
+| `rust-i18n`                                      | **4.2.4**（2026-09-29）                                                                                                                                                                                                                                                                                        | 可（编译期内嵌）                                                                                                                          | `t!()` 宏好用，但**依赖全局当前 locale（`set_locale`）**，与「同一个 kithd 同时服务多个语言不同的用户」冲突；复数能力弱于 Fluent |
+| `fluent-templates` 0.15.1 / `i18n-embed` 0.16.0  | 活跃                                                                                                                                                                                                                                                                                                           | 部分（含文件系统/系统 locale 探测的特性需关闭）                                                                                           | 只是 fluent-bundle 上的封装，对我们收益小，且多出依赖                                                                            |
+| **gpui-kit 自带 i18n**                           | gpui-kit 文档 <https://gpui-kit.com/docs/i18n/>：**组件内置文案（日期选择器、分页等）基于 `rust-i18n` ≥ 4.2**，内置 en、zh-CN、zh-HK、zh-TW、it 等；应用用 `rust_i18n::extend!(gpui_component)` 叠加自己的 `ui.yml`；`gpui_kit::component::set_locale("zh-CN")` 切换（**全局状态，切换后需手动通知视图重绘**） | —                                                                                                                                         | 只覆盖**组件自带字符串**，不提供应用文案/系统提示词/服务端消息的方案；应用文案需自己选                                           |
 
 ### 18.2 推荐：**Fluent（`kith-i18n` crate）为主；桌面端仅为 gpui-kit 组件字符串另挂 rust-i18n**
 
 理由：
+
 1. **多用户并发、各自语言**：kithd 的错误消息、模板、系统提示词都是「每个请求/每个用户」的语言，需要显式传 locale；`rust-i18n` 的全局 locale 在服务端是隐患，Fluent 的 bundle 不可变、`Sync`，天然合适。
 2. **一套资源，所有端共用**：CLI、kithd、桌面、Web（wasm）都能用同一份 `.ftl` 与同一个 crate（`kith-i18n` 只依赖 `kith-protocol` 的 locale 解析，wasm 可编）。
 3. **语言学表达力**：复数（en 有单复数，zh 无）、变量位置（「{ $tool } 想要对 { $resource } 执行 { $action }」）由译者在 `.ftl` 里决定，不在 Rust 里拼字符串。
@@ -708,15 +714,15 @@ flowchart LR
 
 ### 18.4 各表面的策略
 
-| 表面 | 策略 |
-|---|---|
-| **CLI（kith）** | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。 |
-| **桌面（GPUI）** | 应用文案走 Fluent；组件字符串走 gpui-kit 的 rust-i18n，登录后/切换语言时同时调用 `set_locale` 并触发重绘。字体回退（中文）需在 UI 层配置（见 §14）。 |
-| **Web（wasm）** | 与桌面同一 `kith-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。 |
-| **kithd 错误信息** | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 kithd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
-| **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ Profile 人设（用户/模板写的原文，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。 |
-| **模板** | 内置模板的行为（插件、权限、锁）与语言无关，只有 `name / description / persona prompt` 三段文本走 `template-<id>-{name,description,prompt}`；**创建 profile 时按创建者的内容语言拷贝一份文本**，之后属于用户自己的数据，不会因语言切换而改变。`I18n::localize_template` 已实现并有测试。 |
-| **工具与记忆内容** | 用户数据原样保存，不翻译。工具描述（给模型看的 schema 描述）保持英文（模型对英文工具描述更稳），仅人类可见的权限确认文案本地化。 |
+| 表面                 | 策略                                                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **CLI（kith）**      | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。                                                                                                                                                                                                      |
+| **桌面（GPUI）**     | 应用文案走 Fluent；组件字符串走 gpui-kit 的 rust-i18n，登录后/切换语言时同时调用 `set_locale` 并触发重绘。字体回退（中文）需在 UI 层配置（见 §14）。                                                                                                                                                                                       |
+| **Web（wasm）**      | 与桌面同一 `kith-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。                                                                                                                                                                                                                      |
+| **kithd 错误信息**   | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 kithd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
+| **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ Profile 人设（用户/模板写的原文，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。                                                                                                           |
+| **模板**             | 内置模板的行为（插件、权限、锁）与语言无关，只有 `name / description / persona prompt` 三段文本走 `template-<id>-{name,description,prompt}`；**创建 profile 时按创建者的内容语言拷贝一份文本**，之后属于用户自己的数据，不会因语言切换而改变。`I18n::localize_template` 已实现并有测试。                                                   |
+| **工具与记忆内容**   | 用户数据原样保存，不翻译。工具描述（给模型看的 schema 描述）保持英文（模型对英文工具描述更稳），仅人类可见的权限确认文案本地化。                                                                                                                                                                                                           |
 
 ### 18.5 资源位置与约定
 
