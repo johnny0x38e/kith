@@ -4,7 +4,7 @@ use futures::StreamExt;
 use kith_client::{ClientError, CreateSessionOpts, Endpoint, HttpSseTransport, Transport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::command::ClientCommand;
-use kith_protocol::event::{AgentEvent, ItemDelta, StopReason};
+use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemStart, StopReason};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
 use kithd::open_and_reconcile_store;
@@ -31,6 +31,10 @@ impl Drop for LiveDaemon {
 
 impl LiveDaemon {
     async fn start(outcomes: Vec<FakeOutcome>) -> Self {
+        Self::start_with_capacity(outcomes, kithd::session::DEFAULT_EVENT_CHANNEL_CAPACITY).await
+    }
+
+    async fn start_with_capacity(outcomes: Vec<FakeOutcome>, event_channel_capacity: usize) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let work_dir = tmp.path().join("work");
         std::fs::create_dir_all(&work_dir).unwrap();
@@ -41,6 +45,7 @@ impl LiveDaemon {
 
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
         cfg.default_cwd = work_dir.clone();
+        cfg.event_channel_capacity = event_channel_capacity;
         let sessions = SessionManager::new(store, cfg);
         let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
 
@@ -150,4 +155,166 @@ async fn http_sse_client_roundtrips_sessions_messages_events_and_approvals() {
     let snap = client.get_session(&created.id).await.unwrap();
     assert_eq!(snap.status, "idle");
     assert_eq!(snap.messages.last().unwrap().text(), "wrote out.txt");
+}
+
+#[tokio::test]
+async fn reconnect_mid_multi_step_turn_preserves_every_durable_event_without_duplicates() {
+    let daemon = LiveDaemon::start(vec![
+        FakeOutcome::tool("tc-read", "read", json!({ "path": "seed.txt" })),
+        FakeOutcome::tool("tc-write", "write", json!({ "path": "seed.txt", "content": "updated" })),
+        FakeOutcome::Stream(vec![
+            Ok(kith_core::provider::ProviderEvent::TextDelta("all ".into())),
+            Ok(kith_core::provider::ProviderEvent::TextDelta("done".into())),
+            Ok(kith_core::provider::ProviderEvent::Done(kith_core::provider::ProviderStop::EndTurn)),
+        ]),
+    ])
+    .await;
+    std::fs::write(daemon.work_dir.join("seed.txt"), "initial").unwrap();
+
+    let client = daemon.client();
+    let created = client
+        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .await
+        .unwrap();
+
+    // Reference observer stays connected throughout the entire turn.
+    let mut observer = client.subscribe_events(&created.id, None).await.unwrap();
+    let observer_task = tokio::spawn(async move {
+        let mut durable: Vec<EventEnvelope> = Vec::new();
+        loop {
+            let env = tokio::time::timeout(Duration::from_secs(5), observer.next())
+                .await
+                .expect("observer timeout")
+                .expect("observer closed")
+                .unwrap();
+            let done = matches!(env.event, AgentEvent::TurnFinished { .. });
+            if env.event.is_durable() {
+                durable.push(env);
+            }
+            if done {
+                break;
+            }
+        }
+        durable
+    });
+
+    // Flaky client connects, sends message, and drops its SSE connection twice mid-turn.
+    let mut flaky = client.subscribe_events(&created.id, None).await.unwrap();
+    client.send_message(&created.id, "read and update seed.txt").await.unwrap();
+
+    let mut collected: Vec<EventEnvelope> = Vec::new();
+    let mut last_seq = 0u64;
+
+    // Disconnect #1: drop connection right after seeing the `read` tool start.
+    loop {
+        let env = tokio::time::timeout(Duration::from_secs(5), flaky.next()).await.unwrap().unwrap().unwrap();
+        assert!(env.seq > last_seq, "non-monotonic seq {} after {}", env.seq, last_seq);
+        last_seq = env.seq;
+        let trigger = matches!(
+            &env.event,
+            AgentEvent::ItemStarted { item: ItemStart::ToolCall { name, .. }, .. } if name == "read"
+        );
+        collected.push(env);
+        if trigger {
+            break;
+        }
+    }
+    drop(flaky);
+
+    // Reconnect #1 with Last-Event-ID = last_seq, approve the `write` tool, then disconnect again.
+    let mut flaky = client.subscribe_events(&created.id, Some(last_seq)).await.unwrap();
+    loop {
+        let env = tokio::time::timeout(Duration::from_secs(5), flaky.next()).await.unwrap().unwrap().unwrap();
+        assert!(env.seq > last_seq, "duplicate/out-of-order seq {} after {}", env.seq, last_seq);
+        last_seq = env.seq;
+        let perm_id = match &env.event {
+            AgentEvent::PermissionRequested { request } => Some(request.id.clone()),
+            _ => None,
+        };
+        collected.push(env);
+        if let Some(pid) = perm_id {
+            client.resolve_permission(&created.id, &pid, PermissionReply::AllowOnce).await.unwrap();
+            break;
+        }
+    }
+    drop(flaky);
+
+    // Reconnect #2 with Last-Event-ID = last_seq and read through TurnFinished.
+    let mut flaky = client.subscribe_events(&created.id, Some(last_seq)).await.unwrap();
+    loop {
+        let env = tokio::time::timeout(Duration::from_secs(5), flaky.next()).await.unwrap().unwrap().unwrap();
+        assert!(env.seq > last_seq, "duplicate/out-of-order seq {} after {}", env.seq, last_seq);
+        last_seq = env.seq;
+        let done = matches!(env.event, AgentEvent::TurnFinished { .. });
+        collected.push(env);
+        if done {
+            break;
+        }
+    }
+
+    let expected_durable = observer_task.await.unwrap();
+    let flaky_durable: Vec<EventEnvelope> = collected.into_iter().filter(|e| e.event.is_durable()).collect();
+
+    assert_eq!(flaky_durable.len(), expected_durable.len(), "durable event count mismatch across reconnects");
+    for (got, want) in flaky_durable.iter().zip(expected_durable.iter()) {
+        assert_eq!(got.seq, want.seq);
+        assert_eq!(got.event, want.event);
+    }
+    assert_eq!(std::fs::read_to_string(daemon.work_dir.join("seed.txt")).unwrap(), "updated");
+}
+
+#[tokio::test]
+async fn slow_http_sse_client_recovers_via_resync_and_snapshot() {
+    let mut burst: Vec<Result<kith_core::provider::ProviderEvent, kith_core::provider::ProviderError>> =
+        (0..25).map(|i| Ok(kith_core::provider::ProviderEvent::TextDelta(format!("c{i} ")))).collect();
+    burst.push(Ok(kith_core::provider::ProviderEvent::Done(kith_core::provider::ProviderStop::EndTurn)));
+
+    let daemon =
+        LiveDaemon::start_with_capacity(vec![FakeOutcome::Stream(burst), FakeOutcome::text("turn-2")], 2).await;
+    let client = daemon.client();
+    let created = client.create_session(CreateSessionOpts::default()).await.unwrap();
+
+    // Open SSE stream but do not drain it while turn 1 overflows capacity=2.
+    let mut slow = client.subscribe_events(&created.id, None).await.unwrap();
+    client.send_message(&created.id, "burst").await.unwrap();
+
+    // Wait for turn 1 to finish via snapshot polling.
+    let snap = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let s = client.get_session(&created.id).await.unwrap();
+            if s.status == "idle" && s.messages.len() == 2 {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Draining the lagged stream yields ResyncRequired.
+    let mut saw_resync = false;
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), slow.next()).await.unwrap() {
+        if let Err(ClientError::ResyncRequired { skipped }) = item {
+            assert!(skipped > 0);
+            saw_resync = true;
+            break;
+        }
+    }
+    assert!(saw_resync, "expected ClientError::ResyncRequired from lagged SSE stream");
+
+    // Reconnect from snapshot's last_event_seq and receive turn 2 cleanly.
+    let mut resumed = client.subscribe_events(&created.id, Some(snap.last_event_seq)).await.unwrap();
+    client.send_message(&created.id, "after resync").await.unwrap();
+    let mut got_turn2 = false;
+    loop {
+        let env = tokio::time::timeout(Duration::from_secs(5), resumed.next()).await.unwrap().unwrap().unwrap();
+        assert!(env.seq > snap.last_event_seq);
+        if matches!(&env.event, AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } if text == "turn-2") {
+            got_turn2 = true;
+        }
+        if matches!(env.event, AgentEvent::TurnFinished { reason: StopReason::EndTurn }) {
+            break;
+        }
+    }
+    assert!(got_turn2);
 }

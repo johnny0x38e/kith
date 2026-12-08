@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **`K-048` 断线重连不丢事件的集成测试**，随后推进 **`K-049` 端到端验收（`kith run` 修拼写错误）**与 **`K-050` GitHub Actions CI**，完成整个 M2。
+1. **`K-049` 端到端验收：`kith run` 修拼写错误**（读 → 改 → 审批 → 完成，CI 用 `FakeProvider`），随后完成 **`K-050` GitHub Actions CI**，收官整个 M2。
 
 ---
 
 ## 2026-12-08
 
-### K-046：Anthropic Messages provider（本提交）
+### K-048：断线重连不丢事件的集成测试（本提交）
+
+- 在 `crates/kithd/tests/client_http_sse.rs` 新增 2 个基于真实回环 TCP 与 `HttpSseTransport` 的断线重连测试：
+  - `reconnect_mid_multi_step_turn_preserves_every_durable_event_without_duplicates`：在 `read` → `write`（人工审批）→ 最终回复的多步 turn 中，客户端中途主动断开并携带 `Last-Event-ID` 重连两次；断言每次收到的 `seq` 严格递增无重复，且合并后的持久事件序列与全程在线的参考观察者逐条完全一致。
+  - `slow_http_sse_client_recovers_via_resync_and_snapshot`：在通道容量为 2 时触发慢订阅者滞后，验证 `HttpSseTransport` 收到 `ClientError::ResyncRequired`，通过 `get_session` 对账并从 `last_event_seq` 重新订阅后正常接收下一轮事件。
+- 下一步：`K-049` 端到端验收（`kith run` 修拼写错误）。
+
+### K-046：Anthropic Messages provider（`608a00b`）
 
 - 在 `crates/kith-core/src/provider/anthropic.rs`（含 `anthropic/request.rs`、`anthropic/stream.rs`）实现 Anthropic Messages API 适配层（`/v1/messages`，`x-api-key`、`anthropic-version: 2023-06-01`）：
   - 请求构造：支持 `system`、`tools`、`thinking.budget_tokens`（开启思考时省略 `temperature`）、相邻同角色消息合并；按 L11 规则仅在 `(provider, model)` 完全一致时回放带 `signature` 的 `thinking` 块或带 `encrypted` 的 `redacted_thinking` 块，跨模型/跨 provider 或无签名时丢弃。
