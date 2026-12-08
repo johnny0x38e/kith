@@ -1,19 +1,25 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
 use crate::auth::RequestPrincipal;
-use crate::session::{CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot};
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use crate::session::{
+    CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
+};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures::stream::{self, Stream};
 use kith_protocol::ids::{ProfileId, SessionId};
 use kith_protocol::model::Principal;
 use kith_protocol::permission::PermissionMode;
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::convert::Infallible;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Shared state passed to API route handlers.
 #[derive(Clone)]
@@ -71,6 +77,13 @@ pub struct SendMessageRequest {
 pub struct SendMessageResponse {
     pub session_id: SessionId,
     pub status: SendDisposition,
+}
+
+/// Optional query parameters for `GET /v1/sessions/{id}/events`.
+#[derive(Debug, Default, Deserialize)]
+pub struct EventsQuery {
+    #[serde(default)]
+    pub after_seq: Option<u64>,
 }
 
 /// Consistent JSON error response returned by HTTP handlers.
@@ -138,6 +151,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions", post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
+        .route("/v1/sessions/{id}/events", get(session_events))
         .with_state(state)
 }
 
@@ -211,6 +225,60 @@ async fn send_message(
     let session_id = SessionId::new(id);
     let status = state.sessions.send_message(&principal, &session_id, req.text).await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
+}
+
+fn parse_last_event_id(headers: &HeaderMap, query: &EventsQuery) -> Result<Option<u64>, ApiError> {
+    if let Some(raw) = headers.get("last-event-id") {
+        let text =
+            raw.to_str().map_err(|_| ApiError::BadRequest("Last-Event-ID header must be valid ASCII".into()))?.trim();
+        if !text.is_empty() {
+            let seq = text
+                .parse::<u64>()
+                .map_err(|_| ApiError::BadRequest("Last-Event-ID header must be an unsigned integer".into()))?;
+            return Ok(Some(seq));
+        }
+    }
+    Ok(query.after_seq)
+}
+
+async fn session_events(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+    Query(query): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let after_seq = parse_last_event_id(&headers, &query)?;
+    let session_id = SessionId::new(id);
+    let sub = state.sessions.subscribe(&principal, &session_id, after_seq).await?;
+
+    let stream = stream::unfold((sub, session_id, false), |(mut sub, session_id, ended)| async move {
+        if ended {
+            return None;
+        }
+        match sub.recv().await {
+            Ok(envelope) => {
+                let event = match Event::default().id(envelope.seq.to_string()).json_data(&envelope) {
+                    Ok(ev) => ev,
+                    Err(err) => {
+                        tracing::error!(session_id = %session_id, seq = envelope.seq, %err, "failed to serialize SSE event");
+                        Event::default()
+                            .event("resync")
+                            .data(json!({ "session_id": session_id, "reason": "serialization_error" }).to_string())
+                    }
+                };
+                Some((Ok(event), (sub, session_id, false)))
+            }
+            Err(SubscriptionError::ResyncRequired { skipped }) => {
+                let payload = json!({ "session_id": session_id, "skipped": skipped });
+                let event = Event::default().event("resync").data(payload.to_string());
+                Some((Ok(event), (sub, session_id, true)))
+            }
+            Err(SubscriptionError::Closed) => None,
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
 }
 
 #[cfg(test)]

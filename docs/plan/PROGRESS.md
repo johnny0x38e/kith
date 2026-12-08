@@ -5,13 +5,21 @@
 
 ## 下一步（next up）
 
-1. **`K-039` SSE 事件流与断线续传**：实现 `GET /v1/sessions/{id}/events`，支持 `Last-Event-ID` 补发持久事件与慢订阅者 `resync` 提示；随后推进 `K-040`（审批 / 中断 / steer 接口）。
+1. **`K-040` 审批、中断、steer 接口**：实现 `POST /v1/sessions/{id}/permissions/{pid}`、`POST /v1/sessions/{id}/interrupt`、`POST /v1/sessions/{id}/steer`（含 `send_now`），覆盖审批等待期间被中断取消的测试。
 
 ---
 
 ## 2026-12-08
 
-### K-038：会话 REST 路由（本提交）
+### K-039：SSE 事件流与断线续传（本提交）
+
+- 在 `crates/kithd/src/routes.rs` 新增 `GET /v1/sessions/{id}/events` SSE 端点：
+  - 解析 `Last-Event-ID` 请求头（并支持 `?after_seq` 查询参数，非法值返回 `400 Bad Request`），在升级为 `text/event-stream` 前先通过 `SessionManager::subscribe` 完成权限和会话存在性校验（缺失或跨用户返回 `404`）。
+  - 正常事件帧以事件 `seq` 作为 SSE `id:`、`EventEnvelope` JSON 作为 `data:`；收到 `SubscriptionError::ResyncRequired` 时发出 `event: resync`（携带 `session_id` 与 `skipped`）并主动结束流，提示客户端拉取快照后重连；附带 15s keep-alive 注释心跳。
+- 新增 `crates/kithd/tests/session_sse.rs`（4 个集成测试），覆盖实时流与 `id:` 序号校验、客户端中途断开后经 `Last-Event-ID` 补发持久事件并继续接收下一轮实时事件、慢订阅者收到 `resync` 帧后流关闭，以及非法 `Last-Event-ID` / 跨用户 / 不存在会话的错误响应。
+- 下一步：`K-040` 审批、中断、steer 接口。
+
+### K-038：会话 REST 路由（`1d3e542`）
 
 - 在 `crates/kithd/src/auth.rs` 新增 `RequestPrincipal` 提取器：优先读取认证中间件写入请求扩展的 `Principal`，无中间件时回退到 `AppState::default_principal`，两者均缺省时返回 `401 Unauthorized`。
 - 在 `crates/kithd/src/routes.rs` 实现 `AppState`、统一 JSON 错误映射 `ApiError` 及 `api_router`：
