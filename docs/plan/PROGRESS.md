@@ -6,14 +6,21 @@
 ## 下一步（next up）
 
 1. **M3 已开始**。`K-062`（权限模式切换）已在本地完成，尚未提交。
-2. 2026-12-08 已拍板：做 `K-051` spike；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。spike 本身还没做。
-3. 还没开工、也不再被这几项挡住的有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
+2. **`K-051` spike 已做完，结论是继续用 GPUI，不回退。** 见 `docs/research/gpui-spike.md`。中文输入法还要打开 `KITH_SPIKE=1` 的窗口亲手看。下一步是 `K-052`（把界面抽到 `kith-ui`）。
+3. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
+4. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-08
 
-### gpui-kit 升到 0.13.0（本提交）
+### K-051：GPUI 渲染 spike
+
+- 新增 `crates/kith-desktop/src/ui/spike.rs`。`KITH_SPIKE=1` 时打开：虚拟聊天列表、`TextView` Markdown（含代码块）、`push_str` 流式追加，底部是 `Textarea`。
+- 结论写在 `docs/research/gpui-spike.md`：继续用 GPUI Kit，不回退。虚拟列表要事先给行高，Markdown 行现在按估算高度裁切。中文输入法的代码路径在，还没有在真窗口里打过字。
+- 下一步：`K-052` 抽出 `kith-ui`。
+
+### gpui-kit 升到 0.13.0（`ac0c6dc`）
 
 - 按 Q3 决定，把桌面端依赖从 `gpui-kit =0.12.0`（`gpui-pre =0.3.15`）精确锁定到 `=0.13.0`（`gpui-pre =0.3.16`）。
 - `open_window` 在 0.13 改为异步 `Task`。原型改为 `detach_and_log_err`，丢掉任务会取消开窗。`cargo check -p kith-desktop --features gpui` 通过。
