@@ -64,6 +64,28 @@ impl LiveDaemon {
 }
 
 #[tokio::test]
+async fn http_client_set_mode_updates_the_session_snapshot() {
+    let daemon = LiveDaemon::start(vec![]).await;
+    let client = daemon.client();
+    let created = client
+        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .await
+        .unwrap();
+
+    let updated = client.set_mode(&created.id, PermissionMode::AcceptEdits).await.unwrap();
+    assert_eq!(updated.session_id, created.id);
+    assert_eq!(updated.permission_mode, PermissionMode::AcceptEdits);
+    let snap = client.get_session(&created.id).await.unwrap();
+    assert_eq!(snap.permission_mode, PermissionMode::AcceptEdits);
+
+    Transport::send(&client, ClientCommand::SetMode { session_id: created.id.clone(), mode: PermissionMode::Plan })
+        .await
+        .unwrap();
+    let snap = client.get_session(&created.id).await.unwrap();
+    assert_eq!(snap.permission_mode, PermissionMode::Plan);
+}
+
+#[tokio::test]
 async fn http_sse_client_roundtrips_sessions_messages_events_and_approvals() {
     let daemon = LiveDaemon::start(vec![
         FakeOutcome::Stream(vec![

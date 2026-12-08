@@ -5,13 +5,23 @@
 
 ## 下一步（next up）
 
-1. **M2 服务与 CLI 端到端（`K-037`–`K-050`，共 14 项）已全部完成**；下一步进入 **M3 可日用的单机版**，先与 Johnny 核准 M3 待定项（如 Q3 GPUI spike 与是否顺带升级 `gpui-kit` 至 ≥ `0.13.x`、Q10 记忆默认待审、Q12 `KITH.md` 命名、Windows 范围等），再从 `K-051` 或无待定依赖任务（如 `K-062`、`K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`）推进。
+1. **M3 已开始**。`K-062`（权限模式切换）已在本地完成，尚未提交。
+2. 2026-12-08 已拍板：做 `K-051` spike，动手前把 `gpui-kit` 升到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。
+3. 还没开工、也不再被这几项挡住的有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-08
 
-### K-050：GitHub Actions CI 与 M2 收口（本提交）
+### K-062：Plan / AcceptEdits 模式端到端（本提交）
+
+- GitHub Actions 上 `just ci` 的首次运行已通过（`036adda`）。
+- 核对后：`PermissionEngine` 里 Plan / Manual / AcceptEdits / Auto / DontAsk 的默认判定，以及子会话 `tighten`，原本就已经在。缺的是会话进行中切换模式。
+- `PUT /v1/sessions/{id}/mode`（`ClientCommand::SetMode`）现在会更新内存中的权限模式、`sessions.permission_mode`，并追加一条 `mode_change` entry。模式放在共享槽里，下一轮权限检查就用新模式，包括正在跑的 turn。
+- 子会话不能比父会话更松：请求更松的模式时收紧到父模式；可以收得更严（例如父会话 `AcceptEdits`、子会话 `Plan` 时写文件直接拒绝）。
+- 下一步：继续无待定依赖的 M3 后端任务，或等 Johnny 核准 GUI / 记忆 / 指令文件。
+
+### K-050：GitHub Actions CI 与 M2 收口（`036adda`）
 
 - 新增 `.github/workflows/ci.yml`：在 `push`（`main`）和 `pull_request` 上使用 `ubuntu-latest` 安装 GPUI 图形系统依赖、按 `rust-toolchain.toml` 加载固定工具链（1.100.1 + `rustfmt` / `clippy` / `wasm32-unknown-unknown`）、安装 `just`、缓存 Cargo 产物、构建 `kithd` 二进制后运行全量 `just ci`。
 - 跑完全量 `just fmt-check`、`just lint`、`just test`（覆盖全部单元测试、HTTP/SSE 重连测试、Anthropic 样本测试、真实 `kithd` 守护进程启停测试与真实 `kith` CLI 端到端验收测试）、`just check-desktop` 与 `just check-wasm`，全部通过。

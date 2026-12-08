@@ -590,7 +590,7 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 - M1 起新增 **`kith-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`kith-desktop` 与 `kith-web` 只是各自的薄入口。UI 状态只依赖 `kith-client::Transport`。
 - Web 构建链用 Rust 工具（`wasm-bindgen-cli` / `trunk`），不引入 Node；具体可照抄 `gpui-kit/crates/story-web`（**其构建脚本未逐行核实**）。
 - **Web 端局限**：工具在 kithd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
-- 风险管控（Q3）：对 gpui-kit 加一层薄的 `kith-ui` 抽象，固定 `=0.12.x`，升级走专门分支；保留回退方案（桌面端 Web 视图、或改用别的 UI）的可能性。
+- 风险管控（Q3，2026-12-08 已决定）：做 spike；动手前把 `gpui-kit` 从 `=0.12.0` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份。spike 不可用时再评估回退（桌面端 Web 视图，或改用别的 UI）。
 
 ---
 
@@ -614,7 +614,7 @@ flowchart LR
 **M1 — 可日用的单机版（约 4–6 周）**
 - 压缩（microcompact + 摘要 + 溢出恢复）、subagent（explore/general，并行）、`Plan/AcceptEdits` 模式、bash AST 分析、`web_fetch`/`todo`/`ask_user`。
 - 插件：`Builtin` runtime + **记忆插件**（Profile/User/Workspace 三层，FTS5）+ **Process runtime** 初版 + `kith plugin *`。
-- `kith-ui` + 桌面端（macOS/Linux 先行，Windows 随后）：聊天、Markdown、权限弹窗、会话列表。
+- `kith-ui` + 桌面端（macOS、Linux、Windows 都在这一阶段；2026-12-08 决定）：聊天、Markdown、权限弹窗、会话列表。
 - UDS/named pipe 本机监听；服务托管（launchd/systemd --user）。
 
 **M2 — 多端 + 多用户 + 插件生态（约 6–8 周）**
@@ -638,16 +638,16 @@ flowchart LR
 |---|---|---|---|
 | **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
 | **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
-| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | **B**：`kith-ui` 薄层 + `=0.12.x` + `Cargo.lock`；M1 前先做 1–2 天 spike（聊天列表 + Markdown + 流式输出）验证性能/输入法/WASM，不行再回退。 |
+| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。动手前把 `gpui-kit` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。 |
 | **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
 | **Q5** | 本机 kithd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
 | **Q6** | 一个人能否同时属于多个 workspace（家庭 + 公司）？ | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。 |
 | **Q7** | OS 沙箱何时做？是否提供 bypass 模式？ | M1 / M3；有 / 无 bypass | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。 |
 | **Q8** | Auto 模式的分类器与注入探针？ | 用主模型 / 独立便宜模型；要不要探针 | **独立便宜模型**（profile 可配，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。 |
 | **Q9** | Team 模式多人共享 kithd 的执行隔离？ | 无沙箱时对 Member 开放 bash? | **不开放**：无沙箱时非 Admin 仅可用 R0/R1 与白名单插件；M3 沙箱后再放开。 |
-| **Q10** | 记忆自动写入策略？ | 自动生效 / 默认待审 | **默认 `pending_review`**，用户可对某 profile 开启「自动采纳」；Workspace 层始终需审。 |
+| **Q10** | 记忆自动写入策略？ | 自动生效 / 默认待审 | ✅ **已决定**（2026-12-08）：默认 `pending_review`。profile 可单独开自动采纳；Workspace 层始终要人确认。 |
 | **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。 |
-| **Q12** | 项目指令文件命名？ | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | **`KITH.md` 为主，同时读取 `AGENTS.md`、`CLAUDE.md`**，减少迁移成本。 |
+| **Q12** | 项目指令文件命名？ | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md` | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。 |
 | **Q13** | 许可证与可见性？ | Apache-2.0 / MIT / 闭源 | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。 |
 | **Q14** | 工具链基线？ | 当前 stable / 固定版本 | ✅ **已决定**：`rust-toolchain.toml` 与 workspace `rust-version` 统一固定 **1.100.1**（`edition = "2024"`，已验证 GPUI native + wasm 可编）。升级工具链走单独提交 + CI。 |
 | **Q15** | Web 端是否接受 `web-threads` 需 nightly？ | 用 nightly+build-std / 单线程 stable | **单线程 stable**（关掉 `web-threads`），性能不够再评估 nightly。 |

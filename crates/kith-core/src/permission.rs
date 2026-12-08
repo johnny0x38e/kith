@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use kith_protocol::event::ResolvedBy;
 use kith_protocol::message::Message;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -69,17 +70,31 @@ pub enum Verdict {
     Deny(String),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub struct PermissionEngine {
-    pub mode: PermissionMode,
+    /// Shared so a session host can switch mode while a turn holds the session state.
+    /// [`Clone`] and [`Self::child`] snapshot the current mode into a new slot.
+    mode: Arc<Mutex<PermissionMode>>,
     /// Ordered lowest -> highest priority; callers load layers in workspace, user, profile order and
     /// `add_session_rule` appends session rules last.
     rules: Vec<Rule>,
 }
 
+impl Default for PermissionEngine {
+    fn default() -> Self {
+        Self::new(PermissionMode::default(), Vec::new())
+    }
+}
+
+impl Clone for PermissionEngine {
+    fn clone(&self) -> Self {
+        Self::new(self.mode(), self.rules.clone())
+    }
+}
+
 impl PermissionEngine {
     pub fn new(mode: PermissionMode, rules: Vec<Rule>) -> Self {
-        let mut e = Self { mode, rules };
+        let mut e = Self { mode: Arc::new(Mutex::new(mode)), rules };
         e.sort_layers();
         e
     }
@@ -94,9 +109,23 @@ impl PermissionEngine {
         self.rules.sort_by_key(|r| rank(r.scope)); // stable: order within a layer preserved
     }
 
-    /// Engine for a child (subagent) session: same rules, mode set by the caller (already tightened).
+    pub fn mode(&self) -> PermissionMode {
+        *self.mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Switch mode. The next [`Self::evaluate`] uses it, including one already in progress on this engine.
+    pub fn set_mode(&self, mode: PermissionMode) {
+        *self.mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
+    }
+
+    /// Slot shared with this engine. Writing it is equivalent to [`Self::set_mode`].
+    pub fn mode_slot(&self) -> Arc<Mutex<PermissionMode>> {
+        Arc::clone(&self.mode)
+    }
+
+    /// Engine for a child (subagent) session: same rules, its own mode slot (already tightened).
     pub fn child(&self, mode: PermissionMode) -> Self {
-        Self { mode, rules: self.rules.clone() }
+        Self::new(mode, self.rules.clone())
     }
 
     pub fn add_rule(&mut self, rule: Rule) {
@@ -108,7 +137,8 @@ impl PermissionEngine {
         if let Some(r) = self.rules.iter().find(|r| r.effect == Effect::Deny && r.matches(req)) {
             return Verdict::Deny(format!("denied by {:?}-level rule `{} {}`", r.scope, r.action, r.resource));
         }
-        if self.mode == PermissionMode::Plan && req.risk > Risk::ReadOnly {
+        let mode = self.mode();
+        if mode == PermissionMode::Plan && req.risk > Risk::ReadOnly {
             return Verdict::Deny("plan mode is read-only".into());
         }
         if let Some(r) = self.rules.iter().rev().find(|r| r.matches(req)) {
@@ -118,7 +148,7 @@ impl PermissionEngine {
                 Effect::Deny => unreachable!("handled above"),
             };
         }
-        match (self.mode, req.risk) {
+        match (mode, req.risk) {
             (_, Risk::ReadOnly) => Verdict::Allow(ResolvedBy::Mode),
             (PermissionMode::Plan, _) => Verdict::Deny("plan mode is read-only".into()),
             (PermissionMode::Manual, _) => Verdict::Ask,
@@ -228,5 +258,28 @@ mod tests {
         assert_eq!(m(PermissionMode::Auto).evaluate(&c), Verdict::Ask);
         assert!(matches!(m(PermissionMode::Plan).evaluate(&w), Verdict::Deny(_)));
         assert!(matches!(m(PermissionMode::DontAsk).evaluate(&x), Verdict::Deny(_)));
+    }
+
+    #[test]
+    fn set_mode_updates_shared_slot_and_child_keeps_its_own() {
+        let parent = PermissionEngine::new(PermissionMode::Manual, vec![]);
+        let write = req("fs.write", "/x", Risk::LocalWrite);
+        assert_eq!(parent.evaluate(&write), Verdict::Ask);
+
+        let slot = parent.mode_slot();
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = PermissionMode::AcceptEdits;
+        assert_eq!(parent.mode(), PermissionMode::AcceptEdits);
+        assert_eq!(parent.evaluate(&write), Verdict::Allow(ResolvedBy::Mode));
+
+        let child = parent.child(PermissionMode::Plan);
+        parent.set_mode(PermissionMode::Auto);
+        assert_eq!(parent.mode(), PermissionMode::Auto);
+        assert_eq!(child.mode(), PermissionMode::Plan);
+        assert!(matches!(child.evaluate(&write), Verdict::Deny(_)));
+
+        let cloned = parent.clone();
+        parent.set_mode(PermissionMode::Plan);
+        assert_eq!(cloned.mode(), PermissionMode::Auto);
+        assert_eq!(parent.mode(), PermissionMode::Plan);
     }
 }

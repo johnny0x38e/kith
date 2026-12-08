@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures::stream::{self, Stream};
 use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
@@ -103,6 +103,22 @@ pub struct ResolvePermissionResponse {
     pub session_id: SessionId,
     pub request_id: PermissionRequestId,
     pub resolved: bool,
+}
+
+/// Request body for `PUT /v1/sessions/{id}/mode`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetModeRequest {
+    pub mode: PermissionMode,
+}
+
+/// Response body for `PUT /v1/sessions/{id}/mode`.
+///
+/// `permission_mode` is the mode that took effect. A child session is tightened to its parent
+/// when the requested mode would have been looser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetModeResponse {
+    pub session_id: SessionId,
+    pub permission_mode: PermissionMode,
 }
 
 /// Query parameters for `GET /v1/sessions`.
@@ -211,6 +227,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/steer", post(steer_session))
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
+        .route("/v1/sessions/{id}/mode", put(set_session_mode))
         .with_state(state)
 }
 
@@ -343,6 +360,17 @@ async fn interrupt_session(
     let session_id = SessionId::new(id);
     let interrupted = state.sessions.interrupt(&principal, &session_id).await?;
     Ok(Json(InterruptResponse { session_id, interrupted }))
+}
+
+async fn set_session_mode(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<SetModeRequest>,
+) -> Result<Json<SetModeResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let permission_mode = state.sessions.set_permission_mode(&principal, &session_id, req.mode).await?;
+    Ok(Json(SetModeResponse { session_id, permission_mode }))
 }
 
 async fn resolve_permission(

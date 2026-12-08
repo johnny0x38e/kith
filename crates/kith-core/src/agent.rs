@@ -1673,7 +1673,7 @@ impl Agent {
         let mut cs = SessionState::new(
             child_id,
             parent.cwd.clone(),
-            parent.permissions.child(tighten(parent.permissions.mode, spec.mode)),
+            parent.permissions.child(tighten(parent.permissions.mode(), spec.mode)),
         );
         cs.parent = Some(parent.id.clone());
         cs.depth = parent.depth + 1;

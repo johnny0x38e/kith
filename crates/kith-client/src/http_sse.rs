@@ -3,7 +3,7 @@
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, SendResult,
-    SessionSnapshot, SessionSummary, Transport,
+    SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -11,7 +11,7 @@ use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
-use kith_protocol::permission::PermissionReply;
+use kith_protocol::permission::{PermissionMode, PermissionReply};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -166,6 +166,17 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn set_mode(&self, session: &SessionId, mode: PermissionMode) -> Result<SetModeResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url(&format!("/v1/sessions/{session}/mode"))))
+            .json(&json!({ "mode": mode }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn resolve_permission(
         &self,
         session: &SessionId,
@@ -265,7 +276,11 @@ impl Transport for HttpSseTransport {
             ClientCommand::ResolvePermission { session_id, request_id, reply } => {
                 self.resolve_permission(&session_id, &request_id, reply).await
             }
-            ClientCommand::SetMode { .. } | ClientCommand::Compact { .. } | ClientCommand::Fork { .. } => {
+            ClientCommand::SetMode { session_id, mode } => {
+                self.set_mode(&session_id, mode).await?;
+                Ok(())
+            }
+            ClientCommand::Compact { .. } | ClientCommand::Fork { .. } => {
                 Err(ClientError::Server("command not yet supported by HTTP transport".into()))
             }
         }

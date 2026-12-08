@@ -43,6 +43,10 @@
 - 首批 provider：Anthropic + OpenAI-compatible + DeepSeek（Q2 已决定）。OpenAI-compatible 与 DeepSeek 已实现，Anthropic 未实现。
 - i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。**界面文案尚未接入。**
 - 项目名 Kith（2026-12-07，Johnny 接受已知的重名情况）。
+- GPUI（Q3，2026-12-08）：做 `K-051` spike。动手前把 `gpui-kit` 从 `=0.12.0` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份（`K-052`）。
+- 记忆写入（Q10，2026-12-08）：默认 `pending_review`。profile 可以单独开自动采纳；Workspace 层始终要人确认。
+- 项目指令文件（Q12，2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。
+- 桌面端平台（2026-12-08）：M3 覆盖 macOS、Linux 和 Windows。
 - 仓库 `johnny0x38e/kith`，私有；`main` 保持线性历史；代码和文档在 bot 电脑、Johnny 的 Mac 和 GitHub 三边保持一致。
 
 ### 2.2 主循环 L1–L11（2026-12-07 全部采纳，详见 `docs/research/agent-loop.md` §6）
@@ -142,10 +146,10 @@
   - 编码模式：文件树、diff、终端；
   - 工具与模式：bash 命令分析、`web_fetch` / `todo` / `ask_user`、Plan / AcceptEdits 模式；
   - 插件：记忆插件（三层，FTS5）、Process runtime 初版、`kith plugin *`；
-  - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user）、项目指令文件（`KITH.md`，兼容 `AGENTS.md`、`CLAUDE.md`，Q12 推荐，待定）。
+  - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user / Windows）、项目指令文件（只读 `AGENTS.md`、`CLAUDE.md`，Q12 已决定）。
 - **完成标准**：桌面端能连 kithd 完成一次带审批的对话，会话可恢复；记忆插件能记住并检索；中文和英文界面都不出现占位文案；`just ci` 通过。
 - **任务**：`K-051`–`K-073`。
-- **待定**：Windows 是否在 M3 内支持（architecture 写的是 macOS / Linux 先行，Windows 随后）。
+- **已确认**（2026-12-08）：做 GPUI spike，动手前升级 `gpui-kit` 到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审；不引入 `KITH.md`；桌面端包含 Windows。
 
 ### M4 多端、多用户、插件
 
@@ -180,9 +184,9 @@
 
 ### 5.2 architecture §16 里仍是「推荐、未见确认」的问题
 
-Q1（MCP 适配器）、Q3（GPUI Kit 风险控制）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q10（记忆写入默认待审）、Q11（PWA 的 Service Worker）、Q12（`KITH.md` 命名）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
+Q1（MCP 适配器）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q11（PWA 的 Service Worker）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
 
-已决定的是 Q2、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
+已决定的是 Q2、Q3（2026-12-08：做 spike，动手前把 `gpui-kit` 升到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用）、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q10（2026-12-08：默认 `pending_review`，profile 可自动采纳，Workspace 层始终要审）、Q12（2026-12-08：不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。上面仍列出的问题按推荐排了任务，但标了待定，动手前需要 Johnny 确认。
 
 ### 5.3 data-model 里的未决项
 

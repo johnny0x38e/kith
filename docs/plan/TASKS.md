@@ -103,8 +103,8 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 不行就评估回退方案；Q3 的推荐待定；启动时同步评估升级 gpui-kit 至 ≥ 0.13.x |
-| K-052 | 抽出 `kith-ui` crate | todo | K-051 | kith-ui（新）, kith-desktop | 视图代码移到 `kith-ui`，只依赖 `kith-client` 和 `kith-protocol`；`kith-desktop` 只剩入口；`just check-desktop` 通过 | architecture §14.3 |
+| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 2026-12-08 已决定要做。动手前把 `gpui-kit` 从 `=0.12.0` 升到 `≥0.13` 并精确锁定。不行再评估回退 |
+| K-052 | 抽出 `kith-ui` crate | todo | K-051 | kith-ui（新）, kith-desktop | 视图代码移到 `kith-ui`，只依赖 `kith-client` 和 `kith-protocol`；`kith-desktop` 只剩入口；`just check-desktop` 通过 | 2026-12-08 已决定：桌面和浏览器共用这一份界面 |
 | K-053 | 桌面端接入 `kith-i18n` | todo | K-052 | kith-ui, kith-i18n | 占位 `t()` 换成 `kith-i18n`；gpui-kit 组件字符串用 rust-i18n；中英文界面无缺键 | 单测已保证 zh-CN 与 en 键集一致 |
 | K-054 | 桌面端连接真实 kithd | todo | K-052, K-043 | kith-ui | 去掉假数据，创建会话、流式聊天、断线重连 | |
 | K-055 | 审批弹窗 | todo | K-054, K-020 | kith-ui | 允许 / 总是允许 / 拒绝 / 带理由拒绝；显示风险级别和摘要；subagent 的审批带归属 | |
@@ -114,17 +114,17 @@
 | K-059 | 编码模式：文件树 | todo | K-054 | kith-ui | 显示会话工作目录的文件树；点击在对话里引用文件 | |
 | K-060 | 编码模式：diff 视图 | todo | K-054 | kith-ui | 展示 edit / write 的改动；审批弹窗里可看 diff | |
 | K-061 | 编码模式：终端 | todo | K-054 | kith-ui, kithd | 展示 bash 工具的实时输出；交互式 PTY 是否要 WebSocket 待定（Q4） | 范围待定 |
-| K-062 | Plan / AcceptEdits 模式端到端 | todo | K-040 | kith-core, kithd | 模式可切换并生效；子会话的模式只能更严；测试覆盖 | 先核对现有 `permission.rs` 已有多少 |
+| K-062 | Plan / AcceptEdits 模式端到端 | done | K-040 | kith-core, kithd | 模式可切换并生效；子会话的模式只能更严；测试覆盖 | 本提交；`PUT /v1/sessions/{id}/mode`。引擎里 Plan / AcceptEdits 原本已能判定；本任务补上切换后立刻生效、`mode_change` 落库，以及子会话 `tighten` |
 | K-063 | bash 命令分析 | todo | - | kith-tools | 用 tree-sitter-bash 把命令拆成子命令，逐个评估风险；管道、重定向、`&&` 有测试 | 来自 `bash.rs` 的 TODO |
 | K-064 | `web_fetch` 工具 | todo | - | kith-tools | 抓取网页转文本，输出有上限；风险级别和网络权限声明正确 | |
 | K-065 | `todo` 工具 | todo | K-021 | kith-tools, kith-core | 模型可维护任务清单，界面可显示 | |
 | K-066 | `ask_user` 工具 | todo | K-040 | kith-tools, kith-core | 模型可向用户提问并等待回答；可被中断 | |
-| K-067 | 记忆插件（Builtin runtime） | todo | K-015 | kith-plugin-api, kith-store | 三层记忆、FTS5（trigram，短查询退化为 LIKE）、写入默认 `pending_review`；`memory.*` 工具；会话开始注入记忆块 | Q10 推荐，待定 |
+| K-067 | 记忆插件（Builtin runtime） | todo | K-015 | kith-plugin-api, kith-store | 三层记忆、FTS5（trigram，短查询退化为 LIKE）、写入默认 `pending_review`；`memory.*` 工具；会话开始注入记忆块 | Q10 已决定（2026-12-08）：默认待审；profile 可自动采纳；Workspace 层始终要审 |
 | K-068 | Process runtime 初版和 `kith plugin *` | todo | K-024 | kith-plugin-api, kithd, kith | 子进程 stdio JSON-RPC 插件可加载；`list` / `enable` / `disable` / `reload` 可用 | |
 | K-069 | `kith chat` 交互式命令行 | todo | K-044 | kith | 终端里多轮对话、审批、中断 | |
 | K-070 | UDS / named pipe 本机监听 | todo | K-041 | kithd, kith-client | 本机客户端优先走 UDS；协议仍是 HTTP | Q5，待定 |
-| K-071 | 用户级服务托管 | todo | K-045 | kithd, kith-desktop | launchd（macOS）、systemd --user（Linux）；桌面端首次启动探测 kithd，没有就拉起 | Windows 待定 |
-| K-072 | 项目指令文件加载 | todo | K-019 | kith-core | 读 `KITH.md`，兼容 `AGENTS.md`、`CLAUDE.md`；按目录层级合并；按内容 hash 增量更新 | Q12 推荐，待定 |
+| K-071 | 用户级服务托管 | todo | K-045 | kithd, kith-desktop | launchd（macOS）、systemd --user（Linux）、Windows 用户级托管；桌面端首次启动探测 kithd，没有就拉起 | Windows 已纳入 M3（2026-12-08） |
+| K-072 | 项目指令文件加载 | todo | K-019 | kith-core | 读 `AGENTS.md` 和 `CLAUDE.md`，不引入 `KITH.md`；按目录层级合并；按内容 hash 增量更新 | Q12 已决定（2026-12-08） |
 | K-073 | 压缩摘要模型配置与 `PreCompact` 写记忆 | todo | K-027, K-067 | kith-core, kith-plugin-api | profile 可配 `compaction_model`；压缩前触发 `PreCompact`，记忆插件写入候选记忆（默认待审） | |
 
 ## M4 多端、多用户、插件 — 20 个

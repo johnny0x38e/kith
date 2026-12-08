@@ -135,6 +135,13 @@ pub struct InterruptResult {
     pub interrupted: bool,
 }
 
+/// Response from `PUT /v1/sessions/{id}/mode`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetModeResult {
+    pub session_id: SessionId,
+    pub permission_mode: PermissionMode,
+}
+
 /// Response from `GET /v1/version`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonVersion {

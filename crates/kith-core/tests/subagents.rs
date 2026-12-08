@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use kith_core::agent::{Agent, VecSink};
-use kith_core::permission::{DenyAll, PermissionEngine};
+use kith_core::permission::{Approver, AutoApprover, ClassifierVerdict, DenyAll, PermissionEngine};
 use kith_core::provider::{
     ChatRequest, FakeOutcome, FakeProvider, ModelInfo, Provider, ProviderError, ProviderEvent, ProviderStop,
     ProviderStream,
@@ -12,8 +12,8 @@ use kith_core::provider::{
 use kith_core::session::SessionState;
 use kith_core::subagent::{MAX_CONCURRENT_SUBAGENTS, SubagentResult, SubagentSpec, TASK_TOOL};
 use kith_protocol::event::{StopReason, Usage};
-use kith_protocol::message::ContentBlock;
-use kith_protocol::permission::Risk;
+use kith_protocol::message::{ContentBlock, Message};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -268,4 +268,139 @@ async fn subagent_cannot_spawn_nested_subagent_depth_stays_one() {
         })
         .expect("expected nested subagent rejection error");
     assert!(err_msg.contains("cannot spawn subagents"), "{err_msg}");
+}
+
+struct ProbeWrite {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for ProbeWrite {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "probe_write".into(),
+            description: "counts writes".into(),
+            input_schema: json!({"type": "object", "properties": {}}),
+            read_only: false,
+        }
+    }
+
+    fn assess(&self, _input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
+        Ok(ActionAssessment {
+            action: "fs.write".into(),
+            resource: "probe".into(),
+            risk: Risk::LocalWrite,
+            summary: "probe write".into(),
+        })
+    }
+
+    async fn call(&self, _input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ToolOutput::ok("wrote probe"))
+    }
+}
+
+struct CountingApprover {
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl Approver for CountingApprover {
+    async fn ask(&self, _request: PermissionRequest) -> PermissionReply {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        PermissionReply::Deny { reason: Some("nope".into()) }
+    }
+}
+
+struct AllowClassifier {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl AutoApprover for AllowClassifier {
+    async fn review(&self, _request: &PermissionRequest, _transcript: &[Message]) -> ClassifierVerdict {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        ClassifierVerdict::Allow
+    }
+}
+
+fn writer_spec(mode: PermissionMode) -> SubagentSpec {
+    let mut spec = SubagentSpec::general();
+    spec.name = "writer".into();
+    spec.tools = Some(vec!["probe_write".into()]);
+    spec.mode = Some(mode);
+    spec
+}
+
+fn child_tool_result(provider: &FakeProvider) -> String {
+    provider.requests()[2]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("child follow-up should include the tool result")
+}
+
+async fn run_child_write(
+    parent_mode: PermissionMode,
+    child_mode: PermissionMode,
+    with_classifier: bool,
+) -> (usize, usize, usize, String) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(ProbeWrite { calls: Arc::clone(&calls) }));
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("t1", TASK_TOOL, json!({"agent": "writer", "prompt": "write"})),
+        FakeOutcome::tool("c1", "probe_write", json!({})),
+        FakeOutcome::text("child-done"),
+        FakeOutcome::text("parent-done"),
+    ]));
+    let approver = Arc::new(CountingApprover { asked: AtomicUsize::new(0) });
+    let classifier = Arc::new(AllowClassifier { calls: AtomicUsize::new(0) });
+    let mut agent = Agent::new(provider.clone(), tools, approver.clone(), Arc::new(VecSink::default()));
+    if with_classifier {
+        agent.auto = Some(classifier.clone());
+    }
+    agent.subagents.push(writer_spec(child_mode));
+    let mut session =
+        SessionState::new("s-child-mode", std::env::temp_dir(), PermissionEngine::new(parent_mode, vec![]));
+    agent.run_turn(&mut session, "go".into(), CancellationToken::new()).await.unwrap();
+    (
+        calls.load(Ordering::SeqCst),
+        approver.asked.load(Ordering::SeqCst),
+        classifier.calls.load(Ordering::SeqCst),
+        child_tool_result(&provider),
+    )
+}
+
+#[tokio::test]
+async fn child_requesting_a_looser_mode_keeps_parent_accept_edits() {
+    let (writes, asked, classified, result) =
+        run_child_write(PermissionMode::AcceptEdits, PermissionMode::Auto, false).await;
+    assert_eq!(writes, 1, "AcceptEdits allows an R1 write without asking");
+    assert_eq!(asked, 0);
+    assert_eq!(classified, 0);
+    assert!(result.contains("wrote probe"), "{result}");
+}
+
+#[tokio::test]
+async fn child_can_tighten_to_plan_and_then_writes_are_denied() {
+    let (writes, asked, classified, result) =
+        run_child_write(PermissionMode::AcceptEdits, PermissionMode::Plan, false).await;
+    assert_eq!(writes, 0);
+    assert_eq!(asked, 0);
+    assert_eq!(classified, 0);
+    assert!(result.contains("plan mode is read-only"), "{result}");
+}
+
+#[tokio::test]
+async fn child_cannot_loosen_manual_parent_into_auto() {
+    let (writes, asked, classified, result) = run_child_write(PermissionMode::Manual, PermissionMode::Auto, true).await;
+    assert_eq!(writes, 0);
+    assert_eq!(asked, 1, "Manual still asks a human");
+    assert_eq!(classified, 0, "Auto classifier must not run when the child was tightened to Manual");
+    assert!(result.contains("nope"), "{result}");
 }

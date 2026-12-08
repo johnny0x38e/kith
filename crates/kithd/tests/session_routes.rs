@@ -5,14 +5,16 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kith_core::provider::{FakeOutcome, FakeProvider, Provider};
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
+use kith_core::session::EntryKind;
+use kith_protocol::ids::{ProfileId, SessionId, UserId, WorkspaceId};
+use kith_protocol::message::{ContentBlock, Message};
 use kith_protocol::model::{Principal, Role, WorkspaceKind};
 use kith_protocol::permission::{PermissionMode, PermissionReply, RuleScope};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
 use kith_store::{SessionStatus, Store, StoreHandle};
 use kithd::routes::{
     AppState, CreateSessionResponse, InterruptResponse, ListSessionsResponse, ResolvePermissionResponse,
-    SendMessageResponse, api_router,
+    SendMessageResponse, SetModeResponse, api_router,
 };
 use kithd::session::{SendDisposition, SessionManager, SessionManagerConfig, SessionSnapshot};
 use serde_json::{Value, json};
@@ -25,6 +27,7 @@ struct RouteTestEnv {
     admin_coding: Principal,
     admin_daily_profile: ProfileId,
     member: Principal,
+    work: std::path::PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -70,11 +73,12 @@ impl RouteTestEnv {
         let member = store.principal(&ws, &member_uid, &member_pid).unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
 
+        let work = tmp.path().to_path_buf();
         let mut cfg = SessionManagerConfig::new(provider);
-        cfg.default_cwd = tmp.path().to_path_buf();
+        cfg.default_cwd = work.clone();
         let sessions = SessionManager::new(handle, cfg);
 
-        Self { sessions, admin_coding, admin_daily_profile: admin_daily_pid, member, _tmp: tmp }
+        Self { sessions, admin_coding, admin_daily_profile: admin_daily_pid, member, work, _tmp: tmp }
     }
 
     fn app_with_default(&self, principal: Principal) -> Router {
@@ -721,4 +725,187 @@ async fn daemon_restart_reconciles_running_session_and_resumes_via_http() {
     let final_snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(final_snap.status, SessionStatus::Idle);
     assert_eq!(final_snap.messages.last().unwrap().text(), "resumed-reply");
+}
+
+fn tool_results(messages: &[Message]) -> Vec<(bool, String)> {
+    messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult { content, is_error, .. } => Some((*is_error, content.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn switching_permission_mode_changes_the_next_tool_decision() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("w1", "write", json!({"path": "note.txt", "content": "hello"})),
+        FakeOutcome::text("wrote it"),
+        FakeOutcome::tool("w2", "write", json!({"path": "other.txt", "content": "nope"})),
+        FakeOutcome::text("blocked"),
+    ])));
+    let app = env.app_with_default(env.admin_coding.clone());
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(created.permission_mode, PermissionMode::Manual);
+
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/v1/sessions/{}/mode", created.id),
+        Some(json!({ "mode": "accept_edits" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let switched: SetModeResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(switched.permission_mode, PermissionMode::AcceptEdits);
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.permission_mode, PermissionMode::AcceptEdits);
+    let leaf = snap.leaf_entry_id.clone().unwrap();
+    let sid = created.id.clone();
+    let leaf_for_load = leaf.clone();
+    let entries = env.sessions.store().call(move |s| s.load_branch_entries(&sid, &leaf_for_load)).await.unwrap();
+    assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::ModeChange(PermissionMode::AcceptEdits))));
+
+    // Setting the same mode again does not append another entry.
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/v1/sessions/{}/mode", created.id),
+        Some(json!({ "mode": "accept_edits" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snap.leaf_entry_id.as_ref(), Some(&leaf));
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "write the note" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+
+    assert_eq!(std::fs::read_to_string(env.work.join("note.txt")).unwrap(), "hello");
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(snap.pending_permissions.is_empty());
+    let results = tool_results(&snap.messages);
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].0, "{}", results[0].1);
+    assert!(results[0].1.contains("wrote"), "{}", results[0].1);
+
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/v1/sessions/{}/mode", created.id),
+        Some(json!({ "mode": "plan" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let switched: SetModeResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(switched.permission_mode, PermissionMode::Plan);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "write another file" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+
+    assert!(!env.work.join("other.txt").exists());
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snap.permission_mode, PermissionMode::Plan);
+    assert!(snap.pending_permissions.is_empty());
+    let results = tool_results(&snap.messages);
+    assert!(
+        results.iter().any(|(is_error, content)| *is_error && content.contains("plan mode is read-only")),
+        "{results:?}"
+    );
+
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/v1/sessions/{}/mode", created.id),
+        Some(json!({ "mode": "dont_ask" })),
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app_with_default(env.admin_coding.clone());
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "accept_edits" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let parent: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let child_id = SessionId::new("child-writer");
+    let child_for_store = child_id.clone();
+    let parent_id = parent.id.clone();
+    let principal = env.admin_coding.clone();
+    env.sessions
+        .store()
+        .call(move |s| {
+            s.create_session(
+                &principal,
+                &child_for_store,
+                None,
+                None,
+                PermissionMode::Auto,
+                Some(&parent_id),
+                Some("writer"),
+                1,
+            )
+        })
+        .await
+        .unwrap();
+
+    let (status, body) =
+        send_json(&app, Method::PUT, &format!("/v1/sessions/{child_id}/mode"), Some(json!({ "mode": "auto" })), None)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let switched: SetModeResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(switched.permission_mode, PermissionMode::AcceptEdits);
+
+    let (status, body) =
+        send_json(&app, Method::PUT, &format!("/v1/sessions/{child_id}/mode"), Some(json!({ "mode": "plan" })), None)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    let switched: SetModeResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(switched.permission_mode, PermissionMode::Plan);
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{child_id}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.permission_mode, PermissionMode::Plan);
 }

@@ -10,7 +10,8 @@ use kith_core::audit::now_ms;
 use kith_core::compaction::CompactionPolicy;
 use kith_core::permission::{Approver, PermissionEngine};
 use kith_core::provider::{Provider, ProviderRegistry};
-use kith_core::session::SessionState;
+use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
+use kith_core::subagent::tighten;
 use kith_plugin_api::Hook;
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::command::QueuedKind;
@@ -294,7 +295,60 @@ struct LiveSession {
     agent: Agent,
     control: Arc<Mutex<RunControl>>,
     state: tokio::sync::Mutex<SessionState>,
+    /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
+    /// a turn holds `state`.
+    mode_slot: Arc<Mutex<PermissionMode>>,
+    /// Mode changes still waiting for a `mode_change` entry because a turn held `state`.
+    pending_modes: Mutex<Vec<PermissionMode>>,
+    mode_seq: AtomicU64,
     idle_notify: Notify,
+}
+
+fn current_mode(live: &LiveSession) -> PermissionMode {
+    *live.mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn set_mode_slot(live: &LiveSession, mode: PermissionMode) {
+    *live.mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
+}
+
+fn push_pending_mode(live: &LiveSession, mode: PermissionMode) {
+    live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(mode);
+}
+
+fn take_pending_modes(live: &LiveSession) -> Vec<PermissionMode> {
+    std::mem::take(&mut *live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+async fn append_mode_entry(
+    live: &LiveSession,
+    state: &mut SessionState,
+    mode: PermissionMode,
+) -> Result<(), SessionError> {
+    let n = live.mode_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let id = EntryId::new(format!("mode-{}-{n}", live.id));
+    let parent = state.leaf.clone();
+    let sid = live.id.clone();
+    live.store
+        .append(&sid, Entry { id: id.clone(), parent, kind: EntryKind::ModeChange(mode) })
+        .await
+        .map_err(SessionError::Invalid)?;
+    state.leaf = Some(id);
+    Ok(())
+}
+
+async fn flush_pending_modes(live: &LiveSession, state: &mut SessionState) -> Result<(), SessionError> {
+    let modes = take_pending_modes(live);
+    for (i, mode) in modes.iter().copied().enumerate() {
+        if let Err(err) = append_mode_entry(live, state, mode).await {
+            let mut pending = live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut restored = modes[i..].to_vec();
+            restored.append(&mut pending);
+            *pending = restored;
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 /// Shared runtime configuration for [`SessionManager`].
@@ -337,7 +391,8 @@ struct ManagerInner {
 }
 
 /// Manages session creation, background turn execution, event persistence/fan-out, and interactive
-/// control commands (`send_message`, `steer`, `send_now`, `interrupt`, `resolve_permission`).
+/// control commands (`send_message`, `steer`, `send_now`, `interrupt`, `resolve_permission`,
+/// `set_permission_mode`).
 #[derive(Clone)]
 pub struct SessionManager {
     inner: Arc<ManagerInner>,
@@ -429,6 +484,7 @@ impl SessionManager {
         for meta in &mut metas {
             if let Some(live) = map.get(&meta.id) {
                 meta.status = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
+                meta.permission_mode = current_mode(live);
             }
         }
         Ok(metas)
@@ -456,13 +512,13 @@ impl SessionManager {
             })
             .await?;
 
-        let (status, pending_permissions) = {
+        let (status, pending_permissions, live_mode) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
-                (st, live.approvals.list_pending())
+                (st, live.approvals.list_pending(), Some(current_mode(live)))
             } else {
-                (meta.status, Vec::new())
+                (meta.status, Vec::new(), None)
             }
         };
 
@@ -472,7 +528,7 @@ impl SessionManager {
             title: meta.title,
             cwd: meta.cwd,
             model: meta.model,
-            permission_mode: meta.permission_mode,
+            permission_mode: live_mode.unwrap_or(meta.permission_mode),
             status,
             leaf_entry_id: meta.leaf_entry_id,
             last_event_seq: meta.last_event_seq,
@@ -631,6 +687,74 @@ impl SessionManager {
         live.approvals.resolve(request_id, reply)
     }
 
+    /// Switch the session's permission mode. A child session cannot become looser than its parent.
+    /// The new mode applies to the next permission check, including a turn that is already running.
+    pub async fn set_permission_mode(
+        &self,
+        principal: &Principal,
+        session_id: &SessionId,
+        requested: PermissionMode,
+    ) -> Result<PermissionMode, SessionError> {
+        let live = self.get_or_load(principal, session_id).await?;
+        let effective = self.effective_mode(principal, session_id, requested).await?;
+        let current = current_mode(&live);
+        if effective == current {
+            if let Ok(mut state) = live.state.try_lock() {
+                flush_pending_modes(&live, &mut state).await?;
+            }
+            return Ok(effective);
+        }
+
+        set_mode_slot(&live, effective);
+        let sid = session_id.clone();
+        let now = now_ms();
+        if let Err(err) = self.inner.store.call(move |s| s.set_session_permission_mode(&sid, effective, now)).await {
+            set_mode_slot(&live, current);
+            return Err(err.into());
+        }
+
+        let Ok(mut state) = live.state.try_lock() else {
+            push_pending_mode(&live, effective);
+            return Ok(effective);
+        };
+        if let Err(err) = flush_pending_modes(&live, &mut state).await {
+            push_pending_mode(&live, effective);
+            return Err(err);
+        }
+        if let Err(err) = append_mode_entry(&live, &mut state, effective).await {
+            push_pending_mode(&live, effective);
+            return Err(err);
+        }
+        Ok(effective)
+    }
+
+    /// Child sessions take the stricter of the parent's current mode and the requested mode.
+    async fn effective_mode(
+        &self,
+        principal: &Principal,
+        session_id: &SessionId,
+        requested: PermissionMode,
+    ) -> Result<PermissionMode, SessionError> {
+        let p = principal.clone();
+        let sid = session_id.clone();
+        let parent_id = self.inner.store.call(move |s| s.get_session(&p, &sid).map(|m| m.parent_session_id)).await?;
+        let Some(parent_id) = parent_id else {
+            return Ok(requested);
+        };
+        let parent_mode = {
+            let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(&parent_id).map(|live| current_mode(live))
+        };
+        let parent_mode = match parent_mode {
+            Some(mode) => mode,
+            None => {
+                let p = principal.clone();
+                self.inner.store.call(move |s| s.get_session(&p, &parent_id).map(|m| m.permission_mode)).await?
+            }
+        };
+        Ok(tighten(parent_mode, Some(requested)))
+    }
+
     /// Subscribe to a session's event stream. When `after_seq` is `Some(n)`, durable events with
     /// `seq > n` are replayed from SQLite before switching to live broadcast events.
     pub async fn subscribe(
@@ -760,7 +884,9 @@ impl SessionManager {
         agent.config = agent_cfg;
 
         let cwd = meta.cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| self.inner.config.default_cwd.clone());
-        let mut state = SessionState::new(meta.id.as_str(), cwd, PermissionEngine::new(meta.permission_mode, vec![]));
+        let engine = PermissionEngine::new(meta.permission_mode, vec![]);
+        let mode_slot = engine.mode_slot();
+        let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
         state.identity = Some(principal.clone());
         state.messages = messages;
         state.leaf = meta.leaf_entry_id.clone();
@@ -779,6 +905,9 @@ impl SessionManager {
             agent,
             control,
             state: tokio::sync::Mutex::new(state),
+            mode_slot,
+            pending_modes: Mutex::new(Vec::new()),
+            mode_seq: AtomicU64::new(0),
             idle_notify: Notify::new(),
         })
     }
@@ -818,6 +947,9 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
         loop {
+            if let Err(err) = flush_pending_modes(&live, &mut state).await {
+                tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
+            }
             let control_for_cancel = Arc::clone(&live.control);
             let next_cancel = move || {
                 let token = CancellationToken::new();
@@ -830,6 +962,10 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
                 Some(prompt) => live.agent.run_turn_with_queue(&mut state, prompt, next_cancel).await,
                 None => live.agent.drain_queued_turns(&mut state, next_cancel).await,
             };
+
+            if let Err(err) = flush_pending_modes(&live, &mut state).await {
+                tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
+            }
 
             let (final_status, allow_redrain) = match outcome {
                 Ok(reasons) => {
@@ -876,6 +1012,11 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
 
             live.idle_notify.notify_waiters();
             break;
+        }
+        drop(state);
+        let mut state = live.state.lock().await;
+        if let Err(err) = flush_pending_modes(&live, &mut state).await {
+            tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
         }
     });
 }
