@@ -5,13 +5,29 @@
 
 ## 下一步（next up）
 
-1. **M1 Agent 核心（`K-014`–`K-036`，共 23 项）已全部完成**；下一步进入 **M2 服务与 CLI 端到端**，首项为 `K-037` kithd 会话管理器。
+1. **`K-038` 会话 REST 路由**：接入 `POST /v1/sessions`、`GET /v1/sessions/{id}`、`POST /v1/sessions/{id}/messages`（返回 202），用 `FakeProvider` 写集成测试；随后推进 `K-039`（SSE 事件流与断线续传）与 `K-040`（审批/中断/steer 接口）。
+
+---
+
+## 2026-12-08
+
+### K-037：kithd 会话管理器（本提交）
+
+- 为 `kithd` 增加库入口 `crates/kithd/src/lib.rs` 并实现 `crates/kithd/src/session.rs`：
+  - `SessionManager` 负责创建会话（按 `Principal` 校验租户与 profile 归属、应用 profile 的默认权限模式、模型与 `RunLimits`）、按需从 SQLite 恢复既有会话，以及后台运行 turn（`send_message`、`steer`、`send_now`、`interrupt`、`resolve_permission`、`snapshot`、`subscribe`、`wait_idle`）。
+  - `EventHub` 实现 `EventSink`：在同一把短临界区锁内依次分配会话级单调 `seq`、向 `StoreHandle` 入队持久化事件（`ItemDelta` 仅广播不写库）并向有界 `broadcast` 通道发送事件；忽略无订阅者时的发送错误，保证客户端全部断开后后台 turn 继续运行。
+  - `EventSubscription` 先订阅实时通道再查 `session_events`，通过 `replayed_through` 去重完成 `Last-Event-ID` 补发到实时流的衔接；慢订阅者滞后时返回 `SubscriptionError::ResyncRequired`。
+  - `SessionApprover` 桥接 `Approver` trait 与挂起审批表，等待审批时更新状态为 `waiting_permission`，取消或超时通过 drop guard 清理挂起项并恢复状态；转发 `AllowAlways` 前按 `kith_protocol::authz` 校验 `Workspace` / `Profile` 规则作用域权限。
+- 在 `kith-core` 为 `SessionState` 新增 `advance_id_counter()`，防止守护进程重启后加载旧会话时新生成的 entry / item / permission ID 与 SQLite 已有主键冲突。
+- 新增 `crates/kithd/tests/session_manager.rs`（11 个集成测试），覆盖租户隔离、事件持久化与顺序广播、客户端中途断开后 turn 继续及重连补发、慢订阅者 `ResyncRequired`、审批通过与审计、审批中断与非管理员越权拦截、follow-up 排队、`steer`、`send_now`、provider 报错收尾及重启恢复；全量测试、`clippy`、`check-desktop` 与 `check-wasm` 均通过。
+- 另记录决定：暂不升级 `gpui-kit`（保持 `=0.12.0`），留待 M3 启动 `K-051` GUI 调研时再一并评估升级至 ≥ `0.13.x`。
+- 下一步：`K-038` 会话 REST 路由。
 
 ---
 
 ## 2026-12-07
 
-### M1 Agent 核心完成并推送（本提交）
+### M1 Agent 核心完成并推送（`66ba130`）
 
 - 里程碑 **M1（`K-014`–`K-036`，共 23 项任务）** 全部完成：`f4e9a21`–`b2f7028`（批次 2 工具并发与 SQLite 持久化/审计、批次 3 `between_steps()`/拒绝语义/item 生命周期/事件序号拆分/steering 队列/hooks、压缩与 subagent/thinking 改进、内置工具 `glob`/`grep`/read-before-write/截断落盘、流量录制回放、真实 DeepSeek SSE 样本、DeepSeek 5/5 评测基线及架构文档同步）。
 - 收口更新 `TASKS.md`、`ROADMAP.md` 当前代码状态与 `PROGRESS.md`，全量 CI 检查通过后推送至 `origin/main`。

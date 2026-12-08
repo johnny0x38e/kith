@@ -1,21 +1,16 @@
 //! kithd: the long-running Kith service.
 //!
-//! Skeleton: health/version endpoints only. Planned routes (docs §2.3):
-//!   POST /v1/sessions                      create session
-//!   POST /v1/sessions/{id}/messages        send user message (starts a turn)
-//!   GET  /v1/sessions/{id}/events          SSE, resumable via Last-Event-ID = seq
-//!   POST /v1/sessions/{id}/permissions/{pid}   answer an approval prompt
+//! Planned routes (docs §2.3):
+//!   POST /v1/sessions                         create session
+//!   POST /v1/sessions/{id}/messages           send user message (starts a turn)
+//!   GET  /v1/sessions/{id}/events             SSE, resumable via Last-Event-ID = seq
+//!   POST /v1/sessions/{id}/permissions/{pid}  answer an approval prompt
 //!   POST /v1/sessions/{id}/interrupt
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
-mod auth;
-mod routes;
-
-use kith_core::audit::now_ms;
-use kith_store::layout::DataLayout;
-use kith_store::{Store, StoreHandle};
+use kithd::{open_and_reconcile_store, routes};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn default_home() -> PathBuf {
     if let Ok(p) = std::env::var("KITH_HOME") {
@@ -25,24 +20,6 @@ fn default_home() -> PathBuf {
         return PathBuf::from(h).join(".kith");
     }
     PathBuf::from(".kith")
-}
-
-/// Open the SQLite store under `home` and reconcile sessions and tool calls left unfinished by a
-/// prior crash (L9, data-model §8).
-fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
-    std::fs::create_dir_all(home)?;
-    let layout = DataLayout::new(home);
-    let store = Store::open(layout.db_path())?;
-    let now = now_ms();
-    let interrupted = store.reconcile_interrupted_sessions(now)?;
-    if interrupted > 0 {
-        tracing::info!(interrupted, "marked interrupted sessions from previous run");
-    }
-    let abandoned = store.reconcile_abandoned_tool_calls(now)?;
-    if abandoned > 0 {
-        tracing::info!(abandoned, "marked abandoned tool calls from previous run");
-    }
-    Ok(StoreHandle::spawn(store)?)
 }
 
 #[tokio::main]
@@ -70,7 +47,7 @@ mod tests {
     use kith_protocol::model::{Principal, Role, WorkspaceKind};
     use kith_protocol::permission::{PermissionMode, Risk};
     use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
-    use kith_store::SessionStatus;
+    use kith_store::{SessionStatus, Store, layout::DataLayout};
 
     #[tokio::test]
     async fn startup_reconciles_interrupted_sessions_and_abandoned_tool_calls() {

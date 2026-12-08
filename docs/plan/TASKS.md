@@ -84,7 +84,7 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-037 | kithd 会话管理器 | todo | K-015, K-022 | kithd, kith-core | 创建会话、在后台跑 turn、`EventSink` 落库并广播；客户端断开后 turn 继续 | |
+| K-037 | kithd 会话管理器 | done | K-015, K-022 | kithd, kith-core | 创建会话、在后台跑 turn、`EventSink` 落库并广播；客户端断开后 turn 继续 | 本提交；`SessionManager`、`EventHub`/`EventSubscription`、`SessionApprover` 及 11 个集成测试 |
 | K-038 | 会话 REST 路由 | todo | K-037 | kithd | `POST /v1/sessions`、`GET /v1/sessions/{id}` 快照、`POST .../messages` 返回 202；集成测试用 `FakeProvider` | architecture §2.3 的加粗子集 |
 | K-039 | SSE 事件流与断线续传 | todo | K-037 | kithd | `GET .../events`，`Last-Event-ID` 补发持久事件；慢订阅者收到 `resync`；测试覆盖重连 | |
 | K-040 | 审批、中断、steer 接口 | todo | K-023, K-038 | kithd | `POST .../permissions/{pid}`、`.../interrupt`、`.../steer`；审批等待可被中断取消 | |
@@ -103,7 +103,7 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 不行就评估回退方案；Q3 的推荐待定 |
+| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 不行就评估回退方案；Q3 的推荐待定；启动时同步评估升级 gpui-kit 至 ≥ 0.13.x |
 | K-052 | 抽出 `kith-ui` crate | todo | K-051 | kith-ui（新）, kith-desktop | 视图代码移到 `kith-ui`，只依赖 `kith-client` 和 `kith-protocol`；`kith-desktop` 只剩入口；`just check-desktop` 通过 | architecture §14.3 |
 | K-053 | 桌面端接入 `kith-i18n` | todo | K-052 | kith-ui, kith-i18n | 占位 `t()` 换成 `kith-i18n`；gpui-kit 组件字符串用 rust-i18n；中英文界面无缺键 | 单测已保证 zh-CN 与 en 键集一致 |
 | K-054 | 桌面端连接真实 kithd | todo | K-052, K-043 | kith-ui | 去掉假数据，创建会话、流式聊天、断线重连 | |

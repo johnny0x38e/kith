@@ -72,6 +72,14 @@ impl SessionState {
         format!("{prefix}-{}-{}", self.id, self.next_id)
     }
 
+    /// Raise the internal id counter to at least `min_next` so a resumed session does not reuse
+    /// previously persisted entry, item, or permission request ids.
+    pub fn advance_id_counter(&mut self, min_next: u64) {
+        if self.next_id < min_next {
+            self.next_id = min_next;
+        }
+    }
+
     /// Current context size in tokens: last provider-reported `input_tokens` plus an estimate of
     /// messages appended since that request, falling back to full-history estimation when no
     /// provider usage is anchored (L8).

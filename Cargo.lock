@@ -4154,15 +4154,20 @@ name = "kithd"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "futures",
  "kith-core",
  "kith-plugin-api",
  "kith-protocol",
  "kith-store",
  "kith-tools",
+ "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
