@@ -320,6 +320,10 @@ fn take_pending_modes(live: &LiveSession) -> Vec<PermissionMode> {
     std::mem::take(&mut *live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
+fn has_pending_modes(live: &LiveSession) -> bool {
+    !live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+}
+
 async fn append_mode_entry(
     live: &LiveSession,
     state: &mut SessionState,
@@ -947,7 +951,9 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
         loop {
-            if let Err(err) = flush_pending_modes(&live, &mut state).await {
+            if has_pending_modes(&live)
+                && let Err(err) = flush_pending_modes(&live, &mut state).await
+            {
                 tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
             }
             let control_for_cancel = Arc::clone(&live.control);
@@ -962,10 +968,6 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
                 Some(prompt) => live.agent.run_turn_with_queue(&mut state, prompt, next_cancel).await,
                 None => live.agent.drain_queued_turns(&mut state, next_cancel).await,
             };
-
-            if let Err(err) = flush_pending_modes(&live, &mut state).await {
-                tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
-            }
 
             let (final_status, allow_redrain) = match outcome {
                 Ok(reasons) => {
@@ -997,6 +999,14 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
                 ctrl.set_status(&live.store, &live.id, final_status);
             }
 
+            // Record a mode change only after the status is visible. An empty flush still
+            // awaits and would let clients observe `TurnFinished` while the session is `running`.
+            if has_pending_modes(&live)
+                && let Err(err) = flush_pending_modes(&live, &mut state).await
+            {
+                tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
+            }
+
             if allow_redrain {
                 let sid = live.id.clone();
                 let has_more = live.store.call(move |s| s.list_queued(&sid)).await.is_ok_and(|q| !q.is_empty());
@@ -1014,9 +1024,11 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
             break;
         }
         drop(state);
-        let mut state = live.state.lock().await;
-        if let Err(err) = flush_pending_modes(&live, &mut state).await {
-            tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
+        if has_pending_modes(&live) {
+            let mut state = live.state.lock().await;
+            if let Err(err) = flush_pending_modes(&live, &mut state).await {
+                tracing::warn!(session_id = %live.id, %err, "failed to record permission mode change");
+            }
         }
     });
 }

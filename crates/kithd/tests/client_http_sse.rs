@@ -174,8 +174,18 @@ async fn http_sse_client_roundtrips_sessions_messages_events_and_approvals() {
     }
 
     assert_eq!(std::fs::read_to_string(daemon.work_dir.join("out.txt")).unwrap(), "via-client");
-    let snap = client.get_session(&created.id).await.unwrap();
-    assert_eq!(snap.status, "idle");
+    // `TurnFinished` is emitted before the runner marks the session idle and drains the queue.
+    let snap = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let snap = client.get_session(&created.id).await.unwrap();
+            if snap.status == "idle" {
+                return snap;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("session did not become idle after TurnFinished");
     assert_eq!(snap.messages.last().unwrap().text(), "wrote out.txt");
 }
 
