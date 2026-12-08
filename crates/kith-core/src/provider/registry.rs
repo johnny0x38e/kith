@@ -4,6 +4,7 @@
 //! environment variables holding API keys (`api_key_env`). Raw keys are read from the process
 //! environment at startup and are never written to SQLite or formatted in `Debug` output.
 
+use super::anthropic::{self, AnthropicProvider};
 use super::deepseek;
 use super::openai_compat::{CompatConfig, OpenAiCompatProvider, Quirks};
 use super::{ChatRequest, ModelInfo, Provider, ProviderError, ProviderStream};
@@ -23,6 +24,7 @@ pub const KITH_MODEL_ENV: &str = "KITH_MODEL";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    Anthropic,
     Deepseek,
     OpenaiCompat,
 }
@@ -79,6 +81,22 @@ impl ProvidersConfig {
         let non_empty = |k: &str| env(k).filter(|v| !v.trim().is_empty());
         let mut providers = BTreeMap::new();
         let mut default = non_empty(KITH_MODEL_ENV);
+
+        if non_empty(anthropic::API_KEY_ENV).is_some() {
+            providers.insert(
+                anthropic::PROVIDER_ID.into(),
+                ProviderEntryConfig {
+                    kind: ProviderKind::Anthropic,
+                    base_url: non_empty(anthropic::BASE_URL_ENV),
+                    api_key_env: Some(anthropic::API_KEY_ENV.into()),
+                    default_model: Some(anthropic::MODEL_SONNET.into()),
+                    require_api_key: true,
+                },
+            );
+            if default.is_none() {
+                default = Some(format!("{}/{}", anthropic::PROVIDER_ID, anthropic::MODEL_SONNET));
+            }
+        }
 
         if non_empty(deepseek::API_KEY_ENV).is_some() {
             providers.insert(
@@ -263,6 +281,7 @@ impl ProviderRegistry {
 
 fn default_model_for_kind(kind: ProviderKind) -> &'static str {
     match kind {
+        ProviderKind::Anthropic => anthropic::MODEL_SONNET,
         ProviderKind::Deepseek => deepseek::MODEL_FLASH,
         ProviderKind::OpenaiCompat => OPENAI_DEFAULT_MODEL,
     }
@@ -273,6 +292,7 @@ where
     F: Fn(&str) -> Option<String>,
 {
     let key_env = entry.api_key_env.as_deref().unwrap_or(match entry.kind {
+        ProviderKind::Anthropic => anthropic::API_KEY_ENV,
         ProviderKind::Deepseek => deepseek::API_KEY_ENV,
         ProviderKind::OpenaiCompat => OPENAI_API_KEY_ENV,
     });
@@ -282,6 +302,12 @@ where
     }
 
     match entry.kind {
+        ProviderKind::Anthropic => {
+            let key = api_key.unwrap_or_default();
+            let mut cfg = anthropic::config(key, entry.base_url.clone());
+            cfg.id = name.to_string();
+            Ok(Arc::new(AnthropicProvider::new(cfg)))
+        }
         ProviderKind::Deepseek => {
             let mut cfg = deepseek::config(api_key, entry.base_url.clone());
             cfg.id = name.to_string();

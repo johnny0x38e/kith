@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **`K-046` Anthropic Messages provider**，随后推进 **`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收（`kith run` 修拼写错误）**与 **`K-050` GitHub Actions CI**。
+1. **`K-048` 断线重连不丢事件的集成测试**，随后推进 **`K-049` 端到端验收（`kith run` 修拼写错误）**与 **`K-050` GitHub Actions CI**，完成整个 M2。
 
 ---
 
 ## 2026-12-08
 
-### K-045：`kith daemon start/stop/status`（本提交）
+### K-046：Anthropic Messages provider（本提交）
+
+- 在 `crates/kith-core/src/provider/anthropic.rs`（含 `anthropic/request.rs`、`anthropic/stream.rs`）实现 Anthropic Messages API 适配层（`/v1/messages`，`x-api-key`、`anthropic-version: 2023-06-01`）：
+  - 请求构造：支持 `system`、`tools`、`thinking.budget_tokens`（开启思考时省略 `temperature`）、相邻同角色消息合并；按 L11 规则仅在 `(provider, model)` 完全一致时回放带 `signature` 的 `thinking` 块或带 `encrypted` 的 `redacted_thinking` 块，跨模型/跨 provider 或无签名时丢弃。
+  - 流式解码：解析 `message_start`（汇总 `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`）、`content_block_start/delta/stop`（`text_delta`、`thinking_delta`、`signature_delta`、`redacted_thinking`、分片 `input_json_delta` 工具调用）、`message_delta`、`message_stop`、流中途 `overloaded_error`（映射为可重试 529）及截断流检测。
+  - 接入 `ProviderRegistry`（`ProviderKind::Anthropic` 与 `ANTHROPIC_API_KEY` 自动发现），`Debug` 输出脱敏 API key。
+- 新增 3 份离线 SSE 样本（`crates/kith-core/tests/fixtures/anthropic/*.sse`）与 5 个测试（`crates/kith-core/tests/anthropic_provider.rs`），全部离线通过，`FakeProvider` 不受影响。
+- 下一步：`K-048` 断线重连不丢事件的集成测试。
+
+### K-045：`kith daemon start/stop/status`（`4439176`）
 
 - 在 `crates/kithd/src/lib.rs` 新增 `PidFileGuard`（写入 `$KITH_HOME/kithd.pid` 并在退出时仅删除属于当前 PID 的文件），在 `crates/kithd/src/main.rs` 增加 Unix `SIGTERM` 监听以支持优雅停止。
 - 在 `crates/kith/src/daemon.rs` 实现 `daemon_start`、`daemon_stop`、`daemon_status` 并接入 `kith daemon start/stop/status`（文案接入 `kith-i18n` 双语 `cli-daemon-*` 键）：
