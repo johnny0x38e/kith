@@ -99,7 +99,7 @@
 | K-049 | 端到端验收：`kith run` 修拼写错误 | done | K-030, K-031, K-040, K-044 | kith, kithd | 读 → 改 → 审批 → 完成；CI 里用 `FakeProvider`，手动用 DeepSeek 再跑一次 | `4ecd597`；`crates/kith/tests/e2e_typo_fix.rs`（`FakeProvider` 离线 CI）+ DeepSeek 真机 `kith daemon` + `kith run` 验收通过 |
 | K-050 | GitHub 上的 CI（跑 `just ci`） | done | - | - | 提交和 PR 自动跑检查；gpui 的系统库装好 | 本提交；`.github/workflows/ci.yml`（Ubuntu 装 GPUI 依赖并执行 `just ci`） |
 
-## M3 可日用的单机版 — 23 个
+## M3 可日用的单机版 — 25 个
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
@@ -126,6 +126,8 @@
 | K-071 | 用户级服务托管 | todo | K-045 | kithd, kith-desktop | launchd（macOS）、systemd --user（Linux）、Windows 用户级托管；桌面端首次启动探测 kithd，没有就拉起 | Windows 已纳入 M3（2026-12-08） |
 | K-072 | 项目指令文件加载 | todo | K-019 | kith-core | 读 `AGENTS.md` 和 `CLAUDE.md`，不引入 `KITH.md`；按目录层级合并；按内容 hash 增量更新 | Q12 已决定（2026-12-08） |
 | K-073 | 压缩摘要模型配置与 `PreCompact` 写记忆 | todo | K-027, K-067 | kith-core, kith-plugin-api | profile 可配 `compaction_model`；压缩前触发 `PreCompact`，记忆插件写入候选记忆（默认待审） | |
+| K-112 | 桌面文案缺键检查改为扫源码 | todo | K-053 | kith-ui | 测试从 `kith-ui` 源码收集所有 `t("…")` 字面量（或改为 key 常量），逐个核对 en 和 zh-CN 都有译文；去掉手写的 `DESKTOP_KEYS` 清单 | 2026-12-08 评审 K-053 时提出：手写清单会和代码脱节，动态 key（如 `mode_key`）要一并覆盖 |
+| K-113 | 桌面文案查找缓存 | todo | K-053 | kith-ui | `t()` 按 (locale, key) 缓存 `SharedString`，切换界面语言时清空；不带参数的文案不再每帧加锁和格式化 | 2026-12-08 评审 K-053 时提出；现在量级没问题，文案多了再做 |
 
 ## M4 多端、多用户、插件 — 20 个
 
