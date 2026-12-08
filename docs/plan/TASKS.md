@@ -103,7 +103,7 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 2026-12-08 已决定要做。动手前把 `gpui-kit` 从 `=0.12.0` 升到 `≥0.13` 并精确锁定。不行再评估回退 |
+| K-051 | GPUI 渲染 spike（Q3） | todo | K-007 | kith-desktop | 聊天列表 + Markdown + 流式输出 + 输入法，给出性能和可用性结论，写进文档 | 2026-12-08 已决定要做。`gpui-kit` 已锁 `=0.13.0`（`gpui-pre =0.3.16`）。spike 本身还没做；不行再评估回退 |
 | K-052 | 抽出 `kith-ui` crate | todo | K-051 | kith-ui（新）, kith-desktop | 视图代码移到 `kith-ui`，只依赖 `kith-client` 和 `kith-protocol`；`kith-desktop` 只剩入口；`just check-desktop` 通过 | 2026-12-08 已决定：桌面和浏览器共用这一份界面 |
 | K-053 | 桌面端接入 `kith-i18n` | todo | K-052 | kith-ui, kith-i18n | 占位 `t()` 换成 `kith-i18n`；gpui-kit 组件字符串用 rust-i18n；中英文界面无缺键 | 单测已保证 zh-CN 与 en 键集一致 |
 | K-054 | 桌面端连接真实 kithd | todo | K-052, K-043 | kith-ui | 去掉假数据，创建会话、流式聊天、断线重连 | |

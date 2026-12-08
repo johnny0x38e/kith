@@ -1,4 +1,4 @@
-//! Kith desktop UI prototype (GPUI Kit 0.12.0). Fake data only: nothing connects to kithd yet.
+//! Kith desktop UI prototype (GPUI Kit 0.13.0). Fake data only: nothing connects to kithd yet.
 //!
 //! Layout: left sidebar (profile switch + sessions) | conversation | right activity drawer
 //! (tool activity / approvals / memory). Everything is stock gpui-kit components and the stock
@@ -34,11 +34,9 @@ pub fn run() {
             titlebar: Some(TitlebarOptions { title: Some(i18n::t("app.name")), ..Default::default() }),
             ..Default::default()
         };
-        if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::AppView::new(window, cx))) {
-            eprintln!("Failed to open window: {err}");
-            cx.quit();
-            return;
-        }
+        // Opening is async as of gpui-kit 0.13. Dropping the task cancels it.
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::AppView::new(window, cx)))
+            .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

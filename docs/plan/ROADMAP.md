@@ -43,7 +43,7 @@
 - 首批 provider：Anthropic + OpenAI-compatible + DeepSeek（Q2 已决定）。OpenAI-compatible 与 DeepSeek 已实现，Anthropic 未实现。
 - i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。**界面文案尚未接入。**
 - 项目名 Kith（2026-12-07，Johnny 接受已知的重名情况）。
-- GPUI（Q3，2026-12-08）：做 `K-051` spike。动手前把 `gpui-kit` 从 `=0.12.0` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份（`K-052`）。
+- GPUI（Q3，2026-12-08）：做 `K-051` spike。`gpui-kit` 已从 `=0.12.0` 升到 `=0.13.0` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份（`K-052`）。
 - 记忆写入（Q10，2026-12-08）：默认 `pending_review`。profile 可以单独开自动采纳；Workspace 层始终要人确认。
 - 项目指令文件（Q12，2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。
 - 桌面端平台（2026-12-08）：M3 覆盖 macOS、Linux 和 Windows。
@@ -149,7 +149,7 @@
   - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user / Windows）、项目指令文件（只读 `AGENTS.md`、`CLAUDE.md`，Q12 已决定）。
 - **完成标准**：桌面端能连 kithd 完成一次带审批的对话，会话可恢复；记忆插件能记住并检索；中文和英文界面都不出现占位文案；`just ci` 通过。
 - **任务**：`K-051`–`K-073`。
-- **已确认**（2026-12-08）：做 GPUI spike，动手前升级 `gpui-kit` 到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审；不引入 `KITH.md`；桌面端包含 Windows。
+- **已确认**（2026-12-08）：做 GPUI spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审；不引入 `KITH.md`；桌面端包含 Windows。
 
 ### M4 多端、多用户、插件
 
@@ -186,7 +186,7 @@
 
 Q1（MCP 适配器）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q11（PWA 的 Service Worker）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
 
-已决定的是 Q2、Q3（2026-12-08：做 spike，动手前把 `gpui-kit` 升到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用）、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q10（2026-12-08：默认 `pending_review`，profile 可自动采纳，Workspace 层始终要审）、Q12（2026-12-08：不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。上面仍列出的问题按推荐排了任务，但标了待定，动手前需要 Johnny 确认。
+已决定的是 Q2、Q3（2026-12-08：做 spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用）、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q10（2026-12-08：默认 `pending_review`，profile 可自动采纳，Workspace 层始终要审）、Q12（2026-12-08：不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。上面仍列出的问题按推荐排了任务，但标了待定，动手前需要 Johnny 确认。
 
 ### 5.3 data-model 里的未决项
 

@@ -6,14 +6,20 @@
 ## 下一步（next up）
 
 1. **M3 已开始**。`K-062`（权限模式切换）已在本地完成，尚未提交。
-2. 2026-12-08 已拍板：做 `K-051` spike，动手前把 `gpui-kit` 升到 `≥0.13` 并精确锁定；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。
+2. 2026-12-08 已拍板：做 `K-051` spike；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。spike 本身还没做。
 3. 还没开工、也不再被这几项挡住的有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-08
 
-### K-062：Plan / AcceptEdits 模式端到端（本提交）
+### gpui-kit 升到 0.13.0（本提交）
+
+- 按 Q3 决定，把桌面端依赖从 `gpui-kit =0.12.0`（`gpui-pre =0.3.15`）精确锁定到 `=0.13.0`（`gpui-pre =0.3.16`）。
+- `open_window` 在 0.13 改为异步 `Task`。原型改为 `detach_and_log_err`，丢掉任务会取消开窗。`cargo check -p kith-desktop --features gpui` 通过。
+- `K-051` spike（聊天列表、Markdown、流式输出、输入法）还没做。
+
+### K-062：Plan / AcceptEdits 模式端到端（`d8ec498`）
 
 - GitHub Actions 上 `just ci` 的首次运行已通过（`036adda`）。
 - 核对后：`PermissionEngine` 里 Plan / Manual / AcceptEdits / Auto / DontAsk 的默认判定，以及子会话 `tighten`，原本就已经在。缺的是会话进行中切换模式。

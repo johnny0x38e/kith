@@ -557,10 +557,10 @@ flowchart BT
 |---|---|
 | 仓库 | <https://github.com/longbridge/gpui-kit>（Longbridge）；Apache-2.0；GitHub 页面抓取显示 0 star / 0 fork（数值可能不准，但说明**社区验证很少**） |
 | 是否「一个 crate」 | 是：**`gpui-kit`** 为唯一对外依赖，聚合 `gpui-base`（无样式的行为/状态基础设施）+ `gpui-component`（样式化组件，75+）+ 默认图标资源，并 **re-export GPUI**；应用只写一行依赖 |
-| 当前版本 | `gpui-kit = "0.12.0"`（crates.io，2026-11-30 发布；crate 创建于 2026-09-03，已发 18 个版本，下载量很高，说明迭代快） |
-| GPUI 来源 | 不是 Zed 仓库里的 `gpui`，而是 **`gpui-pre`（`package = "gpui-pre"`）快照，精确锁定 `=0.3.15`**（`gpui-pre-platform / -web / -apple` 同版本）。官方在 Cargo.toml 注释里明说「快照间可能改 API，必须整体精确 bump」 → **我们只依赖 `gpui-kit`，绝不直接依赖 `gpui`** |
-| 可选引擎 | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.1.20）。 |
-| 依赖方式 | crates.io：`gpui-kit = "0.12"`（建议 `=0.12.x` 精确 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads` |
+| 当前版本 | `gpui-kit = "=0.13.0"`（2026-12-08 从 `=0.12.0` 升级并精确锁定；0.13.0 于 2026-12-07 发布） |
+| GPUI 来源 | 不是 Zed 仓库里的 `gpui`，而是 **`gpui-pre`（`package = "gpui-pre"`）快照，0.13.0 精确锁定 `=0.3.16`**（`gpui-pre-platform / -web / -apple` 同版本）。官方在 Cargo.toml 注释里明说「快照间可能改 API，必须整体精确 bump」 → **我们只依赖 `gpui-kit`，绝不直接依赖 `gpui`** |
+| 可选引擎 | `gpui-fast` feature 可切换到 `gpui-fast`（另一实现，0.13.0 对应 0.1.22）。 |
+| 依赖方式 | crates.io：`gpui-kit = "=0.13.0"`（精确版本 + `Cargo.lock` 入库）。默认 features：`gpui-pre, component, assets, x11, web-threads` |
 | **WASM** | **支持**：README 标明 `wasm32-unknown-unknown`；仓库含 `crates/story-web`、`crates/base/examples/wasm`（`wasm-bindgen`、`console_error_panic_hook`、`gpui_web`）。**坑**：默认 feature `web-threads`（Web Worker 多线程）**需要 nightly + `build-std` + atomics**；要在 stable 上编 wasm，需 `default-features = false, features = ["gpui-pre","component","assets"]` |
 | Rust 版本 | workspace 统一 `edition = "2024"`、`rust-version = "1.100.1"`（与 `rust-toolchain.toml` 同步）。GPUI 依赖链要求高版本 rustc（如 `oo7 0.6.0` 需 ≥1.92）；实测在 **1.100.1** 上 native 与 wasm32 均可编。 |
 | 其他能力 | 虚拟列表/数据表（几十万行）、代码编辑器（tree-sitter）、Markdown/HTML 渲染、Dock 布局、AccessKit 无障碍、UI 集成测试（headless）。对 agent 聊天 UI（长消息列表、Markdown、diff、终端输出）很合适 |
@@ -572,7 +572,7 @@ flowchart BT
 ```rust
 gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
     gpui_kit::init(cx);
-    gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Shell)).unwrap();
+    gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Shell)).detach_and_log_err(cx);
 });
 ```
 
@@ -590,7 +590,7 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 - M1 起新增 **`kith-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`kith-desktop` 与 `kith-web` 只是各自的薄入口。UI 状态只依赖 `kith-client::Transport`。
 - Web 构建链用 Rust 工具（`wasm-bindgen-cli` / `trunk`），不引入 Node；具体可照抄 `gpui-kit/crates/story-web`（**其构建脚本未逐行核实**）。
 - **Web 端局限**：工具在 kithd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
-- 风险管控（Q3，2026-12-08 已决定）：做 spike；动手前把 `gpui-kit` 从 `=0.12.0` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份。spike 不可用时再评估回退（桌面端 Web 视图，或改用别的 UI）。
+- 风险管控（Q3，2026-12-08 已决定）：做 spike。`gpui-kit` 已从 `=0.12.0` 升到 `=0.13.0`（`gpui-pre =0.3.16`）并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份。spike 不可用时再评估回退（桌面端 Web 视图，或改用别的 UI）。
 
 ---
 
@@ -638,7 +638,7 @@ flowchart LR
 |---|---|---|---|
 | **Q1** | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP） | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | **B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 |
 | **Q2** | 首批 LLM provider？ | Anthropic / OpenAI-compat / Gemini / Ollama | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible 与 DeepSeek 已实现；Anthropic 待实现。数据模型（Workspace/User/Profile、三层记忆、模板、审计）同批决定，见 `docs/data-model.md`。 |
-| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为 `=0.3.15` 快照、0 star）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。动手前把 `gpui-kit` 升到当时的 `≥0.13` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。 |
+| **Q3** | GPUI Kit 太新（crate 2026-09 创建、GPUI 为快照、社区验证少）怎么控风险？ | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行 | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。`gpui-kit` 已精确锁定 `=0.13.0`。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。 |
 | **Q4** | WebSocket 何时引入？ | M0 就上 / 需要时再上 | **需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。 |
 | **Q5** | 本机 kithd 监听方式？ | loopback TCP+token / UDS(named pipe) | **M0 loopback TCP + token**（跨平台最简），M1 加 UDS 并优先使用。 |
 | **Q6** | 一个人能否同时属于多个 workspace（家庭 + 公司）？ | A. 不能（MVP，用户属于一个 workspace）；B. 引入全局 `accounts` 再映射到多个 `users` | **A**，但表结构为 B 预留（`users` 之上加 `accounts` 表无需改动其余表）。 |
