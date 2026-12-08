@@ -2,5 +2,13 @@
     "tabWidth": 4,
     "printWidth": 120,
     "singleQuote": false,
-    "ignorePatterns": ["**/target/", "**/*.toml", "Cargo.lock", "**/tests/fixtures/**"]
+    "ignorePatterns": ["**/target/", "**/*.toml", "Cargo.lock", "**/tests/fixtures/**"],
+    "overrides": [
+        {
+            "files": ["*.yml", "*.yaml"],
+            "options": {
+                "tabWidth": 2
+            }
+        }
+    ]
 }
