@@ -5,13 +5,23 @@
 
 ## 下一步（next up）
 
-1. **`K-042` provider 配置与密钥读取**：按配置选择 provider 与模型、从环境变量读取密钥（不写 SQLite）并接入 `kithd` 启动路由；随后推进 `K-047`（会话列表与重启恢复）、`K-043`（`kith-client` HTTP+SSE 传输）与 `K-044`/`K-045`（CLI）。
+1. **`K-047` 会话列表和重启后恢复**（`GET /v1/sessions` 与重启后恢复会话），紧接 **`K-043` `kith-client` HTTP + SSE 传输**、**`K-044` `kith run`**、**`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
 
 ---
 
 ## 2026-12-08
 
-### K-041：loopback 监听和 token 鉴权（本提交）
+### K-042：provider 配置与密钥读取（本提交）
+
+- 在 `crates/kith-core/src/provider/registry.rs` 新增 `ProvidersConfig`、`ProviderEntryConfig`、`ProviderKind`、`ProviderRegistry`、`UnconfiguredProvider` 与 `parse_model_spec`：
+  - 配置（`$KITH_HOME/providers.toml`）仅记录非敏感字段和环境变量名（`api_key_env`，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`），原始密钥只从进程环境变量读取，不写入配置文件或 SQLite；支持本地无密钥 OpenAI-compatible 服务（`require_api_key = false`）。
+  - 无 `providers.toml` 时从环境变量自动发现 `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` 及可选 `KITH_MODEL` 覆盖；无任何密钥时回退到 `UnconfiguredProvider`（允许 `kithd` 正常启动并在发起 turn 时返回清晰的 `Auth` 错误）。
+  - `ProviderRegistry::resolve` 解析 `provider/model` 或裸模型名，返回对应 `Arc<dyn Provider>`、裸模型名和规范 `provider/model` 字符串。
+- 接入 `kithd`：`SessionManagerConfig` 改为持有 `ProviderRegistry`，会话按 `provider/model` 路由到对应 provider 并将规范 `provider/model` 存入 `sessions.model`；`kithd` 启动入口 `main.rs` 现已加载 provider 配置并直接挂载带安全与 Bearer 鉴权的完整 `api_router_with_auth`。
+- 补充 `kith-core` 单测（3 项）与 `kithd` 多 provider 路由/未知 provider 返回 400 集成测试；格式、`clippy`、`check-desktop`、`check-wasm` 与测试全部通过。
+- 下一步：`K-047` 会话列表和重启后恢复。
+
+### K-041：loopback 监听和 token 鉴权（`075f6c0`）
 
 - Johnny 确认 Q5（M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS）、Q4（M2 仅 HTTP+SSE）与 `K-050`（添加 GitHub Actions CI），同步更新 `docs/plan/ROADMAP.md` 与 `docs/plan/TASKS.md`。
 - 在 `crates/kith-store/src/repo.rs` 新增 `Store::ensure_personal_principal`，首次启动自动创建 `personal` 工作区（`default`）、管理员（`local`）与 `daily_assistant` 默认 profile（`default`），重复调用幂等返回现有管理员 `Principal`。

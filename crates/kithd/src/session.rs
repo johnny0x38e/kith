@@ -9,7 +9,7 @@ use kith_core::agent::{Agent, AgentConfig, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::compaction::CompactionPolicy;
 use kith_core::permission::{Approver, PermissionEngine};
-use kith_core::provider::Provider;
+use kith_core::provider::{Provider, ProviderRegistry};
 use kith_core::session::SessionState;
 use kith_plugin_api::Hook;
 use kith_protocol::authz::{Action, Denied, authorize};
@@ -300,7 +300,7 @@ struct LiveSession {
 /// Shared runtime configuration for [`SessionManager`].
 #[derive(Clone)]
 pub struct SessionManagerConfig {
-    pub provider: Arc<dyn Provider>,
+    pub providers: ProviderRegistry,
     pub tools: ToolRegistry,
     pub default_agent_config: AgentConfig,
     pub hooks: Vec<Arc<dyn Hook>>,
@@ -310,10 +310,18 @@ pub struct SessionManagerConfig {
 
 impl SessionManagerConfig {
     pub fn new(provider: Arc<dyn Provider>) -> Self {
+        let default_agent_config = AgentConfig::default();
+        let providers = ProviderRegistry::single(provider, default_agent_config.model.clone());
+        Self::with_providers(providers)
+    }
+
+    pub fn with_providers(providers: ProviderRegistry) -> Self {
+        let default_agent_config =
+            AgentConfig { model: providers.default_model().to_string(), ..AgentConfig::default() };
         Self {
-            provider,
+            providers,
             tools: ToolRegistry::with_builtin(),
-            default_agent_config: AgentConfig::default(),
+            default_agent_config,
             hooks: Vec::new(),
             default_cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -368,16 +376,19 @@ impl SessionManager {
 
         let session_id = self.next_session_id();
         let permission_mode = params.permission_mode.unwrap_or(profile.config.permissions.mode);
-        let model = params
-            .model
-            .or_else(|| profile.config.model.default.clone())
-            .unwrap_or_else(|| self.inner.config.default_agent_config.model.clone());
+        let requested_model = params.model.or_else(|| profile.config.model.default.clone());
+        let (provider, bare_model, canonical_model) = self
+            .inner
+            .config
+            .providers
+            .resolve(requested_model.as_deref())
+            .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let cwd = params.cwd.unwrap_or_else(|| self.inner.config.default_cwd.clone());
         let cwd_str = cwd.to_string_lossy().into_owned();
 
         let p_create = principal.clone();
         let sid_create = session_id.clone();
-        let model_create = model.clone();
+        let model_create = canonical_model;
         let cwd_create = cwd_str.clone();
         let now = now_ms();
         let meta = self
@@ -397,7 +408,7 @@ impl SessionManager {
             })
             .await?;
 
-        let live = self.build_live_session(principal, &profile, &meta, Vec::new(), false);
+        let live = self.build_live_session(principal, &profile, &meta, provider, bare_model, Vec::new(), false);
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(session_id, live);
         Ok(meta)
@@ -670,17 +681,26 @@ impl SessionManager {
             })
             .await?;
 
+        let (provider, bare_model, _) = self
+            .inner
+            .config
+            .providers
+            .resolve(meta.model.as_deref())
+            .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
-        let candidate = self.build_live_session(principal, &profile, &meta, messages, resumed);
+        let candidate = self.build_live_session(principal, &profile, &meta, provider, bare_model, messages, resumed);
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn build_live_session(
         &self,
         principal: &Principal,
         profile: &Profile,
         meta: &SessionMeta,
+        provider: Arc<dyn Provider>,
+        bare_model: String,
         messages: Vec<Message>,
         resumed: bool,
     ) -> Arc<LiveSession> {
@@ -694,9 +714,7 @@ impl SessionManager {
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
-        if let Some(model) = &meta.model {
-            agent_cfg.model = model.clone();
-        }
+        agent_cfg.model = bare_model;
         if !profile.config.persona.system_prompt.is_empty() {
             if agent_cfg.system_prompt.is_empty() {
                 agent_cfg.system_prompt = profile.config.persona.system_prompt.clone();
@@ -713,12 +731,7 @@ impl SessionManager {
         };
 
         let store_arc = Arc::new(self.inner.store.clone());
-        let mut agent = Agent::new(
-            Arc::clone(&self.inner.config.provider),
-            self.inner.config.tools.clone(),
-            approvals.clone(),
-            hub.clone(),
-        );
+        let mut agent = Agent::new(provider, self.inner.config.tools.clone(), approvals.clone(), hub.clone());
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();

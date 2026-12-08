@@ -7,6 +7,7 @@ pub mod cassette;
 pub mod deepseek;
 pub mod fake;
 pub mod openai_compat;
+pub mod registry;
 pub mod retry;
 pub mod sse;
 
@@ -21,6 +22,9 @@ use std::sync::Mutex;
 
 pub use cassette::{Cassette, CassetteExchange, CassetteMode, CassetteProvider, RECORD_ENV};
 pub use fake::{FakeOutcome, FakeProvider};
+pub use registry::{
+    ProviderEntryConfig, ProviderKind, ProviderRegistry, ProvidersConfig, UnconfiguredProvider, parse_model_spec,
+};
 pub use retry::{RetryPolicy, parse_retry_after};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

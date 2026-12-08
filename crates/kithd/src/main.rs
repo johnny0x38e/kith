@@ -8,8 +8,10 @@
 //!   POST /v1/sessions/{id}/interrupt
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
-use kithd::auth::{DEFAULT_LISTEN_ADDR, ListenConfig, ensure_personal_principal, load_or_create_token};
-use kithd::{open_and_reconcile_store, routes};
+use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, ensure_personal_principal, load_or_create_token};
+use kithd::routes::{AppState, api_router_with_auth};
+use kithd::session::{SessionManager, SessionManagerConfig};
+use kithd::{load_provider_registry, open_and_reconcile_store};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -28,17 +30,27 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let home = default_home();
     let store = open_and_reconcile_store(&home)?;
-    let _principal = store.call(ensure_personal_principal).await?;
-    let _token = load_or_create_token(&home)?;
+    let principal = store.call(ensure_personal_principal).await?;
+    let token = load_or_create_token(&home)?;
+    let providers = load_provider_registry(&home)?;
+
+    tracing::info!(
+        default_model = %providers.default_spec(),
+        providers = ?providers.provider_ids(),
+        "loaded provider registry"
+    );
 
     // Loopback only by default; remote exposure requires explicit opt-in + TLS/reverse proxy + auth.
     let addr: SocketAddr = std::env::var("KITHD_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.into()).parse()?;
     let allow_remote = matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
     ListenConfig { addr, allow_remote }.validate().map_err(anyhow::Error::msg)?;
 
+    let sessions = SessionManager::new(store, SessionManagerConfig::with_providers(providers));
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token, principal));
+
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "kithd listening");
-    axum::serve(listener, routes::router()).with_graceful_shutdown(shutdown()).await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }
 

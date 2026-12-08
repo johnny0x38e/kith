@@ -178,7 +178,7 @@ async fn create_session_honors_explicit_own_profile_and_rejects_foreign_profile(
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     assert_eq!(created.profile_id, env.admin_daily_profile);
-    assert_eq!(created.model.as_deref(), Some("custom-model"));
+    assert_eq!(created.model.as_deref(), Some("fake/custom-model"));
     assert_eq!(created.permission_mode, PermissionMode::Plan);
 
     // Another user's profile id cannot be used to create a session.
@@ -513,4 +513,54 @@ async fn steer_and_send_now_via_http() {
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(snap.status, SessionStatus::Idle);
     assert_eq!(snap.messages.last().unwrap().text(), "urgent reply");
+}
+
+#[tokio::test]
+async fn create_session_routes_to_selected_provider_and_rejects_unknown_provider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = kithd::open_and_reconcile_store(tmp.path()).unwrap();
+    let principal = store.call(kithd::auth::ensure_personal_principal).await.unwrap();
+
+    let p_primary = Arc::new(FakeProvider::new(vec![FakeOutcome::text("from-primary")]));
+    let p_secondary = Arc::new(FakeProvider::new(vec![FakeOutcome::text("from-secondary")]));
+    let registry = kith_core::provider::ProviderRegistry::single(Arc::clone(&p_primary) as Arc<dyn Provider>, "m1")
+        .with_provider("secondary", Arc::clone(&p_secondary) as Arc<dyn Provider>);
+
+    let mut cfg = SessionManagerConfig::with_providers(registry);
+    cfg.default_cwd = tmp.path().to_path_buf();
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router(AppState::new(sessions.clone()).with_default_principal(principal));
+
+    // Unknown provider -> 400 Bad Request.
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "model": "missing/m1" })), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+
+    // Explicitly selecting `secondary/m2` routes the turn to `p_secondary` with bare model `m2`.
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "model": "secondary/m2" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(created.model.as_deref(), Some("secondary/m2"));
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "hello secondary" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&created.id).await;
+
+    assert_eq!(p_primary.stream_calls(), 0);
+    let reqs = p_secondary.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].model, "m2");
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.messages.last().unwrap().text(), "from-secondary");
 }
