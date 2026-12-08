@@ -1,0 +1,281 @@
+//! Native HTTP + SSE client implementation backed by `reqwest`.
+
+use crate::sse::{SseDecoder, decode_envelope};
+use crate::{
+    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, SendResult,
+    SessionSnapshot, SessionSummary, Transport,
+};
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::{self, BoxStream};
+use kith_protocol::command::ClientCommand;
+use kith_protocol::event::EventEnvelope;
+use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
+use kith_protocol::permission::PermissionReply;
+use reqwest::StatusCode;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+/// HTTP/JSON + SSE client for communicating with a local or remote `kithd` instance.
+#[derive(Clone)]
+pub struct HttpSseTransport {
+    endpoint: Endpoint,
+    client: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+struct ListSessionsBody {
+    sessions: Vec<SessionSummary>,
+}
+
+impl HttpSseTransport {
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint, client: reqwest::Client::new() }
+    }
+
+    pub fn with_client(endpoint: Endpoint, client: reqwest::Client) -> Self {
+        Self { endpoint, client }
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    fn url(&self, path: &str) -> String {
+        let base = self.endpoint.base_url.trim_end_matches('/');
+        format!("{base}{path}")
+    }
+
+    fn with_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.endpoint.token {
+            Some(tok) if !tok.is_empty() => req.bearer_auth(tok),
+            _ => req,
+        }
+    }
+
+    async fn check_response(resp: reqwest::Response) -> Result<reqwest::Response, ClientError> {
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(resp);
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| if body.is_empty() { status.to_string() } else { body });
+        match status {
+            StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized),
+            StatusCode::FORBIDDEN => Err(ClientError::Forbidden(message)),
+            StatusCode::NOT_FOUND => Err(ClientError::NotFound(message)),
+            _ => Err(ClientError::Server(format!("HTTP {}: {message}", status.as_u16()))),
+        }
+    }
+
+    pub async fn healthz(&self) -> Result<(), ClientError> {
+        let resp =
+            self.client.get(self.url("/healthz")).send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn version(&self) -> Result<DaemonVersion, ClientError> {
+        let resp =
+            self.client.get(self.url("/v1/version")).send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/sessions")))
+            .json(&opts)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_sessions(
+        &self,
+        profile_id: Option<&ProfileId>,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/sessions")));
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(pid) = profile_id {
+            query.push(("profile_id", pid.as_str().to_string()));
+        }
+        if let Some(n) = limit {
+            query.push(("limit", n.to_string()));
+        }
+        if !query.is_empty() {
+            req = req.query(&query);
+        }
+        let resp = req.send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let body: ListSessionsBody = resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.sessions)
+    }
+
+    pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn send_message(&self, session: &SessionId, text: impl Into<String>) -> Result<SendResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/messages"))))
+            .json(&json!({ "text": text.into() }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn steer(
+        &self,
+        session: &SessionId,
+        text: impl Into<String>,
+        now: bool,
+    ) -> Result<SendResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/steer"))))
+            .json(&json!({ "text": text.into(), "now": now }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn interrupt(&self, session: &SessionId) -> Result<InterruptResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/interrupt"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn resolve_permission(
+        &self,
+        session: &SessionId,
+        request_id: &PermissionRequestId,
+        reply: PermissionReply,
+    ) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/permissions/{request_id}"))))
+            .json(&reply)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn subscribe_events(
+        &self,
+        session: &SessionId,
+        after_seq: Option<u64>,
+    ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        let mut req = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/events"))))
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(seq) = after_seq {
+            req = req.header("Last-Event-ID", seq.to_string());
+        }
+        let resp = req.send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+
+        let byte_stream = resp.bytes_stream();
+        let state = (byte_stream, SseDecoder::new(), VecDeque::<Result<EventEnvelope, ClientError>>::new(), false);
+        let out = stream::unfold(state, |(mut bytes, mut decoder, mut pending, mut finished)| async move {
+            loop {
+                if let Some(item) = pending.pop_front() {
+                    return Some((item, (bytes, decoder, pending, finished)));
+                }
+                if finished {
+                    return None;
+                }
+                match bytes.next().await {
+                    Some(Ok(chunk)) => {
+                        for frame in decoder.push(&chunk) {
+                            pending.push_back(decode_envelope(frame));
+                        }
+                    }
+                    Some(Err(err)) => {
+                        finished = true;
+                        return Some((
+                            Err(ClientError::Transport(err.to_string())),
+                            (bytes, decoder, pending, finished),
+                        ));
+                    }
+                    None => {
+                        finished = true;
+                        for frame in decoder.finish() {
+                            pending.push_back(decode_envelope(frame));
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Box::pin(out))
+    }
+}
+
+#[async_trait(?Send)]
+impl Transport for HttpSseTransport {
+    async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
+        match command {
+            ClientCommand::CreateSession { profile_id, cwd, model } => {
+                self.create_session(CreateSessionOpts {
+                    profile_id: Some(profile_id),
+                    cwd,
+                    model,
+                    permission_mode: None,
+                })
+                .await?;
+                Ok(())
+            }
+            ClientCommand::SendMessage { session_id, text } => {
+                self.send_message(&session_id, text).await?;
+                Ok(())
+            }
+            ClientCommand::Steer { session_id, text } => {
+                self.steer(&session_id, text, false).await?;
+                Ok(())
+            }
+            ClientCommand::SendNow { session_id, text } => {
+                self.steer(&session_id, text, true).await?;
+                Ok(())
+            }
+            ClientCommand::Interrupt { session_id } => {
+                self.interrupt(&session_id).await?;
+                Ok(())
+            }
+            ClientCommand::ResolvePermission { session_id, request_id, reply } => {
+                self.resolve_permission(&session_id, &request_id, reply).await
+            }
+            ClientCommand::SetMode { .. } | ClientCommand::Compact { .. } | ClientCommand::Fork { .. } => {
+                Err(ClientError::Server("command not yet supported by HTTP transport".into()))
+            }
+        }
+    }
+
+    async fn subscribe(
+        &self,
+        session: &SessionId,
+        after_seq: Option<u64>,
+    ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
+        self.subscribe_events(session, after_seq).await
+    }
+}

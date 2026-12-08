@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **`K-043` `kith-client` 的 HTTP + SSE 传输（native）**，紧接 **`K-044` `kith run` 命令**、**`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
+1. **`K-044` `kith run` 命令**（流式输出、终端审批询问、退出码与 `kith-i18n` 文案），随后推进 **`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
 
 ---
 
 ## 2026-12-08
 
-### K-047：会话列表和重启后恢复（本提交）
+### K-043：`kith-client` 的 HTTP + SSE 传输（native）（本提交）
+
+- 在 `crates/kith-client/src/sse.rs` 实现纯 Rust 增量 `SseDecoder`（支持字节级任意分片与多字节 UTF-8、`CRLF`/`LF`、`id:`/`event:`/`data:` 及 `resync` 帧解码），同时可供原生与未来的 WASM 传输复用。
+- 在 `crates/kith-client/src/http_sse.rs` 实现 `HttpSseTransport`（置于可选 `native` feature 后，避免 `wasm32` 检查拉入 `reqwest` / `wasm-streams`）：实现 `Transport` trait 及类型化方法（`healthz`、`version`、`create_session`、`list_sessions`、`get_session`、`send_message`、`steer`、`interrupt`、`resolve_permission`、`subscribe_events`），自动附带 Bearer token 与 `Last-Event-ID`，按 HTTP 状态码映射到 `ClientError`。
+- 新增 `crates/kithd/tests/client_http_sse.rs`，启动真实回环 `kithd` 验证鉴权拦截、创建/列表会话、SSE 实时流及交互审批执行写文件全流程；`just check-wasm`、`clippy` 与全部测试通过。
+- 下一步：`K-044` `kith run` 命令。
+
+### K-047：会话列表和重启后恢复（`de11e15`）
 
 - 在 `crates/kith-store/src/session.rs` 新增 `Store::list_sessions`，仅返回当前用户自己拥有的顶层会话（即使管理员也看不到他人会话），支持可选 `profile_id` 过滤，按 `updated_at DESC` 排序并限制返回上限。
 - 在 `crates/kithd/src/session.rs` 新增 `SessionManager::list_sessions`（对常驻内存的会话叠加实时状态），在 `crates/kithd/src/routes.rs` 新增 `GET /v1/sessions`（支持 `?profile_id=...&limit=...`）。

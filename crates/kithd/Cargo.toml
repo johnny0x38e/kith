@@ -28,6 +28,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1"
+kith-client = { workspace = true, features = ["native"] }
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
 

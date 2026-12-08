@@ -4052,6 +4052,9 @@ dependencies = [
  "async-trait",
  "futures",
  "kith-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -4160,6 +4163,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "http-body-util",
+ "kith-client",
  "kith-core",
  "kith-plugin-api",
  "kith-protocol",

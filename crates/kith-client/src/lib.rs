@@ -1,15 +1,26 @@
 //! kith-client: what every frontend (CLI, desktop, web) uses to talk to kithd.
 //!
-//! Frontends depend only on [`Transport`]; concrete transports are:
-//!  - `HttpSse` (native, reqwest)            — kith, desktop talking to local/remote kithd
-//!  - `FetchSse` (wasm32, web-sys fetch)     — web client
+//! Frontends depend only on [`Transport`] (and [`HttpSseTransport`] on native targets); concrete
+//! transports are:
+//!  - [`HttpSseTransport`] (native, reqwest) — `kith`, desktop talking to local/remote `kithd`
+//!  - `FetchSse` (wasm32, web-sys fetch)     — web client (M4)
 //!  - `InProcess` (tokio channels)           — `kith --in-process`, tests
+
+#[cfg(feature = "native")]
+pub mod http_sse;
+pub mod sse;
+
+#[cfg(feature = "native")]
+pub use http_sse::HttpSseTransport;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::SessionId;
+use kith_protocol::ids::{EntryId, ProfileId, SessionId};
+use kith_protocol::message::Message;
+use kith_protocol::permission::{PermissionMode, PermissionRequest};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -17,6 +28,13 @@ pub enum ClientError {
     Transport(String),
     #[error("unauthorized")]
     Unauthorized,
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// Server reported that this subscriber fell behind and must re-fetch the session snapshot.
+    #[error("resync required (skipped {skipped} events)")]
+    ResyncRequired { skipped: u64 },
     #[error("server: {0}")]
     Server(String),
 }
@@ -45,4 +63,83 @@ impl Default for Endpoint {
     fn default() -> Self {
         Self { base_url: "http://127.0.0.1:7433".into(), token: None }
     }
+}
+
+/// Request options for creating a session via `POST /v1/sessions`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct CreateSessionOpts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+}
+
+/// Response from `POST /v1/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedSession {
+    pub id: SessionId,
+    pub profile_id: ProfileId,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub status: String,
+    pub created_at: i64,
+}
+
+/// Summary row from `GET /v1/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: SessionId,
+    pub profile_id: ProfileId,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub status: String,
+    pub last_event_seq: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Session snapshot returned by `GET /v1/sessions/{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub id: SessionId,
+    pub profile_id: ProfileId,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub status: String,
+    pub leaf_entry_id: Option<EntryId>,
+    pub last_event_seq: u64,
+    pub messages: Vec<Message>,
+    pub pending_permissions: Vec<PermissionRequest>,
+}
+
+/// Response from `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendResult {
+    pub session_id: SessionId,
+    pub status: String,
+}
+
+/// Response from `POST /v1/sessions/{id}/interrupt`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptResult {
+    pub session_id: SessionId,
+    pub interrupted: bool,
+}
+
+/// Response from `GET /v1/version`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonVersion {
+    pub name: String,
+    pub version: String,
+    pub protocol: u32,
+    pub plugin_api: u32,
 }
