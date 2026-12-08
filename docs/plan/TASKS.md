@@ -95,8 +95,8 @@
 | K-045 | `kith daemon start/stop/status` | done | K-041 | kith, kithd | 启动、停止、查看状态；PID 或 socket 管理；有测试 | `4439176`；`PidFileGuard`、`SIGTERM` 优雅退出、`kith/src/daemon.rs` 及真实 `kithd` 进程启停测试 |
 | K-046 | Anthropic Messages provider | done | K-029 | kith-core | 流式、工具调用、thinking 签名块回放；样本测试；`FakeProvider` 不受影响 | `608a00b`；`anthropic/{request,stream}.rs`、3 份离线 SSE 样本与 5 个集成测试，接入 `ProviderRegistry` |
 | K-047 | 会话列表和重启后恢复 | done | K-017, K-038 | kithd, kith-store | `GET /v1/sessions`；kithd 重启后可继续旧会话；运行中的 turn 被标记为 `Interrupted` | `de11e15`；`Store::list_sessions`、`GET /v1/sessions` 及重启对账+续聊集成测试 |
-| K-048 | 断线重连不丢事件的集成测试 | done | K-039 | kithd | 客户端中途断开再重连，收到的事件序列完整无重复 | 本提交；`client_http_sse.rs` 多步 turn 两次中途断连重连比对与慢订阅者 `ResyncRequired` 恢复测试 |
-| K-049 | 端到端验收：`kith run` 修拼写错误 | todo | K-030, K-031, K-040, K-044 | kith, kithd | 读 → 改 → 审批 → 完成；CI 里用 `FakeProvider`，手动用 DeepSeek 再跑一次 | M2 的完成标准 |
+| K-048 | 断线重连不丢事件的集成测试 | done | K-039 | kithd | 客户端中途断开再重连，收到的事件序列完整无重复 | `a999df8`；`client_http_sse.rs` 多步 turn 两次中途断连重连比对与慢订阅者 `ResyncRequired` 恢复测试 |
+| K-049 | 端到端验收：`kith run` 修拼写错误 | done | K-030, K-031, K-040, K-044 | kith, kithd | 读 → 改 → 审批 → 完成；CI 里用 `FakeProvider`，手动用 DeepSeek 再跑一次 | 本提交；`crates/kith/tests/e2e_typo_fix.rs`（`FakeProvider` 离线 CI）+ DeepSeek 真机 `kith daemon` + `kith run` 验收通过 |
 | K-050 | GitHub 上的 CI（跑 `just ci`） | todo | - | - | 提交和 PR 自动跑检查；gpui 的系统库装好 | 已确认（2026-12-08） |
 
 ## M3 可日用的单机版 — 23 个

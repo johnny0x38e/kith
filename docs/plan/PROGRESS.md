@@ -5,13 +5,19 @@
 
 ## 下一步（next up）
 
-1. **`K-049` 端到端验收：`kith run` 修拼写错误**（读 → 改 → 审批 → 完成，CI 用 `FakeProvider`），随后完成 **`K-050` GitHub Actions CI**，收官整个 M2。
+1. **`K-050` GitHub 上的 CI（跑 `just ci`）**：新增 `.github/workflows/ci.yml`（Ubuntu 安装 GPUI 图形依赖并执行全量 `just ci`），随后收官 M2 并准备进入 M3。
 
 ---
 
 ## 2026-12-08
 
-### K-048：断线重连不丢事件的集成测试（本提交）
+### K-049：端到端验收——`kith run` 修拼写错误（本提交）
+
+- 新增 `crates/kith/tests/e2e_typo_fix.rs`（离线 CI 验收测试）：拉起真实 `kith` CLI 二进制（从 `$KITH_HOME/token` 自动读 0600 密钥）连接带鉴权的本地回环 `kithd`（`FakeProvider`），执行 `kith --locale zh-CN run "把 README 里的拼写错误改掉" --mode manual`，完整验证 `read`（R0 自动放行）→ `edit`（R1 中文终端审批输入 `a` 放行）→ `README.md` 写盘修正 → SQLite 会话历史与 `tool_calls` 审计记录（`Mode` / `Human`）落库 → 退出码 0。
+- 使用本地 `env.development` 中的 DeepSeek 配置在隔离临时目录完成真机验收：`kith daemon start` 拉起 `kithd` → `kith run "把 README.md 里的拼写错误改掉" --mode manual` 经 `bash`（R2 审批）、`read`（自动）、`edit`（R1 审批）将 `Welcom`/`persnal` 修正为 `Welcome`/`personal` 并流式输出中文回复 → `kith daemon stop` 优雅停止。
+- 下一步：`K-050` GitHub Actions CI。
+
+### K-048：断线重连不丢事件的集成测试（`a999df8`）
 
 - 在 `crates/kithd/tests/client_http_sse.rs` 新增 2 个基于真实回环 TCP 与 `HttpSseTransport` 的断线重连测试：
   - `reconnect_mid_multi_step_turn_preserves_every_durable_event_without_duplicates`：在 `read` → `write`（人工审批）→ 最终回复的多步 turn 中，客户端中途主动断开并携带 `Last-Event-ID` 重连两次；断言每次收到的 `seq` 严格递增无重复，且合并后的持久事件序列与全程在线的参考观察者逐条完全一致。
