@@ -5,13 +5,24 @@
 
 ## 下一步（next up）
 
-1. **`K-041` loopback 监听和 token 鉴权**（含 Q5 待定项：M2 先用 loopback TCP + `~/.kith/token`（0600），M3 再加 UDS，需 Johnny 确认后开始）；或并行推进无待定依赖的 **`K-042` provider 配置与密钥读取**、**`K-043` `kith-client` HTTP + SSE 传输**、**`K-046` Anthropic Messages provider**。
+1. **`K-042` provider 配置与密钥读取**：按配置选择 provider 与模型、从环境变量读取密钥（不写 SQLite）并接入 `kithd` 启动路由；随后推进 `K-047`（会话列表与重启恢复）、`K-043`（`kith-client` HTTP+SSE 传输）与 `K-044`/`K-045`（CLI）。
 
 ---
 
 ## 2026-12-08
 
-### K-040：审批、中断、steer 接口（本提交）
+### K-041：loopback 监听和 token 鉴权（本提交）
+
+- Johnny 确认 Q5（M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS）、Q4（M2 仅 HTTP+SSE）与 `K-050`（添加 GitHub Actions CI），同步更新 `docs/plan/ROADMAP.md` 与 `docs/plan/TASKS.md`。
+- 在 `crates/kith-store/src/repo.rs` 新增 `Store::ensure_personal_principal`，首次启动自动创建 `personal` 工作区（`default`）、管理员（`local`）与 `daily_assistant` 默认 profile（`default`），重复调用幂等返回现有管理员 `Principal`。
+- 在 `crates/kithd/src/auth.rs` 与 `routes.rs` 实现：
+  - `ListenConfig`：默认监听 `127.0.0.1:7433`，未显式开启远程暴露时拒绝绑定非回环地址。
+  - `load_or_create_token`：在 `$KITH_HOME/token`（默认 `~/.kith/token`）以 `0600` 权限原子生成或复用 32 字节随机 hex token。
+  - `security_and_auth_middleware` 与 `api_router_with_auth`：校验 `Host`（防 DNS rebinding）、校验 `Origin`（防跨站请求）、拒绝写操作非 `application/json` 的 `Content-Type`（允许无请求体的 `POST .../interrupt`），除 `/healthz` 与 `/v1/version` 外要求 `Authorization: Bearer <token>`（常量时间比对）并将解析出的 `Principal` 写入请求扩展。
+- 新增 `crates/kithd/tests/auth_security.rs`（4 个集成测试）与 `auth::tests`（4 个新单测），`kithd` 共 33 个测试与 `kith-store` 47 个测试全部通过。
+- 下一步：`K-042` provider 配置与密钥读取。
+
+### K-040：审批、中断、steer 接口（`27d723a`）
 
 - 在 `crates/kithd/src/routes.rs` 新增三个会话控制端点：
   - `POST /v1/sessions/{id}/permissions/{pid}`：接收 `PermissionReply` JSON，委托 `SessionManager::resolve_permission` 校验规则作用域权限并解除审批等待；已处理或不存在的 `pid` 返回 `404`，非管理员尝试授予 `Workspace` 级永久规则返回 `403`。

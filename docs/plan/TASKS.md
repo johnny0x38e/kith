@@ -87,8 +87,8 @@
 | K-037 | kithd 会话管理器 | done | K-015, K-022 | kithd, kith-core | 创建会话、在后台跑 turn、`EventSink` 落库并广播；客户端断开后 turn 继续 | `68d8710`；`SessionManager`、`EventHub`/`EventSubscription`、`SessionApprover` 及 11 个集成测试 |
 | K-038 | 会话 REST 路由 | done | K-037 | kithd | `POST /v1/sessions`、`GET /v1/sessions/{id}` 快照、`POST .../messages` 返回 202；集成测试用 `FakeProvider` | `1d3e542`；`AppState`、`RequestPrincipal`、`ApiError` 及 `api_router`，含 4 个集成测试 |
 | K-039 | SSE 事件流与断线续传 | done | K-037 | kithd | `GET .../events`，`Last-Event-ID` 补发持久事件；慢订阅者收到 `resync`；测试覆盖重连 | `7bb9191`；`GET /v1/sessions/{id}/events`（支持 `Last-Event-ID` / `after_seq`、`resync` 帧与 4 个集成测试） |
-| K-040 | 审批、中断、steer 接口 | done | K-023, K-038 | kithd | `POST .../permissions/{pid}`、`.../interrupt`、`.../steer`；审批等待可被中断取消 | 本提交；含 `steer` 的 `now` 立即发送选项及 3 个控制面集成测试 |
-| K-041 | loopback 监听和 token 鉴权 | todo | K-038 | kithd | 默认只监听 127.0.0.1；`~/.kith/token`（0600）；校验 `Host` / `Origin`，拒绝非 JSON 的 `Content-Type`；解析出 `Principal` | Q5 是推荐，待定 |
+| K-040 | 审批、中断、steer 接口 | done | K-023, K-038 | kithd | `POST .../permissions/{pid}`、`.../interrupt`、`.../steer`；审批等待可被中断取消 | `27d723a`；含 `steer` 的 `now` 立即发送选项及 3 个控制面集成测试 |
+| K-041 | loopback 监听和 token 鉴权 | done | K-038 | kithd | 默认只监听 127.0.0.1；`~/.kith/token`（0600）；校验 `Host` / `Origin`，拒绝非 JSON 的 `Content-Type`；解析出 `Principal` | 本提交；Q5 已确认，含 `ensure_personal_principal`、token 文件、`ListenConfig` 及安全鉴权中间件测试 |
 | K-042 | provider 配置与密钥读取 | todo | K-003 | kithd, kith-core | 按配置选择 provider 和模型；密钥来自环境变量（如 `DEEPSEEK_API_KEY`）；密钥不进 SQLite | 钥匙串集成在 M3 之后 |
 | K-043 | `kith-client` 的 HTTP + SSE 传输（native） | todo | K-038, K-039 | kith-client | reqwest 实现 `Transport`；能创建会话、发消息、读事件流 | |
 | K-044 | `kith run` 命令 | todo | K-043 | kith | 发送 prompt、流式打印回答；遇到审批在终端询问；退出码反映结果；文案走 `kith-i18n` | |
@@ -97,7 +97,7 @@
 | K-047 | 会话列表和重启后恢复 | todo | K-017, K-038 | kithd, kith-store | `GET /v1/sessions`；kithd 重启后可继续旧会话；运行中的 turn 被标记为 `Interrupted` | |
 | K-048 | 断线重连不丢事件的集成测试 | todo | K-039 | kithd | 客户端中途断开再重连，收到的事件序列完整无重复 | |
 | K-049 | 端到端验收：`kith run` 修拼写错误 | todo | K-030, K-031, K-040, K-044 | kith, kithd | 读 → 改 → 审批 → 完成；CI 里用 `FakeProvider`，手动用 DeepSeek 再跑一次 | M2 的完成标准 |
-| K-050 | GitHub 上的 CI（跑 `just ci`） | todo | - | - | 提交和 PR 自动跑检查；gpui 的系统库装好 | 待定：Johnny 决定是否用 GitHub Actions |
+| K-050 | GitHub 上的 CI（跑 `just ci`） | todo | - | - | 提交和 PR 自动跑检查；gpui 的系统库装好 | 已确认（2026-12-08） |
 
 ## M3 可日用的单机版 — 23 个
 

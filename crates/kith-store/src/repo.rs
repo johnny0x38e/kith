@@ -144,6 +144,43 @@ impl Store {
         Ok((ws, user))
     }
 
+    /// Bootstrap the default local `personal` workspace, admin user, and `daily_assistant` profile
+    /// on first run, or return the existing active admin [`Principal`] if already initialized.
+    pub fn ensure_personal_principal(&self, now: i64) -> Result<Principal> {
+        let existing: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT w.id, u.id, p.id
+                 FROM workspaces w
+                 JOIN users u ON u.workspace_id = w.id AND u.role = 'admin' AND u.disabled_at IS NULL
+                 JOIN profiles p ON p.workspace_id = w.id AND p.user_id = u.id AND p.archived_at IS NULL
+                 ORDER BY CASE WHEN p.id = 'default' THEN 0 ELSE 1 END, w.created_at, u.created_at, p.created_at
+                 LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((ws, uid, pid)) = existing {
+            return self.principal(&WorkspaceId::new(ws), &UserId::new(uid), &ProfileId::new(pid));
+        }
+
+        let ws = WorkspaceId::new("default");
+        let uid = UserId::new("local");
+        let pid = ProfileId::new("default");
+        self.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Personal", "en", &uid, "Local User", now)?;
+        let boot = Principal {
+            workspace_id: ws.clone(),
+            user_id: uid.clone(),
+            profile_id: ProfileId::new("boot"),
+            role: Role::Admin,
+        };
+        let tpl = kith_protocol::profile::template_by_id(kith_protocol::profile::TEMPLATE_DAILY).ok_or_else(|| {
+            StoreError::Invalid(format!("missing builtin template `{}`", kith_protocol::profile::TEMPLATE_DAILY))
+        })?;
+        self.create_profile(&boot, &uid, &pid, "Default", &tpl, now)?;
+        self.principal(&ws, &uid, &pid)
+    }
+
     pub fn get_workspace(&self, p: &Principal) -> Result<Workspace> {
         self.conn
             .query_row(

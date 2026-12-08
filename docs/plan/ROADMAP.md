@@ -38,7 +38,7 @@
 ### 2.1 产品与架构（`docs/architecture.md`、`docs/data-model.md`）
 
 - 纯 Rust + GPUI Kit；`kithd` + `kith`；桌面端和 Web(WASM)；core 自己写，不用 ACP。
-- 传输：HTTP/JSON（命令）+ SSE（事件），WebSocket 需要时再加（Q4 推荐，待定）。
+- 传输：HTTP/JSON（命令）+ SSE（事件），WebSocket 需要时再加（Q4 已决定，2026-12-08）。
 - 数据模型 Workspace → User → Profile；三层记忆；personal 默认，只开放 `personal → household` 升级，`household → team` 以后单独做。
 - 首批 provider：Anthropic + OpenAI-compatible + DeepSeek（Q2 已决定）。OpenAI-compatible 与 DeepSeek 已实现，Anthropic 未实现。
 - i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。**界面文案尚未接入。**
@@ -131,7 +131,7 @@
   - 断线重连事件不丢；
   - 有一个用 `FakeProvider` 的端到端测试，在 CI 里跑。
 - **任务**：`K-037`–`K-050`。
-- **待定**：本机监听方式（Q5：推荐 M2 先用 loopback TCP + token，M3 再加 UDS）。
+- **已确认**：本机监听方式采用 Q5 推荐方案（2026-12-08）：M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS；GitHub Actions CI（`K-050`）已确认添加。
 
 ### M3 可日用的单机版
 
@@ -172,16 +172,16 @@
 |---|---|---|
 | 1 | M1 里批次 3 与「L8 压缩、L10 subagent、L11 thinking」谁先谁后 | 先批次 3（他定的大顺序里只列到 steering 和 hooks）；其余按需要提前，待定 |
 | 2 | 里程碑拆成 M0–M5 的方式（第 1.2 节） | 按上面拆，待定 |
-| 3 | GitHub 上是否加 CI（Actions 跑 `just ci`） | 建议加，要先装 gpui 的系统库，待定（`K-050`） |
+| 3 | GitHub 上是否加 CI（Actions 跑 `just ci`） | 已确认添加（2026-12-08，`K-050`） |
 | 4 | DeepSeek API key | 已就绪（本地 `env.development`，已 gitignore）；`K-034`、`K-035` 已完成 |
 | 5 | 评测代码放哪里 | 已放在 `crates/kith-core/examples/eval_deepseek.rs`（`K-035`） |
 | 6 | 优先级：M2（先把 kithd + CLI 打通）和 M3 桌面端哪个先 | 建议先 M2，再 M3 |
 
 ### 5.2 architecture §16 里仍是「推荐、未见确认」的问题
 
-Q1（MCP 适配器）、Q3（GPUI Kit 风险控制）、Q4（WebSocket）、Q5（本机监听）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q10（记忆写入默认待审）、Q11（PWA 的 Service Worker）、Q12（`KITH.md` 命名）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
+Q1（MCP 适配器）、Q3（GPUI Kit 风险控制）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q10（记忆写入默认待审）、Q11（PWA 的 Service Worker）、Q12（`KITH.md` 命名）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
 
-已决定的是 Q2、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
+已决定的是 Q2、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。以上推荐在对应里程碑里按推荐方案排任务，但标了待定，真正动手前需要 Johnny 确认。
 
 ### 5.3 data-model 里的未决项
 

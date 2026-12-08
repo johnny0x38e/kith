@@ -1,11 +1,12 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
-use crate::auth::RequestPrincipal;
+use crate::auth::{AuthConfig, RequestPrincipal, security_and_auth_middleware};
 use crate::session::{
     CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -181,6 +182,12 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .with_state(state)
+}
+
+/// Full HTTP API router protected by `Host`/`Origin`/`Content-Type` validation and Bearer token
+/// authentication (docs §13, Q5).
+pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
+    api_router(state).layer(middleware::from_fn_with_state(auth, security_and_auth_middleware))
 }
 
 async fn version() -> Json<Value> {

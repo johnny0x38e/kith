@@ -1,18 +1,88 @@
-//! Authentication and authorization helpers (docs §13).
+//! Authentication, local token management, loopback listener guard, and HTTP security middleware
+//! (docs §13, Q5).
 //!
-//! Request pipeline: auth middleware extracts a credential (Bearer token / cookie) and inserts the
-//! resolved [`Principal`] into request extensions; handlers extract [`RequestPrincipal`] and pass
-//! it to every repository and [`crate::session::SessionManager`] call.
-//! Role checks live in `kith_protocol::authz` so clients can reuse them (docs/data-model.md §6).
+//! Request pipeline:
+//! 1. Validate `Host` (anti-DNS-rebinding) and `Origin` (anti-CSRF) against loopback + allow-lists.
+//! 2. Reject non-JSON `Content-Type` on mutating methods (`POST`/`PUT`/`PATCH`/`DELETE`).
+//! 3. Require `Authorization: Bearer <token>` on all non-public routes (`/healthz`, `/v1/version`
+//!    stay readable without a token) and insert the resolved [`Principal`] into request extensions.
+//! 4. Handlers extract [`RequestPrincipal`] and pass it to every repository and
+//!    [`crate::session::SessionManager`] call.
 
 use crate::routes::{ApiError, AppState};
-use axum::extract::{FromRef, FromRequestParts};
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{FromRef, FromRequestParts, State};
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use kith_core::audit::now_ms;
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::model::Principal;
+use kith_store::{Store, StoreError};
+use serde_json::json;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+/// Default loopback listen address for `kithd`.
+pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:7433";
+
+/// Token file name under `$KITH_HOME` (default `~/.kith/token`).
+pub const TOKEN_FILE_NAME: &str = "token";
+
+/// Configuration for the daemon TCP listener.
+#[derive(Debug, Clone)]
+pub struct ListenConfig {
+    pub addr: SocketAddr,
+    /// When `false` (default), binding any non-loopback address fails immediately.
+    pub allow_remote: bool,
+}
+
+impl ListenConfig {
+    pub fn loopback(addr: SocketAddr) -> Self {
+        Self { addr, allow_remote: false }
+    }
+
+    /// Reject non-loopback addresses unless `allow_remote` was explicitly enabled.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.allow_remote && !self.addr.ip().is_loopback() {
+            return Err(format!(
+                "refusing to bind non-loopback address {} without explicit remote exposure",
+                self.addr
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Configuration for [`security_and_auth_middleware`].
+#[derive(Debug, Clone)]
+pub struct AuthConfig {
+    /// Expected Bearer token for local single-user authentication.
+    pub local_token: String,
+    /// Principal resolved when `local_token` matches.
+    pub local_principal: Principal,
+    /// Extra allowed `Host` names (lowercase, without port) in addition to loopback hosts.
+    pub allowed_hosts: Vec<String>,
+    /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
+    pub allowed_origins: Vec<String>,
+}
+
+impl AuthConfig {
+    pub fn local(token: impl Into<String>, principal: Principal) -> Self {
+        Self {
+            local_token: token.into(),
+            local_principal: principal,
+            allowed_hosts: Vec::new(),
+            allowed_origins: Vec::new(),
+        }
+    }
+}
 
 /// Authenticated caller extracted from request extensions (populated by auth middleware) or from
-/// [`AppState::default_principal`] in single-user / test setups.
+/// [`AppState::default_principal`] in tests that bypass HTTP middleware.
 #[derive(Debug, Clone)]
 pub struct RequestPrincipal(pub Principal);
 
@@ -35,6 +105,230 @@ where
     }
 }
 
+/// Return the path to the local Bearer token file under `home` (`<home>/token`).
+pub fn token_path(home: &Path) -> PathBuf {
+    home.join(TOKEN_FILE_NAME)
+}
+
+/// Load the local Bearer token from `<home>/token`, or generate a new 32-byte random hex token and
+/// persist it atomically with `0600` permissions on Unix.
+pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
+    std::fs::create_dir_all(home)?;
+    let path = token_path(home);
+    if path.exists() {
+        let existing = std::fs::read_to_string(&path)?.trim().to_string();
+        if !existing.is_empty() {
+            enforce_owner_only_file(&path)?;
+            return Ok(existing);
+        }
+    }
+
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(format!("OS RNG failed: {e}")))?;
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut token, "{b:02x}");
+    }
+
+    let tmp = home.join(format!("{TOKEN_FILE_NAME}.tmp.{}", std::process::id()));
+    {
+        let mut file = create_owner_only_file(&tmp)?;
+        file.write_all(token.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)?;
+    enforce_owner_only_file(&path)?;
+    Ok(token)
+}
+
+fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn enforce_owner_only_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Ensure a local `personal` workspace, admin user, and default profile exist in `store`, and
+/// return the corresponding [`Principal`].
+pub fn ensure_personal_principal(store: &Store) -> Result<Principal, StoreError> {
+    store.ensure_personal_principal(now_ms())
+}
+
+/// Axum middleware enforcing `Host`, `Origin`, JSON `Content-Type`, and Bearer token auth.
+pub async fn security_and_auth_middleware(
+    State(cfg): State<AuthConfig>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response {
+    if let Err(resp) = validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts) {
+        return resp;
+    }
+    if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
+        return resp;
+    }
+    if let Err(resp) = validate_content_type(req.method(), req.headers()) {
+        return resp;
+    }
+
+    let path = req.uri().path();
+    let is_public = *req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version");
+    if !is_public {
+        match extract_bearer(req.headers()) {
+            Some(token) if constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()) => {
+                req.extensions_mut().insert(cfg.local_principal.clone());
+            }
+            _ => {
+                return unauthorized_response("missing or invalid bearer token");
+            }
+        }
+    }
+
+    next.run(req).await
+}
+
+fn validate_host(headers: &HeaderMap, authority: Option<&str>, extra_hosts: &[String]) -> Result<(), Response> {
+    let raw = match headers.get(header::HOST) {
+        Some(v) => match v.to_str() {
+            Ok(s) => Some(s.trim()),
+            Err(_) => return Err(error_response(StatusCode::FORBIDDEN, "forbidden", "invalid Host header")),
+        },
+        None => authority,
+    };
+    let Some(raw) = raw else {
+        return Ok(());
+    };
+    let host = strip_port(raw).to_ascii_lowercase();
+    if is_loopback_host(&host) || extra_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+        Ok(())
+    } else {
+        Err(error_response(StatusCode::FORBIDDEN, "forbidden", "disallowed Host header"))
+    }
+}
+
+fn validate_origin(headers: &HeaderMap, extra_origins: &[String]) -> Result<(), Response> {
+    let Some(raw) = headers.get(header::ORIGIN) else {
+        return Ok(());
+    };
+    let Ok(origin) = raw.to_str() else {
+        return Err(error_response(StatusCode::FORBIDDEN, "forbidden", "invalid Origin header"));
+    };
+    let origin = origin.trim();
+    if extra_origins.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
+        return Ok(());
+    }
+    let Some(rest) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else {
+        return Err(error_response(StatusCode::FORBIDDEN, "forbidden", "disallowed Origin header"));
+    };
+    if rest.contains('/') {
+        return Err(error_response(StatusCode::FORBIDDEN, "forbidden", "malformed Origin header"));
+    }
+    let host = strip_port(rest).to_ascii_lowercase();
+    if is_loopback_host(&host) {
+        Ok(())
+    } else {
+        Err(error_response(StatusCode::FORBIDDEN, "forbidden", "disallowed Origin header"))
+    }
+}
+
+fn validate_content_type(method: &Method, headers: &HeaderMap) -> Result<(), Response> {
+    if !matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+        return Ok(());
+    }
+    if let Some(raw) = headers.get(header::CONTENT_TYPE) {
+        let Ok(ct) = raw.to_str() else {
+            return Err(error_response(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "invalid Content-Type header",
+            ));
+        };
+        let mime = ct.split(';').next().unwrap_or("").trim();
+        if mime.eq_ignore_ascii_case("application/json") {
+            return Ok(());
+        }
+        return Err(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type must be application/json",
+        ));
+    }
+
+    // Allow body-less mutations such as `POST /v1/sessions/{id}/interrupt`, but reject any
+    // non-empty body that omitted `Content-Type: application/json`.
+    let has_non_zero_length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .is_some_and(|n| n > 0);
+    let has_transfer_encoding = headers.contains_key(header::TRANSFER_ENCODING);
+    if has_non_zero_length || has_transfer_encoding {
+        return Err(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Content-Type must be application/json",
+        ));
+    }
+    Ok(())
+}
+
+fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty() { Some(token.trim()) } else { None }
+}
+
+fn strip_port(host_port: &str) -> &str {
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        if let Some(end) = bracketed.find(']') {
+            return &host_port[..=end + 1];
+        }
+        return host_port;
+    }
+    host_port.rsplit_once(':').map(|(h, _)| h).unwrap_or(host_port)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
+}
+
+fn unauthorized_response(message: &str) -> Response {
+    let mut resp = error_response(StatusCode::UNAUTHORIZED, "unauthorized", message);
+    resp.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    resp
+}
+
 /// Workspace-wide rules/settings are admin-only.
 pub fn can_manage_workspace_rules(p: &Principal) -> Result<(), Denied> {
     authorize(p, &Action::ManageWorkspace)
@@ -45,6 +339,7 @@ mod tests {
     use super::*;
     use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
     use kith_protocol::model::Role;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     #[test]
     fn only_admins_manage_workspace_rules() {
@@ -56,5 +351,54 @@ mod tests {
         };
         assert!(can_manage_workspace_rules(&p(Role::Admin)).is_ok());
         assert!(can_manage_workspace_rules(&p(Role::Member)).is_err());
+    }
+
+    #[test]
+    fn listen_config_allows_loopback_and_rejects_remote_by_default() {
+        let v4_lo = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7433);
+        let v6_lo = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 7433);
+        let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7433);
+
+        assert!(ListenConfig::loopback(v4_lo).validate().is_ok());
+        assert!(ListenConfig::loopback(v6_lo).validate().is_ok());
+        assert!(ListenConfig::loopback(any).validate().is_err());
+        assert!(ListenConfig { addr: any, allow_remote: true }.validate().is_ok());
+    }
+
+    #[test]
+    fn token_file_is_created_with_0600_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let t1 = load_or_create_token(dir.path()).unwrap();
+        assert_eq!(t1.len(), 64);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(token_path(dir.path())).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let t2 = load_or_create_token(dir.path()).unwrap();
+        assert_eq!(t1, t2);
+    }
+
+    #[test]
+    fn ensure_personal_principal_bootstraps_and_is_idempotent() {
+        let store = Store::open_in_memory().unwrap();
+        let p1 = ensure_personal_principal(&store).unwrap();
+        assert_eq!(p1.role, Role::Admin);
+        assert_eq!(p1.workspace_id, WorkspaceId::new("default"));
+        assert_eq!(p1.profile_id, ProfileId::new("default"));
+
+        let p2 = ensure_personal_principal(&store).unwrap();
+        assert_eq!(p1, p2);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_length_and_bytes() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret1"));
     }
 }
