@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **`K-047` 会话列表和重启后恢复**（`GET /v1/sessions` 与重启后恢复会话），紧接 **`K-043` `kith-client` HTTP + SSE 传输**、**`K-044` `kith run`**、**`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
+1. **`K-043` `kith-client` 的 HTTP + SSE 传输（native）**，紧接 **`K-044` `kith run` 命令**、**`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
 
 ---
 
 ## 2026-12-08
 
-### K-042：provider 配置与密钥读取（本提交）
+### K-047：会话列表和重启后恢复（本提交）
+
+- 在 `crates/kith-store/src/session.rs` 新增 `Store::list_sessions`，仅返回当前用户自己拥有的顶层会话（即使管理员也看不到他人会话），支持可选 `profile_id` 过滤，按 `updated_at DESC` 排序并限制返回上限。
+- 在 `crates/kithd/src/session.rs` 新增 `SessionManager::list_sessions`（对常驻内存的会话叠加实时状态），在 `crates/kithd/src/routes.rs` 新增 `GET /v1/sessions`（支持 `?profile_id=...&limit=...`）。
+- 在 `crates/kithd/tests/session_routes.rs` 新增 2 个集成测试：验证多用户/多 profile 会话列表过滤，以及模拟守护进程在工具调用中途崩溃并重启（`open_and_reconcile_store`）后，旧会话状态被标为 `Interrupted`、未配对的 `tool_use` 补齐 `interrupted` 结果，并通过 HTTP 继续正常完成后续 turn。
+- 下一步：`K-043` `kith-client` 的 HTTP + SSE 传输（native）。
+
+### K-042：provider 配置与密钥读取（`888e93f`）
 
 - 在 `crates/kith-core/src/provider/registry.rs` 新增 `ProvidersConfig`、`ProviderEntryConfig`、`ProviderKind`、`ProviderRegistry`、`UnconfiguredProvider` 与 `parse_model_spec`：
   - 配置（`$KITH_HOME/providers.toml`）仅记录非敏感字段和环境变量名（`api_key_env`，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`），原始密钥只从进程环境变量读取，不写入配置文件或 SQLite；支持本地无密钥 OpenAI-compatible 服务（`require_api_key = false`）。

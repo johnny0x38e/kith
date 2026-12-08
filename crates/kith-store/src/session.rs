@@ -226,6 +226,80 @@ impl Store {
         })
     }
 
+    /// List top-level sessions owned by `p.user_id` in `p.workspace_id`, optionally filtered by
+    /// `profile_id`, ordered most recently updated first. Sessions are always private to their
+    /// owner (even admins only see their own sessions).
+    pub fn list_sessions(
+        &self,
+        p: &Principal,
+        profile_filter: Option<&ProfileId>,
+        limit: usize,
+    ) -> Result<Vec<SessionMeta>> {
+        let cap = limit.clamp(1, 500) as i64;
+        let sql = if profile_filter.is_some() {
+            "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
+             FROM sessions
+             WHERE workspace_id = ?1 AND user_id = ?2 AND parent_session_id IS NULL AND profile_id = ?3
+             ORDER BY updated_at DESC, created_at DESC, id DESC
+             LIMIT ?4"
+        } else {
+            "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
+             FROM sessions
+             WHERE workspace_id = ?1 AND user_id = ?2 AND parent_session_id IS NULL
+             ORDER BY updated_at DESC, created_at DESC, id DESC
+             LIMIT ?3"
+        };
+        let mut st = self.conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, i64>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, i64>(13)?,
+                r.get::<_, i64>(14)?,
+            ))
+        };
+        let rows = if let Some(pid) = profile_filter {
+            st.query_map(params![p.workspace_id.as_str(), p.user_id.as_str(), pid.as_str(), cap], map_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            st.query_map(params![p.workspace_id.as_str(), p.user_id.as_str(), cap], map_row)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(SessionMeta {
+                id: SessionId::new(row.0),
+                workspace_id: WorkspaceId::new(row.1),
+                user_id: UserId::new(row.2),
+                profile_id: ProfileId::new(row.3),
+                parent_session_id: row.4.map(SessionId::new),
+                subagent: row.5,
+                title: row.6,
+                cwd: row.7,
+                model: row.8,
+                permission_mode: from_json_enum(&row.9)?,
+                leaf_entry_id: row.10.map(EntryId::new),
+                last_event_seq: row.11 as u64,
+                status: from_json_enum(&row.12)?,
+                created_at: row.13,
+                updated_at: row.14,
+            });
+        }
+        Ok(out)
+    }
+
     /// Update a session's lifecycle status (`idle`, `running`, `waiting_permission`, `interrupted`,
     /// `error`).
     pub fn set_session_status(&self, id: &SessionId, status: SessionStatus, now: i64) -> Result<()> {

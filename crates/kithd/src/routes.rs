@@ -105,6 +105,36 @@ pub struct ResolvePermissionResponse {
     pub resolved: bool,
 }
 
+/// Query parameters for `GET /v1/sessions`.
+#[derive(Debug, Default, Deserialize)]
+pub struct ListSessionsQuery {
+    #[serde(default)]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Summary row returned inside `GET /v1/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: SessionId,
+    pub profile_id: ProfileId,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub status: SessionStatus,
+    pub last_event_seq: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Response body for `GET /v1/sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListSessionsResponse {
+    pub sessions: Vec<SessionSummary>,
+}
+
 /// Optional query parameters for `GET /v1/sessions/{id}/events`.
 #[derive(Debug, Default, Deserialize)]
 pub struct EventsQuery {
@@ -174,7 +204,7 @@ pub fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
-        .route("/v1/sessions", post(create_session))
+        .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
         .route("/v1/sessions/{id}/events", get(session_events))
@@ -237,6 +267,31 @@ async fn create_session(
             created_at: meta.created_at,
         }),
     ))
+}
+
+async fn list_sessions(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Query(query): Query<ListSessionsQuery>,
+) -> Result<Json<ListSessionsResponse>, ApiError> {
+    let limit = query.limit.unwrap_or(50);
+    let metas = state.sessions.list_sessions(&principal, query.profile_id, limit).await?;
+    let sessions = metas
+        .into_iter()
+        .map(|m| SessionSummary {
+            id: m.id,
+            profile_id: m.profile_id,
+            title: m.title,
+            cwd: m.cwd,
+            model: m.model,
+            permission_mode: m.permission_mode,
+            status: m.status,
+            last_event_seq: m.last_event_seq,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        })
+        .collect();
+    Ok(Json(ListSessionsResponse { sessions }))
 }
 
 async fn get_session(

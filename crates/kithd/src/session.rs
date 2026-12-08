@@ -414,6 +414,26 @@ impl SessionManager {
         Ok(meta)
     }
 
+    /// List top-level sessions owned by `principal`, optionally filtered by `profile_id`,
+    /// overlaying live status for in-memory sessions.
+    pub async fn list_sessions(
+        &self,
+        principal: &Principal,
+        profile_id: Option<ProfileId>,
+        limit: usize,
+    ) -> Result<Vec<SessionMeta>, SessionError> {
+        let p = principal.clone();
+        let mut metas = self.inner.store.call(move |s| s.list_sessions(&p, profile_id.as_ref(), limit)).await?;
+
+        let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for meta in &mut metas {
+            if let Some(live) = map.get(&meta.id) {
+                meta.status = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
+            }
+        }
+        Ok(metas)
+    }
+
     /// Return the canonical session snapshot (metadata, committed active-branch messages, and any
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(

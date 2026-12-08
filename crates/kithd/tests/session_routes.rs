@@ -11,7 +11,8 @@ use kith_protocol::permission::{PermissionMode, PermissionReply, RuleScope};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
 use kith_store::{SessionStatus, Store, StoreHandle};
 use kithd::routes::{
-    AppState, CreateSessionResponse, InterruptResponse, ResolvePermissionResponse, SendMessageResponse, api_router,
+    AppState, CreateSessionResponse, InterruptResponse, ListSessionsResponse, ResolvePermissionResponse,
+    SendMessageResponse, api_router,
 };
 use kithd::session::{SendDisposition, SessionManager, SessionManagerConfig, SessionSnapshot};
 use serde_json::{Value, json};
@@ -563,4 +564,161 @@ async fn create_session_routes_to_selected_provider_and_rejects_unknown_provider
     let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(snap.messages.last().unwrap().text(), "from-secondary");
+}
+
+#[tokio::test]
+async fn list_sessions_filters_by_owner_and_profile() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app_strict_auth();
+
+    // Admin creates two sessions on two different profiles; member creates one session.
+    let (_, b1) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), Some(env.admin_coding.clone())).await;
+    let s1: CreateSessionResponse = serde_json::from_value(b1).unwrap();
+
+    let (_, b2) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "profile_id": env.admin_daily_profile })),
+        Some(env.admin_coding.clone()),
+    )
+    .await;
+    let s2: CreateSessionResponse = serde_json::from_value(b2).unwrap();
+
+    let (_, b3) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), Some(env.member.clone())).await;
+    let s3: CreateSessionResponse = serde_json::from_value(b3).unwrap();
+
+    // Admin lists all own sessions (sees s1 and s2, never member's s3).
+    let (status, body) = send_json(&app, Method::GET, "/v1/sessions", None, Some(env.admin_coding.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    let ids: Vec<_> = list.sessions.iter().map(|s| &s.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&&s1.id));
+    assert!(ids.contains(&&s2.id));
+    assert!(!ids.contains(&&s3.id));
+
+    // Profile filter narrows down to the requested profile.
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/v1/sessions?profile_id={}", env.admin_daily_profile),
+        None,
+        Some(env.admin_coding.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let filtered: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(filtered.sessions.len(), 1);
+    assert_eq!(filtered.sessions[0].id, s2.id);
+
+    // Member only sees their own session.
+    let (status, body) = send_json(&app, Method::GET, "/v1/sessions", None, Some(env.member.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    let member_list: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(member_list.sessions.len(), 1);
+    assert_eq!(member_list.sessions[0].id, s3.id);
+}
+
+#[tokio::test]
+async fn daemon_restart_reconciles_running_session_and_resumes_via_http() {
+    use kith_core::session::{Entry, EntryKind, INTERRUPTED_TOOL_RESULT};
+    use kith_protocol::ids::{EntryId, ToolCallId};
+    use kith_protocol::message::{ContentBlock, Message};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sid: kith_protocol::ids::SessionId;
+
+    // Boot 1: create session, finish turn 1, then simulate a crash mid-tool-call while Running.
+    {
+        let store = kithd::open_and_reconcile_store(tmp.path()).unwrap();
+        let principal = store.call(kithd::auth::ensure_personal_principal).await.unwrap();
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::text("reply-1")])));
+        cfg.default_cwd = tmp.path().to_path_buf();
+        let sessions = SessionManager::new(store.clone(), cfg);
+        let app = api_router(AppState::new(sessions.clone()).with_default_principal(principal));
+
+        let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+        let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+        sid = created.id;
+
+        let (status, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/v1/sessions/{sid}/messages"),
+            Some(json!({ "text": "turn 1" })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        sessions.wait_idle(&sid).await;
+
+        // Simulate a mid-turn crash: append an assistant tool_use without its tool_result and set Running.
+        let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+        let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+        let parent_leaf = snap.leaf_entry_id;
+        let sid_c = sid.clone();
+        store
+            .call(move |s| {
+                let dangling = Entry {
+                    id: EntryId::new("e-crash-tool-use"),
+                    parent: parent_leaf,
+                    kind: EntryKind::Message(Message::assistant(vec![ContentBlock::ToolUse {
+                        id: ToolCallId::new("tc-crash"),
+                        name: "read".into(),
+                        input: json!({ "path": "README.md" }),
+                    }])),
+                };
+                s.append_entry(&sid_c, &dangling, 2000)?;
+                s.set_session_status(&sid_c, SessionStatus::Running, 2000)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    // Boot 2 (simulated daemon restart): reconcile marks the session Interrupted, and HTTP resume works.
+    let store2 = kithd::open_and_reconcile_store(tmp.path()).unwrap();
+    let principal2 = store2.call(kithd::auth::ensure_personal_principal).await.unwrap();
+    let provider2 = Arc::new(FakeProvider::new(vec![FakeOutcome::text("resumed-reply")]));
+    let mut cfg2 = SessionManagerConfig::new(Arc::clone(&provider2) as Arc<dyn Provider>);
+    cfg2.default_cwd = tmp.path().to_path_buf();
+    let sessions2 = SessionManager::new(store2, cfg2);
+    let app2 = api_router(AppState::new(sessions2.clone()).with_default_principal(principal2));
+
+    let (status, body) = send_json(&app2, Method::GET, "/v1/sessions", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(list.sessions.len(), 1);
+    assert_eq!(list.sessions[0].id, sid);
+    assert_eq!(list.sessions[0].status, SessionStatus::Interrupted);
+
+    let (status, body) = send_json(&app2, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.status, SessionStatus::Interrupted);
+    // Dangling tool_use was repaired with a synthetic interrupted ToolResult.
+    assert!(snap.messages.last().unwrap().content.iter().any(|b| matches!(
+        b,
+        ContentBlock::ToolResult { tool_use_id, content, is_error: true }
+            if tool_use_id.as_str() == "tc-crash" && content == INTERRUPTED_TOOL_RESULT
+    )));
+
+    // Continue the old session after restart.
+    let (status, _) = send_json(
+        &app2,
+        Method::POST,
+        &format!("/v1/sessions/{sid}/messages"),
+        Some(json!({ "text": "continue after restart" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions2.wait_idle(&sid).await;
+
+    let (status, body) = send_json(&app2, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let final_snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(final_snap.status, SessionStatus::Idle);
+    assert_eq!(final_snap.messages.last().unwrap().text(), "resumed-reply");
 }
