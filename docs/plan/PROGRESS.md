@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **`K-050` GitHub 上的 CI（跑 `just ci`）**：新增 `.github/workflows/ci.yml`（Ubuntu 安装 GPUI 图形依赖并执行全量 `just ci`），随后收官 M2 并准备进入 M3。
+1. **M2 服务与 CLI 端到端（`K-037`–`K-050`，共 14 项）已全部完成**；下一步进入 **M3 可日用的单机版**，先与 Johnny 核准 M3 待定项（如 Q3 GPUI spike 与是否顺带升级 `gpui-kit` 至 ≥ `0.13.x`、Q10 记忆默认待审、Q12 `KITH.md` 命名、Windows 范围等），再从 `K-051` 或无待定依赖任务（如 `K-062`、`K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`）推进。
 
 ---
 
 ## 2026-12-08
 
-### K-049：端到端验收——`kith run` 修拼写错误（本提交）
+### K-050：GitHub Actions CI 与 M2 收口（本提交）
+
+- 新增 `.github/workflows/ci.yml`：在 `push`（`main`）和 `pull_request` 上使用 `ubuntu-latest` 安装 GPUI 图形系统依赖、按 `rust-toolchain.toml` 加载固定工具链（1.100.1 + `rustfmt` / `clippy` / `wasm32-unknown-unknown`）、安装 `just`、缓存 Cargo 产物、构建 `kithd` 二进制后运行全量 `just ci`。
+- 跑完全量 `just fmt-check`、`just lint`、`just test`（覆盖全部单元测试、HTTP/SSE 重连测试、Anthropic 样本测试、真实 `kithd` 守护进程启停测试与真实 `kith` CLI 端到端验收测试）、`just check-desktop` 与 `just check-wasm`，全部通过。
+- 同步更新 `docs/plan/TASKS.md` 与 `docs/plan/ROADMAP.md` 当前代码状态，**M2 全部 14 项任务（`K-037`–`K-050`）完成**。
+- 下一步：进入 M3，先确认 M3 相关待定项或从无待定依赖任务开工。
+
+### K-049：端到端验收——`kith run` 修拼写错误（`4ecd597`）
 
 - 新增 `crates/kith/tests/e2e_typo_fix.rs`（离线 CI 验收测试）：拉起真实 `kith` CLI 二进制（从 `$KITH_HOME/token` 自动读 0600 密钥）连接带鉴权的本地回环 `kithd`（`FakeProvider`），执行 `kith --locale zh-CN run "把 README 里的拼写错误改掉" --mode manual`，完整验证 `read`（R0 自动放行）→ `edit`（R1 中文终端审批输入 `a` 放行）→ `README.md` 写盘修正 → SQLite 会话历史与 `tool_calls` 审计记录（`Mode` / `Human`）落库 → 退出码 0。
 - 使用本地 `env.development` 中的 DeepSeek 配置在隔离临时目录完成真机验收：`kith daemon start` 拉起 `kithd` → `kith run "把 README.md 里的拼写错误改掉" --mode manual` 经 `bash`（R2 审批）、`read`（自动）、`edit`（R1 审批）将 `Welcom`/`persnal` 修正为 `Welcome`/`personal` 并流式输出中文回复 → `kith daemon stop` 优雅停止。

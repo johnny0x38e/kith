@@ -1,6 +1,6 @@
 # Kith 开发路线图
 
-> 状态：进行中（M0、M1 已完成）。日期：2026-12-07（Asia/Singapore）。基于 `main` @ `b2f7028`。
+> 状态：进行中（M0、M1、M2 已完成）。日期：2026-12-08（Asia/Singapore）。基于 `main` @ `4ecd597`（含 `K-050` 收口）。
 > 配套文件：任务清单 [`TASKS.md`](TASKS.md)、进度日志 [`PROGRESS.md`](PROGRESS.md)、接手指南 [`../../AGENTS.md`](../../AGENTS.md)。
 
 ## 1. 怎么读这份文档
@@ -74,20 +74,21 @@
 2. 小型真实任务评测（eval）：在 DeepSeek 上跑一小组任务，记录成功率、步数、token 用量。**需要 DeepSeek API key，Johnny 还没有提供。**
 3. 开发时可录制真实流量做成回放样本（key 要过滤掉），CI 里只回放；退避测试用可控时钟，不真的 sleep。
 
-## 3. 当前代码状态（`main` @ `b2f7028`）
+## 3. 当前代码状态（M2 完成）
 
 | 方面 | 状态 |
 |---|---|
 | 主循环 `kith_core::agent` | M1（L1–L11）已全部实现并通过离线测试与 DeepSeek 实测：固定顺序 `between_steps()`、只读 R0 工具与 `task` 并发（上限 4）、拒绝语义（`StopReason::Denied`）、item 生命周期事件、steering/follow-up 队列、hooks（含 `PreToolUse` 参数改写与重评估、`Stop`、`PostToolBatch`）、两层重试、200 步与 token/费用/墙钟上限及无工具总结、真实 usage 与 mid-turn 压缩、thinking 按 `(provider, model)` 回放 |
-| Provider | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）已实现；`FakeProvider`、`CassetteProvider`（录制脱敏 + 离线回放）与 `eval_deepseek` 基线可用；Anthropic 待在 M2 实现（`K-046`） |
+| Provider | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）、Anthropic Messages（含流式、工具调用与 `thinking` 签名 / `redacted_thinking` 回放）已实现；`ProvidersConfig`/`ProviderRegistry` 支持 `$KITH_HOME/providers.toml` 或环境变量自动发现；`FakeProvider`、`CassetteProvider` 与 `eval_deepseek` 基线可用 |
 | 工具 | read / write / edit / glob / grep / bash 全部可用；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件 |
-| 存储 | 数据模型、SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试 |
-| `kithd` | 已有 `/healthz`、`/v1/version` 及启动时中断会话与遗弃工具调用对账；会话管理、REST 路由、SSE、鉴权在 M2 实现（`K-037`–`K-041`） |
-| `kith` CLI | 只有参数解析，所有子命令是 stub（M2 实现） |
+| 存储 | 数据模型、SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复、`list_sessions`、`ensure_personal_principal`）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试 |
+| `kithd` | 完整 HTTP/JSON + SSE 服务：`SessionManager`、`EventHub`、`SessionApprover`、`/v1/sessions`（列表/创建/快照/消息/SSE 断线续传/审批/中断/steer）、loopback 守卫、`~/.kith/token`（0600）与 `Host`/`Origin`/`Content-Type` 安全中间件、PID 文件与 `SIGTERM` 优雅退出、重启对账与恢复 |
+| `kith-client` | 共享 `SseDecoder`（wasm 可编）+ 原生 `HttpSseTransport`（`native` feature，实现 `Transport`） |
+| `kith` CLI | `kith run`（流式输出、中英文终端审批、退出码、`Ctrl+C` 中断）与 `kith daemon start/stop/status` 已实现并通过离线 CI 与 DeepSeek 真机端到端验收；`chat` 与 `plugin` 留待 M3 |
 | 桌面端 | 假数据的 UI 原型（侧栏、聊天、审批卡片、活动抽屉）；文案用占位的 `t()`，还没接 `kith-i18n` |
-| Web 端 | 没有。WASM 只验证了 `kith-protocol`、`kith-client`、`kith-i18n` 能编译 |
+| Web 端 | 没有。WASM 已验证 `kith-protocol`、`kith-client`、`kith-i18n` 可编译 |
 | 插件 | `kith-plugin-api` 有契约，主循环已接入 hooks；运行时与具体插件在 M3/M4 实现 |
-| CI | 有本地 `just ci`；GitHub 上还没有自动检查 |
+| CI | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`）已就绪 |
 
 ## 4. 里程碑
 
@@ -122,15 +123,15 @@
 | 批次 3 | L4 steering，hooks（改写参数并重新检查、`Stop`、`PostToolBatch`），拆分 `entries.seq` 与 SSE seq，以及 L1、L3、L5 | `K-019`–`K-025` | **已完成**，`d6b2629`–`993fd26` |
 | 其余 | L8 压缩、L10 subagent、L11 thinking、工具实现、录制回放、真实样本、评测基线与文档同步 | `K-026`–`K-036` | **已完成**，`75c289e`–`b2f7028` |
 
-### M2 服务与 CLI 端到端
+### M2 服务与 CLI 端到端（已完成）
 
 - **目标**：`kithd` 真正能跑会话，`kith` 能从命令行完整用一遍。
-- **范围**：会话管理、REST 路由、SSE 与断线续传、审批 / 中断 / steer 接口、loopback + token 鉴权、provider 配置、HTTP+SSE 客户端、`kith run`、`kith daemon`、Anthropic provider、重启后恢复会话、GitHub 上的 CI（待定）。
-- **完成标准**（沿用 architecture §15 的 M0 验收）：
-  - `kith run "把 README 里的拼写错误改掉"` 完整走通：读 → 改 → 审批 → 完成；
-  - 断线重连事件不丢；
-  - 有一个用 `FakeProvider` 的端到端测试，在 CI 里跑。
-- **任务**：`K-037`–`K-050`。
+- **范围**：会话管理、REST 路由、SSE 与断线续传、审批 / 中断 / steer 接口、loopback + token 鉴权、provider 配置、HTTP+SSE 客户端、`kith run`、`kith daemon`、Anthropic provider、重启后恢复会话、GitHub Actions CI。
+- **完成标准**（沿用 architecture §15 的 M0 验收，已全部达成）：
+  - `kith run "把 README 里的拼写错误改掉"` 完整走通：读 → 改 → 审批 → 完成（离线 CI 与 DeepSeek 真机均已验收通过）；
+  - 断线重连事件不丢（`client_http_sse.rs` 多步 turn 两次中途断连重连测试通过）；
+  - 有一个用 `FakeProvider` 的端到端测试（`crates/kith/tests/e2e_typo_fix.rs`），在 CI 里跑。
+- **任务**：`K-037`–`K-050`，全部 `done`。
 - **已确认**：本机监听方式采用 Q5 推荐方案（2026-12-08）：M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS；GitHub Actions CI（`K-050`）已确认添加。
 
 ### M3 可日用的单机版

@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: just ci (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-xcb-dev \
+            libxcb-xkb-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            libasound2-dev \
+            libssl-dev \
+            libegl1-mesa-dev \
+            libgbm-dev \
+            clang \
+            cmake
+
+      - name: Install pinned Rust toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Install just
+        uses: extractions/setup-just@v3
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build kithd binary for daemon lifecycle tests
+        run: cargo build -p kithd --bin kithd
+
+      - name: Run full CI checks
+        run: just ci
