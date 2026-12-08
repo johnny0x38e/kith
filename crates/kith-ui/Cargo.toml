@@ -1,0 +1,25 @@
+[package]
+name = "kith-ui"
+description = "Shared GPUI views for the desktop and web clients. Behind the gpui feature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Real views. Off by default so `cargo check --workspace` does not pull GPUI.
+gpui = ["dep:gpui-kit"]
+
+[dependencies]
+kith-protocol.workspace = true
+kith-client.workspace = true
+# gpui-kit pins its exact GPUI snapshot (gpui-pre =0.3.16 as of 0.13.0) and re-exports it:
+# depend on gpui-kit ONLY, never on `gpui` directly. For the WASM web client use:
+#   gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# (the default `web-threads` feature needs nightly + build-std + atomics).
+gpui-kit = { version = "=0.13.0", optional = true, features = ["syntect"] }
+
+[lints]
+workspace = true

@@ -6,13 +6,20 @@
 ## 下一步（next up）
 
 1. **M3 已开始**。`K-062`（权限模式切换）已在本地完成，尚未提交。
-2. **`K-051` spike 已做完，结论是继续用 GPUI，不回退。** 见 `docs/research/gpui-spike.md`。中文输入法还要打开 `KITH_SPIKE=1` 的窗口亲手看。下一步是 `K-052`（把界面抽到 `kith-ui`）。
+2. **`K-052` 已做：界面在 `kith-ui`，`kith-desktop` 只负责开窗口。** 下一步是 `K-053`（换成 `kith-i18n`）或 `K-054`（连上 `kithd`）。
 3. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 4. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-08
+
+### K-052：抽出 `kith-ui`
+
+- 视图从 `kith-desktop` 挪到 `crates/kith-ui`。这个 crate 只依赖 `kith-client` 和 `kith-protocol`，再加上可选的 `gpui-kit`。
+- `kith-desktop` 只剩 `main`，`gpui` feature 打开时调用 `kith_ui::run()`。不带这个 feature 时，`cargo check --workspace` 仍然不编 GPUI。
+- `cargo check -p kith-desktop --features gpui` 通过，`kith-ui` 里原有的 3 个假数据测试也通过。
+- 下一步：`K-053` 接入 `kith-i18n`，或 `K-054` 连真实 `kithd`。
 
 ### K-051：GPUI 渲染 spike
 

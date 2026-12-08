@@ -128,7 +128,8 @@ flowchart TD
   client["kith-client<br/>(Transport trait, wasm OK)"]
   kithd["kithd (bin)"]
   kith["kith (bin)"]
-  desk["kith-desktop (bin, GPUI)"]
+  ui["kith-ui<br/>(GPUI views)"]
+  desk["kith-desktop (bin)"]
   web["kith-web (M2, cdylib wasm)"]
 
   tools --> proto
@@ -143,13 +144,14 @@ flowchart TD
   i18n --> proto
   kithd --> i18n
   kith --> i18n
-  desk --> i18n
+  desk --> ui
+  ui --> client
+  ui --> proto
   web --> i18n
   kithd --> core
   kithd --> store
   kithd --> papi
   kith --> client
-  desk --> client
   web --> client
 ```
 
@@ -162,9 +164,10 @@ flowchart TD
 | `kith-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
 | `kith-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
 | `kith-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
+| `kith-ui` | 桌面和浏览器共用的 GPUI 视图 | 只依赖 `kith-client` 和 `kith-protocol`；`gpui` feature 默认关闭 |
 | `kithd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
 | `kith` | CLI（clap） | 骨架：命令解析 + stub |
-| `kith-desktop` | GPUI Kit 桌面端 | `gpui` feature 默认关闭，原因见 §14 |
+| `kith-desktop` | 桌面窗口入口 | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14 |
 
 后续新增：`kith-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`kith-web`（WASM 入口，M2）、`kith-plugin-*`（官方插件）。
 

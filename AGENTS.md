@@ -26,9 +26,10 @@ Kith 是一个通用 agent 应用：以办公和编码为主，也服务于家�
 | `kith-store`      | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局                                                                             |
 | `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、模板和系统提示词本地化。wasm 可编                                                      |
 | `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。只依赖 `kith-client` 和 `kith-protocol`；`gpui` feature 默认关闭       |
 | `kithd`           | 守护进程。目前只有 `/healthz` 和 `/v1/version`                                                                                       |
 | `kith`            | CLI。目前只有参数解析，子命令都是 stub                                                                                               |
-| `kith-desktop`    | GPUI Kit 桌面端，原型阶段，用假数据；真 UI 在 `gpui` feature 后面，默认关闭                                                          |
+| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                |
 
 依赖方向：`kith-protocol` 在最底层；`kith-core` 依赖 protocol、tools、plugin-api；`kithd` 依赖 core、store、plugin-api、i18n。新增 crate 前先看 `docs/architecture.md` §3。
 

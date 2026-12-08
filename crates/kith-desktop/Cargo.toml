@@ -1,6 +1,6 @@
 [package]
 name = "kith-desktop"
-description = "Kith desktop client (GPUI Kit). The UI is behind the `gpui` feature, see below."
+description = "Kith desktop window. Views are in kith-ui, behind the gpui feature."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,16 +16,10 @@ default = []
 # Real UI. Off by default so `cargo check --workspace` stays light (GPUI pulls a large tree and, on Linux,
 # needs system libs: pkg-config, libxkbcommon(-x11), wayland, xcb, fontconfig, freetype, vulkan, alsa, ssl).
 # Build with: cargo check -p kith-desktop --features gpui
-gpui = ["dep:gpui-kit"]
+gpui = ["dep:kith-ui", "kith-ui/gpui"]
 
 [dependencies]
-kith-protocol.workspace = true
-kith-client.workspace = true
-# gpui-kit pins its exact GPUI snapshot (gpui-pre =0.3.16 as of 0.13.0) and re-exports it:
-# depend on gpui-kit ONLY, never on `gpui` directly. For the WASM web client use:
-#   gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
-# (the default `web-threads` feature needs nightly + build-std + atomics).
-gpui-kit = { version = "=0.13.0", optional = true, features = ["syntect"] }
+kith-ui = { workspace = true, optional = true }
 
 [lints]
 workspace = true

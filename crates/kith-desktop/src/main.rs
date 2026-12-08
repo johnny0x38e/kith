@@ -1,11 +1,8 @@
-//! kith-desktop entry point.
-
-#[cfg(feature = "gpui")]
-mod ui;
+//! Native window entry for Kith. The views live in `kith-ui`.
 
 #[cfg(feature = "gpui")]
 fn main() {
-    ui::run();
+    kith_ui::run();
 }
 
 #[cfg(not(feature = "gpui"))]

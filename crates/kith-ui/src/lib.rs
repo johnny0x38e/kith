@@ -1,0 +1,60 @@
+//! Shared GPUI views for the desktop app and, later, the browser.
+//!
+//! Views depend only on `kith-client` and `kith-protocol`. They are compiled only with the
+//! `gpui` feature, so a normal workspace check does not build GPUI. `kith-desktop` is the
+//! native window entry and enables that feature.
+
+#[cfg(feature = "gpui")]
+mod app;
+#[cfg(feature = "gpui")]
+mod chat;
+#[cfg(feature = "gpui")]
+mod data;
+#[cfg(feature = "gpui")]
+mod drawer;
+#[cfg(feature = "gpui")]
+mod i18n;
+#[cfg(feature = "gpui")]
+mod sidebar;
+#[cfg(feature = "gpui")]
+mod spike;
+
+#[cfg(feature = "gpui")]
+mod gpui_app {
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::*;
+
+    /// Open the desktop window. `KITH_SPIKE=1` shows the rendering spike instead of the prototype.
+    pub fn run() {
+        gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            let mode = match std::env::var("KITH_PROTO_THEME").as_deref() {
+                Ok("dark") => ThemeMode::Dark,
+                Ok("light") => ThemeMode::Light,
+                _ => ThemeMode::Light,
+            };
+            Theme::change(mode, None, cx);
+
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some(super::i18n::t("app.name")), ..Default::default() }),
+                ..Default::default()
+            };
+            // Opening is async as of gpui-kit 0.13. Dropping the task cancels it.
+            let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
+            if spike {
+                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::spike::SpikeView::new(window, cx)))
+                    .detach_and_log_err(cx);
+            } else {
+                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::app::AppView::new(window, cx)))
+                    .detach_and_log_err(cx);
+            }
+            cx.activate(true);
+        });
+    }
+}
+
+/// Start the GPUI application. Only available with the `gpui` feature.
+#[cfg(feature = "gpui")]
+pub use gpui_app::run;

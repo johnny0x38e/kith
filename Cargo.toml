@@ -11,6 +11,7 @@ members = [
     "crates/kithd",
     "crates/kith",
     "crates/kith-desktop",
+    "crates/kith-ui",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ kith-core = { path = "crates/kith-core" }
 kith-store = { path = "crates/kith-store" }
 kith-i18n = { path = "crates/kith-i18n" }
 kith-client = { path = "crates/kith-client" }
+kith-ui = { path = "crates/kith-ui" }
 
 # external
 anyhow = "1"

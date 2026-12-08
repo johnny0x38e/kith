@@ -11,8 +11,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const PLAIN_HEIGHT: f32 = 36.;
-const MARKDOWN_HEIGHT: f32 = 168.;
-const LIVE_HEIGHT: f32 = 200.;
+// Tall enough for the seeded sample: heading, paragraph, two bullets, and a fenced code block.
+// 168px clipped the fence down to a gray strip with only the language label visible.
+const MARKDOWN_HEIGHT: f32 = 320.;
+const LIVE_HEIGHT: f32 = 320.;
 
 const STREAM: &[&str] = &[
     "正在",
