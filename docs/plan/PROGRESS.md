@@ -5,13 +5,23 @@
 
 ## 下一步（next up）
 
-1. **`K-038` 会话 REST 路由**：接入 `POST /v1/sessions`、`GET /v1/sessions/{id}`、`POST /v1/sessions/{id}/messages`（返回 202），用 `FakeProvider` 写集成测试；随后推进 `K-039`（SSE 事件流与断线续传）与 `K-040`（审批/中断/steer 接口）。
+1. **`K-039` SSE 事件流与断线续传**：实现 `GET /v1/sessions/{id}/events`，支持 `Last-Event-ID` 补发持久事件与慢订阅者 `resync` 提示；随后推进 `K-040`（审批 / 中断 / steer 接口）。
 
 ---
 
 ## 2026-12-08
 
-### K-037：kithd 会话管理器（本提交）
+### K-038：会话 REST 路由（本提交）
+
+- 在 `crates/kithd/src/auth.rs` 新增 `RequestPrincipal` 提取器：优先读取认证中间件写入请求扩展的 `Principal`，无中间件时回退到 `AppState::default_principal`，两者均缺省时返回 `401 Unauthorized`。
+- 在 `crates/kithd/src/routes.rs` 实现 `AppState`、统一 JSON 错误映射 `ApiError` 及 `api_router`：
+  - `POST /v1/sessions`（`201 Created`）：支持显式指定当前用户自己的 `profile_id`（通过 `Store::principal` 校验归属，防止跨用户越权）及可选 `cwd` / `model` / `permission_mode`。
+  - `GET /v1/sessions/{id}`（`200 OK`）：返回 `SessionSnapshot`（元数据、活跃分支已提交消息与挂起审批列表）。
+  - `POST /v1/sessions/{id}/messages`（`202 Accepted`）：校验非空消息体后投递给 `SessionManager::send_message`，返回 `started` 或 `queued`。
+- 新增 `crates/kithd/tests/session_routes.rs`（4 个集成测试，使用 `FakeProvider` 与 `tower::ServiceExt::oneshot`），覆盖创建会话、202 投递与快照校验、显式 profile 选择与跨用户 profile 拒绝、401/400/404 错误映射与跨用户会话隔离，以及 `/healthz`、`/v1/version` 免鉴权访问。
+- 下一步：`K-039` SSE 事件流与断线续传。
+
+### K-037：kithd 会话管理器（`68d8710`）
 
 - 为 `kithd` 增加库入口 `crates/kithd/src/lib.rs` 并实现 `crates/kithd/src/session.rs`：
   - `SessionManager` 负责创建会话（按 `Principal` 校验租户与 profile 归属、应用 profile 的默认权限模式、模型与 `RunLimits`）、按需从 SQLite 恢复既有会话，以及后台运行 turn（`send_message`、`steer`、`send_now`、`interrupt`、`resolve_permission`、`snapshot`、`subscribe`、`wait_idle`）。

@@ -84,8 +84,8 @@
 
 | ID | 标题 | 状态 | 依赖 | crates | 验收标准 | 备注 |
 |---|---|---|---|---|---|---|
-| K-037 | kithd 会话管理器 | done | K-015, K-022 | kithd, kith-core | 创建会话、在后台跑 turn、`EventSink` 落库并广播；客户端断开后 turn 继续 | 本提交；`SessionManager`、`EventHub`/`EventSubscription`、`SessionApprover` 及 11 个集成测试 |
-| K-038 | 会话 REST 路由 | todo | K-037 | kithd | `POST /v1/sessions`、`GET /v1/sessions/{id}` 快照、`POST .../messages` 返回 202；集成测试用 `FakeProvider` | architecture §2.3 的加粗子集 |
+| K-037 | kithd 会话管理器 | done | K-015, K-022 | kithd, kith-core | 创建会话、在后台跑 turn、`EventSink` 落库并广播；客户端断开后 turn 继续 | `68d8710`；`SessionManager`、`EventHub`/`EventSubscription`、`SessionApprover` 及 11 个集成测试 |
+| K-038 | 会话 REST 路由 | done | K-037 | kithd | `POST /v1/sessions`、`GET /v1/sessions/{id}` 快照、`POST .../messages` 返回 202；集成测试用 `FakeProvider` | 本提交；`AppState`、`RequestPrincipal`、`ApiError` 及 `api_router`，含 4 个集成测试 |
 | K-039 | SSE 事件流与断线续传 | todo | K-037 | kithd | `GET .../events`，`Last-Event-ID` 补发持久事件；慢订阅者收到 `resync`；测试覆盖重连 | |
 | K-040 | 审批、中断、steer 接口 | todo | K-023, K-038 | kithd | `POST .../permissions/{pid}`、`.../interrupt`、`.../steer`；审批等待可被中断取消 | |
 | K-041 | loopback 监听和 token 鉴权 | todo | K-038 | kithd | 默认只监听 127.0.0.1；`~/.kith/token`（0600）；校验 `Host` / `Origin`，拒绝非 JSON 的 `Content-Type`；解析出 `Principal` | Q5 是推荐，待定 |

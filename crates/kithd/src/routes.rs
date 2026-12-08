@@ -1,8 +1,144 @@
-use axum::{Json, Router, routing::get};
-use serde_json::{Value, json};
+//! HTTP/JSON routes for `kithd` (docs §2.3).
 
+use crate::auth::RequestPrincipal;
+use crate::session::{CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use kith_protocol::ids::{ProfileId, SessionId};
+use kith_protocol::model::Principal;
+use kith_protocol::permission::PermissionMode;
+use kith_store::{SessionStatus, StoreError};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// Shared state passed to API route handlers.
+#[derive(Clone)]
+pub struct AppState {
+    pub sessions: SessionManager,
+    /// Optional fallback principal when no auth middleware inserts a [`Principal`] into request
+    /// extensions (used by local single-user setups and integration tests).
+    pub default_principal: Option<Principal>,
+}
+
+impl AppState {
+    pub fn new(sessions: SessionManager) -> Self {
+        Self { sessions, default_principal: None }
+    }
+
+    pub fn with_default_principal(mut self, principal: Principal) -> Self {
+        self.default_principal = Some(principal);
+        self
+    }
+}
+
+/// Request body for `POST /v1/sessions`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct CreateSessionRequest {
+    #[serde(default)]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
+}
+
+/// Response body for `POST /v1/sessions` (`201 Created`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateSessionResponse {
+    pub id: SessionId,
+    pub profile_id: ProfileId,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: PermissionMode,
+    pub status: SessionStatus,
+    pub created_at: i64,
+}
+
+/// Request body for `POST /v1/sessions/{id}/messages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageRequest {
+    pub text: String,
+}
+
+/// Response body for `POST /v1/sessions/{id}/messages` (`202 Accepted`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageResponse {
+    pub session_id: SessionId,
+    pub status: SendDisposition,
+}
+
+/// Consistent JSON error response returned by HTTP handlers.
+#[derive(Debug)]
+pub enum ApiError {
+    Unauthorized,
+    BadRequest(String),
+    Session(SessionError),
+}
+
+impl From<SessionError> for ApiError {
+    fn from(err: SessionError) -> Self {
+        Self::Session(err)
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(err: StoreError) -> Self {
+        Self::Session(SessionError::Store(err))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", "authentication required".to_string()),
+            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, "invalid_request", msg),
+            Self::Session(err) => match err {
+                SessionError::NotFound(_) | SessionError::Store(StoreError::NotFound(_)) => {
+                    (StatusCode::NOT_FOUND, "not_found", err.to_string())
+                }
+                SessionError::Forbidden(_) | SessionError::Store(StoreError::Forbidden(_)) => {
+                    (StatusCode::FORBIDDEN, "forbidden", err.to_string())
+                }
+                SessionError::Invalid(_) | SessionError::Store(StoreError::Invalid(_)) => {
+                    (StatusCode::BAD_REQUEST, "invalid_request", err.to_string())
+                }
+                SessionError::Store(StoreError::Conflict(_)) => (StatusCode::CONFLICT, "conflict", err.to_string()),
+                other => {
+                    tracing::error!(%other, "internal session error");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error".to_string())
+                }
+            },
+        };
+        let body = json!({
+            "error": {
+                "code": code,
+                "message": message,
+            }
+        });
+        (status, Json(body)).into_response()
+    }
+}
+
+/// Stateless health/version router (used before full daemon wiring in M2).
 pub fn router() -> Router {
     Router::new().route("/healthz", get(|| async { "ok" })).route("/v1/version", get(version))
+}
+
+/// Full HTTP API router with health, version, and session endpoints.
+pub fn api_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/version", get(version))
+        .route("/v1/sessions", post(create_session))
+        .route("/v1/sessions/{id}", get(get_session))
+        .route("/v1/sessions/{id}/messages", post(send_message))
+        .with_state(state)
 }
 
 async fn version() -> Json<Value> {
@@ -12,6 +148,69 @@ async fn version() -> Json<Value> {
         "protocol": kith_protocol::PROTOCOL_VERSION,
         "plugin_api": kith_plugin_api::manifest::PLUGIN_API_VERSION,
     }))
+}
+
+async fn create_session(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Json(req): Json<CreateSessionRequest>,
+) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
+    let effective = match req.profile_id {
+        Some(profile_id) if profile_id != principal.profile_id => {
+            let ws = principal.workspace_id.clone();
+            let uid = principal.user_id.clone();
+            state.sessions.store().call(move |s| s.principal(&ws, &uid, &profile_id)).await?
+        }
+        _ => principal,
+    };
+
+    let meta = state
+        .sessions
+        .create_session(
+            &effective,
+            CreateSessionParams {
+                cwd: req.cwd.map(PathBuf::from),
+                model: req.model,
+                permission_mode: req.permission_mode,
+            },
+        )
+        .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateSessionResponse {
+            id: meta.id,
+            profile_id: meta.profile_id,
+            cwd: meta.cwd,
+            model: meta.model,
+            permission_mode: meta.permission_mode,
+            status: meta.status,
+            created_at: meta.created_at,
+        }),
+    ))
+}
+
+async fn get_session(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<SessionSnapshot>, ApiError> {
+    let snap = state.sessions.snapshot(&principal, &SessionId::new(id)).await?;
+    Ok(Json(snap))
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<SendMessageRequest>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    if req.text.trim().is_empty() {
+        return Err(ApiError::BadRequest("message text must not be empty".into()));
+    }
+    let session_id = SessionId::new(id);
+    let status = state.sessions.send_message(&principal, &session_id, req.text).await?;
+    Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
 }
 
 #[cfg(test)]

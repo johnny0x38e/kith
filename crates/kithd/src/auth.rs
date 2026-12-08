@@ -1,12 +1,39 @@
-//! Authentication / authorization placeholders (docs §13).
+//! Authentication and authorization helpers (docs §13).
 //!
-//! Request pipeline (planned): extract credential (Bearer / cookie) -> resolve [`Principal`]
-//! (workspace, user, profile, role) -> inject into handler state -> every repository call takes the
-//! principal and filters by `workspace_id` (+ `user_id` for private resources).
+//! Request pipeline: auth middleware extracts a credential (Bearer token / cookie) and inserts the
+//! resolved [`Principal`] into request extensions; handlers extract [`RequestPrincipal`] and pass
+//! it to every repository and [`crate::session::SessionManager`] call.
 //! Role checks live in `kith_protocol::authz` so clients can reuse them (docs/data-model.md §6).
 
+use crate::routes::{ApiError, AppState};
+use axum::extract::{FromRef, FromRequestParts};
+use axum::http::request::Parts;
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::model::Principal;
+
+/// Authenticated caller extracted from request extensions (populated by auth middleware) or from
+/// [`AppState::default_principal`] in single-user / test setups.
+#[derive(Debug, Clone)]
+pub struct RequestPrincipal(pub Principal);
+
+impl<S> FromRequestParts<S> for RequestPrincipal
+where
+    S: Send + Sync,
+    AppState: FromRef<S>,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(principal) = parts.extensions.get::<Principal>() {
+            return Ok(Self(principal.clone()));
+        }
+        let app_state = AppState::from_ref(state);
+        if let Some(principal) = app_state.default_principal {
+            return Ok(Self(principal));
+        }
+        Err(ApiError::Unauthorized)
+    }
+}
 
 /// Workspace-wide rules/settings are admin-only.
 pub fn can_manage_workspace_rules(p: &Principal) -> Result<(), Denied> {
