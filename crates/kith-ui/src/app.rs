@@ -34,8 +34,7 @@ pub struct AppView {
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer =
-            cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat.composer.placeholder")));
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.send_message(window, cx);

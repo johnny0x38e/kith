@@ -6,13 +6,20 @@
 ## 下一步（next up）
 
 1. **M3 已开始**。`K-062`（权限模式切换）已在本地完成，尚未提交。
-2. **`K-052` 已做：界面在 `kith-ui`，`kith-desktop` 只负责开窗口。** 下一步是 `K-053`（换成 `kith-i18n`）或 `K-054`（连上 `kithd`）。
+2. **`K-053` 已做：桌面文案走 Fluent。** 默认中文，`KITH_LOCALE=en` 切英文。下一步是 `K-054`（连上真实 `kithd`）。
 3. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 4. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-08
+
+### K-053：桌面端接入 `kith-i18n`
+
+- 删掉 `kith-ui` 里那张手写的中文表。界面上的 `t("chat-send")` 改走 `kith-i18n` 的 Fluent：`locales/zh-CN/main.ftl` 和 `locales/en/main.ftl`。
+- 缺的桌面键补进了这两份文件。测试要求这些键在中文和英文里都有译文，不能退回成键名本身。
+- 启动时读 `KITH_LOCALE`（没有就用 zh-CN），并调用 gpui-kit 的 `set_locale`，让组件自带的 rust-i18n 文案跟界面语言一致。
+- 下一步：`K-054` 桌面端连接真实 `kithd`。
 
 ### K-052：抽出 `kith-ui`
 

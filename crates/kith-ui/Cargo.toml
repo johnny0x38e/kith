@@ -15,6 +15,7 @@ gpui = ["dep:gpui-kit"]
 [dependencies]
 kith-protocol.workspace = true
 kith-client.workspace = true
+kith-i18n.workspace = true
 # gpui-kit pins its exact GPUI snapshot (gpui-pre =0.3.16 as of 0.13.0) and re-exports it:
 # depend on gpui-kit ONLY, never on `gpui` directly. For the WASM web client use:
 #   gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }

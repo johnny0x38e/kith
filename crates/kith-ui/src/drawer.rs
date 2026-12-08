@@ -35,13 +35,13 @@ impl AppView {
                     .px_4()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_sm().font_semibold().child(t("drawer.title")))
+                    .child(div().flex_1().text_sm().font_semibold().child(t("drawer-title")))
                     .child(
                         Button::new("drawer-close")
                             .ghost()
                             .small()
                             .icon(IconName::Close)
-                            .tooltip(t("toolbar.drawer.hide"))
+                            .tooltip(t("toolbar-drawer-hide"))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
                     ),
             )
@@ -55,13 +55,13 @@ impl AppView {
                             this.drawer_tab = *ix;
                             cx.notify();
                         }))
-                        .child(Tab::new().label(t("drawer.tab.tools")))
+                        .child(Tab::new().label(t("drawer-tab-tools")))
                         .child(Tab::new().label(if pending > 0 {
-                            format!("{} {}", t("drawer.tab.approvals"), pending)
+                            format!("{} {}", t("drawer-tab-approvals"), pending)
                         } else {
-                            t("drawer.tab.approvals").to_string()
+                            t("drawer-tab-approvals").to_string()
                         }))
-                        .child(Tab::new().label(t("drawer.tab.memory"))),
+                        .child(Tab::new().label(t("drawer-tab-memory"))),
                 ),
             )
             .child(div().id("drawer-scroll").flex_1().min_h_0().overflow_y_scroll().px_4().pb_4().child(body))
@@ -102,8 +102,8 @@ impl AppView {
                 finished = finished.child(row(a, cx));
             }
         }
-        v_flex().gap_4().child(section(t("drawer.tools.running"), running, &theme)).child(section(
-            t("drawer.tools.finished"),
+        v_flex().gap_4().child(section(t("drawer-tools-running"), running, &theme)).child(section(
+            t("drawer-tools-finished"),
             finished,
             &theme,
         ))
@@ -136,10 +136,10 @@ impl AppView {
                         .child(div().text_sm().child(current.0))
                         .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(current.1)),
                 )
-                .child(Tag::warning().small().child(t("tool.status.waiting")))
+                .child(Tag::warning().small().child(t("tool-status-waiting")))
                 .into_any_element()
         } else {
-            div().text_sm().text_color(theme.muted_foreground).child(t("drawer.approvals.empty")).into_any_element()
+            div().text_sm().text_color(theme.muted_foreground).child(t("drawer-approvals-empty")).into_any_element()
         };
 
         let mut history = v_flex().gap_1();
@@ -165,8 +165,8 @@ impl AppView {
                     .child(Tag::secondary().small().child(t(d.by_key))),
             );
         }
-        v_flex().gap_4().child(section(t("drawer.approvals.pending"), pending_block, &theme)).child(section(
-            t("drawer.approvals.history"),
+        v_flex().gap_4().child(section(t("drawer-approvals-pending"), pending_block, &theme)).child(section(
+            t("drawer-approvals-history"),
             history,
             &theme,
         ))
@@ -176,11 +176,11 @@ impl AppView {
         let theme = cx.theme().clone();
         let all = memories(self.profile);
         let mut col = v_flex().gap_4();
-        col = col.child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer.memory.hint")));
+        col = col.child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
         for (scope, title_key, desc_key) in [
-            (MemoryScope::Profile, "memory.scope.profile", "memory.profile.desc"),
-            (MemoryScope::User, "memory.scope.user", "memory.user.desc"),
-            (MemoryScope::Workspace, "memory.scope.workspace", "memory.workspace.desc"),
+            (MemoryScope::Profile, "memory-scope-profile", "memory-profile-desc"),
+            (MemoryScope::User, "memory-scope-user", "memory-user-desc"),
+            (MemoryScope::Workspace, "memory-scope-workspace", "memory-workspace-desc"),
         ] {
             let mut items = v_flex().gap_2();
             for m in all.iter().filter(|m| m.scope == scope) {
@@ -197,7 +197,7 @@ impl AppView {
                         .bg(theme.background)
                         .child(div().flex_1().min_w_0().text_sm().child(m.text))
                         .when(m.pending, |this| {
-                            this.child(Tag::warning().small().outline().child(t("memory.pending")))
+                            this.child(Tag::warning().small().outline().child(t("memory-pending-tag")))
                         }),
                 );
             }

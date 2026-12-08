@@ -44,12 +44,12 @@ impl AppView {
             .border_b_1()
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
-            .child(Tag::secondary().small().child(t("mode.manual")))
+            .child(Tag::secondary().small().child(t("mode-manual")))
             .child(
                 h_flex()
                     .gap_1()
                     .items_center()
-                    .child(Button::new("palette").ghost().small().icon(IconName::Search).tooltip(t("toolbar.search")))
+                    .child(Button::new("palette").ghost().small().icon(IconName::Search).tooltip(t("toolbar-search")))
                     .when_some(Keystroke::parse("ctrl-k").ok(), |el, ks| el.child(Kbd::new(ks))),
             )
             .child(
@@ -57,7 +57,7 @@ impl AppView {
                     .ghost()
                     .small()
                     .icon(if dark { IconName::Sun } else { IconName::Moon })
-                    .tooltip(if dark { t("toolbar.theme.light") } else { t("toolbar.theme.dark") })
+                    .tooltip(if dark { t("toolbar-theme-light") } else { t("toolbar-theme-dark") })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             )
             .child(
@@ -66,7 +66,7 @@ impl AppView {
                     .small()
                     .selected(drawer_open)
                     .icon(if drawer_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
-                    .tooltip(if drawer_open { t("toolbar.drawer.hide") } else { t("toolbar.drawer.show") })
+                    .tooltip(if drawer_open { t("toolbar-drawer-hide") } else { t("toolbar-drawer-show") })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
             )
     }
@@ -108,7 +108,7 @@ impl AppView {
                     .id(("mock-reply", si))
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t("chat.mock_reply")),
+                    .child(t("chat-mock-reply")),
             );
         }
 
@@ -196,7 +196,7 @@ impl AppView {
         let state = self.approval[pi];
         let critical = approval.risk >= Risk::Critical;
         let accent = if critical { theme.danger } else { theme.warning };
-        let risk_label = if critical { t("approval.risk.r3") } else { t("approval.risk.r2") };
+        let risk_label = if critical { t("approval-risk-r3") } else { t("approval-risk-r2") };
         let risk_tag = if critical { Tag::danger().small() } else { Tag::warning().small() };
 
         if let ApprovalState::Allowed { .. } | ApprovalState::Denied = state {
@@ -218,7 +218,7 @@ impl AppView {
                 )
                 .child(div().text_sm().child(format!(
                     "{} · {}",
-                    if allowed { t("approval.allowed") } else { t("approval.denied") },
+                    if allowed { t("approval-allowed") } else { t("approval-denied") },
                     approval.tool
                 )))
                 .child(
@@ -235,14 +235,14 @@ impl AppView {
 
         let weak = cx.entity().downgrade();
         let always = DropdownButton::new("approval-always")
-            .button(Button::new("approval-always-main").label(t("approval.always")).ghost())
+            .button(Button::new("approval-always-main").label(t("permission-allow-always")).ghost())
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
                 for key in [
-                    "approval.always.session",
-                    "approval.always.profile",
-                    "approval.always.user",
-                    "approval.always.workspace",
+                    "approval-scope-session",
+                    "approval-scope-profile",
+                    "approval-scope-user",
+                    "approval-scope-workspace",
                 ] {
                     let weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(t(key)).on_click(move |_, _, cx| {
@@ -268,7 +268,7 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .child(Icon::new(IconName::TriangleAlert).small().text_color(accent))
-                    .child(div().text_sm().font_semibold().child(t("approval.title")))
+                    .child(div().text_sm().font_semibold().child(t("permission-title")))
                     .child(risk_tag.child(risk_label))
                     .child(div().flex_1())
                     .child(div().text_xs().text_color(theme.muted_foreground).child(approval.tool)),
@@ -292,13 +292,13 @@ impl AppView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Button::new("approval-allow").primary().label(t("approval.allow")).on_click(cx.listener(
+                    .child(Button::new("approval-allow").primary().label(t("approval-allow")).on_click(cx.listener(
                         |this, _, _, cx| this.resolve_approval(ApprovalState::Allowed { by_rule: false }, cx),
                     )))
                     .child(
                         Button::new("approval-deny")
                             .outline()
-                            .label(t("approval.deny"))
+                            .label(t("permission-deny"))
                             .on_click(cx.listener(|this, _, _, cx| this.resolve_approval(ApprovalState::Denied, cx))),
                     )
                     .child(always),
@@ -325,14 +325,8 @@ impl AppView {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(
-                            Button::new("attach")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Plus)
-                                .tooltip(t("chat.composer.attach")),
-                        )
-                        .child(Button::new("mode").ghost().small().label(t("mode.manual")))
+                        .child(Button::new("attach").ghost().small().icon(IconName::Plus).tooltip(t("chat-attach")))
+                        .child(Button::new("mode").ghost().small().label(t("mode-manual")))
                         .child(div().flex_1())
                         .child(div().text_xs().text_color(theme.muted_foreground).child("claude-sonnet-4-5"))
                         .child(
@@ -340,7 +334,7 @@ impl AppView {
                                 .primary()
                                 .small()
                                 .icon(IconName::ArrowUp)
-                                .tooltip(t("chat.composer.send"))
+                                .tooltip(t("chat-send"))
                                 .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx))),
                         ),
                 ),
@@ -371,10 +365,10 @@ pub(super) fn tool_icon(name: &str) -> IconName {
 pub(super) fn status_view(status: ToolStatus, detail: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (color, label) = match status {
-        ToolStatus::Running => (theme.muted_foreground, t("tool.status.running")),
-        ToolStatus::Done => (theme.success, t("tool.status.done")),
-        ToolStatus::Error => (theme.danger, t("tool.status.error")),
-        ToolStatus::Waiting => (theme.warning, t("tool.status.waiting")),
+        ToolStatus::Running => (theme.muted_foreground, t("tool-status-running")),
+        ToolStatus::Done => (theme.success, t("tool-status-done")),
+        ToolStatus::Error => (theme.danger, t("tool-status-error")),
+        ToolStatus::Waiting => (theme.warning, t("tool-status-waiting")),
     };
     let icon: AnyElement = match status {
         ToolStatus::Running => Spinner::new().xsmall().into_any_element(),

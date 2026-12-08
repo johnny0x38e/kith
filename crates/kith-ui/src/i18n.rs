@@ -1,91 +1,106 @@
-//! Placeholder i18n: a local `key -> text` function.
+//! Desktop copy, looked up through `kith-i18n` (Fluent).
 //!
-//! REPLACEMENT POINT: `feat/deepseek-datamodel` is building the `kith-i18n` crate. When it lands,
-//! delete the table below and re-export its lookup here (`pub use kith_i18n::t;`) — every call
-//! site goes through [`t`], so nothing else in the UI has to change. Default locale: zh-CN.
+//! The process has one UI language: `KITH_LOCALE`, otherwise zh-CN. gpui-kit's own component
+//! strings follow the same tag via its rust-i18n `set_locale`.
 
 use gpui_kit::SharedString;
+use kith_i18n::I18n;
+use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
+use std::sync::Mutex;
 
-/// Looks up UI copy by stable key. Unknown keys render as the key itself so gaps are visible.
-pub fn t(key: &'static str) -> SharedString {
-    zh_cn(key).unwrap_or(key).into()
+const UI_DEFAULT: &str = "zh-CN";
+
+static UI_LOCALE: Mutex<String> = Mutex::new(String::new());
+
+#[cfg(test)]
+const DESKTOP_KEYS: &[&str] = &[
+    "app-name",
+    "app-connected",
+    "toolbar-search",
+    "toolbar-theme-light",
+    "toolbar-theme-dark",
+    "toolbar-drawer-show",
+    "toolbar-drawer-hide",
+    "profile-coding",
+    "profile-daily",
+    "sidebar-sessions",
+    "sidebar-new-session",
+    "sidebar-today",
+    "sidebar-earlier",
+    "sidebar-workspace-household",
+    "sidebar-workspace-team",
+    "sidebar-settings",
+    "chat-placeholder",
+    "chat-send",
+    "chat-attach",
+    "chat-mock-reply",
+    "tool-status-running",
+    "tool-status-done",
+    "tool-status-error",
+    "tool-status-waiting",
+    "tool-status-denied",
+    "permission-title",
+    "permission-allow-always",
+    "permission-deny",
+    "approval-allow",
+    "approval-scope-session",
+    "approval-scope-profile",
+    "approval-scope-user",
+    "approval-scope-workspace",
+    "approval-allowed",
+    "approval-denied",
+    "approval-risk-r0",
+    "approval-risk-r1",
+    "approval-risk-r2",
+    "approval-risk-r3",
+    "approval-by-human",
+    "approval-by-rule",
+    "approval-by-mode",
+    "approval-by-classifier",
+    "mode-manual",
+    "mode-accept-edits",
+    "mode-auto",
+    "mode-plan",
+    "drawer-title",
+    "drawer-tab-tools",
+    "drawer-tab-approvals",
+    "drawer-tab-memory",
+    "drawer-tools-running",
+    "drawer-tools-finished",
+    "drawer-approvals-pending",
+    "drawer-approvals-history",
+    "drawer-approvals-empty",
+    "drawer-memory-hint",
+    "memory-scope-profile",
+    "memory-scope-user",
+    "memory-scope-workspace",
+    "memory-pending-tag",
+    "memory-profile-desc",
+    "memory-user-desc",
+    "memory-workspace-desc",
+];
+
+/// Read `KITH_LOCALE` and point both Fluent and gpui-kit's rust-i18n at it.
+pub fn apply_process_locale() {
+    let raw = std::env::var("KITH_LOCALE").unwrap_or_else(|_| UI_DEFAULT.to_string());
+    let locale = normalize_locale(&raw).unwrap_or(UI_DEFAULT);
+    set_ui_locale(locale);
 }
 
-fn zh_cn(key: &str) -> Option<&'static str> {
-    Some(match key {
-        // app / chrome
-        "app.name" => "Kith",
-        "app.connected" => "kithd 已连接",
-        "toolbar.search" => "搜索与命令",
-        "toolbar.theme.light" => "切换到亮色",
-        "toolbar.theme.dark" => "切换到暗色",
-        "toolbar.drawer.show" => "显示右侧面板",
-        "toolbar.drawer.hide" => "收起右侧面板",
-        // sidebar
-        "profile.coding" => "编码",
-        "profile.daily" => "日常助手",
-        "sidebar.sessions" => "会话",
-        "sidebar.new_session" => "新会话",
-        "sidebar.today" => "今天",
-        "sidebar.earlier" => "更早",
-        "sidebar.workspace.household" => "家庭",
-        "sidebar.workspace.team" => "团队",
-        "sidebar.settings" => "设置",
-        // chat
-        "chat.composer.placeholder" => "给 Kith 发消息…",
-        "chat.composer.send" => "发送",
-        "chat.composer.attach" => "添加附件",
-        "chat.mock_reply" => "这是原型界面，尚未连接 kithd，所以暂时无法回复。",
-        // tool card
-        "tool.status.running" => "运行中",
-        "tool.status.done" => "已完成",
-        "tool.status.error" => "失败",
-        "tool.status.waiting" => "等待审批",
-        "tool.status.denied" => "已拒绝",
-        // approval
-        "approval.title" => "需要你的确认",
-        "approval.allow" => "允许",
-        "approval.deny" => "拒绝",
-        "approval.always" => "总是允许",
-        "approval.always.session" => "仅本会话",
-        "approval.always.profile" => "此 Profile",
-        "approval.always.user" => "我的所有 Profile",
-        "approval.always.workspace" => "整个工作区（需管理员）",
-        "approval.allowed" => "已允许",
-        "approval.denied" => "已拒绝",
-        "approval.risk.r0" => "只读",
-        "approval.risk.r1" => "本地修改",
-        "approval.risk.r2" => "执行命令",
-        "approval.risk.r3" => "对外可见",
-        "approval.by.human" => "手动",
-        "approval.by.rule" => "规则",
-        "approval.by.mode" => "模式",
-        "approval.by.classifier" => "自动审核",
-        // permission modes
-        "mode.manual" => "手动审批",
-        "mode.accept_edits" => "自动接受编辑",
-        "mode.auto" => "自动",
-        "mode.plan" => "仅规划",
-        // drawer
-        "drawer.title" => "活动",
-        "drawer.tab.tools" => "工具活动",
-        "drawer.tab.approvals" => "审批",
-        "drawer.tab.memory" => "记忆",
-        "drawer.tools.running" => "进行中",
-        "drawer.tools.finished" => "已完成",
-        "drawer.approvals.pending" => "待处理",
-        "drawer.approvals.history" => "最近决定",
-        "drawer.approvals.empty" => "没有待处理的审批",
-        "drawer.memory.hint" => "冲突时按 Profile > 用户 > 工作区 取值",
-        "memory.scope.profile" => "Profile",
-        "memory.scope.user" => "用户",
-        "memory.scope.workspace" => "工作区",
-        "memory.pending" => "待确认",
-        "memory.profile.desc" => "仅当前 Profile 可见",
-        "memory.user.desc" => "仅你本人，跨 Profile",
-        "memory.workspace.desc" => "工作区成员共享",
-        _ => return None,
-    })
+pub fn set_ui_locale(locale: &str) {
+    let locale = normalize_locale(locale).unwrap_or(DEFAULT_LOCALE);
+    *UI_LOCALE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = locale.to_string();
+    gpui_kit::component::set_locale(locale);
+}
+
+fn ui_locale() -> String {
+    let guard = UI_LOCALE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.is_empty() { UI_DEFAULT.to_string() } else { guard.clone() }
+}
+
+/// Looks up UI copy. A missing key renders as the key itself.
+pub fn t(key: &str) -> SharedString {
+    I18n::global().t(&ui_locale(), key).into()
 }
 
 #[cfg(test)]
@@ -93,8 +108,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_key_is_chinese_and_unknown_falls_back_to_key() {
-        assert_eq!(t("approval.allow").as_ref(), "允许");
-        assert_eq!(t("no.such.key").as_ref(), "no.such.key");
+    fn desktop_keys_exist_in_english_and_chinese() {
+        let i18n = I18n::global();
+        for key in DESKTOP_KEYS {
+            let en = i18n.t("en", key);
+            let zh = i18n.t("zh-CN", key);
+            assert_ne!(en, *key, "missing en {key}");
+            assert_ne!(zh, *key, "missing zh-CN {key}");
+        }
+    }
+
+    #[test]
+    fn unknown_key_falls_back_to_itself() {
+        assert_eq!(I18n::global().t("zh-CN", "no-such-key"), "no-such-key");
     }
 }

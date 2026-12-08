@@ -27,8 +27,8 @@ impl ProfileKind {
 
     pub fn label_key(self) -> &'static str {
         match self {
-            ProfileKind::Coding => "profile.coding",
-            ProfileKind::Daily => "profile.daily",
+            ProfileKind::Coding => "profile-coding",
+            ProfileKind::Daily => "profile-daily",
         }
     }
 
@@ -216,14 +216,14 @@ pub fn decisions(profile: ProfileKind) -> Vec<Decision> {
     let d = |summary, allowed, by_key, time| Decision { summary, allowed, by_key, time };
     match profile {
         ProfileKind::Coding => vec![
-            d("cargo check --workspace", true, "approval.by.classifier", "8 分钟前"),
-            d("写入 crates/kithd/src/routes.rs", true, "approval.by.mode", "刚刚"),
-            d("git push origin main", false, "approval.by.rule", "昨天"),
+            d("cargo check --workspace", true, "approval-by-classifier", "8 分钟前"),
+            d("写入 crates/kithd/src/routes.rs", true, "approval-by-mode", "刚刚"),
+            d("git push origin main", false, "approval-by-rule", "昨天"),
         ],
         ProfileKind::Daily => {
             vec![
-                d("读取家庭日历", true, "approval.by.rule", "刚刚"),
-                d("订购蛋糕（外部网站）", false, "approval.by.human", "昨天"),
+                d("读取家庭日历", true, "approval-by-rule", "刚刚"),
+                d("订购蛋糕（外部网站）", false, "approval-by-human", "昨天"),
             ]
         }
     }

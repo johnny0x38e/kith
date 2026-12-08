@@ -1,6 +1,6 @@
 //! Shared GPUI views for the desktop app and, later, the browser.
 //!
-//! Views depend only on `kith-client` and `kith-protocol`. They are compiled only with the
+//! Views depend on `kith-client`, `kith-protocol`, and `kith-i18n`. They are compiled only with the
 //! `gpui` feature, so a normal workspace check does not build GPUI. `kith-desktop` is the
 //! native window entry and enables that feature.
 
@@ -28,6 +28,7 @@ mod gpui_app {
     pub fn run() {
         gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
+            super::i18n::apply_process_locale();
             let mode = match std::env::var("KITH_PROTO_THEME").as_deref() {
                 Ok("dark") => ThemeMode::Dark,
                 Ok("light") => ThemeMode::Light,
@@ -38,7 +39,7 @@ mod gpui_app {
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some(super::i18n::t("app.name")), ..Default::default() }),
+                titlebar: Some(TitlebarOptions { title: Some(super::i18n::t("app-name")), ..Default::default() }),
                 ..Default::default()
             };
             // Opening is async as of gpui-kit 0.13. Dropping the task cancels it.

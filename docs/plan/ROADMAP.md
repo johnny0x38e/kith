@@ -41,7 +41,7 @@
 - 传输：HTTP/JSON（命令）+ SSE（事件），WebSocket 需要时再加（Q4 已决定，2026-12-08）。
 - 数据模型 Workspace → User → Profile；三层记忆；personal 默认，只开放 `personal → household` 升级，`household → team` 以后单独做。
 - 首批 provider：Anthropic + OpenAI-compatible + DeepSeek（Q2 已决定）。OpenAI-compatible 与 DeepSeek 已实现，Anthropic 未实现。
-- i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。**界面文案尚未接入。**
+- i18n：首批 zh-CN + en，Fluent（`kith-i18n`），桌面端 gpui-kit 组件字符串另挂 rust-i18n（Q17 已决定）。桌面界面文案已接入，默认 zh-CN，`KITH_LOCALE=en` 切英文。
 - 项目名 Kith（2026-12-07，Johnny 接受已知的重名情况）。
 - GPUI（Q3，2026-12-08）：做 `K-051` spike。`gpui-kit` 已从 `=0.12.0` 升到 `=0.13.0` 并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份（`K-052`）。
 - 记忆写入（Q10，2026-12-08）：默认 `pending_review`。profile 可以单独开自动采纳；Workspace 层始终要人确认。

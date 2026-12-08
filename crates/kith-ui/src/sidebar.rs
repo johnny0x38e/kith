@@ -34,8 +34,8 @@ impl AppView {
         };
 
         let workspace_label = match self.profile {
-            ProfileKind::Coding => t("sidebar.workspace.team"),
-            ProfileKind::Daily => t("sidebar.workspace.household"),
+            ProfileKind::Coding => t("sidebar-workspace-team"),
+            ProfileKind::Daily => t("sidebar-workspace-household"),
         };
 
         Sidebar::new("sidebar")
@@ -49,7 +49,7 @@ impl AppView {
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().text_base().font_semibold().child(t("app.name")))
+                                .child(div().text_base().font_semibold().child(t("app-name")))
                                 .child(Tag::secondary().small().child(workspace_label)),
                         )
                         .child(h_flex().w_full().gap_1().children(ProfileKind::ALL.map(|kind| {
@@ -63,11 +63,11 @@ impl AppView {
                         }))),
                 ),
             )
-            .child(SidebarGroup::new(t("sidebar.sessions")).suffix(|_, _| {
-                Button::new("new-session").ghost().xsmall().icon(IconName::Plus).tooltip(t("sidebar.new_session"))
+            .child(SidebarGroup::new(t("sidebar-sessions")).suffix(|_, _| {
+                Button::new("new-session").ghost().xsmall().icon(IconName::Plus).tooltip(t("sidebar-new-session"))
             }))
-            .child(group("sidebar.today", SessionGroup::Today, cx))
-            .child(group("sidebar.earlier", SessionGroup::Earlier, cx))
+            .child(group("sidebar-today", SessionGroup::Today, cx))
+            .child(group("sidebar-earlier", SessionGroup::Earlier, cx))
             .footer(
                 SidebarFooter::new().child(
                     h_flex()
@@ -80,14 +80,14 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().child("Johnny"))
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(t("app.connected"))),
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(t("app-connected"))),
                         )
                         .child(
                             Button::new("settings")
                                 .ghost()
                                 .small()
                                 .icon(IconName::Settings)
-                                .tooltip(t("sidebar.settings")),
+                                .tooltip(t("sidebar-settings")),
                         ),
                 ),
             )
