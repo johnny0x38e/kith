@@ -589,3 +589,40 @@ async fn steer_injects_into_running_turn_at_next_step_boundary() {
     assert_eq!(reqs.len(), 2);
     assert!(reqs[1].messages.iter().any(|m| m.text().contains("also mention Rust")));
 }
+
+#[tokio::test]
+async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
+    let env = TestEnv::new();
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("ok")]));
+    let mgr = env.manager(Arc::clone(&provider) as Arc<dyn Provider>);
+    let sid = SessionId::new("s-old");
+    env.store
+        .call({
+            let principal = env.admin.clone();
+            let sid = sid.clone();
+            move |store| {
+                store.create_session(
+                    &principal,
+                    &sid,
+                    None,
+                    Some("unconfigured/unconfigured"),
+                    PermissionMode::Manual,
+                    None,
+                    None,
+                    100,
+                )
+            }
+        })
+        .await
+        .unwrap();
+
+    let listed = mgr.list_sessions(&env.admin, None, 10).await.unwrap();
+    let row = listed.iter().find(|session| session.id == sid).unwrap();
+    assert_eq!(row.model.as_deref(), Some("fake/mock-1"));
+
+    mgr.send_message(&env.admin, &sid, "hi".into()).await.unwrap();
+    mgr.wait_idle(&sid).await;
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].model, "mock-1");
+}

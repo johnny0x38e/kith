@@ -4176,10 +4176,13 @@ dependencies = [
 name = "kith-ui"
 version = "0.0.1"
 dependencies = [
+ "futures",
  "gpui-kit",
  "kith-client",
  "kith-i18n",
  "kith-protocol",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

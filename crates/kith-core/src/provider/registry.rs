@@ -271,6 +271,11 @@ impl ProviderRegistry {
                 (None, m) => (self.default_provider.as_str(), m),
             },
         };
+        // Sessions created before any API key existed are stored as `unconfigured/unconfigured`.
+        // Once a real provider is configured, that sentinel is no longer registered; use the default.
+        if provider_id == "unconfigured" && !self.providers.contains_key(provider_id) {
+            return self.resolve(None);
+        }
         let provider = self
             .providers
             .get(provider_id)
@@ -359,6 +364,12 @@ mod tests {
         assert_eq!(canonical, "openai/gpt-4o-mini");
 
         assert!(reg.resolve(Some("anthropic/claude-sonnet-4")).is_err());
+
+        // A session pinned to the pre-config sentinel follows the current default.
+        let (p, model, canonical) = reg.resolve(Some("unconfigured/unconfigured")).unwrap();
+        assert_eq!(p.id(), "openai");
+        assert_eq!(model, "gpt-4.1");
+        assert_eq!(canonical, "openai/gpt-4.1");
     }
 
     #[test]

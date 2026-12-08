@@ -300,6 +300,19 @@ impl Store {
         Ok(out)
     }
 
+    /// Replace the stored `provider/model` spec. Used when a session still says `unconfigured`
+    /// after a real provider has been configured.
+    pub fn set_session_model(&self, id: &SessionId, model: &str, now: i64) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE sessions SET model = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id.as_str(), model, now],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        Ok(())
+    }
+
     /// Persist the session's current permission mode. The entry tree records the change separately
     /// as a `mode_change` entry; this column is what snapshots and reloads read.
     pub fn set_session_permission_mode(&self, id: &SessionId, mode: PermissionMode, now: i64) -> Result<()> {

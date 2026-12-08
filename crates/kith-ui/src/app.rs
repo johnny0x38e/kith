@@ -1,34 +1,32 @@
-use super::data::{ProfileKind, ToolStatus};
 use super::i18n::t;
+use super::live::{self, UiCmd, UiUpdate};
+use super::transcript::{self, Transcript};
+use futures::StreamExt;
+use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex};
 use gpui_kit::*;
-use std::collections::HashSet;
-use std::time::Duration;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalState {
-    Pending,
-    Allowed { by_rule: bool },
-    Denied,
-}
+use kith_client::SessionSummary;
+use kith_protocol::ids::{PermissionRequestId, SessionId};
 
 pub struct AppView {
-    pub(super) profile: ProfileKind,
-    pub(super) session: [usize; 2],
-    pub(super) drawer_open: [bool; 2],
+    pub(super) drawer_open: bool,
     pub(super) drawer_tab: usize,
-    pub(super) open_tools: HashSet<String>,
-    pub(super) approval: [ApprovalState; 2],
-    /// Set while an approved command is "running" (the prototype finishes it after a short delay).
-    pub(super) approved_running: [bool; 2],
     pub(super) composer: Entity<TextareaState>,
-    /// User messages typed in this run, per profile.
-    pub(super) sent: [Vec<String>; 2],
     pub(super) chat_scroll: ScrollHandle,
-    /// Scroll the conversation to its end on the next render (first paint, profile switch, new message).
+    /// Scroll the conversation to its end on the next render.
     pub(super) stick_bottom: bool,
+    pub(super) link: String,
+    pub(super) sessions: Vec<SessionSummary>,
+    pub(super) current: Option<SessionId>,
+    pub(super) transcript: Transcript,
+    /// Lines typed locally, removed when kithd echoes the same user text.
+    pub(super) outgoing: Vec<String>,
+    pub(super) live: Entity<TextViewState>,
+    epoch: u64,
+    cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,63 +38,41 @@ impl AppView {
                 this.send_message(window, cx);
             }
         });
-
-        let profile = match std::env::var("KITH_PROTO_PROFILE").as_deref() {
-            Ok("daily") => ProfileKind::Daily,
-            _ => ProfileKind::Coding,
-        };
-        let mut drawer_open = [ProfileKind::Coding.drawer_default_open(), ProfileKind::Daily.drawer_default_open()];
-        match std::env::var("KITH_PROTO_DRAWER").as_deref() {
-            Ok("open") => drawer_open = [true, true],
-            Ok("closed") => drawer_open = [false, false],
-            _ => {}
-        }
-        let drawer_tab = std::env::var("KITH_PROTO_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        let open_tools = std::env::var("KITH_PROTO_OPEN_TOOLS")
-            .map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect())
-            .unwrap_or_default();
-        let approval = match std::env::var("KITH_PROTO_APPROVAL").as_deref() {
-            Ok("allowed") => ApprovalState::Allowed { by_rule: false },
-            Ok("denied") => ApprovalState::Denied,
-            _ => ApprovalState::Pending,
-        };
+        let live = cx.new(|cx| TextViewState::markdown("", cx));
+        let (cmd_tx, mut updates) = live::spawn_daemon();
+        cx.spawn(async move |this, cx| {
+            while let Some((epoch, update)) = updates.next().await {
+                if this.update(cx, |view, cx| view.apply_update(epoch, update, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         Self {
-            profile,
-            session: [0, 0],
-            drawer_open,
-            drawer_tab,
-            open_tools,
-            approval: [approval, approval],
-            approved_running: [false, false],
+            drawer_open: true,
+            drawer_tab: 0,
             composer,
-            sent: [Vec::new(), Vec::new()],
             chat_scroll: ScrollHandle::new(),
             stick_bottom: true,
+            link: t("link-connecting").to_string(),
+            sessions: Vec::new(),
+            current: None,
+            transcript: Transcript::default(),
+            outgoing: Vec::new(),
+            live,
+            epoch: 0,
+            cmd_tx,
             _subscriptions: vec![enter],
         }
     }
 
-    pub(super) fn pi(&self) -> usize {
-        self.profile.index()
-    }
-
-    pub(super) fn set_profile(&mut self, profile: ProfileKind, cx: &mut Context<Self>) {
-        self.profile = profile;
-        self.stick_bottom = true;
-        cx.notify();
-    }
-
-    pub(super) fn toggle_tool(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.open_tools.remove(id) {
-            self.open_tools.insert(id.to_string());
-        }
-        cx.notify();
+    pub(super) fn current_session(&self) -> Option<&SessionSummary> {
+        self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
     }
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
-        let i = self.pi();
-        self.drawer_open[i] = !self.drawer_open[i];
+        self.drawer_open = !self.drawer_open;
         cx.notify();
     }
 
@@ -105,35 +81,36 @@ impl AppView {
         Theme::change(next, Some(window), cx);
     }
 
-    pub(super) fn resolve_approval(&mut self, state: ApprovalState, cx: &mut Context<Self>) {
-        let i = self.pi();
-        self.approval[i] = state;
-        if matches!(state, ApprovalState::Allowed { .. }) {
-            self.approved_running[i] = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(2200)).await;
-                this.update(cx, |this, cx| {
-                    this.approved_running[i] = false;
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
+    pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.current.as_ref() == Some(&id) {
+            return;
         }
+        self.epoch = self.epoch.saturating_add(1);
+        self.current = Some(id.clone());
+        self.reset_transcript(cx);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
         cx.notify();
     }
 
-    pub(super) fn tool_status(&self, declared: ToolStatus, is_approval_gated: bool) -> ToolStatus {
-        if !is_approval_gated {
-            return declared;
-        }
-        let i = self.pi();
-        match self.approval[i] {
-            ApprovalState::Pending => ToolStatus::Waiting,
-            ApprovalState::Denied => ToolStatus::Error,
-            ApprovalState::Allowed { .. } if self.approved_running[i] => ToolStatus::Running,
-            ApprovalState::Allowed { .. } => ToolStatus::Done,
-        }
+    pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.epoch = self.epoch.saturating_add(1);
+        self.current = None;
+        self.reset_transcript(cx);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch });
+        cx.notify();
+    }
+
+    fn reset_transcript(&mut self, cx: &mut Context<Self>) {
+        self.transcript = Transcript::default();
+        self.outgoing.clear();
+        self.live.update(cx, |state, cx| state.set_text("", cx));
+        self.stick_bottom = true;
+    }
+
+    pub(super) fn resolve_live(&mut self, id: PermissionRequestId, allow: bool, cx: &mut Context<Self>) {
+        self.transcript.pending.retain(|request| request.id != id);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::Resolve { id, allow });
+        cx.notify();
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,10 +118,55 @@ impl AppView {
         if text.is_empty() {
             return;
         }
-        let i = self.pi();
-        self.sent[i].push(text);
+        self.outgoing.push(text.clone());
+        let _ = self.cmd_tx.unbounded_send(UiCmd::Send(text));
         self.stick_bottom = true;
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn apply_update(&mut self, epoch: u64, update: UiUpdate, cx: &mut Context<Self>) {
+        if epoch != self.epoch {
+            return;
+        }
+        match update {
+            UiUpdate::Link(message) => self.link = message,
+            UiUpdate::Sessions(rows) => {
+                if self.current.is_none() {
+                    self.current = rows.first().map(|session| session.id.clone());
+                }
+                self.sessions = rows;
+            }
+            UiUpdate::Snapshot(snap) => {
+                self.current = Some(snap.id.clone());
+                if let Some(row) = self.sessions.iter_mut().find(|session| session.id == snap.id) {
+                    row.model.clone_from(&snap.model);
+                    row.title.clone_from(&snap.title);
+                    row.permission_mode = snap.permission_mode;
+                    row.status.clone_from(&snap.status);
+                }
+                self.outgoing.clear();
+                self.transcript.apply_snapshot(&snap);
+                let draft = self.transcript.draft.clone();
+                self.live.update(cx, |state, cx| state.set_text(&draft, cx));
+            }
+            UiUpdate::Event(env) => {
+                if self.current.as_ref() != Some(&env.session_id) {
+                    return;
+                }
+                if let kith_protocol::event::AgentEvent::ItemCompleted {
+                    item: kith_protocol::event::ItemDone::Message { message, .. },
+                    ..
+                } = &env.event
+                {
+                    transcript::take_outgoing(&mut self.outgoing, message);
+                }
+                self.transcript.apply_event(&env);
+                let draft = self.transcript.draft.clone();
+                self.live.update(cx, |state, cx| state.set_text(&draft, cx));
+            }
+        }
+        self.stick_bottom = true;
         cx.notify();
     }
 }
@@ -152,7 +174,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let drawer_open = self.drawer_open[self.pi()];
+        let drawer_open = self.drawer_open;
         h_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_resizable("main-split")
                 .child(

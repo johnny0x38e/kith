@@ -1,0 +1,276 @@
+//! Background connection to a local `kithd`.
+//!
+//! GPUI's executor is not asked to run `reqwest`. A dedicated tokio thread owns the HTTP client and
+//! talks to the view through `futures` channels, which any waker can poll. The browser build must
+//! not enable this path: `kith-client/native` pulls reqwest.
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use kith_client::{
+    ClientError, CreateSessionOpts, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary,
+};
+use kith_protocol::event::EventEnvelope;
+use kith_protocol::ids::{PermissionRequestId, SessionId};
+use kith_protocol::permission::PermissionReply;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub(super) enum UiCmd {
+    Send(String),
+    NewSession { epoch: u64 },
+    Open { id: SessionId, epoch: u64 },
+    Resolve { id: PermissionRequestId, allow: bool },
+}
+
+#[derive(Debug)]
+pub(super) enum UiUpdate {
+    Link(String),
+    Sessions(Vec<SessionSummary>),
+    Snapshot(SessionSnapshot),
+    Event(EventEnvelope),
+}
+
+struct LinkOut {
+    tx: UnboundedSender<(u64, UiUpdate)>,
+    epoch: u64,
+}
+
+impl LinkOut {
+    fn send(&self, update: UiUpdate) {
+        let _ = self.tx.unbounded_send((self.epoch, update));
+    }
+}
+
+pub(super) fn session_label(session: &SessionSummary) -> String {
+    if let Some(title) = session.title.as_ref().filter(|title| !title.trim().is_empty()) {
+        return title.clone();
+    }
+    let short: String = session.id.as_str().chars().take(8).collect();
+    format!("{} {short}", super::i18n::t("session-untitled"))
+}
+
+pub(super) fn spawn_daemon() -> (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>) {
+    let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
+    let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
+    let _ = std::thread::Builder::new().name("kith-ui-link".into()).spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_multi_thread().enable_all().build() else {
+            let _ = ui_tx.unbounded_send((0, UiUpdate::Link("failed to start the background runtime".into())));
+            return;
+        };
+        rt.block_on(daemon_loop(cmd_rx, ui_tx));
+    });
+    (cmd_tx, ui_rx)
+}
+
+/// Same home and token rules as the `kith` CLI (`KITH_HOME`, `KITH_TOKEN`, `KITH_URL`).
+fn endpoint() -> Endpoint {
+    let home = kith_home();
+    let explicit = std::env::var("KITH_TOKEN").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let token = explicit.or_else(|| {
+        std::fs::read_to_string(home.join("token")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    });
+    let base_url = std::env::var("KITH_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:7433".into());
+    Endpoint { base_url, token }
+}
+
+fn kith_home() -> PathBuf {
+    if let Ok(path) = std::env::var("KITH_HOME")
+        && !path.trim().is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home).join(".kith");
+    }
+    PathBuf::from(".kith")
+}
+
+fn summary_from_created(created: CreatedSession) -> SessionSummary {
+    SessionSummary {
+        id: created.id,
+        profile_id: created.profile_id,
+        title: None,
+        cwd: created.cwd,
+        model: created.model,
+        permission_mode: created.permission_mode,
+        status: created.status,
+        last_event_seq: 0,
+        created_at: created.created_at,
+        updated_at: created.created_at,
+    }
+}
+
+async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
+    let sessions = client.list_sessions(None, Some(50)).await?;
+    out.send(UiUpdate::Sessions(sessions));
+    Ok(())
+}
+
+async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, ClientError> {
+    client.healthz().await?;
+    out.send(UiUpdate::Link(String::new()));
+    let mut sessions = client.list_sessions(None, Some(50)).await?;
+    if sessions.is_empty() {
+        let created = client.create_session(CreateSessionOpts::default()).await?;
+        sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
+        if sessions.is_empty() {
+            sessions.push(summary_from_created(created));
+        }
+    }
+    let Some(current) = sessions.first().map(|session| session.id.clone()) else {
+        return Err(ClientError::Transport("no session".into()));
+    };
+    out.send(UiUpdate::Sessions(sessions));
+    Ok(current)
+}
+
+/// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
+async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkOut) -> Option<u64> {
+    match client.get_session(id).await {
+        Ok(snap) => {
+            let seq = snap.last_event_seq;
+            out.send(UiUpdate::Snapshot(snap));
+            Some(seq)
+        }
+        Err(err) => {
+            out.send(UiUpdate::Link(err.to_string()));
+            None
+        }
+    }
+}
+
+enum CmdEffect {
+    Stay,
+    Reopen,
+}
+
+async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
+    match cmd {
+        UiCmd::Send(text) => {
+            if let Err(err) = client.send_message(current, text).await {
+                out.send(UiUpdate::Link(err.to_string()));
+            } else {
+                out.send(UiUpdate::Link(String::new()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Resolve { id, allow } => {
+            let reply = if allow { PermissionReply::AllowOnce } else { PermissionReply::Deny { reason: None } };
+            if let Err(err) = client.resolve_permission(current, &id, reply).await {
+                out.send(UiUpdate::Link(err.to_string()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Open { id, epoch } => {
+            out.epoch = epoch;
+            *current = id;
+            CmdEffect::Reopen
+        }
+        UiCmd::NewSession { epoch } => {
+            out.epoch = epoch;
+            match client.create_session(CreateSessionOpts::default()).await {
+                Ok(created) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Link(err.to_string()));
+                    }
+                    *current = created.id;
+                    CmdEffect::Reopen
+                }
+                Err(err) => {
+                    out.send(UiUpdate::Link(err.to_string()));
+                    CmdEffect::Stay
+                }
+            }
+        }
+    }
+}
+
+async fn follow(
+    client: &HttpSseTransport,
+    out: &mut LinkOut,
+    cmds: &mut UnboundedReceiver<UiCmd>,
+    mut current: SessionId,
+    mut after: u64,
+) {
+    loop {
+        let mut stream = match client.subscribe_events(&current, Some(after)).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                out.send(UiUpdate::Link(err.to_string()));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Some(seq) = open_and_publish(client, &current, out).await {
+                    after = seq;
+                }
+                continue;
+            }
+        };
+        // Own the SSE stream on a task that is never cancelled mid-item. The select below only
+        // polls this channel, which keeps an item if the other branch wins.
+        let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
+        let forward = tokio::spawn(async move {
+            while let Some(item) = stream.next().await {
+                if ev_tx.unbounded_send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        loop {
+            tokio::select! {
+                cmd = cmds.next() => {
+                    let Some(cmd) = cmd else {
+                        forward.abort();
+                        return;
+                    };
+                    if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
+                        break;
+                    }
+                }
+                ev = ev_rx.next() => {
+                    match ev {
+                        Some(Ok(env)) => {
+                            if env.seq > 0 {
+                                after = env.seq;
+                            }
+                            out.send(UiUpdate::Event(env));
+                        }
+                        Some(Err(ClientError::ResyncRequired { .. })) | None => break,
+                        Some(Err(err)) => {
+                            out.send(UiUpdate::Link(err.to_string()));
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        forward.abort();
+        if let Some(seq) = open_and_publish(client, &current, out).await {
+            after = seq;
+        }
+    }
+}
+
+async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>) {
+    let client = HttpSseTransport::new(endpoint());
+    let mut out = LinkOut { tx, epoch: 0 };
+    loop {
+        match connect(&client, &out).await {
+            Ok(current) => {
+                let after = open_and_publish(&client, &current, &out).await.unwrap_or(0);
+                follow(&client, &mut out, &mut cmds, current, after).await;
+                return;
+            }
+            Err(err) => {
+                out.send(UiUpdate::Link(err.to_string()));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+}

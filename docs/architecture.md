@@ -164,14 +164,14 @@ flowchart TD
 | `kith-store` | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局（见 §11 与 `docs/data-model.md`） | 含 27 个集成测试 |
 | `kith-i18n` | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化 | 纯 Rust，**wasm32 可编**；详见 §18 |
 | `kith-client` | `Transport` trait、`Endpoint`；后续 HTTP/SSE 与 WASM fetch 实现 | 前端共享 |
-| `kith-ui` | 桌面和浏览器共用的 GPUI 视图 | 只依赖 `kith-client` 和 `kith-protocol`；`gpui` feature 默认关闭 |
+| `kith-ui` | 桌面和浏览器共用的 GPUI 视图 | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd |
 | `kithd` | axum 服务、鉴权、会话调度、事件扇出、插件宿主 | 骨架：`/healthz`、`/v1/version` |
 | `kith` | CLI（clap） | 骨架：命令解析 + stub |
 | `kith-desktop` | 桌面窗口入口 | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14 |
 
 后续新增：`kith-provider-*`（各家 LLM 适配，M0 先放 core 内模块）、`kith-web`（WASM 入口，M2）、`kith-plugin-*`（官方插件）。
 
-依赖方向原则：**UI 层只依赖 `kith-client` + `kith-protocol`**，永远不依赖 core；这样 WASM 构建不会拖入 tokio/sqlite/进程 API。
+依赖方向原则：UI 层不依赖 core。默认构建只依赖 `kith-client`、`kith-protocol`、`kith-i18n`，不拖入 tokio / sqlite / 进程 API。连 kithd 的 tokio 线程只在 `gpui` feature 里。
 
 ---
 
@@ -450,7 +450,18 @@ pub trait Provider: Send + Sync {
   - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
   - **未实现：Anthropic Messages**（仅决定要做，尚无代码）。
   - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
-- 密钥存放：系统钥匙串（macOS Keychain / Windows Credential Manager / libsecret）；kithd 无钥匙串环境时退化为 `0600` 文件。**密钥不进 SQLite**。
+- 密钥只从进程环境变量读取，不进 SQLite，也不写进 `providers.toml`。没有该文件时，`kithd` 看到 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY` 就自动选用对应提供商。有文件时只认文件，格式是提供商条目加环境变量名，例如：
+
+  ```toml
+  default = "deepseek/deepseek-flash"
+
+  [providers.deepseek]
+  kind = "deepseek"
+  api_key_env = "DEEPSEEK_API_KEY"
+  default_model = "deepseek-flash"
+  ```
+
+  启动时再把密钥放进环境：`DEEPSEEK_API_KEY=... just kithd`。系统钥匙串还没做。
 - `MockProvider`（已在骨架）用于单测与离线 demo。
 
 ---
@@ -590,7 +601,7 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 
 ### 14.3 UI 代码组织建议
 
-- M1 起新增 **`kith-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`kith-desktop` 与 `kith-web` 只是各自的薄入口。UI 状态只依赖 `kith-client::Transport`。
+- M1 起新增 **`kith-ui`**（GPUI 视图：聊天、权限弹窗、会话侧栏、设置），**同一份代码**编译成桌面（native）与 Web（wasm32）；`kith-desktop` 与 `kith-web` 只是各自的薄入口。UI 不依赖 core。桌面端连 kithd 用 `HttpSseTransport`（`gpui` feature 才打开 `kith-client/native`），因为列会话、建会话、快照和审批不在 `Transport` trait 上。HTTP 跑在单独的 tokio 线程上。浏览器构建不要打开这个 native feature。
 - Web 构建链用 Rust 工具（`wasm-bindgen-cli` / `trunk`），不引入 Node；具体可照抄 `gpui-kit/crates/story-web`（**其构建脚本未逐行核实**）。
 - **Web 端局限**：工具在 kithd 主机执行，浏览器端不能碰用户本地文件；PWA 离线只能看缓存的会话，不能跑 agent；Service Worker 本质是 JS（Q11）。GPUI 的 WASM 渲染后端与输入法/无障碍在浏览器中的成熟度**未核实**，需 M2 做 spike。
 - 风险管控（Q3，2026-12-08 已决定）：做 spike。`gpui-kit` 已从 `=0.12.0` 升到 `=0.13.0`（`gpui-pre =0.3.16`）并精确锁定。界面抽到 `kith-ui`，桌面和浏览器共用同一份。spike 不可用时再评估回退（桌面端 Web 视图，或改用别的 UI）。

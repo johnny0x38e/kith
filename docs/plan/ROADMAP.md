@@ -89,7 +89,7 @@
 | `kithd` | 完整 HTTP/JSON + SSE 服务：`SessionManager`、`EventHub`、`SessionApprover`、`/v1/sessions`（列表/创建/快照/消息/SSE 断线续传/审批/中断/steer）、loopback 守卫、`~/.kith/token`（0600）与 `Host`/`Origin`/`Content-Type` 安全中间件、PID 文件与 `SIGTERM` 优雅退出、重启对账与恢复 |
 | `kith-client` | 共享 `SseDecoder`（wasm 可编）+ 原生 `HttpSseTransport`（`native` feature，实现 `Transport`） |
 | `kith` CLI | `kith run`（流式输出、中英文终端审批、退出码、`Ctrl+C` 中断）与 `kith daemon start/stop/status` 已实现并通过离线 CI 与 DeepSeek 真机端到端验收；`chat` 与 `plugin` 留待 M3 |
-| 桌面端 | 假数据的 UI 原型（侧栏、聊天、审批卡片、活动抽屉）；文案用占位的 `t()`，还没接 `kith-i18n` |
+| 桌面端 | 连本地 kithd：真实会话、流式聊天、断线后用快照再续订。文案走 Fluent。审批弹窗和可展开工具调用还没做完 |
 | Web 端 | 没有。WASM 已验证 `kith-protocol`、`kith-client`、`kith-i18n` 可编译 |
 | 插件 | `kith-plugin-api` 有契约，主循环已接入 hooks；运行时与具体插件在 M3/M4 实现 |
 | CI | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`）已就绪 |

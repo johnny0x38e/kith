@@ -41,6 +41,7 @@ error-context-overflow = The conversation is too long for this model.
 
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 app-connected = kithd connected
+link-connecting = Connecting…
 toolbar-search = Search and commands
 toolbar-theme-light = Switch to light
 toolbar-theme-dark = Switch to dark
@@ -50,6 +51,7 @@ profile-coding = Coding
 profile-daily = Daily assistant
 sidebar-sessions = Sessions
 sidebar-new-session = New session
+session-untitled = Untitled session
 sidebar-today = Today
 sidebar-earlier = Earlier
 sidebar-workspace-household = Household
@@ -81,6 +83,7 @@ mode-manual = Manual approval
 mode-accept-edits = Accept edits
 mode-auto = Auto
 mode-plan = Plan only
+mode-dont-ask = Don't ask
 drawer-title = Activity
 drawer-tab-tools = Tool activity
 drawer-tab-approvals = Approvals

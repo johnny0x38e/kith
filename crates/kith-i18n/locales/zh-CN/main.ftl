@@ -35,6 +35,7 @@ error-context-overflow = 对话内容超出了该模型的上下文长度。
 
 ## 桌面和 Web 的界面文案。键必须和 `kith-ui` 的查找一致。
 app-connected = kithd 已连接
+link-connecting = 正在连接…
 toolbar-search = 搜索与命令
 toolbar-theme-light = 切换到亮色
 toolbar-theme-dark = 切换到暗色
@@ -44,6 +45,7 @@ profile-coding = 编码
 profile-daily = 日常助手
 sidebar-sessions = 会话
 sidebar-new-session = 新会话
+session-untitled = 未命名会话
 sidebar-today = 今天
 sidebar-earlier = 更早
 sidebar-workspace-household = 家庭
@@ -75,6 +77,7 @@ mode-manual = 手动审批
 mode-accept-edits = 自动接受编辑
 mode-auto = 自动
 mode-plan = 仅规划
+mode-dont-ask = 不询问
 drawer-title = 活动
 drawer-tab-tools = 工具活动
 drawer-tab-approvals = 审批

@@ -1,23 +1,27 @@
 //! Shared GPUI views for the desktop app and, later, the browser.
 //!
-//! Views depend on `kith-client`, `kith-protocol`, and `kith-i18n`. They are compiled only with the
-//! `gpui` feature, so a normal workspace check does not build GPUI. `kith-desktop` is the
-//! native window entry and enables that feature.
+//! Views depend on `kith-client`, `kith-protocol`, and `kith-i18n`. The transcript reducer always
+//! builds, so its tests run without GPUI. Views themselves compile only with the `gpui` feature,
+//! so a normal workspace check does not build GPUI. `kith-desktop` is the native window entry and
+//! enables that feature.
 
 #[cfg(feature = "gpui")]
 mod app;
 #[cfg(feature = "gpui")]
 mod chat;
-#[cfg(feature = "gpui")]
+#[cfg(all(feature = "gpui", test))]
 mod data;
 #[cfg(feature = "gpui")]
 mod drawer;
 #[cfg(feature = "gpui")]
 mod i18n;
 #[cfg(feature = "gpui")]
+mod live;
+#[cfg(feature = "gpui")]
 mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
+mod transcript;
 
 #[cfg(feature = "gpui")]
 mod gpui_app {

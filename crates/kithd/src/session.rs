@@ -483,6 +483,10 @@ impl SessionManager {
     ) -> Result<Vec<SessionMeta>, SessionError> {
         let p = principal.clone();
         let mut metas = self.inner.store.call(move |s| s.list_sessions(&p, profile_id.as_ref(), limit)).await?;
+        for meta in &mut metas {
+            let sid = meta.id.clone();
+            self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
+        }
 
         let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for meta in &mut metas {
@@ -515,6 +519,10 @@ impl SessionManager {
                 Ok((meta, messages))
             })
             .await?;
+
+        let mut meta = meta;
+        let sid = meta.id.clone();
+        self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
         let (status, pending_permissions, live_mode) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -794,6 +802,29 @@ impl SessionManager {
         }
     }
 
+    /// A session created before any provider existed is stored as `unconfigured/...`. Once this
+    /// process has a real provider, rewrite that sentinel to the current default.
+    async fn rewrite_unconfigured_model(&self, id: &SessionId, model: &mut Option<String>) -> Result<(), SessionError> {
+        let Some(stored) = model.as_deref() else {
+            return Ok(());
+        };
+        let provider = stored.split_once('/').map(|(name, _)| name).unwrap_or(stored);
+        if provider != "unconfigured" {
+            return Ok(());
+        }
+        let spec = self.inner.config.providers.default_spec();
+        let current = spec.split_once('/').map(|(name, _)| name).unwrap_or(spec.as_str());
+        if current == "unconfigured" || spec == stored {
+            return Ok(());
+        }
+        let sid = id.clone();
+        let saved = spec.clone();
+        let now = now_ms();
+        self.inner.store.call(move |s| s.set_session_model(&sid, &saved, now)).await?;
+        *model = Some(spec);
+        Ok(())
+    }
+
     /// Verify ownership via SQLite and return the in-memory [`LiveSession`], loading it from
     /// SQLite if it is not yet resident (e.g. after a daemon restart).
     async fn get_or_load(
@@ -803,7 +834,8 @@ impl SessionManager {
     ) -> Result<Arc<LiveSession>, SessionError> {
         let p = principal.clone();
         let sid = session_id.clone();
-        let meta = self.inner.store.call(move |s| s.get_session(&p, &sid)).await?;
+        let mut meta = self.inner.store.call(move |s| s.get_session(&p, &sid)).await?;
+        self.rewrite_unconfigured_model(session_id, &mut meta.model).await?;
 
         {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -1,5 +1,6 @@
-//! Fake data for the UI prototype. Nothing here talks to kithd; shapes mirror `kith-protocol`
-//! (`Risk`, `PermissionMode`, `MemoryScope`) so the real wiring is a swap, not a rewrite.
+//! Fixture data kept for the prototype tests. The live window reads sessions from kithd.
+//! Fields are sample content; the tests only check that each profile has some.
+#![allow(dead_code)]
 
 use kith_protocol::memory::MemoryScope;
 use kith_protocol::permission::Risk;

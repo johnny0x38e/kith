@@ -1,0 +1,182 @@
+//! Pure session view: snapshots replace history, live events append, a resync does not duplicate.
+//!
+//! The desktop window is the only caller, and it is behind the `gpui` feature. This module stays
+//! in the default build so `just test` covers reconnect behavior.
+#![cfg_attr(not(feature = "gpui"), allow(dead_code))]
+
+use kith_client::SessionSnapshot;
+use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart};
+use kith_protocol::ids::ToolCallId;
+use kith_protocol::message::{Message, Role};
+use kith_protocol::permission::PermissionRequest;
+
+#[derive(Debug, Clone)]
+pub(super) struct ToolLine {
+    pub id: ToolCallId,
+    pub name: String,
+    pub detail: String,
+    pub done: bool,
+    pub error: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Transcript {
+    pub messages: Vec<Message>,
+    pub draft: String,
+    pub pending: Vec<PermissionRequest>,
+    pub tools: Vec<ToolLine>,
+    pub last_seq: u64,
+    pub notice: String,
+}
+
+impl Transcript {
+    pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
+        self.messages = snap.messages.clone();
+        self.pending = snap.pending_permissions.clone();
+        self.last_seq = snap.last_event_seq;
+        self.draft.clear();
+        self.tools.clear();
+        self.notice.clear();
+    }
+
+    pub(super) fn apply_event(&mut self, env: &EventEnvelope) {
+        if env.seq > 0 {
+            self.last_seq = self.last_seq.max(env.seq);
+        }
+        match &env.event {
+            AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => self.draft.push_str(text),
+            AgentEvent::ItemStarted { item: ItemStart::ToolCall { tool_call_id, name, input }, .. } => {
+                self.tools.push(ToolLine {
+                    id: tool_call_id.clone(),
+                    name: name.clone(),
+                    detail: brief_input(input),
+                    done: false,
+                    error: false,
+                });
+            }
+            AgentEvent::ItemCompleted { item: ItemDone::Message { message, .. }, .. } => self.push_message(message),
+            AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
+                if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_call_id) {
+                    line.done = true;
+                    line.error = *is_error;
+                    if !summary.is_empty() {
+                        line.detail = summary.clone();
+                    }
+                }
+            }
+            AgentEvent::PermissionRequested { request } => self.pending.push(request.clone()),
+            AgentEvent::PermissionResolved { request_id, .. } => self.pending.retain(|p| &p.id != request_id),
+            AgentEvent::Error { message } => self.notice = message.clone(),
+            _ => {}
+        }
+    }
+
+    fn push_message(&mut self, message: &Message) {
+        self.messages.push(message.clone());
+        if message.role == Role::Assistant {
+            self.draft.clear();
+        }
+    }
+}
+
+/// The view shows a typed line immediately. Drop it when the server echoes that same user text.
+pub(super) fn take_outgoing(outgoing: &mut Vec<String>, message: &Message) {
+    if message.role == Role::User && outgoing.first().is_some_and(|text| text == &message.text()) {
+        outgoing.remove(0);
+    }
+}
+
+fn brief_input(input: &serde_json::Value) -> String {
+    let raw = input
+        .get("command")
+        .and_then(|value| value.as_str())
+        .or_else(|| input.get("path").and_then(|value| value.as_str()))
+        .map(str::to_string)
+        .unwrap_or_else(|| input.to_string());
+    raw.chars().take(80).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kith_protocol::ids::{EntryId, ItemId, ProfileId, SessionId};
+    use kith_protocol::message::ContentBlock;
+    use kith_protocol::permission::PermissionMode;
+
+    fn env(seq: u64, event: AgentEvent) -> EventEnvelope {
+        EventEnvelope { session_id: SessionId::new("s"), seq, ts: 0, event }
+    }
+
+    fn assistant(text: &str) -> Message {
+        Message::assistant(vec![ContentBlock::Text { text: text.into() }])
+    }
+
+    #[test]
+    fn deltas_then_completion_keep_one_assistant_message() {
+        let mut transcript = Transcript::default();
+        let item = ItemId::new("i");
+        transcript.apply_event(&env(
+            1,
+            AgentEvent::ItemDelta { item_id: item.clone(), delta: ItemDelta::Text { text: "hel".into() } },
+        ));
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::ItemDelta { item_id: item.clone(), delta: ItemDelta::Text { text: "lo".into() } },
+        ));
+        assert_eq!(transcript.draft, "hello");
+        transcript.apply_event(&env(
+            3,
+            AgentEvent::ItemCompleted {
+                item_id: item,
+                item: ItemDone::Message { entry: EntryId::new("e"), message: assistant("hello") },
+            },
+        ));
+        assert!(transcript.draft.is_empty());
+        assert_eq!(transcript.messages.len(), 1);
+        assert_eq!(transcript.messages[0].text(), "hello");
+        assert_eq!(transcript.last_seq, 3);
+    }
+
+    #[test]
+    fn echoed_user_text_drops_only_the_matching_outgoing_line() {
+        let mut outgoing = vec!["hi".into(), "hi".into()];
+        take_outgoing(&mut outgoing, &Message::user_text("hi"));
+        assert_eq!(outgoing, vec!["hi".to_string()]);
+        take_outgoing(&mut outgoing, &assistant("hi"));
+        assert_eq!(outgoing, vec!["hi".to_string()]);
+    }
+
+    #[test]
+    fn snapshot_replaces_history_and_drops_a_stale_draft() {
+        let mut transcript = Transcript {
+            draft: "partial".into(),
+            tools: vec![ToolLine {
+                id: ToolCallId::new("t"),
+                name: "bash".into(),
+                detail: String::new(),
+                done: false,
+                error: false,
+            }],
+            last_seq: 4,
+            ..Transcript::default()
+        };
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            profile_id: ProfileId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 9,
+            messages: vec![Message::user_text("hi"), assistant("there")],
+            pending_permissions: vec![],
+        };
+        transcript.apply_snapshot(&snap);
+        assert!(transcript.draft.is_empty());
+        assert!(transcript.tools.is_empty());
+        assert_eq!(transcript.messages.len(), 2);
+        assert_eq!(transcript.last_seq, 9);
+    }
+}
