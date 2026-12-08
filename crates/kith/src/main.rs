@@ -1,8 +1,33 @@
-//! kith: CLI front end. Skeleton: argument parsing only; every subcommand is a stub that says which
-//! milestone implements it.
+//! kith: CLI front end for `kithd`.
 
-use clap::{Parser, Subcommand};
-use kith_client::Endpoint;
+use clap::{Parser, Subcommand, ValueEnum};
+use kith::{default_home, resolve_cli_locale, resolve_token};
+use kith_client::{Endpoint, HttpSseTransport};
+use kith_protocol::ids::{ProfileId, SessionId};
+use kith_protocol::permission::PermissionMode;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliMode {
+    Plan,
+    Manual,
+    AcceptEdits,
+    Auto,
+    DontAsk,
+}
+
+impl From<CliMode> for PermissionMode {
+    fn from(m: CliMode) -> Self {
+        match m {
+            CliMode::Plan => PermissionMode::Plan,
+            CliMode::Manual => PermissionMode::Manual,
+            CliMode::AcceptEdits => PermissionMode::AcceptEdits,
+            CliMode::Auto => PermissionMode::Auto,
+            CliMode::DontAsk => PermissionMode::DontAsk,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "kith", version, about = "Kith command line")]
@@ -10,25 +35,48 @@ struct Cli {
     /// kithd base URL.
     #[arg(long, global = true, env = "KITH_URL", default_value = "http://127.0.0.1:7433")]
     url: String,
-    /// Bearer token (local installs read it from the token file instead).
+    /// Bearer token (defaults to reading `$KITH_HOME/token`).
     #[arg(long, global = true, env = "KITH_TOKEN")]
     token: Option<String>,
+    /// Data directory containing `token` and `kith.db` (defaults to `~/.kith`).
+    #[arg(long, global = true, env = "KITH_HOME")]
+    home: Option<PathBuf>,
+    /// UI language (`en` or `zh-CN`).
+    #[arg(long, global = true, env = "KITH_LOCALE")]
+    locale: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// One-shot headless run: send PROMPT, stream the answer, exit. (M0)
-    Run { prompt: String },
-    /// Interactive chat in the terminal. (M1)
+    /// One-shot run: send PROMPT, stream the answer, handle approvals, exit.
+    Run {
+        prompt: String,
+        /// Continue an existing session id instead of creating a new one.
+        #[arg(long)]
+        session: Option<String>,
+        /// Profile id to use when creating a new session.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Model spec (`provider/model` or bare model id).
+        #[arg(long)]
+        model: Option<String>,
+        /// Working directory for tool execution (defaults to current directory).
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Permission mode override for a new session.
+        #[arg(long, value_enum)]
+        mode: Option<CliMode>,
+    },
+    /// Interactive chat in the terminal. (M3)
     Chat,
-    /// Daemon lifecycle. (M0)
+    /// Daemon lifecycle. (M2: K-045)
     Daemon {
         #[command(subcommand)]
         action: DaemonCmd,
     },
-    /// List / manage plugins. (M1)
+    /// List / manage plugins. (M3)
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,
@@ -51,19 +99,49 @@ enum PluginCmd {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let ep = Endpoint { base_url: cli.url, token: cli.token };
+    let home = cli.home.unwrap_or_else(default_home);
+    let token = resolve_token(cli.token, &home);
+    let locale = resolve_cli_locale(cli.locale.as_deref());
+    let ep = Endpoint { base_url: cli.url, token };
+
     match cli.cmd {
-        Cmd::Run { prompt } => todo_cmd("run", "M0", &format!("prompt={prompt:?} endpoint={}", ep.base_url)),
-        Cmd::Chat => todo_cmd("chat", "M1", ""),
+        Cmd::Run { prompt, session, profile, model, cwd, mode } => {
+            let client = HttpSseTransport::new(ep);
+            let opts = kith::run::RunOptions {
+                prompt,
+                session: session.map(SessionId::new),
+                profile: profile.map(ProfileId::new),
+                model,
+                cwd,
+                mode: mode.map(Into::into),
+            };
+            let stdin = std::io::stdin();
+            let mut reader = stdin.lock();
+            let mut stdout = std::io::stdout();
+            let mut stderr = std::io::stderr();
+            match kith::run::execute_run(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
+                Ok(code) => ExitCode::from(code),
+                Err(err) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Chat => todo_cmd("chat", "M3", ""),
         Cmd::Daemon { action } => todo_cmd(
             match action {
                 DaemonCmd::Start => "daemon start",
                 DaemonCmd::Stop => "daemon stop",
                 DaemonCmd::Status => "daemon status",
             },
-            "M0",
+            "M2",
             "",
         ),
         Cmd::Plugin { action } => todo_cmd(
@@ -73,13 +151,13 @@ async fn main() -> anyhow::Result<()> {
                 PluginCmd::Disable { .. } => "plugin disable",
                 PluginCmd::Reload { .. } => "plugin reload",
             },
-            "M1",
+            "M3",
             "",
         ),
     }
 }
 
-fn todo_cmd(name: &str, milestone: &str, detail: &str) -> anyhow::Result<()> {
+fn todo_cmd(name: &str, milestone: &str, detail: &str) -> ExitCode {
     println!("kith {name}: not implemented yet (planned {milestone}) {detail}");
-    Ok(())
+    ExitCode::SUCCESS
 }

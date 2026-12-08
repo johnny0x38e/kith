@@ -4039,9 +4039,16 @@ name = "kith"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
+ "futures",
  "kith-client",
+ "kith-core",
+ "kith-i18n",
  "kith-protocol",
+ "kithd",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

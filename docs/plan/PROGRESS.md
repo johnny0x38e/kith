@@ -5,13 +5,23 @@
 
 ## 下一步（next up）
 
-1. **`K-044` `kith run` 命令**（流式输出、终端审批询问、退出码与 `kith-i18n` 文案），随后推进 **`K-045` `kith daemon`**、**`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
+1. **`K-045` `kith daemon start/stop/status`**，随后推进 **`K-046` Anthropic Messages provider**、**`K-048` 断线重连不丢事件的集成测试**、**`K-049` 端到端验收**与 **`K-050` GitHub Actions CI**。
 
 ---
 
 ## 2026-12-08
 
-### K-043：`kith-client` 的 HTTP + SSE 传输（native）（本提交）
+### K-044：`kith run` 命令（本提交）
+
+- 在 `crates/kith-i18n/locales/{en,zh-CN}/main.ftl` 成对新增 `cli-*` 文案键（审批提示、风险级别、子代理归属、工具起止、重试提示、停止原因与错误），并通过 `kith-i18n` 双语键集一致测试。
+- 新增 `crates/kith/src/lib.rs` 与 `crates/kith/src/run.rs` 并接入 `crates/kith/src/main.rs`：
+  - 自动读取 `$KITH_HOME/token`（支持 `--token`/`KITH_TOKEN` 覆盖）与 `--locale`/`KITH_LOCALE`/`LC_ALL`/`LANG`。
+  - `kith run <PROMPT>` 支持 `--session`、`--profile`、`--model`、`--cwd`、`--mode`，向 `stdout` 实时流式输出模型文本，向 `stderr` 输出本地化工具状态与重试提示；遇到 `PermissionRequested` 时在终端交互询问（`a` 仅此一次 / `A` 本会话总是允许 / `d` 拒绝 / `d <理由>`），并支持 `Ctrl+C` 发送 `interrupt` 与 `ResyncRequired` 自动拉取快照重连。
+  - 退出码映射：`EndTurn -> 0`、`Error -> 1`、`Denied -> 2`、`MaxSteps`/`MaxTokens`/`BudgetExceeded -> 3`、`Interrupted -> 130`。
+- 新增 `crates/kith/tests/run_cmd.rs`（2 个端到端集成测试）与 `run::tests`（2 个单测），覆盖中文审批写文件（退出码 0）与英文拒绝（退出码 2）。
+- 下一步：`K-045` `kith daemon start/stop/status`。
+
+### K-043：`kith-client` 的 HTTP + SSE 传输（native）（`10cb545`）
 
 - 在 `crates/kith-client/src/sse.rs` 实现纯 Rust 增量 `SseDecoder`（支持字节级任意分片与多字节 UTF-8、`CRLF`/`LF`、`id:`/`event:`/`data:` 及 `resync` 帧解码），同时可供原生与未来的 WASM 传输复用。
 - 在 `crates/kith-client/src/http_sse.rs` 实现 `HttpSseTransport`（置于可选 `native` feature 后，避免 `wasm32` 检查拉入 `reqwest` / `wasm-streams`）：实现 `Transport` trait 及类型化方法（`healthz`、`version`、`create_session`、`list_sessions`、`get_session`、`send_message`、`steer`、`interrupt`、`resolve_permission`、`subscribe_events`），自动附带 Bearer token 与 `Last-Event-ID`，按 HTTP 状态码映射到 `ClientError`。

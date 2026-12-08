@@ -27,6 +27,7 @@ kith-tools = { path = "crates/kith-tools" }
 kith-plugin-api = { path = "crates/kith-plugin-api" }
 kith-core = { path = "crates/kith-core" }
 kith-store = { path = "crates/kith-store" }
+kith-i18n = { path = "crates/kith-i18n" }
 kith-client = { path = "crates/kith-client" }
 
 # external

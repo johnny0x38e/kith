@@ -90,8 +90,8 @@
 | K-040 | 审批、中断、steer 接口 | done | K-023, K-038 | kithd | `POST .../permissions/{pid}`、`.../interrupt`、`.../steer`；审批等待可被中断取消 | `27d723a`；含 `steer` 的 `now` 立即发送选项及 3 个控制面集成测试 |
 | K-041 | loopback 监听和 token 鉴权 | done | K-038 | kithd | 默认只监听 127.0.0.1；`~/.kith/token`（0600）；校验 `Host` / `Origin`，拒绝非 JSON 的 `Content-Type`；解析出 `Principal` | `075f6c0`；Q5 已确认，含 `ensure_personal_principal`、token 文件、`ListenConfig` 及安全鉴权中间件测试 |
 | K-042 | provider 配置与密钥读取 | done | K-003 | kithd, kith-core | 按配置选择 provider 和模型；密钥来自环境变量（如 `DEEPSEEK_API_KEY`）；密钥不进 SQLite | `888e93f`；`ProvidersConfig`/`ProviderRegistry`（`$KITH_HOME/providers.toml` 或环境变量自动发现）并接入 `kithd` |
-| K-043 | `kith-client` 的 HTTP + SSE 传输（native） | done | K-038, K-039 | kith-client | reqwest 实现 `Transport`；能创建会话、发消息、读事件流 | 本提交；`SseDecoder`（wasm 共用）+ `HttpSseTransport`（`native` feature）与回环联调测试 |
-| K-044 | `kith run` 命令 | todo | K-043 | kith | 发送 prompt、流式打印回答；遇到审批在终端询问；退出码反映结果；文案走 `kith-i18n` | |
+| K-043 | `kith-client` 的 HTTP + SSE 传输（native） | done | K-038, K-039 | kith-client | reqwest 实现 `Transport`；能创建会话、发消息、读事件流 | `10cb545`；`SseDecoder`（wasm 共用）+ `HttpSseTransport`（`native` feature）与回环联调测试 |
+| K-044 | `kith run` 命令 | done | K-043 | kith | 发送 prompt、流式打印回答；遇到审批在终端询问；退出码反映结果；文案走 `kith-i18n` | 本提交；支持 `--session`/`--profile`/`--model`/`--cwd`/`--mode`、`zh-CN`/`en` 审批交互、退出码映射与集成测试 |
 | K-045 | `kith daemon start/stop/status` | todo | K-041 | kith, kithd | 启动、停止、查看状态；PID 或 socket 管理；有测试 | |
 | K-046 | Anthropic Messages provider | todo | K-029 | kith-core | 流式、工具调用、thinking 签名块回放；样本测试；`FakeProvider` 不受影响 | Q2 已决定要做 |
 | K-047 | 会话列表和重启后恢复 | done | K-017, K-038 | kithd, kith-store | `GET /v1/sessions`；kithd 重启后可继续旧会话；运行中的 turn 被标记为 `Interrupted` | `de11e15`；`Store::list_sessions`、`GET /v1/sessions` 及重启对账+续聊集成测试 |

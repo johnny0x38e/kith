@@ -32,3 +32,15 @@ error-invalid-locale = 不支持的语言：{ $locale }。
 error-rate-limited = 请求过于频繁，请在 { $seconds } 秒后重试。
 error-provider-auth = 模型服务商拒绝了 API 密钥。
 error-context-overflow = 对话内容超出了该模型的上下文长度。
+
+## CLI 文案（`kith run` / `kith daemon`）。
+cli-permission-prompt = [a] 仅此一次 / [A] 本会话总是允许 / [d] 拒绝 / [d <理由>]：
+cli-permission-risk = 风险级别：{ $risk }
+cli-permission-subagent = 子代理：{ $name }
+cli-tool-started = [工具] { $name }
+cli-tool-done = [工具] { $name }（{ $status }）
+cli-tool-ok = 成功
+cli-tool-error = 失败
+cli-retrying = 将在 { $seconds } 秒后重试（第 { $attempt }/{ $max } 次）……
+cli-stopped = 已停止：{ $reason }
+cli-error = 错误：{ $message }

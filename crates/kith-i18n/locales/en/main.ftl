@@ -38,3 +38,15 @@ error-invalid-locale = Unsupported language: { $locale }.
 error-rate-limited = Too many requests. Try again in { $seconds } seconds.
 error-provider-auth = The model provider rejected the API key.
 error-context-overflow = The conversation is too long for this model.
+
+## CLI strings (`kith run` / `kith daemon`).
+cli-permission-prompt = [a]llow once / [A]lways (session) / [d]eny / [d <reason>]:
+cli-permission-risk = Risk: { $risk }
+cli-permission-subagent = Subagent: { $name }
+cli-tool-started = [tool] { $name }
+cli-tool-done = [tool] { $name } ({ $status })
+cli-tool-ok = ok
+cli-tool-error = error
+cli-retrying = Retrying in { $seconds }s (attempt { $attempt }/{ $max })...
+cli-stopped = Stopped: { $reason }
+cli-error = Error: { $message }

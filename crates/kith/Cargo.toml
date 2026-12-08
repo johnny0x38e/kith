@@ -13,10 +13,19 @@ path = "src/main.rs"
 
 [dependencies]
 kith-protocol.workspace = true
-kith-client.workspace = true
+kith-client = { workspace = true, features = ["native"] }
+kith-i18n.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+futures.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+kith-core.workspace = true
+kithd = { path = "../kithd" }
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
