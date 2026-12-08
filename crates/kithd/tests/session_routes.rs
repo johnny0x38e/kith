@@ -7,13 +7,16 @@ use http_body_util::BodyExt;
 use kith_core::provider::{FakeOutcome, FakeProvider, Provider};
 use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
 use kith_protocol::model::{Principal, Role, WorkspaceKind};
-use kith_protocol::permission::PermissionMode;
+use kith_protocol::permission::{PermissionMode, PermissionReply, RuleScope};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
 use kith_store::{SessionStatus, Store, StoreHandle};
-use kithd::routes::{AppState, CreateSessionResponse, SendMessageResponse, api_router};
+use kithd::routes::{
+    AppState, CreateSessionResponse, InterruptResponse, ResolvePermissionResponse, SendMessageResponse, api_router,
+};
 use kithd::session::{SendDisposition, SessionManager, SessionManagerConfig, SessionSnapshot};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 struct RouteTestEnv {
@@ -247,4 +250,267 @@ async fn healthz_and_version_work_without_authentication() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["name"], "kithd");
     assert_eq!(body["protocol"], kith_protocol::PROTOCOL_VERSION);
+}
+
+async fn wait_for_pending_permission(
+    app: &Router,
+    session_id: &str,
+    principal: Option<Principal>,
+) -> kith_protocol::ids::PermissionRequestId {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (status, body) =
+                send_json(app, Method::GET, &format!("/v1/sessions/{session_id}"), None, principal.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+            if let Some(req) = snap.pending_permissions.first() {
+                return req.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for pending permission")
+}
+
+#[tokio::test]
+async fn resolve_permission_via_http_allows_tool_and_second_resolve_returns_404() {
+    let tmp_out = tempfile::tempdir().unwrap();
+    let target = tmp_out.path().join("approved.txt");
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("tc-1", "write", json!({ "path": target.to_string_lossy(), "content": "ok-http" })),
+        FakeOutcome::text("file written"),
+    ]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app_with_default(env.admin_coding.clone());
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "write it" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let pid = wait_for_pending_permission(&app, created.id.as_str(), None).await;
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/permissions/{pid}", created.id),
+        Some(serde_json::to_value(PermissionReply::AllowOnce).unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let resolved: ResolvePermissionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(resolved.request_id, pid);
+    assert!(resolved.resolved);
+
+    env.sessions.wait_idle(&created.id).await;
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "ok-http");
+
+    // Resolving an already-handled permission request returns 404.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/permissions/{pid}", created.id),
+        Some(serde_json::to_value(PermissionReply::AllowOnce).unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn interrupt_cancels_waiting_approval_and_rejects_member_workspace_rule() {
+    let tmp_out = tempfile::tempdir().unwrap();
+    let target = tmp_out.path().join("cancelled.txt");
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("tc-1", "write", json!({ "path": target.to_string_lossy(), "content": "nope" })),
+        FakeOutcome::text("unused"),
+    ]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app_strict_auth();
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "permission_mode": "manual" })),
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "write cancelled" })),
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let pid = wait_for_pending_permission(&app, created.id.as_str(), Some(env.member.clone())).await;
+
+    // Non-admin member cannot grant a workspace-level AllowAlways rule.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/permissions/{pid}", created.id),
+        Some(
+            serde_json::to_value(PermissionReply::AllowAlways {
+                rule_scope: RuleScope::Workspace,
+                pattern: "*".into(),
+            })
+            .unwrap(),
+        ),
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "forbidden");
+
+    // Interrupt cancels the pending approval wait.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/interrupt", created.id),
+        None,
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let int_resp: InterruptResponse = serde_json::from_value(body).unwrap();
+    assert!(int_resp.interrupted);
+
+    env.sessions.wait_idle(&created.id).await;
+    assert!(!target.exists());
+
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, Some(env.member.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.status, SessionStatus::Interrupted);
+    assert!(snap.pending_permissions.is_empty());
+
+    // Interrupting an idle session succeeds with `interrupted: false`.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/interrupt", created.id),
+        None,
+        Some(env.member.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let int_resp: InterruptResponse = serde_json::from_value(body).unwrap();
+    assert!(!int_resp.interrupted);
+}
+
+#[tokio::test]
+async fn steer_and_send_now_via_http() {
+    let tmp_out = tempfile::tempdir().unwrap();
+    let target = tmp_out.path().join("steered.txt");
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("tc-1", "write", json!({ "path": target.to_string_lossy(), "content": "v1" })),
+        FakeOutcome::text("steered reply"),
+        FakeOutcome::tool("tc-2", "write", json!({ "path": target.to_string_lossy(), "content": "v2" })),
+        FakeOutcome::text("urgent reply"),
+    ]));
+    let env = RouteTestEnv::new(Arc::clone(&provider) as Arc<dyn Provider>);
+    let app = env.app_with_default(env.admin_coding.clone());
+
+    let (_, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // Blank steer is rejected with 400.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/steer", created.id),
+        Some(json!({ "text": "  " })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Pause turn 1 on approval, enqueue a steer, then approve so step 2 sees the steer text.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "step 1" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let pid = wait_for_pending_permission(&app, created.id.as_str(), None).await;
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/steer", created.id),
+        Some(json!({ "text": "add summary" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let steer_resp: SendMessageResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(steer_resp.status, SendDisposition::Queued);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/permissions/{pid}", created.id),
+        Some(serde_json::to_value(PermissionReply::AllowOnce).unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    env.sessions.wait_idle(&created.id).await;
+
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].messages.iter().any(|m| m.text().contains("add summary")));
+
+    // Turn 2 pauses on approval; `steer` with `now: true` interrupts it and delivers immediately.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "start slow" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let _pid2 = wait_for_pending_permission(&app, created.id.as_str(), None).await;
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/steer", created.id),
+        Some(json!({ "text": "urgent switch", "now": true })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.status, SessionStatus::Idle);
+    assert_eq!(snap.messages.last().unwrap().text(), "urgent reply");
 }

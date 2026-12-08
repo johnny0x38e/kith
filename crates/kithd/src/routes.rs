@@ -11,9 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::stream::{self, Stream};
-use kith_protocol::ids::{ProfileId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
 use kith_protocol::model::Principal;
-use kith_protocol::permission::PermissionMode;
+use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,11 +72,36 @@ pub struct SendMessageRequest {
     pub text: String,
 }
 
-/// Response body for `POST /v1/sessions/{id}/messages` (`202 Accepted`).
+/// Response body for `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer` (`202 Accepted`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageResponse {
     pub session_id: SessionId,
     pub status: SendDisposition,
+}
+
+/// Request body for `POST /v1/sessions/{id}/steer`.
+///
+/// When `now` is `true`, interrupts the running turn before delivering `text` (L4 `SendNow`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerRequest {
+    pub text: String,
+    #[serde(default)]
+    pub now: bool,
+}
+
+/// Response body for `POST /v1/sessions/{id}/interrupt`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptResponse {
+    pub session_id: SessionId,
+    pub interrupted: bool,
+}
+
+/// Response body for `POST /v1/sessions/{id}/permissions/{pid}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvePermissionResponse {
+    pub session_id: SessionId,
+    pub request_id: PermissionRequestId,
+    pub resolved: bool,
 }
 
 /// Optional query parameters for `GET /v1/sessions/{id}/events`.
@@ -152,6 +177,9 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
         .route("/v1/sessions/{id}/events", get(session_events))
+        .route("/v1/sessions/{id}/steer", post(steer_session))
+        .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
+        .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .with_state(state)
 }
 
@@ -225,6 +253,46 @@ async fn send_message(
     let session_id = SessionId::new(id);
     let status = state.sessions.send_message(&principal, &session_id, req.text).await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
+}
+
+async fn steer_session(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<SteerRequest>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    if req.text.trim().is_empty() {
+        return Err(ApiError::BadRequest("steer text must not be empty".into()));
+    }
+    let session_id = SessionId::new(id);
+    let status = if req.now {
+        state.sessions.send_now(&principal, &session_id, req.text).await?
+    } else {
+        state.sessions.steer(&principal, &session_id, req.text).await?
+    };
+    Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
+}
+
+async fn interrupt_session(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<InterruptResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let interrupted = state.sessions.interrupt(&principal, &session_id).await?;
+    Ok(Json(InterruptResponse { session_id, interrupted }))
+}
+
+async fn resolve_permission(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path((id, pid)): Path<(String, String)>,
+    Json(reply): Json<PermissionReply>,
+) -> Result<Json<ResolvePermissionResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let request_id = PermissionRequestId::new(pid);
+    state.sessions.resolve_permission(&principal, &session_id, &request_id, reply).await?;
+    Ok(Json(ResolvePermissionResponse { session_id, request_id, resolved: true }))
 }
 
 fn parse_last_event_id(headers: &HeaderMap, query: &EventsQuery) -> Result<Option<u64>, ApiError> {

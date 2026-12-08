@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **`K-040` 审批、中断、steer 接口**：实现 `POST /v1/sessions/{id}/permissions/{pid}`、`POST /v1/sessions/{id}/interrupt`、`POST /v1/sessions/{id}/steer`（含 `send_now`），覆盖审批等待期间被中断取消的测试。
+1. **`K-041` loopback 监听和 token 鉴权**（含 Q5 待定项：M2 先用 loopback TCP + `~/.kith/token`（0600），M3 再加 UDS，需 Johnny 确认后开始）；或并行推进无待定依赖的 **`K-042` provider 配置与密钥读取**、**`K-043` `kith-client` HTTP + SSE 传输**、**`K-046` Anthropic Messages provider**。
 
 ---
 
 ## 2026-12-08
 
-### K-039：SSE 事件流与断线续传（本提交）
+### K-040：审批、中断、steer 接口（本提交）
+
+- 在 `crates/kithd/src/routes.rs` 新增三个会话控制端点：
+  - `POST /v1/sessions/{id}/permissions/{pid}`：接收 `PermissionReply` JSON，委托 `SessionManager::resolve_permission` 校验规则作用域权限并解除审批等待；已处理或不存在的 `pid` 返回 `404`，非管理员尝试授予 `Workspace` 级永久规则返回 `403`。
+  - `POST /v1/sessions/{id}/interrupt`：取消运行中的 turn 及挂起的审批等待，返回 `{ session_id, interrupted }`。
+  - `POST /v1/sessions/{id}/steer`：接收 `{ text, now? }`（空文本返回 `400`），默认按 `steer` 在下次 step 边界注入，`now: true` 时按 L4 `SendNow` 先中断当前 turn 再投递，返回 `202 Accepted`。
+- 在 `crates/kithd/tests/session_routes.rs` 补充 3 个集成测试（`kithd` 共 25 个测试全部通过），覆盖 HTTP 审批通过与重复审批 404、审批等待被 `interrupt` 取消及非管理员 `403` 拦截、`steer` 注入与 `now: true` 抢占。
+- 下一步：确认 Q5 后推进 `K-041`（loopback 监听与 token 鉴权），或先推进 `K-042` / `K-043` / `K-046`。
+
+### K-039：SSE 事件流与断线续传（`7bb9191`）
 
 - 在 `crates/kithd/src/routes.rs` 新增 `GET /v1/sessions/{id}/events` SSE 端点：
   - 解析 `Last-Event-ID` 请求头（并支持 `?after_seq` 查询参数，非法值返回 `400 Bad Request`），在升级为 `text/event-stream` 前先通过 `SessionManager::subscribe` 完成权限和会话存在性校验（缺失或跨用户返回 `404`）。
