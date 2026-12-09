@@ -7,7 +7,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, v_flex};
+use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
 use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -86,7 +86,7 @@ impl AppView {
 
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if cx.theme().is_dark() { ThemeMode::Light } else { ThemeMode::Dark };
-        Theme::change(next, Some(window), cx);
+        super::apply_theme(next, Some(window), cx);
     }
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {

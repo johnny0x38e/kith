@@ -40,9 +40,20 @@ fn title_bar() -> gpui_kit::component::TitleBar {
 }
 
 #[cfg(feature = "gpui")]
+fn apply_theme(mode: gpui_kit::component::ThemeMode, window: Option<&mut gpui_kit::Window>, cx: &mut gpui_kit::App) {
+    #[cfg(target_os = "macos")]
+    cx.set_window_appearance(Some(if mode.is_dark() {
+        gpui_kit::WindowAppearance::Dark
+    } else {
+        gpui_kit::WindowAppearance::Light
+    }));
+    gpui_kit::component::Theme::change(mode, window, cx);
+}
+
+#[cfg(feature = "gpui")]
 mod gpui_app {
 
-    use gpui_kit::component::{Theme, ThemeMode, TitleBar};
+    use gpui_kit::component::{ThemeMode, TitleBar};
     use gpui_kit::*;
 
     /// Open the desktop window. `KITH_SPIKE=1` shows the rendering spike instead of the prototype.
@@ -55,7 +66,7 @@ mod gpui_app {
                 Ok("light") => ThemeMode::Light,
                 _ => ThemeMode::Light,
             };
-            Theme::change(mode, None, cx);
+            super::apply_theme(mode, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
