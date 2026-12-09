@@ -7,7 +7,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, v_flex};
 use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -229,7 +229,7 @@ impl Render for AppView {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new().child(self.render_toolbar(cx)))
+            .child(super::title_bar().child(self.render_toolbar(cx)))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("main-split")

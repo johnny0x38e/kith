@@ -5,7 +5,7 @@
 
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::component::{ActiveTheme as _, TitleBar, VirtualListScrollHandle, v_flex, v_virtual_list};
+use gpui_kit::component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtual_list};
 use gpui_kit::*;
 use std::rc::Rc;
 use std::time::Duration;
@@ -93,7 +93,7 @@ impl Render for SpikeView {
             .size_full()
             .bg(cx.theme().background)
             .child(
-                TitleBar::new().child(
+                super::title_bar().child(
                     div().px_2().text_sm().child(format!("K-051 spike · {row_count} 条历史 + 1 条流式 Markdown")),
                 ),
             )

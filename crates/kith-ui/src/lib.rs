@@ -30,7 +30,18 @@ mod spike;
 mod transcript;
 
 #[cfg(feature = "gpui")]
+const TITLE_BAR_HEIGHT: f32 = 36.0;
+
+#[cfg(feature = "gpui")]
+fn title_bar() -> gpui_kit::component::TitleBar {
+    use gpui_kit::{Styled as _, px};
+    // Balance the bottom border so the controls sit on the window bar's center line.
+    gpui_kit::component::TitleBar::new().h(px(TITLE_BAR_HEIGHT)).pt(px(1.))
+}
+
+#[cfg(feature = "gpui")]
 mod gpui_app {
+
     use gpui_kit::component::{Theme, ThemeMode, TitleBar};
     use gpui_kit::*;
 
@@ -51,6 +62,8 @@ mod gpui_app {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(super::i18n::t("app-name")),
+                    #[cfg(target_os = "macos")]
+                    traffic_light_position: Some(point(px(9.), px((super::TITLE_BAR_HEIGHT - 14.) / 2.))),
                     ..TitleBar::title_bar_options()
                 }),
                 #[cfg(target_os = "linux")]
