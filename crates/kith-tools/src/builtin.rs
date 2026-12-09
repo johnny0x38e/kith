@@ -10,7 +10,7 @@ mod write;
 use crate::tool::Tool;
 use std::sync::Arc;
 
-pub use bash::BashTool;
+pub use bash::{BashTool, CommandAnalysis, SubCommand, WriteRedirect, analyze_command};
 pub use edit::EditTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
