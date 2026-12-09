@@ -157,7 +157,7 @@
 - **目标**：Web 端可用；一个家庭可以多人用；插件能热插拔，有文档和定时任务两个官方插件。
 - **范围**：Web 客户端（GPUI WASM，先做浏览器里的 spike）、WASM 传输、静态托管、PWA（Q11 推荐允许少量静态 JS，待定）；登录、角色、household 升级、audit_log 界面、Restricted 地板规则；插件热插拔、文档插件、定时任务插件、MCP 适配器（Q1 推荐，待定）；Auto 模式（分类器用独立便宜模型，Q8 推荐，待定；R3 永不自动放行）、可选注入探针；subagent 返回检查与 `resume`、后台预先摘要、Gemini provider、待审记忆的确认界面。
 - **完成标准**：浏览器里能完成一次对话；两个家庭成员各有 profile，互相读不到对方的会话和私有记忆；热替换插件不影响进行中的 turn；定时任务以 `dont_ask` 无头运行。
-- **任务**：`K-074`–`K-093`。
+- **任务**：`K-074`–`K-093`、`K-117`–`K-119`。
 
 ### M5 加固与扩展
 
@@ -185,9 +185,9 @@
 
 ### 5.2 architecture §16 里仍是「推荐、未见确认」的问题
 
-Q1（MCP 适配器）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q11（PWA 的 Service Worker）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q15（Web 端单线程 stable）、Q16（数据库加密）。
+Q1（MCP 适配器）、Q6（一人多 workspace）、Q7（沙箱时间与 bypass）、Q8（Auto 分类器）、Q9（Team 执行隔离）、Q11（PWA 的 Service Worker）、Q13（许可证与可见性，骨架里写的 Apache-2.0）、Q16（数据库加密）。
 
-已决定的是 Q2、Q3（2026-12-08：做 spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用）、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q10（2026-12-08：默认 `pending_review`，profile 可自动采纳，Workspace 层始终要审）、Q12（2026-12-08：不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）和 Q17。上面仍列出的问题按推荐排了任务，但标了待定，动手前需要 Johnny 确认。
+已决定的是 Q2、Q3（2026-12-08：做 spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用）、Q4（M2 仅 HTTP+SSE，WebSocket 按需再加）、Q5（M2 先 loopback TCP + token，M3 加 UDS）、Q10（2026-12-08：默认 `pending_review`，profile 可自动采纳，Workspace 层始终要审）、Q12（2026-12-08：不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`）、Q14（工具链与 workspace `rust-version` 统一固定 1.100.1）、Q15（2026-12-09：Web 端沿用单线程 stable）和 Q17。上面仍列出的问题按推荐排了任务，但标了待定，动手前需要 Johnny 确认。
 
 ### 5.3 data-model 里的未决项
 

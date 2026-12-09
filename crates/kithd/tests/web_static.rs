@@ -1,0 +1,64 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use kith_core::provider::FakeProvider;
+use kithd::auth::{AuthConfig, ensure_personal_principal};
+use kithd::open_and_reconcile_store;
+use kithd::routes::{AppState, api_router_with_web};
+use kithd::session::{SessionManager, SessionManagerConfig};
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(web.join("pkg")).unwrap();
+    std::fs::write(web.join("index.html"), "<title>Kith</title>").unwrap();
+    std::fs::write(web.join("pkg/app.wasm"), b"wasm").unwrap();
+    std::fs::write(dir.path().join("secret"), "private").unwrap();
+    let store = open_and_reconcile_store(dir.path()).unwrap();
+    let principal = store.call(ensure_personal_principal).await.unwrap();
+    let sessions = SessionManager::new(store, SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local("token", principal), web);
+
+    for (path, expected, expected_type) in [
+        ("/", StatusCode::OK, Some("text/html")),
+        ("/pkg/app.wasm", StatusCode::OK, Some("application/wasm")),
+        ("/pkg/missing.wasm", StatusCode::NOT_FOUND, None),
+        ("/pkg/%2e%2e/secret", StatusCode::NOT_FOUND, None),
+        ("/v1/sessions", StatusCode::UNAUTHORIZED, None),
+    ] {
+        let req = Request::builder().uri(path).header(header::HOST, "localhost:7433").body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), expected, "{path}");
+        if let Some(mime) = expected_type {
+            assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with(mime));
+        }
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(!body.windows(b"private".len()).any(|part| part == b"private"));
+    }
+    let req = Request::builder()
+        .uri("/v1/sessions")
+        .header(header::HOST, "localhost:7433")
+        .header(header::AUTHORIZATION, "Bearer token")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(body["sessions"].is_array());
+    let req = Request::builder().uri("/").header(header::HOST, "evil.example").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let req = Request::builder()
+        .uri("/")
+        .header(header::HOST, "localhost:7433")
+        .header(header::ORIGIN, "https://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+}

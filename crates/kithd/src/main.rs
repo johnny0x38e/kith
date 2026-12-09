@@ -9,7 +9,7 @@
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
 use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, ensure_personal_principal, load_or_create_token};
-use kithd::routes::{AppState, api_router_with_auth};
+use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::net::SocketAddr;
@@ -38,6 +38,7 @@ fn default_home() -> PathBuf {
 struct CliOverrides {
     home: Option<PathBuf>,
     listen: Option<String>,
+    web_dir: Option<PathBuf>,
 }
 
 fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<CliOverrides> {
@@ -49,6 +50,10 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--home requires a directory path"))?;
                 out.home = Some(PathBuf::from(val));
             }
+            "--web-dir" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--web-dir requires a directory path"))?;
+                out.web_dir = Some(PathBuf::from(val));
+            }
             "--listen" => {
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--listen requires a host:port address"))?;
                 out.listen = Some(val);
@@ -56,6 +61,8 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
             other => {
                 if let Some(val) = other.strip_prefix("--home=") {
                     out.home = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--web-dir=") {
+                    out.web_dir = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--listen=") {
                     out.listen = Some(val.to_owned());
                 } else {
@@ -95,7 +102,9 @@ async fn main() -> anyhow::Result<()> {
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
     let sessions = SessionManager::new(store, session_cfg);
-    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token, principal));
+    let web_dir =
+        cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
+    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local(token, principal), web_dir);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
@@ -137,13 +146,17 @@ mod tests {
             "--home".into(),
             "/tmp/kith-home".into(),
             "--listen=127.0.0.1:7999".into(),
+            "--web-dir".into(),
+            "/tmp/kith-web".into(),
         ])
         .unwrap();
         assert_eq!(parsed.home, Some(PathBuf::from("/tmp/kith-home")));
         assert_eq!(parsed.listen.as_deref(), Some("127.0.0.1:7999"));
+        assert_eq!(parsed.web_dir, Some(PathBuf::from("/tmp/kith-web")));
 
         assert!(parse_cli_args(["kithd".into(), "--bogus".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--home".into()]).is_err());
+        assert!(parse_cli_args(["kithd".into(), "--web-dir".into()]).is_err());
     }
 
     #[tokio::test]

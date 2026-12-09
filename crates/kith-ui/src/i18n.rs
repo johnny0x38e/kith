@@ -21,7 +21,12 @@ thread_local! {
 /// Read `KITH_LOCALE` and point both Fluent and gpui-kit's rust-i18n at it.
 pub fn apply_process_locale() {
     let saved = super::preferences::Preferences::load(&super::live::kith_home()).ok().and_then(|p| p.locale);
-    let raw = std::env::var("KITH_LOCALE").ok().or(saved).unwrap_or_else(|| UI_DEFAULT.to_owned());
+    #[cfg(target_family = "wasm")]
+    let fallback =
+        web_sys::window().and_then(|window| window.navigator().language()).unwrap_or_else(|| UI_DEFAULT.to_owned());
+    #[cfg(not(target_family = "wasm"))]
+    let fallback = UI_DEFAULT.to_owned();
+    let raw = std::env::var("KITH_LOCALE").ok().or(saved).unwrap_or(fallback);
     let locale = normalize_locale(&raw).unwrap_or(UI_DEFAULT);
     set_ui_locale(locale);
 }

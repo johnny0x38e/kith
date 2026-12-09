@@ -11,7 +11,7 @@ just web-spike-build
 ruby -run -e httpd crates/kith-web/www -p 17831 -b 127.0.0.1
 ```
 
-在支持 WebGPU 的浏览器打开 `http://127.0.0.1:17831/`。构建只使用 Rust 工具；上面的 Ruby 命令仅用于本机临时静态服务，不是应用运行时，也可以换成其他静态服务器。`www/pkg` 是生成物，不提交。字体取自 GPUI Kit 0.13.0 的 story-web 示例，对应 SIL OFL 许可证随文件保留。
+在支持 WebGPU 的浏览器打开 `http://127.0.0.1:17831/?spike=1`。构建只使用 Rust 工具；上面的 Ruby 命令仅用于本机临时静态服务，不是应用运行时，也可以换成其他静态服务器。`www/pkg` 是生成物，不提交。字体取自 GPUI Kit 0.13.0 的 story-web 示例，对应 SIL OFL 许可证随文件保留。
 
 ## 浏览器验证
 

@@ -1,10 +1,10 @@
 #![cfg(target_arch = "wasm32")]
 
 use futures::StreamExt;
-use kith_client::{ClientError, Endpoint, FetchSse, Transport};
+use kith_client::{ClientError, CreateSessionOpts, Endpoint, FetchSse, Transport};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta};
-use kith_protocol::ids::{ItemId, SessionId};
+use kith_protocol::ids::{ItemId, ProfileId, SessionId};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -28,6 +28,15 @@ export function setup(payload) {
         if (request.url.endsWith('/missing/events')) {
             return new Response('{"error":{"message":"missing"}}', {status: 404});
         }
+const path = new URL(request.url).pathname;
+        const session = {id:'s1', profile_id:'p1', cwd:null, model:null,
+            permission_mode:'manual', status:'idle', created_at:1};
+        if (path === '/v1/sessions' && request.method === 'POST')
+            return new Response(JSON.stringify(session));
+        if (path === '/v1/sessions' && request.method === 'GET')
+            return new Response(JSON.stringify({sessions:[{...session,title:null,last_event_seq:2,updated_at:1}]}));
+        if (path === '/v1/sessions/s1' && request.method === 'GET')
+            return new Response(JSON.stringify({...session,title:null,leaf_entry_id:null,last_event_seq:2,messages:[],pending_permissions:[]}));
         if (!request.url.endsWith('/events')) return new Response('{}', {status: 200});
         request.signal.addEventListener('abort', () => { aborted = true; });
         const bytes = new TextEncoder().encode(payload);
@@ -86,5 +95,13 @@ async fn sends_commands_and_streams_browser_events() {
     );
     assert_eq!(requests[1]["lastEventId"], "41");
     assert_eq!(requests[1]["accept"], "text/event-stream");
+    let created = transport.create_session(CreateSessionOpts::default()).await.unwrap();
+    assert_eq!(created.id, session);
+    let sessions = transport.list_sessions(Some(&ProfileId::new("p 1&")), Some(50)).await.unwrap();
+    assert_eq!(sessions[0].id, session);
+    let snapshot = transport.get_session(&session).await.unwrap();
+    assert_eq!(snapshot.last_event_seq, 2);
+    let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
+    assert!(requests[4]["url"].as_str().unwrap().ends_with("?profile_id=p+1%26&limit=50"));
     restore();
 }

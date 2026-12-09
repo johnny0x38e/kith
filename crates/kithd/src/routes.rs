@@ -1,6 +1,6 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
-use crate::auth::{AuthConfig, RequestPrincipal, security_and_auth_middleware};
+use crate::auth::{AuthConfig, RequestPrincipal, security_and_auth_middleware, web_security_middleware};
 use crate::plugins::PluginSummary;
 use crate::session::{
     CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
+use tower_http::services::{ServeDir, ServeFile};
 
 /// Shared state passed to API route handlers.
 #[derive(Clone)]
@@ -286,6 +287,16 @@ pub fn api_router(state: AppState) -> Router {
 /// authentication (docs §13, Q5).
 pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
     api_router(state).layer(middleware::from_fn_with_state(auth, security_and_auth_middleware))
+}
+
+/// Add public web assets while keeping API routes protected by bearer authentication.
+pub fn api_router_with_web(state: AppState, auth: AuthConfig, web_dir: PathBuf) -> Router {
+    let web = Router::new()
+        .route_service("/", ServeFile::new(web_dir.join("index.html")))
+        .nest_service("/pkg", ServeDir::new(web_dir.join("pkg")))
+        .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
+        .layer(middleware::from_fn_with_state(auth.clone(), web_security_middleware));
+    api_router_with_auth(state, auth).merge(web)
 }
 
 async fn version() -> Json<Value> {

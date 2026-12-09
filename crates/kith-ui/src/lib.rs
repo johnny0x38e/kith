@@ -5,46 +5,49 @@
 //! so a normal workspace check does not build GPUI. `kith-desktop` is the native window entry and
 //! enables that feature.
 
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod app;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod approval;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
 mod copy_cache;
 #[cfg(all(feature = "gpui", test))]
 mod data;
 mod diff;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod drawer;
 mod file_tree;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod i18n;
 #[cfg(feature = "gpui")]
 mod live;
-#[cfg(feature = "gpui")]
+#[cfg(all(feature = "web", not(feature = "gpui")))]
+#[path = "live_web.rs"]
+mod live;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod preferences;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod settings;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
 mod transcript;
 
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 const TITLE_BAR_HEIGHT: f32 = 36.0;
 
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 fn title_bar() -> gpui_kit::component::TitleBar {
     use gpui_kit::{Styled as _, px};
     // Balance the bottom border so the controls sit on the window bar's center line.
     gpui_kit::component::TitleBar::new().h(px(TITLE_BAR_HEIGHT)).pt(px(1.))
 }
 
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 fn apply_theme(mode: gpui_kit::component::ThemeMode, window: Option<&mut gpui_kit::Window>, cx: &mut gpui_kit::App) {
     #[cfg(target_os = "macos")]
     cx.set_window_appearance(Some(if mode.is_dark() {
@@ -106,3 +109,16 @@ mod gpui_app {
 /// Start the GPUI application. Only available with the `gpui` feature.
 #[cfg(feature = "gpui")]
 pub use gpui_app::run;
+
+/// Open the shared interface in a browser using a session-only bearer token.
+#[cfg(all(feature = "web", not(feature = "gpui")))]
+pub fn open_web(token: String, cx: &mut gpui_kit::App) {
+    use gpui_kit::*;
+    i18n::apply_process_locale();
+    cx.bind_keys([KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None)]);
+    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+        cx.new(|cx| app::AppView::new(live::spawn_daemon(token), window, cx))
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}

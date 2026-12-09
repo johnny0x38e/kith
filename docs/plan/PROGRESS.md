@@ -5,13 +5,21 @@
 
 ## 下一步（next up）
 
-1. **下一步：继续 K-076 的 Web 入口与静态托管；M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余只有待确认的 `K-070`（UDS/named pipe 本机监听）。**
+1. **下一步：继续 K-077 的 Cookie 鉴权与 CORS；M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余只有待确认的 `K-070`（UDS/named pipe 本机监听）。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-076：Web 入口与静态托管
+
+- 确认沿用 Rust stable、单线程和 `wasm-bindgen-cli`。`just web-build` 生成 release 资源，`kithd` 从 `--web-dir`、`KITH_WEB_DIR` 或 `<KITH_HOME>/web` 同源提供页面和 WASM；API 继续使用 Bearer token 鉴权。
+- 浏览器入口连接共享 `kith-ui` 和 `FetchSse`，补充会话、消息、模式与审批接口。令牌只保留在当前页面内存；界面偏好保存在浏览器本地。
+- 静态资源测试覆盖 MIME、路径、Host、Origin 和 API 鉴权。无头 Chrome 使用独立数据目录和本地模拟模型验证错误令牌、对话与刷新恢复；release WASM 约 29 MiB。`just ci` 和浏览器客户端测试通过。
+- 发现共享界面尚不支持 `ask_user` 提问，记录为 K-119。无障碍和系统输入法验证仍分别在 K-117、K-118。
+- 下一步：K-077（Cookie 鉴权与 CORS）。
 
 ### K-074：GPUI WASM 浏览器 spike
 

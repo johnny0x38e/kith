@@ -15,6 +15,118 @@ use wasm_bindgen::prelude::*;
 #[path = "../../kith-ui/src/spike.rs"]
 mod spike;
 
+gpui_kit::assets::icon_assets!(
+    WebAssets,
+    [
+        ALargeSmall,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        ArrowUp,
+        Asterisk,
+        Ban,
+        BatteryCharging,
+        BatteryFull,
+        BatteryLow,
+        BatteryMedium,
+        BatteryWarning,
+        Battery,
+        Bell,
+        BookOpen,
+        Bot,
+        Building2,
+        Calendar,
+        CaseSensitive,
+        ChartPie,
+        Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        ChevronsUpDown,
+        CircleAlert,
+        CircleCheck,
+        CircleUser,
+        CircleX,
+        Close,
+        Copy,
+        Cpu,
+        Dash,
+        Delete,
+        EllipsisVertical,
+        Ellipsis,
+        ExternalLink,
+        EyeOff,
+        Eye,
+        FileText,
+        File,
+        FolderClosed,
+        FolderOpen,
+        Folder,
+        Frame,
+        GalleryVerticalEnd,
+        Github,
+        Globe,
+        HardDrive,
+        HeartOff,
+        Heart,
+        Inbox,
+        Info,
+        Inspector,
+        LayoutDashboard,
+        LoaderCircle,
+        Loader,
+        Map,
+        Maximize,
+        MemoryStick,
+        Menu,
+        Mic,
+        Minimize,
+        Minus,
+        Moon,
+        Network,
+        Palette,
+        PanelBottomOpen,
+        PanelBottom,
+        PanelLeftClose,
+        PanelLeftOpen,
+        PanelLeft,
+        PanelRightClose,
+        PanelRightOpen,
+        PanelRight,
+        Pause,
+        Play,
+        Plus,
+        Redo2,
+        Redo,
+        RefreshCw,
+        Replace,
+        ResizeCorner,
+        RotateCw,
+        Search,
+        Settings2,
+        Settings,
+        SortAscending,
+        SortDescending,
+        SquareTerminal,
+        Square,
+        StarFill,
+        StarOff,
+        Star,
+        Sun,
+        ThumbsDown,
+        ThumbsUp,
+        TriangleAlert,
+        Undo2,
+        Undo,
+        User,
+        WindowClose,
+        WindowMaximize,
+        WindowMinimize,
+        WindowRestore
+    ]
+);
+
 thread_local! {
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
 }
@@ -23,9 +135,9 @@ fn title_bar() -> TitleBar {
     TitleBar::new().h(px(36.)).pt(px(1.))
 }
 
-/// Start the spike in the browser.
+/// Start the browser interface or the rendering spike.
 #[wasm_bindgen]
-pub fn run() {
+pub fn run(token: String, spike: bool) {
     gpui_kit::platform::web_init();
     let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
         false,
@@ -33,9 +145,8 @@ pub fn run() {
         CanvasFontFallback::EmojiAndCjk,
     ));
     let client = Arc::new(platform.fetch_http_client());
-    let app =
-        Application::with_platform(platform).with_http_client(client).with_assets(gpui_kit::assets::Assets::new(""));
-    let launch = |cx: &mut App| {
+    let app = Application::with_platform(platform).with_http_client(client).with_assets(WebAssets);
+    let launch = move |cx: &mut App| {
         gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> = vec![
             Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
@@ -48,6 +159,10 @@ pub fn run() {
             return;
         }
         Theme::change(ThemeMode::Light, None, cx);
+        if !spike {
+            kith_ui::open_web(token, cx);
+            return;
+        }
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| spike::SpikeView::new(window, cx))
         })

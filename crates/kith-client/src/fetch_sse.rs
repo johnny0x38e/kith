@@ -7,15 +7,20 @@ use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::SessionId;
-use serde_json::Value;
+use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestInit, Response};
 
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
-use crate::{ClientError, Endpoint, Transport};
+use crate::{
+    ClientError, CreateSessionOpts, CreatedSession, Endpoint, SendResult, SessionSnapshot, SessionSummary,
+    SetModeResult, Transport,
+};
+use kith_protocol::permission::{PermissionMode, PermissionReply};
 
 /// Browser transport using fetch and a streaming response body.
 #[derive(Clone)]
@@ -34,6 +39,69 @@ impl FetchSse {
 
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    async fn json<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T, ClientError> {
+        let response = self.request(method, path, body, None, None).await?;
+        let text = JsFuture::from(response.text().map_err(js_error)?).await.map_err(js_error)?;
+        let text = text.as_string().ok_or_else(|| ClientError::Transport("invalid response text".into()))?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
+    }
+
+    pub async fn healthz(&self) -> Result<(), ClientError> {
+        self.request("GET", "/healthz", None, None, None).await?;
+        Ok(())
+    }
+
+    pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {
+        let body = serde_json::to_value(opts).map_err(|error| ClientError::Transport(error.to_string()))?;
+        self.json("POST", "/v1/sessions", Some(body)).await
+    }
+
+    pub async fn list_sessions(
+        &self,
+        profile_id: Option<&ProfileId>,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            sessions: Vec<SessionSummary>,
+        }
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        if let Some(profile_id) = profile_id {
+            params.append("profile_id", profile_id.as_str());
+        }
+        if let Some(limit) = limit {
+            params.append("limit", &limit.to_string());
+        }
+        let query: String = params.to_string().into();
+        let path = if query.is_empty() { "/v1/sessions".to_owned() } else { format!("/v1/sessions?{query}") };
+        let body: Body = self.json("GET", &path, None).await?;
+        Ok(body.sessions)
+    }
+
+    pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
+        self.json("GET", &format!("/v1/sessions/{session}"), None).await
+    }
+
+    pub async fn send_message(&self, session: &SessionId, text: impl Into<String>) -> Result<SendResult, ClientError> {
+        self.json("POST", &format!("/v1/sessions/{session}/messages"), Some(json!({ "text": text.into() }))).await
+    }
+
+    pub async fn set_mode(&self, session: &SessionId, mode: PermissionMode) -> Result<SetModeResult, ClientError> {
+        self.json("PUT", &format!("/v1/sessions/{session}/mode"), Some(json!({ "mode": mode }))).await
+    }
+
+    pub async fn resolve_permission(
+        &self,
+        session: &SessionId,
+        request_id: &PermissionRequestId,
+        reply: PermissionReply,
+    ) -> Result<(), ClientError> {
+        let body = serde_json::to_value(reply).map_err(|error| ClientError::Transport(error.to_string()))?;
+        self.request("POST", &format!("/v1/sessions/{session}/permissions/{request_id}"), Some(body), None, None)
+            .await?;
+        Ok(())
     }
 
     async fn request(

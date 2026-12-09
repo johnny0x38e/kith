@@ -71,6 +71,11 @@ desktop:
 # Full pre-commit check / 提交前全套检查
 ci: fmt-check lint test check-desktop check-wasm
 
+# Build browser assets for kithd / 构建 kithd 使用的浏览器资源
+web-build:
+    cargo build --release -p kith-web --target wasm32-unknown-unknown
+    wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
+
 # Build the shared GPUI browser spike / 构建 GPUI 浏览器 spike
 web-spike-build:
     cargo build -p kith-web --target wasm32-unknown-unknown

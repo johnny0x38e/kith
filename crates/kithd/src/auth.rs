@@ -171,6 +171,17 @@ pub fn ensure_personal_principal(store: &Store) -> Result<Principal, StoreError>
     store.ensure_personal_principal(now_ms())
 }
 
+/// Validate the origin and host of requests for public web assets.
+pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request<Body>, next: Next) -> Response {
+    if let Err(resp) = validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts) {
+        return resp;
+    }
+    if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
+        return resp;
+    }
+    next.run(req).await
+}
+
 /// Axum middleware enforcing `Host`, `Origin`, JSON `Content-Type`, and Bearer token auth.
 pub async fn security_and_auth_middleware(
     State(cfg): State<AuthConfig>,

@@ -1,0 +1,253 @@
+//! Browser connection to the same-origin `kithd`.
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::future::{AbortHandle, Abortable};
+use futures::{FutureExt, StreamExt};
+use gloo_timers::future::TimeoutFuture;
+use kith_client::{ClientError, CreatedSession, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
+use kith_protocol::event::EventEnvelope;
+use kith_protocol::ids::{PermissionRequestId, SessionId};
+use kith_protocol::permission::PermissionReply;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub(super) enum UiCmd {
+    Send(String),
+    SetMode { id: SessionId, mode: kith_protocol::permission::PermissionMode },
+    NewSession { epoch: u64 },
+    Open { id: SessionId, epoch: u64 },
+    Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
+}
+
+#[derive(Debug)]
+pub(super) enum UiUpdate {
+    ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
+    Mode(kith_client::SetModeResult),
+    Link(String),
+    Sessions(Vec<SessionSummary>),
+    Snapshot(SessionSnapshot),
+    Event(EventEnvelope),
+}
+
+struct LinkOut {
+    tx: UnboundedSender<(u64, UiUpdate)>,
+    epoch: u64,
+}
+
+impl LinkOut {
+    fn send(&self, update: UiUpdate) {
+        let _ = self.tx.unbounded_send((self.epoch, update));
+    }
+}
+
+pub(super) fn session_label(session: &SessionSummary) -> String {
+    if let Some(title) = session.title.as_ref().filter(|title| !title.trim().is_empty()) {
+        return title.clone();
+    }
+    let short: String = session.id.as_str().chars().take(8).collect();
+    format!("{} {short}", super::i18n::t("session-untitled"))
+}
+
+pub(super) type DaemonLink = (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>);
+
+pub(super) fn spawn_daemon(token: String) -> DaemonLink {
+    let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
+    let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
+    wasm_bindgen_futures::spawn_local(daemon_loop(cmd_rx, ui_tx, token));
+    (cmd_tx, ui_rx)
+}
+
+pub(super) fn kith_home() -> PathBuf {
+    PathBuf::new()
+}
+
+fn summary_from_created(created: CreatedSession) -> SessionSummary {
+    SessionSummary {
+        id: created.id,
+        profile_id: created.profile_id,
+        title: None,
+        cwd: created.cwd,
+        model: created.model,
+        permission_mode: created.permission_mode,
+        status: created.status,
+        last_event_seq: 0,
+        created_at: created.created_at,
+        updated_at: created.created_at,
+    }
+}
+
+async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
+    let sessions = client.list_sessions(None, Some(50)).await?;
+    out.send(UiUpdate::Sessions(sessions));
+    Ok(())
+}
+
+async fn create_session(client: &FetchSse) -> Result<CreatedSession, ClientError> {
+    let prefs =
+        super::preferences::Preferences::load(&kith_home()).map_err(|err| ClientError::Transport(err.to_string()))?;
+    client.create_session(prefs.session_options()).await
+}
+
+async fn connect(client: &FetchSse, out: &LinkOut) -> Result<SessionId, ClientError> {
+    client.healthz().await?;
+    out.send(UiUpdate::Link(String::new()));
+    let mut sessions = client.list_sessions(None, Some(50)).await?;
+    if sessions.is_empty() {
+        let created = create_session(client).await?;
+        sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
+        if sessions.is_empty() {
+            sessions.push(summary_from_created(created));
+        }
+    }
+    let Some(current) = sessions.first().map(|session| session.id.clone()) else {
+        return Err(ClientError::Transport("no session".into()));
+    };
+    out.send(UiUpdate::Sessions(sessions));
+    Ok(current)
+}
+
+/// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
+async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> Option<u64> {
+    match client.get_session(id).await {
+        Ok(snap) => {
+            let seq = snap.last_event_seq;
+            out.send(UiUpdate::Snapshot(snap));
+            Some(seq)
+        }
+        Err(err) => {
+            out.send(UiUpdate::Link(err.to_string()));
+            None
+        }
+    }
+}
+
+enum CmdEffect {
+    Stay,
+    Reopen,
+}
+
+async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
+    match cmd {
+        UiCmd::SetMode { id, mode } => {
+            match client.set_mode(&id, mode).await {
+                Ok(result) => out.send(UiUpdate::Mode(result)),
+                Err(err) => out.send(UiUpdate::Link(err.to_string())),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Send(text) => {
+            if let Err(err) = client.send_message(current, text).await {
+                out.send(UiUpdate::Link(err.to_string()));
+            } else {
+                out.send(UiUpdate::Link(String::new()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Resolve { session, id, reply } => {
+            let result = client.resolve_permission(&session, &id, reply).await;
+            let missing = matches!(result, Err(ClientError::NotFound(_)));
+            out.send(UiUpdate::ApprovalResult { id, result: result.map_err(|err| err.to_string()) });
+            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+        }
+        UiCmd::Open { id, epoch } => {
+            out.epoch = epoch;
+            *current = id;
+            CmdEffect::Reopen
+        }
+        UiCmd::NewSession { epoch } => {
+            out.epoch = epoch;
+            match create_session(client).await {
+                Ok(created) => {
+                    match publish_sessions(client, out).await {
+                        Ok(()) => out.send(UiUpdate::Link(String::new())),
+                        Err(err) => out.send(UiUpdate::Link(err.to_string())),
+                    }
+                    *current = created.id;
+                    CmdEffect::Reopen
+                }
+                Err(err) => {
+                    out.send(UiUpdate::Link(err.to_string()));
+                    CmdEffect::Reopen
+                }
+            }
+        }
+    }
+}
+
+async fn follow(
+    client: &FetchSse,
+    out: &mut LinkOut,
+    cmds: &mut UnboundedReceiver<UiCmd>,
+    mut current: SessionId,
+    mut after: u64,
+) {
+    loop {
+        let mut stream = match client.subscribe(&current, Some(after)).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                out.send(UiUpdate::Link(err.to_string()));
+                TimeoutFuture::new(1000).await;
+                if let Some(seq) = open_and_publish(client, &current, out).await {
+                    after = seq;
+                }
+                continue;
+            }
+        };
+        let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
+        let (abort, registration) = AbortHandle::new_pair();
+        wasm_bindgen_futures::spawn_local(async move {
+            let forward = async move {
+                while let Some(item) = stream.next().await {
+                    if ev_tx.unbounded_send(item).is_err() {
+                        break;
+                    }
+                }
+            };
+            let _ = Abortable::new(forward, registration).await;
+        });
+        loop {
+            futures::select! {
+                cmd = cmds.next().fuse() => {
+                    let Some(cmd) = cmd else { abort.abort(); return; };
+                    if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) { break; }
+                }
+                ev = ev_rx.next().fuse() => {
+                    match ev {
+                        Some(Ok(env)) => {
+                            if env.seq > 0 { after = env.seq; }
+                            out.send(UiUpdate::Event(env));
+                        }
+                        Some(Err(ClientError::ResyncRequired { .. })) | None => break,
+                        Some(Err(err)) => {
+                            out.send(UiUpdate::Link(err.to_string()));
+                            TimeoutFuture::new(1000).await;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        abort.abort();
+        if let Some(seq) = open_and_publish(client, &current, out).await {
+            after = seq;
+        }
+    }
+}
+
+async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>, token: String) {
+    let client = FetchSse::new(Endpoint { base_url: String::new(), token: Some(token) });
+    let mut out = LinkOut { tx, epoch: 0 };
+    loop {
+        match connect(&client, &out).await {
+            Ok(current) => {
+                let after = open_and_publish(&client, &current, &out).await.unwrap_or(0);
+                follow(&client, &mut out, &mut cmds, current, after).await;
+                return;
+            }
+            Err(err) => {
+                out.send(UiUpdate::Link(err.to_string()));
+                TimeoutFuture::new(2000).await;
+            }
+        }
+    }
+}

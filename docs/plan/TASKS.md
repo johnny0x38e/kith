@@ -132,13 +132,13 @@
 | K-115 | 会话侧栏折叠与分隔线                   | done | K-114        | kith-ui                      | 左右面板独立开关；两侧共用拖动手柄的分隔线                                                                                      | 本提交                                                                                                                                                                                                                                           |
 | K-116 | 清理未使用的桌面文案                   | done | K-112        | kith-ui, kith-i18n           | 删掉 `main.ftl` 里桌面已不再引用的 key，或在代码里用上；可在 `i18n_keys.rs` 加反向检查                                          | 本提交。删除 en / zh-CN 各 18 个无引用 key；`i18n_keys.rs` 新增反向检查：`en/main.ftl` 桌面段（`## Desktop` 到下一个 `##`）的每个 key 都必须被 `kith-ui` 用到                                                                                    |
 
-## M4 多端、多用户、插件 — 22 个
+## M4 多端、多用户、插件 — 23 个
 
 | ID    | 标题                            | 状态 | 依赖         | crates                   | 验收标准                                                                            | 备注                                                       |
 | ----- | ------------------------------- | ---- | ------------ | ------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | K-074 | GPUI WASM 浏览器 spike          | done | K-052        | kith-web（新）           | 浏览器里渲染聊天界面；记录输入法、无障碍、性能结论                                  | 本提交；结论见 `docs/research/gpui-web-spike.md`           |
 | K-075 | `kith-client` 的 WASM 传输      | done | K-043        | kith-client              | `web-sys` fetch + 流式解析 SSE；`just check-wasm` 通过                              | 本提交；浏览器测试模拟 fetch，真实 kithd 联调在 K-076 完成 |
-| K-076 | `kith-web` 入口与静态托管       | todo | K-074, K-075 | kith-web, kithd          | kithd 同源托管静态资源；构建不引入 Node（用 Rust 工具）                             | 构建链细节待定                                             |
+| K-076 | `kith-web` 入口与静态托管       | done | K-074, K-075 | kith-web, kithd          | kithd 同源托管静态资源；构建不引入 Node（用 Rust 工具）                             | 本提交；stable 单线程 + wasm-bindgen-cli，kithd 同源托管   |
 | K-077 | Cookie 鉴权与 CORS              | todo | K-076        | kithd                    | `HttpOnly; SameSite=Strict` cookie；跨域需显式 allow-list                           |                                                            |
 | K-078 | PWA                             | todo | K-076        | kith-web                 | 可安装；离线只读缓存的会话                                                          | Q11：Service Worker 需要少量静态 JS，待定                  |
 | K-079 | 口令登录                        | todo | K-041        | kithd, kith-store        | argon2id；短期会话 token；登录失败有限速                                            |                                                            |
@@ -158,6 +158,7 @@
 | K-093 | 待审记忆的确认界面              | todo | K-067, K-054 | kith-ui                  | 提议者或管理员确认 / 拒绝候选记忆；写 audit_log                                     | data-model D3                                              |
 | K-117 | Web 无障碍支持                  | todo | K-076        | kith-web, kith-ui        | 聊天内容和输入控件可被浏览器无障碍树识别，键盘及读屏检查通过                        | K-074 中 canvas 内容未暴露；范围和具体实现随 K-076 确定    |
 | K-118 | Web 中文输入法真机验证          | todo | K-076        | kith-web, kith-ui        | 在真实系统输入法下检查组字、选词、提交及候选框位置，记录结果                        | K-074 只验证自动化文本插入，未验证系统输入法               |
+| K-119 | 提问的桌面和 Web 界面           | todo | K-066, K-076 | kith-ui, kith-client     | 显示并回答 `ask_user` 提问；支持会话恢复、取消与选项或自由文本                      | 当前事件与快照已有提问，但共享界面未显示                   |
 
 ## M5 加固与扩展 — 16 个
 
