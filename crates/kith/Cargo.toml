@@ -18,7 +18,7 @@ kith-i18n.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 futures.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 
 [dev-dependencies]
 axum.workspace = true

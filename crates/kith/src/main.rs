@@ -69,8 +69,24 @@ enum Cmd {
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
     },
-    /// Interactive chat in the terminal. (M3)
-    Chat,
+    /// Interactive chat in the terminal.
+    Chat {
+        /// Continue an existing session id instead of creating a new one.
+        #[arg(long)]
+        session: Option<String>,
+        /// Profile id to use when creating a new session.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Model spec (`provider/model` or bare model id).
+        #[arg(long)]
+        model: Option<String>,
+        /// Working directory for tool execution (defaults to current directory).
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Permission mode override for a new session.
+        #[arg(long, value_enum)]
+        mode: Option<CliMode>,
+    },
     /// Daemon lifecycle (`start` / `stop` / `status`).
     Daemon {
         #[command(subcommand)]
@@ -138,7 +154,31 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat => todo_cmd("chat", "M3", ""),
+        Cmd::Chat { session, profile, model, cwd, mode } => {
+            let client = HttpSseTransport::new(ep);
+            let opts = kith::chat::ChatOptions {
+                session: session.map(SessionId::new),
+                profile: profile.map(ProfileId::new),
+                model,
+                cwd,
+                mode: mode.map(Into::into),
+            };
+            let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
+            let mut stdout = std::io::stdout();
+            let mut stderr = std::io::stderr();
+            match kith::chat::execute_chat(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
         Cmd::Plugin { action } => todo_cmd(
             match action {

@@ -5,13 +5,21 @@
 
 ## 下一步（next up）
 
-1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-069`（`kith chat` 交互式命令行）、`K-071`（用户级服务托管）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-071`（用户级服务托管）；`K-061`（编码模式终端）继续暂放。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
-3. 还没开工的 M3 后端任务有 `K-068`、`K-069`、`K-071`（`K-070` UDS 待定）。
+3. 还没开工的 M3 后端任务有 `K-068`、`K-071`（`K-070` UDS 待定）。
 
 ---
 
 ## 2026-12-09
+
+### K-069：`kith chat` 交互式命令行
+
+- 抽取 `kith::run::drive_turn` 共用单轮事件循环，新增 `UserQuestionAsked`（`ask_user`）终端交互提示（支持编号选选项或自由文本回答），并让审批和提问等待期间均可被中断。
+- 新增 `kith::chat`（`execute_chat` / `execute_chat_with_interrupt`）并在 `kith` CLI 接入 `kith chat` 子命令（支持 `--session`/`--profile`/`--model`/`--cwd`/`--mode`）：新建或恢复会话、多轮流式回复、`Ctrl+C` 中断当前回复后继续留在会话、空闲时 `Ctrl+C` 或 EOF 退出，以及 `/mode`、`/session`、`/help`、`/exit` 命令。
+- 在 `kith-i18n`（`en` 与 `zh-CN`）补齐交互聊天与提问文案，保持中英文键集一致。
+- 新增 `crates/kith/tests/chat_cmd.rs` 离线集成测试，覆盖多轮对话、工具审批、`ask_user` 问答、`/mode` 切换、审批中途中断后继续对话以及 `--session` 恢复会话。
+- 下一步：继续推进 `K-068`（Process runtime 初版与 `kith plugin *`）或 `K-071`（用户级服务托管）。
 
 ### K-073：压缩摘要模型配置与 `PreCompact` 写记忆
 

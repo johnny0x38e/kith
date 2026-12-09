@@ -2,13 +2,38 @@
 //! exit with a code reflecting [`StopReason`].
 
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use kith_client::{ClientError, CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
-use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, StopReason};
+use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, StopReason, UserQuestion};
 use kith_protocol::ids::{ItemId, ProfileId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio::sync::mpsc;
+
+pub(crate) type EventStream = BoxStream<'static, Result<EventEnvelope, ClientError>>;
+
+pub(crate) trait LineInput {
+    async fn next_line(&mut self, buf: &mut String) -> std::io::Result<usize>;
+}
+
+struct SyncLines<'a, R>(&'a mut R);
+
+impl<R: BufRead> LineInput for SyncLines<'_, R> {
+    async fn next_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
+        self.0.read_line(buf)
+    }
+}
+
+pub(crate) struct AsyncLines<'a, R>(pub &'a mut R);
+
+impl<R: AsyncBufRead + Unpin> LineInput for AsyncLines<'_, R> {
+    async fn next_line(&mut self, buf: &mut String) -> std::io::Result<usize> {
+        self.0.read_line(buf).await
+    }
+}
 
 /// Options for one `kith run` invocation.
 #[derive(Debug, Clone)]
@@ -76,12 +101,19 @@ fn stop_reason_label(reason: StopReason) -> &'static str {
     }
 }
 
-fn prompt_for_approval<R: BufRead, WErr: Write>(
+enum PromptOutcome<T> {
+    Value(T),
+    Eof,
+    Interrupted,
+}
+
+async fn prompt_for_approval<R: LineInput, WErr: Write>(
     req: &PermissionRequest,
     locale: &str,
     input: &mut R,
     err: &mut WErr,
-) -> std::io::Result<PermissionReply> {
+    interrupt_rx: &mut Option<&mut mpsc::UnboundedReceiver<()>>,
+) -> std::io::Result<PromptOutcome<PermissionReply>> {
     let i18n = I18n::global();
     writeln!(err)?;
     writeln!(err, "=== {} ===", i18n.t(locale, "permission-title"))?;
@@ -111,49 +143,117 @@ fn prompt_for_approval<R: BufRead, WErr: Write>(
     err.flush()?;
 
     let mut line = String::new();
-    let n = input.read_line(&mut line)?;
+    let read_res = tokio::select! {
+        res = input.next_line(&mut line) => res,
+        () = wait_for_interrupt(interrupt_rx) => return Ok(PromptOutcome::Interrupted),
+    };
+    let n = read_res?;
     if n == 0 {
-        return Ok(PermissionReply::Deny { reason: None });
+        return Ok(PromptOutcome::Eof);
     }
-    Ok(parse_approval_input(&line, &req.resource))
+    Ok(PromptOutcome::Value(parse_approval_input(&line, &req.resource)))
 }
 
-/// Run one turn against `kithd`, streaming assistant text to `out` and tool/approval/error notices
-/// to `err`. Returns the process exit code corresponding to the turn's [`StopReason`].
-pub async fn execute_run<R, WOut, WErr>(
+/// Parse one line of terminal input for an [`UserQuestion`] (`ask_user`).
+///
+/// Accepts a 1-based option number when `question.options` is non-empty, or free text when
+/// `question.allow_free_text` is true (or no options were listed).
+pub fn parse_question_input(line: &str, question: &UserQuestion) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !question.options.is_empty() {
+        if let Ok(idx) = trimmed.parse::<usize>()
+            && (1..=question.options.len()).contains(&idx)
+        {
+            return Some(question.options[idx - 1].clone());
+        }
+        if let Some(matched) = question.options.iter().find(|opt| opt.eq_ignore_ascii_case(trimmed)) {
+            return Some(matched.clone());
+        }
+        if !question.allow_free_text {
+            return None;
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+async fn prompt_for_question<R: LineInput, WErr: Write>(
+    question: &UserQuestion,
+    locale: &str,
+    input: &mut R,
+    err: &mut WErr,
+    interrupt_rx: &mut Option<&mut mpsc::UnboundedReceiver<()>>,
+) -> std::io::Result<PromptOutcome<String>> {
+    let i18n = I18n::global();
+    writeln!(err)?;
+    writeln!(err, "=== {} ===", i18n.t(locale, "cli-question-title"))?;
+    writeln!(err, "{}", question.question)?;
+    for (i, opt) in question.options.iter().enumerate() {
+        writeln!(err, "  {}. {opt}", i + 1)?;
+    }
+    let prompt_key = if question.options.is_empty() {
+        "cli-question-prompt"
+    } else if question.allow_free_text {
+        "cli-question-options-prompt"
+    } else {
+        "cli-question-options-only-prompt"
+    };
+    loop {
+        write!(err, "{} ", i18n.t(locale, prompt_key))?;
+        err.flush()?;
+        let mut line = String::new();
+        let read_res = tokio::select! {
+            res = input.next_line(&mut line) => res,
+            () = wait_for_interrupt(interrupt_rx) => return Ok(PromptOutcome::Interrupted),
+        };
+        let n = read_res?;
+        if n == 0 {
+            return Ok(PromptOutcome::Eof);
+        }
+        if let Some(answer) = parse_question_input(&line, question) {
+            return Ok(PromptOutcome::Value(answer));
+        }
+    }
+}
+
+pub(crate) async fn wait_for_interrupt(rx: &mut Option<&mut mpsc::UnboundedReceiver<()>>) {
+    match rx {
+        Some(ch) => {
+            if ch.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}
+
+/// Consume events from `stream` for one turn until [`AgentEvent::TurnFinished`], streaming text
+/// to `out`, printing tool/retry/error notices to `err`, and handling approvals, `ask_user`
+/// questions, `ResyncRequired`, and interrupts.
+#[expect(clippy::too_many_arguments)]
+pub(crate) async fn drive_turn<R, WOut, WErr>(
     client: &HttpSseTransport,
-    opts: RunOptions,
+    session_id: &SessionId,
+    stream: &mut EventStream,
+    last_seq: &mut u64,
     locale: &str,
     input: &mut R,
     out: &mut WOut,
     err: &mut WErr,
-) -> anyhow::Result<u8>
+    mut interrupt_rx: Option<&mut mpsc::UnboundedReceiver<()>>,
+) -> anyhow::Result<StopReason>
 where
-    R: BufRead,
+    R: LineInput,
     WOut: Write,
     WErr: Write,
 {
     let i18n = I18n::global();
-    let session_id = match opts.session {
-        Some(id) => id,
-        None => {
-            let cwd = opts.cwd.or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()));
-            let created = client
-                .create_session(CreateSessionOpts {
-                    profile_id: opts.profile,
-                    cwd,
-                    model: opts.model,
-                    permission_mode: opts.mode,
-                })
-                .await?;
-            created.id
-        }
-    };
-
-    let mut stream = client.subscribe_events(&session_id, None).await?;
-    client.send_message(&session_id, opts.prompt).await?;
-
-    let mut last_seq = 0u64;
     let mut streamed_text = false;
     let mut last_char_newline = true;
     let mut tool_names: HashMap<ItemId, String> = HashMap::new();
@@ -161,8 +261,11 @@ where
     loop {
         let next = tokio::select! {
             item = stream.next() => item,
-            _ = tokio::signal::ctrl_c() => {
-                let _ = client.interrupt(&session_id).await;
+            () = wait_for_interrupt(&mut interrupt_rx) => {
+                writeln!(err)?;
+                writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
+                err.flush()?;
+                let _ = client.interrupt(session_id).await;
                 continue;
             }
         };
@@ -173,7 +276,7 @@ where
 
         match item {
             Ok(env) => {
-                last_seq = env.seq;
+                *last_seq = env.seq.max(*last_seq);
                 match env.event {
                     AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => {
                         if !text.is_empty() {
@@ -220,8 +323,43 @@ where
                             out.flush()?;
                             last_char_newline = true;
                         }
-                        let reply = prompt_for_approval(&request, locale, input, err)?;
-                        client.resolve_permission(&session_id, &request.id, reply).await?;
+                        match prompt_for_approval(&request, locale, input, err, &mut interrupt_rx).await? {
+                            PromptOutcome::Value(reply) => {
+                                client.resolve_permission(session_id, &request.id, reply).await?;
+                            }
+                            PromptOutcome::Eof => {
+                                client
+                                    .resolve_permission(session_id, &request.id, PermissionReply::Deny { reason: None })
+                                    .await?;
+                            }
+                            PromptOutcome::Interrupted => {
+                                writeln!(err)?;
+                                writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
+                                err.flush()?;
+                                let _ = client.interrupt(session_id).await;
+                            }
+                        }
+                    }
+                    AgentEvent::UserQuestionAsked { question } => {
+                        if streamed_text && !last_char_newline {
+                            writeln!(out)?;
+                            out.flush()?;
+                            last_char_newline = true;
+                        }
+                        match prompt_for_question(&question, locale, input, err, &mut interrupt_rx).await? {
+                            PromptOutcome::Value(answer) => {
+                                client.answer_question(session_id, &question.id, answer).await?;
+                            }
+                            PromptOutcome::Eof => {
+                                let _ = client.interrupt(session_id).await;
+                            }
+                            PromptOutcome::Interrupted => {
+                                writeln!(err)?;
+                                writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
+                                err.flush()?;
+                                let _ = client.interrupt(session_id).await;
+                            }
+                        }
                     }
                     AgentEvent::RetryScheduled { attempt, max_attempts, delay_ms } => {
                         let seconds = delay_ms.div_ceil(1000);
@@ -265,27 +403,67 @@ where
                             )?;
                             err.flush()?;
                         }
-                        return Ok(exit_code_for_stop(reason));
+                        return Ok(reason);
                     }
                     AgentEvent::TurnStarted { .. }
                     | AgentEvent::ItemStarted { .. }
                     | AgentEvent::ItemDelta { .. }
                     | AgentEvent::ItemCompleted { .. }
                     | AgentEvent::PermissionResolved { .. }
-                    | AgentEvent::UserQuestionAsked { .. }
                     | AgentEvent::UserQuestionAnswered { .. }
                     | AgentEvent::TodoUpdated { .. }
                     | AgentEvent::UsageUpdated { .. } => {}
                 }
             }
             Err(ClientError::ResyncRequired { .. }) => {
-                let snap = client.get_session(&session_id).await?;
-                last_seq = snap.last_event_seq.max(last_seq);
-                stream = client.subscribe_events(&session_id, Some(last_seq)).await?;
+                let snap = client.get_session(session_id).await?;
+                *last_seq = snap.last_event_seq.max(*last_seq);
+                *stream = client.subscribe_events(session_id, Some(*last_seq)).await?;
             }
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+/// Run one turn against `kithd`, streaming assistant text to `out` and tool/approval/error notices
+/// to `err`. Returns the process exit code corresponding to the turn's [`StopReason`].
+pub async fn execute_run<R, WOut, WErr>(
+    client: &HttpSseTransport,
+    opts: RunOptions,
+    locale: &str,
+    input: &mut R,
+    out: &mut WOut,
+    err: &mut WErr,
+) -> anyhow::Result<u8>
+where
+    R: BufRead,
+    WOut: Write,
+    WErr: Write,
+{
+    let session_id = match opts.session {
+        Some(id) => id,
+        None => {
+            let cwd = opts.cwd.or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()));
+            let created = client
+                .create_session(CreateSessionOpts {
+                    profile_id: opts.profile,
+                    cwd,
+                    model: opts.model,
+                    permission_mode: opts.mode,
+                })
+                .await?;
+            created.id
+        }
+    };
+
+    let mut stream = client.subscribe_events(&session_id, None).await?;
+    client.send_message(&session_id, opts.prompt).await?;
+
+    let mut last_seq = 0u64;
+    let mut lines = SyncLines(input);
+    let reason =
+        drive_turn(client, &session_id, &mut stream, &mut last_seq, locale, &mut lines, out, err, None).await?;
+    Ok(exit_code_for_stop(reason))
 }
 
 #[cfg(test)]
@@ -316,5 +494,26 @@ mod tests {
         assert_eq!(exit_code_for_stop(StopReason::MaxSteps), 3);
         assert_eq!(exit_code_for_stop(StopReason::BudgetExceeded), 3);
         assert_eq!(exit_code_for_stop(StopReason::Interrupted), 130);
+    }
+
+    #[test]
+    fn question_input_parsing_resolves_option_numbers_and_free_text() {
+        let q = UserQuestion {
+            id: kith_protocol::ids::QuestionId::new("q1"),
+            session_id: SessionId::new("s1"),
+            question: "Pick a language".into(),
+            options: vec!["Rust".into(), "Go".into()],
+            allow_free_text: true,
+        };
+        assert_eq!(parse_question_input("1\n", &q), Some("Rust".into()));
+        assert_eq!(parse_question_input("2", &q), Some("Go".into()));
+        assert_eq!(parse_question_input("go", &q), Some("Go".into()));
+        assert_eq!(parse_question_input("Zig", &q), Some("Zig".into()));
+        assert_eq!(parse_question_input("   \n", &q), None);
+
+        let strict = UserQuestion { allow_free_text: false, ..q };
+        assert_eq!(parse_question_input("Zig", &strict), None);
+        assert_eq!(parse_question_input("3", &strict), None);
+        assert_eq!(parse_question_input("2", &strict), Some("Go".into()));
     }
 }
