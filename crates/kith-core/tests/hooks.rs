@@ -50,7 +50,7 @@ impl Hook for RecordingHook {
             HookEvent::PreToolUse { tool, .. } => format!("PreToolUse:{tool}"),
             HookEvent::PostToolUse { tool, is_error, .. } => format!("PostToolUse:{tool}:{is_error}"),
             HookEvent::PostToolBatch { count, error_count, .. } => format!("PostToolBatch:{count}:{error_count}"),
-            HookEvent::PreCompact { .. } => "PreCompact".into(),
+            HookEvent::PreCompact { messages, .. } => format!("PreCompact:{}", messages.len()),
             HookEvent::Stop { step, .. } => format!("Stop:{step}"),
             HookEvent::SessionEnd { .. } => "SessionEnd".into(),
         };
@@ -95,7 +95,7 @@ async fn all_loop_hooks_fire_in_order() {
         hook.events(),
         vec![
             "UserPromptSubmit:read a",
-            "PreCompact",
+            "PreCompact:2",
             "PreStep:0",
             "PreToolUse:read",
             "PostToolUse:read:false",

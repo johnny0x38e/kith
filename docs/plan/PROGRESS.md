@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-069`（`kith chat` 交互式命令行）、`K-071`（用户级服务托管）、`K-073`（压缩摘要模型配置与 `PreCompact` 写记忆）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-069`（`kith chat` 交互式命令行）、`K-071`（用户级服务托管）；`K-061`（编码模式终端）继续暂放。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
-3. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
+3. 还没开工的 M3 后端任务有 `K-068`、`K-069`、`K-071`（`K-070` UDS 待定）。
 
 ---
 
 ## 2026-12-09
+
+### K-073：压缩摘要模型配置与 `PreCompact` 写记忆
+
+- 在 `kith-protocol` 的 `ModelPrefs` 增加可选字段 `compaction_model`（`provider/model` 或裸模型名，未配时沿用会话当前模型）；在 `kith-plugin-api` 的 `HookEvent::PreCompact` 附带待压缩消息列表（已剥离 `Thinking` 块）。
+- 在 `kith-core::compaction` 实现 `ProviderSummarizer`（按架构文档 §6 固定六节模板生成滚动摘要，直调 `Provider::stream` 且关闭工具与思考，溢出时按 L8 丢弃最旧消息单元重试）和 `MemoryExtractor` / `ProviderMemoryExtractor`（结构化 JSON 抽取最多 5 条候选记忆，支持溢出重试与代码块剥离）。
+- 在 `kith-store::memory_plugin` 新增 `StoreMemoryProvider::remember_with_provenance` 与 `PreCompactMemoryHook`，在压缩前读取已有记忆去重后写入候选记忆（记录 `session_id` 与 `note = "pre_compact"`，默认 `pending_review`，Workspace 层始终需确认），并写穿对应层的 `MEMORY.md`；抽取异常时只记警告，不阻塞压缩。
+- 在 `kithd` 的 `SessionManager` 接入 `compaction_model` 解析（解析失败回退到会话模型）、`ProviderSummarizer` 及按 Profile 记忆插件开关挂载的 `PreCompactMemoryHook`。
+- 单测与集成测试覆盖配置序列化、摘要与抽取溢出重试、去重与容错，以及 `kithd` 端到端路由到独立 `compaction_model` 与写入待审记忆。
+- 下一步：继续推进 `K-069`（`kith chat` 交互式命令行）或 `K-068`（Process runtime 初版与 `kith plugin *`）。
 
 ### K-066：`ask_user` 工具
 

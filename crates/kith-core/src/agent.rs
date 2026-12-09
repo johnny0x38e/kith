@@ -7,7 +7,9 @@
 //! ```
 
 use crate::audit::{ToolAudit, now_ms};
-use crate::compaction::{CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact};
+use crate::compaction::{
+    CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact, strip_thinking,
+};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
@@ -897,19 +899,25 @@ impl Agent {
         if !force && !self.compaction.should_compact(session.estimated_context_tokens(), window) {
             return Ok(());
         }
-        if let Some(s) = &self.summarizer
-            && self.compaction.split_point(&session.messages) > 0
-        {
-            let _ = self.run_hooks(&HookEvent::PreCompact { session: session.id.clone() }).await;
-            let item_id = ItemId::new(session.fresh_id("item"));
-            self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
-            if let Some((msgs, before, after)) = compact(&self.compaction, &session.messages, s.as_ref()).await? {
-                session.messages = msgs;
-                session.last_input_tokens = None;
-                self.sink.emit(AgentEvent::ItemCompleted {
-                    item_id,
-                    item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
-                });
+        if let Some(s) = &self.summarizer {
+            let split = self.compaction.split_point(&session.messages);
+            if split > 0 {
+                let _ = self
+                    .run_hooks(&HookEvent::PreCompact {
+                        session: session.id.clone(),
+                        messages: strip_thinking(&session.messages[..split]),
+                    })
+                    .await;
+                let item_id = ItemId::new(session.fresh_id("item"));
+                self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
+                if let Some((msgs, before, after)) = compact(&self.compaction, &session.messages, s.as_ref()).await? {
+                    session.messages = msgs;
+                    session.last_input_tokens = None;
+                    self.sink.emit(AgentEvent::ItemCompleted {
+                        item_id,
+                        item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
+                    });
+                }
             }
         }
         Ok(())

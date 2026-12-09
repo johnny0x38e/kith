@@ -85,6 +85,10 @@ pub struct ModelPrefs {
     /// `provider/model`, e.g. `deepseek/deepseek-flash`. `None` = workspace default.
     #[serde(default)]
     pub default: Option<String>,
+    /// Optional `provider/model` (or bare model id) used for compaction summaries and
+    /// `PreCompact` memory extraction. `None` = reuse the session's active model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_model: Option<String>,
     #[serde(default)]
     pub thinking: ThinkingSetting,
 }
@@ -321,5 +325,17 @@ mod tests {
         let c: ProfileConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(c, ProfileConfig::default());
         assert_eq!(c.memory.recall_limit, 8);
+        assert_eq!(c.model.compaction_model, None);
+    }
+
+    #[test]
+    fn compaction_model_round_trips_in_json() {
+        let mut c = ProfileConfig::default();
+        c.model.default = Some("anthropic/claude-sonnet-4".into());
+        c.model.compaction_model = Some("deepseek/deepseek-flash".into());
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains("compaction_model"));
+        let decoded: ProfileConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, c);
     }
 }

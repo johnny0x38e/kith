@@ -686,3 +686,118 @@ async fn memory_plugin_toggle_controls_tools_and_prompt_injection() {
     assert!(!reqs[1].system.contains("喜欢简洁回答"));
     assert!(reqs[1].tools.iter().all(|t| !t.name.starts_with("memory.")));
 }
+
+#[tokio::test]
+async fn compaction_uses_profile_compaction_model_and_precompact_writes_pending_memory() {
+    use kith_core::compaction::CompactionPolicy;
+    use kith_core::provider::ProviderRegistry;
+    use kith_protocol::event::{ItemDone, ItemStart};
+    use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
+    use kith_protocol::profile::PluginSetting;
+    use kith_store::layout::DataLayout;
+    use kith_store::memory_markdown::memory_markdown_path;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    let raw_store = Store::open(layout.db_path()).unwrap();
+    let ws = WorkspaceId::new("w1");
+    let uid = UserId::new("u1");
+    let pid = ProfileId::new("p1");
+    raw_store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Home", "en", &uid, "Johnny", 1).unwrap();
+    let boot = Principal {
+        workspace_id: ws.clone(),
+        user_id: uid.clone(),
+        profile_id: ProfileId::new("boot"),
+        role: Role::Admin,
+    };
+    let mut tmpl = template_by_id(TEMPLATE_CODING).unwrap();
+    tmpl.config.model.compaction_model = Some("cheap/mini-1".into());
+    tmpl.config.limits.compact_cap_tokens = Some(120);
+    tmpl.config.memory.auto_adopt = false;
+    raw_store.create_profile(&boot, &uid, &pid, "coding", &tmpl, 1).unwrap();
+    let principal = raw_store.principal(&ws, &uid, &pid).unwrap();
+
+    // Second profile with compaction_model set, but memory plugin disabled.
+    let pid_no_mem = ProfileId::new("p2");
+    let mut tmpl_no_mem = tmpl.clone();
+    tmpl_no_mem.config.plugins.insert(kith_protocol::plugins::MEMORY.into(), PluginSetting::off());
+    raw_store.create_profile(&boot, &uid, &pid_no_mem, "no-mem", &tmpl_no_mem, 1).unwrap();
+    let principal_no_mem = raw_store.principal(&ws, &uid, &pid_no_mem).unwrap();
+
+    let store = StoreHandle::spawn(raw_store).unwrap();
+
+    let main_provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("turn-1 answer"),
+        FakeOutcome::text("turn-2 answer after compaction"),
+        FakeOutcome::text("no-mem turn-1"),
+        FakeOutcome::text("no-mem turn-2"),
+    ]));
+    // Cheap compaction provider receives:
+    // 1. PreCompact memory extraction (session 1)
+    // 2. Compaction summary (session 1)
+    // 3. Compaction summary (session 2 — memory disabled, so no PreCompact extraction call)
+    let cheap_provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text(
+            r#"{"memories":[{"scope":"profile","content":"Always run just ci before pushing","tags":["ci"]}]}"#,
+        ),
+        FakeOutcome::text("## Goal\nShip K-073\n## Next step\nVerify tests"),
+        FakeOutcome::text("## Goal\nNo-memory session summary"),
+    ]));
+
+    let registry =
+        ProviderRegistry::single(main_provider.clone(), "main-1").with_provider("cheap", cheap_provider.clone());
+    let mut cfg = SessionManagerConfig::with_providers(registry);
+    cfg.data_layout = Some(layout.clone());
+    cfg.compaction_policy = CompactionPolicy { keep_recent_tokens: 20, ..CompactionPolicy::default() };
+    let mgr = SessionManager::new(store.clone(), cfg);
+
+    // Session 1: memory enabled + compaction_model = cheap/mini-1.
+    let meta = mgr.create_session(&principal, CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&principal, &meta.id, None).await.unwrap();
+    mgr.send_message(&principal, &meta.id, "alpha ".repeat(140)).await.unwrap();
+    let _ = collect_until_turn_finished(&mut sub).await;
+
+    mgr.send_message(&principal, &meta.id, "short second turn".into()).await.unwrap();
+    let events = collect_until_turn_finished(&mut sub).await;
+    assert!(events.iter().any(|e| matches!(e.event, AgentEvent::ItemStarted { item: ItemStart::Compaction, .. })));
+    assert!(
+        events.iter().any(|e| matches!(e.event, AgentEvent::ItemCompleted { item: ItemDone::Compaction { .. }, .. }))
+    );
+
+    // Candidate memory written by PreCompact hook as pending_review with session provenance.
+    let p_check = principal.clone();
+    let memories = store.call(move |s| s.list_memories(&p_check, None, true, 20)).await.unwrap();
+    assert_eq!(memories.len(), 1);
+    assert_eq!(memories[0].scope, MemoryScope::Profile);
+    assert_eq!(memories[0].content, "Always run just ci before pushing");
+    assert_eq!(memories[0].status, MemoryStatus::PendingReview);
+    assert_eq!(memories[0].source, MemorySource::Agent);
+    assert_eq!(memories[0].provenance.session_id.as_ref(), Some(&meta.id));
+    assert_eq!(memories[0].provenance.note.as_deref(), Some("pre_compact"));
+
+    let md = std::fs::read_to_string(memory_markdown_path(&layout, &principal, MemoryScope::Profile).unwrap()).unwrap();
+    assert!(md.contains("Always run just ci before pushing"));
+
+    // Session 2: memory disabled -> compaction still uses cheap/mini-1 to summarize, skips extraction.
+    let meta2 = mgr.create_session(&principal_no_mem, CreateSessionParams::default()).await.unwrap();
+    let mut sub2 = mgr.subscribe(&principal_no_mem, &meta2.id, None).await.unwrap();
+    mgr.send_message(&principal_no_mem, &meta2.id, "beta ".repeat(140)).await.unwrap();
+    let _ = collect_until_turn_finished(&mut sub2).await;
+
+    mgr.send_message(&principal_no_mem, &meta2.id, "second turn no mem".into()).await.unwrap();
+    let events2 = collect_until_turn_finished(&mut sub2).await;
+    assert!(
+        events2.iter().any(|e| matches!(e.event, AgentEvent::ItemCompleted { item: ItemDone::Compaction { .. }, .. }))
+    );
+
+    // Verify routing: main turns went to main_provider (main-1); extraction + summaries went to cheap_provider (mini-1).
+    let main_reqs = main_provider.requests();
+    assert_eq!(main_reqs.len(), 4);
+    assert!(main_reqs.iter().all(|r| r.model == "main-1"));
+    assert!(main_reqs[1].messages[0].text().contains("Ship K-073"));
+    assert!(main_reqs[3].messages[0].text().contains("No-memory session summary"));
+
+    let cheap_reqs = cheap_provider.requests();
+    assert_eq!(cheap_reqs.len(), 3);
+    assert!(cheap_reqs.iter().all(|r| r.model == "mini-1" && r.tools.is_empty()));
+}

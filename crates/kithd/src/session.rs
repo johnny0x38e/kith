@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use kith_core::agent::{Agent, AgentConfig, EventSink};
 use kith_core::audit::now_ms;
-use kith_core::compaction::CompactionPolicy;
+use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::permission::{Approver, PermissionEngine};
 use kith_core::provider::{Provider, ProviderRegistry};
 use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
@@ -429,6 +429,7 @@ pub struct SessionManagerConfig {
     pub providers: ProviderRegistry,
     pub tools: ToolRegistry,
     pub default_agent_config: AgentConfig,
+    pub compaction_policy: CompactionPolicy,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub default_cwd: PathBuf,
     pub data_layout: Option<DataLayout>,
@@ -449,6 +450,7 @@ impl SessionManagerConfig {
             providers,
             tools: ToolRegistry::with_builtin(),
             default_agent_config,
+            compaction_policy: CompactionPolicy::default(),
             hooks: Vec::new(),
             default_cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             data_layout: None,
@@ -969,6 +971,29 @@ impl SessionManager {
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
     }
 
+    fn resolve_compaction_model(
+        &self,
+        profile: &Profile,
+        fallback_provider: Arc<dyn Provider>,
+        fallback_model: &str,
+    ) -> (Arc<dyn Provider>, String) {
+        let Some(spec) = profile.config.model.compaction_model.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        else {
+            return (fallback_provider, fallback_model.to_owned());
+        };
+        match self.inner.config.providers.resolve(Some(spec)) {
+            Ok((provider, model, _)) => (provider, model),
+            Err(err) => {
+                tracing::warn!(
+                    compaction_model = spec,
+                    error = %err,
+                    "failed to resolve profile compaction_model; falling back to active session model"
+                );
+                (fallback_provider, fallback_model.to_owned())
+            }
+        }
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn build_live_session(
         &self,
@@ -1002,21 +1027,24 @@ impl SessionManager {
         }
         apply_run_limits(&mut agent_cfg, &profile.config.limits);
 
-        let compaction = CompactionPolicy {
-            compact_cap_tokens: profile.config.limits.compact_cap_tokens,
-            ..CompactionPolicy::default()
-        };
+        let mut compaction = self.inner.config.compaction_policy.clone();
+        if let Some(cap) = profile.config.limits.compact_cap_tokens {
+            compaction.compact_cap_tokens = Some(cap);
+        }
+
+        let (compaction_provider, compaction_model) =
+            self.resolve_compaction_model(profile, Arc::clone(&provider), &agent_cfg.model);
 
         let store_arc = Arc::new(self.inner.store.clone());
         let memory_enabled = profile.config.plugins.get(plugins::MEMORY).is_some_and(|s| s.enabled);
+        let mem_ctx = memory_enabled.then(|| MemoryContext {
+            workspace: principal.workspace_id.clone(),
+            user: principal.user_id.clone(),
+            profile: principal.profile_id.clone(),
+        });
         let mut tools = self.inner.config.tools.clone();
-        if memory_enabled {
-            let mem_ctx = MemoryContext {
-                workspace: principal.workspace_id.clone(),
-                user: principal.user_id.clone(),
-                profile: principal.profile_id.clone(),
-            };
-            for tool in self.inner.memory_plugin.tools_for(mem_ctx) {
+        if let Some(ctx) = &mem_ctx {
+            for tool in self.inner.memory_plugin.tools_for(ctx.clone()) {
                 tools.register(tool);
             }
         }
@@ -1025,9 +1053,13 @@ impl SessionManager {
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
-        if memory_enabled {
+        agent.summarizer =
+            Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
+        if let Some(ctx) = mem_ctx {
             agent.memory = Some(self.inner.memory_plugin.provider());
             agent.memory_recall_limit = (profile.config.memory.recall_limit as usize).max(1);
+            let extractor = Arc::new(ProviderMemoryExtractor::new(compaction_provider, compaction_model));
+            agent.hooks.push(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));
         }
         agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone(), principal.clone())));
         agent.compaction = compaction;

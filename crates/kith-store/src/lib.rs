@@ -15,7 +15,7 @@ pub mod session;
 
 pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;
-pub use memory_plugin::{BuiltinMemoryPlugin, StoreMemoryProvider, memory_tools};
+pub use memory_plugin::{BuiltinMemoryPlugin, PreCompactMemoryHook, StoreMemoryProvider, memory_tools};
 pub use session::{EventSequencer, SessionMeta, SessionStatus};
 
 use rusqlite::Connection;

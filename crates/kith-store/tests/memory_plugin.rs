@@ -181,3 +181,92 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
         .unwrap();
     assert_eq!(direct_add.status, MemoryStatus::Active);
 }
+
+#[tokio::test]
+async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors() {
+    use kith_core::compaction::{CandidateMemory, MemoryExtractor};
+    use kith_plugin_api::{HookDecision, HookEvent};
+    use kith_protocol::ids::SessionId;
+    use kith_protocol::memory::MemoryItem;
+    use kith_protocol::message::Message;
+
+    struct StaticExtractor(Result<Vec<CandidateMemory>, String>);
+
+    #[async_trait::async_trait]
+    impl MemoryExtractor for StaticExtractor {
+        async fn extract(
+            &self,
+            _messages: &[Message],
+            _existing: &[MemoryItem],
+        ) -> Result<Vec<CandidateMemory>, String> {
+            self.0.clone()
+        }
+    }
+
+    // Default profile (auto_adopt = false): extracted candidates land as pending_review with provenance.
+    let env = setup(false).await;
+    let provider = env.plugin.provider();
+    provider.remember(&env.mem_ctx, MemoryScope::Profile, "Already stored fact".into(), vec![]).await.unwrap();
+
+    let hook = env.plugin.pre_compact_hook(
+        env.mem_ctx.clone(),
+        Arc::new(StaticExtractor(Ok(vec![
+            CandidateMemory {
+                scope: MemoryScope::Profile,
+                content: "  already   stored fact ".into(), // duplicate of existing pending item
+                tags: vec!["dup".into()],
+            },
+            CandidateMemory {
+                scope: MemoryScope::Profile,
+                content: "Repository uses Rust 1.100.1".into(),
+                tags: vec!["rust".into()],
+            },
+            CandidateMemory {
+                scope: MemoryScope::Profile,
+                content: "Repository uses Rust 1.100.1".into(), // duplicate within batch
+                tags: vec!["rust".into()],
+            },
+            CandidateMemory {
+                scope: MemoryScope::Workspace,
+                content: "Router password is in the hallway drawer".into(),
+                tags: vec!["home".into()],
+            },
+        ]))),
+    );
+
+    let sid = SessionId::new("s-precompact");
+    let decision = hook
+        .on_event(&HookEvent::PreCompact {
+            session: sid.clone(),
+            messages: vec![Message::user_text("Let's remember our Rust version and router note.")],
+        })
+        .await;
+    assert_eq!(decision, HookDecision::Continue);
+
+    let p_clone = env.principal.clone();
+    let records = env.handle.call(move |s| s.list_memories(&p_clone, None, true, 20)).await.unwrap();
+    // 1 pre-seeded + 2 new unique candidates.
+    assert_eq!(records.len(), 3);
+    let rust_rec = records.iter().find(|r| r.content == "Repository uses Rust 1.100.1").unwrap();
+    assert_eq!(rust_rec.status, MemoryStatus::PendingReview);
+    assert_eq!(rust_rec.source, MemorySource::Agent);
+    assert_eq!(rust_rec.provenance.session_id.as_ref(), Some(&sid));
+    assert_eq!(rust_rec.provenance.note.as_deref(), Some("pre_compact"));
+
+    let ws_rec = records.iter().find(|r| r.scope == MemoryScope::Workspace).unwrap();
+    assert_eq!(ws_rec.status, MemoryStatus::PendingReview);
+
+    // Mirrored to Profile MEMORY.md under Pending Review.
+    let prof_md =
+        std::fs::read_to_string(memory_markdown_path(&env.layout, &env.principal, MemoryScope::Profile).unwrap())
+            .unwrap();
+    assert!(prof_md.contains("## Pending Review"));
+    assert!(prof_md.contains("Repository uses Rust 1.100.1"));
+
+    // Extractor error never blocks compaction.
+    let failing_hook =
+        env.plugin.pre_compact_hook(env.mem_ctx.clone(), Arc::new(StaticExtractor(Err("transient error".into()))));
+    let decision =
+        failing_hook.on_event(&HookEvent::PreCompact { session: sid, messages: vec![Message::user_text("hi")] }).await;
+    assert_eq!(decision, HookDecision::Continue);
+}

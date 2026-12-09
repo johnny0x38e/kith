@@ -9,16 +9,18 @@ use crate::layout::DataLayout;
 use crate::memory_markdown::{fnv1a_64, memory_markdown_path, sync_private_memory_markdown, write_scope_markdown};
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
+use kith_core::compaction::{MAX_PRECOMPACT_CANDIDATES, MemoryExtractor};
+use kith_plugin_api::hooks::{Hook, HookDecision, HookEvent};
 use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
 use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Contributions, Plugin, PluginContext, PluginError};
-use kith_protocol::ids::PluginId;
+use kith_protocol::ids::{PluginId, SessionId};
 use kith_protocol::memory::{MemoryItem, MemoryScope, MemorySource};
 use kith_protocol::permission::Risk;
 use kith_protocol::plugins;
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,6 +101,51 @@ impl StoreMemoryProvider {
             })
             .await;
     }
+    /// Persist a memory with optional session provenance and source note, mirroring to `MEMORY.md`.
+    pub async fn remember_with_provenance(
+        &self,
+        ctx: &MemoryContext,
+        scope: MemoryScope,
+        content: String,
+        tags: Vec<String>,
+        session: Option<&SessionId>,
+        note: Option<&str>,
+    ) -> Result<MemoryItem, PluginError> {
+        let trimmed = content.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(PluginError::Other("memory content must not be empty".into()));
+        }
+        let ws = ctx.workspace.clone();
+        let uid = ctx.user.clone();
+        let pid = ctx.profile.clone();
+        let session = session.cloned();
+        let note = note.map(str::to_owned);
+        let now = now_ms();
+        let seq = MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("mem-{now}-{seq}");
+
+        let rec = self
+            .store
+            .call(move |s| {
+                let principal = s.principal(&ws, &uid, &pid)?;
+                s.add_memory(
+                    &principal,
+                    &id,
+                    scope,
+                    &trimmed,
+                    &tags,
+                    MemorySource::Agent,
+                    session.as_ref(),
+                    None,
+                    note.as_deref(),
+                    now,
+                )
+            })
+            .await
+            .map_err(|e| PluginError::Other(e.to_string()))?;
+        self.mirror_scope(ctx, scope).await;
+        Ok(MemoryItem::from(&rec))
+    }
 }
 
 #[async_trait]
@@ -135,27 +182,7 @@ impl MemoryProvider for StoreMemoryProvider {
         content: String,
         tags: Vec<String>,
     ) -> Result<MemoryItem, PluginError> {
-        let trimmed = content.trim().to_owned();
-        if trimmed.is_empty() {
-            return Err(PluginError::Other("memory content must not be empty".into()));
-        }
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
-        let now = now_ms();
-        let seq = MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-        let id = format!("mem-{now}-{seq}");
-
-        let rec = self
-            .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                s.add_memory(&principal, &id, scope, &trimmed, &tags, MemorySource::Agent, None, None, None, now)
-            })
-            .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
-        self.mirror_scope(ctx, scope).await;
-        Ok(MemoryItem::from(&rec))
+        self.remember_with_provenance(ctx, scope, content, tags, None, None).await
     }
 
     async fn update(
@@ -248,7 +275,7 @@ impl BuiltinMemoryPlugin {
             api_version: PLUGIN_API_VERSION,
             description: "Three-layer memory (Profile / User / Workspace) with FTS5 search and Markdown mirror.".into(),
             runtime: PluginRuntime::Builtin,
-            capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools],
+            capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools, Capability::Hooks],
         };
         Self { manifest, provider }
     }
@@ -260,6 +287,79 @@ impl BuiltinMemoryPlugin {
     /// Build session-scoped `memory.*` tools bound to the authenticated principal's [`MemoryContext`].
     pub fn tools_for(&self, ctx: MemoryContext) -> Vec<Arc<dyn Tool>> {
         memory_tools(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>, ctx)
+    }
+
+    /// Build a session-scoped `PreCompact` hook bound to the authenticated principal's
+    /// [`MemoryContext`] that extracts durable candidate memories before compaction.
+    pub fn pre_compact_hook(&self, ctx: MemoryContext, extractor: Arc<dyn MemoryExtractor>) -> Arc<dyn Hook> {
+        Arc::new(PreCompactMemoryHook::new(Arc::clone(&self.provider), ctx, extractor))
+    }
+}
+
+/// `PreCompact` hook that extracts durable candidate memories from messages about to be compacted
+/// and writes them via [`StoreMemoryProvider`] (default `pending_review`; `Workspace` always waits
+/// for confirmation).
+pub struct PreCompactMemoryHook {
+    provider: Arc<StoreMemoryProvider>,
+    ctx: MemoryContext,
+    extractor: Arc<dyn MemoryExtractor>,
+}
+
+impl PreCompactMemoryHook {
+    pub fn new(provider: Arc<StoreMemoryProvider>, ctx: MemoryContext, extractor: Arc<dyn MemoryExtractor>) -> Self {
+        Self { provider, ctx, extractor }
+    }
+}
+
+fn normalize_memory_key(content: &str) -> String {
+    content.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+#[async_trait]
+impl Hook for PreCompactMemoryHook {
+    async fn on_event(&self, event: &HookEvent) -> HookDecision {
+        let HookEvent::PreCompact { session, messages } = event else {
+            return HookDecision::Continue;
+        };
+        if messages.is_empty() {
+            return HookDecision::Continue;
+        }
+        let existing = match self.provider.list(&self.ctx, None, true, 100).await {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(error = %err, "pre-compact memory list failed");
+                Vec::new()
+            }
+        };
+        let candidates = match self.extractor.extract(messages, &existing).await {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(error = %err, "pre-compact memory extraction failed");
+                return HookDecision::Continue;
+            }
+        };
+        let mut seen: HashSet<String> = existing.iter().map(|m| normalize_memory_key(&m.content)).collect();
+        for candidate in candidates.into_iter().take(MAX_PRECOMPACT_CANDIDATES) {
+            let key = normalize_memory_key(&candidate.content);
+            if key.is_empty() || !seen.insert(key) {
+                continue;
+            }
+            if let Err(err) = self
+                .provider
+                .remember_with_provenance(
+                    &self.ctx,
+                    candidate.scope,
+                    candidate.content,
+                    candidate.tags,
+                    Some(session),
+                    Some("pre_compact"),
+                )
+                .await
+            {
+                tracing::warn!(error = %err, "pre-compact candidate memory write failed");
+            }
+        }
+        HookDecision::Continue
     }
 }
 

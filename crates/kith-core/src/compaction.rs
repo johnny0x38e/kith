@@ -4,8 +4,14 @@
 //!  2. [`compact`]: LLM summary of the head, keep a recent tail verbatim
 //!  3. overflow recovery: if the provider still rejects, compact once more and retry
 
+use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ThinkingMode};
 use async_trait::async_trait;
+use futures::StreamExt;
+use kith_protocol::memory::{MemoryItem, MemoryScope};
 use kith_protocol::message::{ContentBlock, Message, Role};
+use serde::Deserialize;
+use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Conservative fallback context window when the active model is not listed by the provider (L8).
 pub const UNKNOWN_CONTEXT_WINDOW: u64 = 64_000;
@@ -159,7 +165,8 @@ fn drop_oldest_unit(head: &[Message]) -> &[Message] {
     &head[skip..]
 }
 
-fn strip_thinking(messages: &[Message]) -> Vec<Message> {
+/// Strip model-specific [`ContentBlock::Thinking`] blocks from `messages`.
+pub fn strip_thinking(messages: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .filter_map(|m| {
@@ -168,6 +175,301 @@ fn strip_thinking(messages: &[Message]) -> Vec<Message> {
             if content.is_empty() { None } else { Some(Message { role: m.role, content }) }
         })
         .collect()
+}
+
+/// Format messages into a plain-text transcript for compaction summaries and memory extraction.
+/// Thinking blocks are omitted.
+pub fn format_transcript(messages: &[Message]) -> String {
+    let mut out = String::new();
+    for msg in messages {
+        let role = match msg.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+        };
+        let mut parts = Vec::new();
+        for block in &msg.content {
+            match block {
+                ContentBlock::Text { text } => {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_owned());
+                    }
+                }
+                ContentBlock::ToolUse { name, input, .. } => {
+                    parts.push(format!("[tool_use {name}: {input}]"));
+                }
+                ContentBlock::ToolResult { content, is_error, .. } => {
+                    let label = if *is_error { "tool_error" } else { "tool_result" };
+                    parts.push(format!("[{label}: {content}]"));
+                }
+                ContentBlock::Thinking { .. } => {}
+            }
+        }
+        if !parts.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            let _ = write!(out, "{role}: {}", parts.join("\n"));
+        }
+    }
+    out
+}
+
+async fn collect_provider_text(provider: &dyn Provider, req: ChatRequest) -> Result<String, ProviderError> {
+    let mut stream = provider.stream(req).await?;
+    let mut text = String::new();
+    while let Some(item) = stream.next().await {
+        if let ProviderEvent::TextDelta(delta) = item? {
+            text.push_str(&delta);
+        }
+    }
+    Ok(text)
+}
+
+const COMPACTION_SYSTEM_PROMPT: &str = "\
+You summarize an earlier portion of a conversation so the assistant can continue seamlessly.\n\
+Output concise Markdown using these exact headings:\n\
+## Goal\n\
+## Constraints & preferences\n\
+## Progress & decisions\n\
+## Files & artifacts touched\n\
+## Open TODOs\n\
+## Next step\n\n\
+Preserve concrete file paths, identifiers, decisions, and unresolved items. Omit filler and chatter. \
+If a prior summary is provided, update it in place into a single rolling summary.";
+
+/// Default output token limit for compaction summaries.
+pub const DEFAULT_SUMMARY_MAX_TOKENS: u32 = 2048;
+
+/// [`Summarizer`] backed by a configured [`Provider`] and model (typically `profile.config.model.compaction_model`).
+///
+/// Calls [`Provider::stream`] directly with no tools and thinking disabled so summary requests never
+/// invoke tools or recursively trigger compaction.
+pub struct ProviderSummarizer {
+    provider: Arc<dyn Provider>,
+    model: String,
+    pub max_tokens: u32,
+}
+
+impl ProviderSummarizer {
+    pub fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
+        Self { provider, model: model.into(), max_tokens: DEFAULT_SUMMARY_MAX_TOKENS }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+#[async_trait]
+impl Summarizer for ProviderSummarizer {
+    async fn summarize(&self, head: &[Message], prior_summary: Option<&str>) -> Result<String, SummarizeError> {
+        let mut prompt = String::new();
+        let mut transcript_slice = head;
+        if let Some(prior) = prior_summary {
+            let body = prior.strip_prefix(SUMMARY_PREFIX).unwrap_or(prior).trim();
+            if !body.is_empty() {
+                let _ = write!(prompt, "<prior_summary>\n{body}\n</prior_summary>\n\n");
+            }
+            if head.first().is_some_and(|m| m.text().starts_with(SUMMARY_PREFIX)) {
+                transcript_slice = &head[1..];
+            }
+        }
+        let transcript = format_transcript(transcript_slice);
+        if !transcript.is_empty() {
+            let _ = write!(prompt, "<conversation>\n{transcript}\n</conversation>\n\n");
+        }
+        prompt.push_str("Write the updated structured summary.");
+
+        let req = ChatRequest {
+            model: self.model.clone(),
+            system: COMPACTION_SYSTEM_PROMPT.into(),
+            messages: vec![Message::user_text(prompt)],
+            tools: Vec::new(),
+            max_tokens: self.max_tokens,
+            temperature: Some(0.0),
+            thinking: ThinkingMode::Off,
+            end_user: None,
+        };
+        let raw = collect_provider_text(self.provider.as_ref(), req).await.map_err(|e| match e {
+            ProviderError::ContextOverflow => SummarizeError::ContextOverflow,
+            other => SummarizeError::Other(other.to_string()),
+        })?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(SummarizeError::Other("summarizer returned empty summary".into()));
+        }
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Maximum number of candidate memories extracted from one `PreCompact` pass.
+pub const MAX_PRECOMPACT_CANDIDATES: usize = 5;
+
+/// Default output token limit for pre-compaction memory extraction.
+pub const DEFAULT_EXTRACTION_MAX_TOKENS: u32 = 1024;
+
+/// A durable fact extracted right before compaction to persist as a candidate memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateMemory {
+    pub scope: MemoryScope,
+    pub content: String,
+    pub tags: Vec<String>,
+}
+
+/// Extracts candidate durable memories from the conversation head right before compaction.
+#[async_trait]
+pub trait MemoryExtractor: Send + Sync {
+    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<CandidateMemory>, String>;
+}
+
+const MEMORY_EXTRACTION_SYSTEM_PROMPT: &str = "\
+You extract durable facts, preferences, and decisions worth remembering from a conversation that is \
+about to be compacted.\n\
+Return ONLY valid JSON matching this schema:\n\
+{\"memories\":[{\"scope\":\"profile\"|\"user\"|\"workspace\",\"content\":\"...\",\"tags\":[\"...\"]}]}\n\n\
+Rules:\n\
+- Include only durable, reusable facts (preferences, environment details, team conventions, decisions). \
+Skip transient debugging noise or one-off task output.\n\
+- Do not repeat anything already present in <existing_memories>.\n\
+- Use \"profile\" for persona/project work notes, \"user\" for cross-profile personal facts, and \
+\"workspace\" only for facts meant to be shared with the whole household or team.\n\
+- Return {\"memories\":[]} when nothing is worth saving.\n\
+- At most 5 items.";
+
+/// [`MemoryExtractor`] backed by a configured [`Provider`] and model (typically `compaction_model`).
+pub struct ProviderMemoryExtractor {
+    provider: Arc<dyn Provider>,
+    model: String,
+    pub max_tokens: u32,
+}
+
+impl ProviderMemoryExtractor {
+    pub fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
+        Self { provider, model: model.into(), max_tokens: DEFAULT_EXTRACTION_MAX_TOKENS }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+#[async_trait]
+impl MemoryExtractor for ProviderMemoryExtractor {
+    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<CandidateMemory>, String> {
+        let sanitized = strip_thinking(messages);
+        if sanitized.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut existing_block = String::new();
+        if !existing.is_empty() {
+            existing_block.push_str("<existing_memories>\n");
+            for item in existing {
+                let _ = writeln!(existing_block, "- {}", item.content);
+            }
+            existing_block.push_str("</existing_memories>\n\n");
+        }
+
+        let mut current = sanitized.as_slice();
+        loop {
+            let transcript = format_transcript(current);
+            if transcript.is_empty() {
+                return Ok(Vec::new());
+            }
+            let prompt = format!(
+                "{existing_block}<conversation>\n{transcript}\n</conversation>\n\n\
+                 Extract durable candidate memories as JSON."
+            );
+            let req = ChatRequest {
+                model: self.model.clone(),
+                system: MEMORY_EXTRACTION_SYSTEM_PROMPT.into(),
+                messages: vec![Message::user_text(prompt)],
+                tools: Vec::new(),
+                max_tokens: self.max_tokens,
+                temperature: Some(0.0),
+                thinking: ThinkingMode::Off,
+                end_user: None,
+            };
+            match collect_provider_text(self.provider.as_ref(), req).await {
+                Ok(raw) => return parse_candidate_memories(&raw),
+                Err(ProviderError::ContextOverflow) => {
+                    current = drop_oldest_unit(current);
+                    if current.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawCandidateEnvelope {
+    #[serde(default)]
+    memories: Vec<RawCandidate>,
+}
+
+#[derive(Deserialize)]
+struct RawCandidate {
+    #[serde(default)]
+    scope: Option<String>,
+    content: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+fn strip_code_fences(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.split_once('\n').map_or(rest, |(_, body)| body);
+        if let Some(inner) = after_lang.strip_suffix("```") {
+            return inner.trim();
+        }
+    }
+    trimmed
+}
+
+/// Parse JSON returned by a memory extractor (`{"memories":[...]}` or `[...]`, optionally wrapped
+/// in Markdown code fences).
+pub fn parse_candidate_memories(raw: &str) -> Result<Vec<CandidateMemory>, String> {
+    let cleaned = strip_code_fences(raw);
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<RawCandidate> = if cleaned.starts_with('[') {
+        serde_json::from_str(cleaned).map_err(|e| format!("invalid candidate memories JSON: {e}"))?
+    } else {
+        serde_json::from_str::<RawCandidateEnvelope>(cleaned)
+            .map_err(|e| format!("invalid candidate memories JSON: {e}"))?
+            .memories
+    };
+
+    let mut out = Vec::new();
+    for item in items {
+        let content = item.content.trim().to_owned();
+        if content.is_empty() {
+            continue;
+        }
+        let scope = match item.scope.as_deref().map(str::trim) {
+            Some("user") => MemoryScope::User,
+            Some("workspace") => MemoryScope::Workspace,
+            _ => MemoryScope::Profile,
+        };
+        let mut tags = Vec::new();
+        for tag in item.tags {
+            let t = tag.trim();
+            if !t.is_empty() && !tags.iter().any(|existing: &String| existing.eq_ignore_ascii_case(t)) {
+                tags.push(t.to_owned());
+            }
+        }
+        out.push(CandidateMemory { scope, content, tags });
+        if out.len() >= MAX_PRECOMPACT_CANDIDATES {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Stage 2. Replaces `messages[..split]` with one summary user message. Returns the new list and
@@ -268,5 +570,110 @@ mod tests {
         assert!(out[0].text().starts_with(SUMMARY_PREFIX));
         // tail starts at a plain user message, so no orphaned tool_result
         assert_eq!(out[1].text(), "second task");
+    }
+
+    #[tokio::test]
+    async fn provider_summarizer_uses_configured_model_without_tools_and_retries_overflow() {
+        use crate::provider::fake::{FakeOutcome, FakeProvider};
+        use kith_protocol::message::ThinkingOrigin;
+
+        let fake = Arc::new(FakeProvider::new(vec![
+            FakeOutcome::Fail(ProviderError::ContextOverflow),
+            FakeOutcome::text("## Goal\nKeep shipping\n## Next step\nRun tests"),
+        ]));
+        let summarizer = ProviderSummarizer::new(fake.clone(), "cheap-mini");
+        let policy = CompactionPolicy { keep_recent_tokens: 10, ..Default::default() };
+
+        let msgs = vec![
+            Message::user_text("old-1 ".repeat(30)),
+            Message::assistant(vec![
+                ContentBlock::Thinking {
+                    text: "secret thought".into(),
+                    origin: Some(ThinkingOrigin { provider: "mock".into(), model: "m".into() }),
+                    signature: None,
+                    encrypted: None,
+                },
+                ContentBlock::Text { text: "old-reply".into() },
+            ]),
+            Message::user_text("old-2 ".repeat(30)),
+            Message::user_text("tail"),
+        ];
+
+        let (out, _, _) = compact(&policy, &msgs, &summarizer).await.unwrap().unwrap();
+        assert!(out[0].text().contains("Keep shipping"));
+        assert_eq!(out[1].text(), "tail");
+
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].model, "cheap-mini");
+        assert!(reqs[0].tools.is_empty());
+        assert_eq!(reqs[0].thinking, ThinkingMode::Off);
+        assert!(!reqs[0].messages[0].text().contains("secret thought"));
+        // After ContextOverflow, oldest message was dropped before retrying.
+        assert!(!reqs[1].messages[0].text().contains("old-1"));
+        assert!(reqs[1].messages[0].text().contains("old-2"));
+    }
+
+    #[test]
+    fn parse_candidate_memories_handles_fences_scopes_tags_and_caps() {
+        let raw = r#"```json
+{
+  "memories": [
+    {"scope": "profile", "content": "  Use just ci before commit  ", "tags": ["dev", "DEV", "  "]},
+    {"scope": "user", "content": "Prefers concise Chinese answers", "tags": ["style"]},
+    {"scope": "workspace", "content": "Wi-Fi is Home5G", "tags": []},
+    {"scope": "unknown", "content": "Fallback to profile scope", "tags": ["misc"]},
+    {"scope": "profile", "content": "   ", "tags": []},
+    {"scope": "profile", "content": "Fifth item", "tags": []},
+    {"scope": "profile", "content": "Sixth item gets dropped", "tags": []}
+  ]
+}
+```"#;
+        let items = parse_candidate_memories(raw).unwrap();
+        assert_eq!(items.len(), MAX_PRECOMPACT_CANDIDATES);
+        assert_eq!(items[0].scope, MemoryScope::Profile);
+        assert_eq!(items[0].content, "Use just ci before commit");
+        assert_eq!(items[0].tags, vec!["dev"]);
+        assert_eq!(items[1].scope, MemoryScope::User);
+        assert_eq!(items[2].scope, MemoryScope::Workspace);
+        assert_eq!(items[3].scope, MemoryScope::Profile);
+        assert_eq!(items[4].content, "Fifth item");
+    }
+
+    #[tokio::test]
+    async fn provider_memory_extractor_retries_overflow_and_strips_thinking() {
+        use crate::provider::fake::{FakeOutcome, FakeProvider};
+        use kith_protocol::message::ThinkingOrigin;
+
+        let fake = Arc::new(FakeProvider::new(vec![
+            FakeOutcome::Fail(ProviderError::ContextOverflow),
+            FakeOutcome::text(r#"{"memories":[{"scope":"user","content":"Drinks black coffee","tags":["pref"]}]}"#),
+        ]));
+        let extractor = ProviderMemoryExtractor::new(fake.clone(), "cheap-mini");
+        let msgs = vec![
+            Message::user_text("oldest message"),
+            Message::assistant(vec![
+                ContentBlock::Thinking {
+                    text: "private chain".into(),
+                    origin: Some(ThinkingOrigin { provider: "mock".into(), model: "m".into() }),
+                    signature: None,
+                    encrypted: None,
+                },
+                ContentBlock::Text { text: "Noted: you prefer black coffee.".into() },
+            ]),
+        ];
+
+        let items = extractor.extract(&msgs, &[]).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].scope, MemoryScope::User);
+        assert_eq!(items[0].content, "Drinks black coffee");
+
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].model, "cheap-mini");
+        assert!(reqs[0].tools.is_empty());
+        assert_eq!(reqs[0].thinking, ThinkingMode::Off);
+        assert!(!reqs[0].messages[0].text().contains("private chain"));
+        assert!(!reqs[1].messages[0].text().contains("oldest message"));
     }
 }

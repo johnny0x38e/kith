@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use kith_protocol::ids::SessionId;
+use kith_protocol::message::Message;
 use serde_json::Value;
 
 /// Lifecycle points a plugin can observe. Kept deliberately small (Pi/Claude Code hook style).
@@ -34,9 +35,11 @@ pub enum HookEvent {
         count: usize,
         error_count: usize,
     },
-    /// Fired right before compaction; memory plugins use it to flush durable facts.
+    /// Fired right before compaction; carries the messages about to be compacted (with thinking
+    /// blocks stripped) so memory plugins can extract durable facts before summarization.
     PreCompact {
         session: SessionId,
+        messages: Vec<Message>,
     },
     /// Fired right before a turn ends normally (`EndTurn`); returning `Block { reason }` injects
     /// `reason` and keeps the loop running for another step.
