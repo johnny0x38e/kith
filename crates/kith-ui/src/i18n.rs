@@ -16,6 +16,11 @@ static UI_LOCALE: Mutex<String> = Mutex::new(String::new());
 const DESKTOP_KEYS: &[&str] = &[
     "app-name",
     "app-connected",
+    "palette-search",
+    "palette-commands",
+    "palette-empty",
+    "palette-toggle-theme",
+    "palette-toggle-sidebar",
     "toolbar-search",
     "toolbar-theme-light",
     "toolbar-theme-dark",

@@ -36,6 +36,11 @@ error-context-overflow = 对话内容超出了该模型的上下文长度。
 ## 桌面和 Web 的界面文案。键必须和 `kith-ui` 的查找一致。
 app-connected = kithd 已连接
 link-connecting = 正在连接…
+palette-search = 搜索命令或会话
+palette-commands = 命令
+palette-empty = 没有匹配项
+palette-toggle-theme = 切换主题
+palette-toggle-sidebar = 展开或收起会话侧栏
 toolbar-search = 搜索与命令
 toolbar-theme-light = 切换到亮色
 toolbar-theme-dark = 切换到暗色

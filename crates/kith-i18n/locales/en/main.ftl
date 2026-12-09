@@ -42,6 +42,11 @@ error-context-overflow = The conversation is too long for this model.
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 app-connected = kithd connected
 link-connecting = Connecting…
+palette-search = Search commands or sessions
+palette-commands = Commands
+palette-empty = No matches
+palette-toggle-theme = Switch theme
+palette-toggle-sidebar = Toggle session sidebar
 toolbar-search = Search and commands
 toolbar-theme-light = Switch to light
 toolbar-theme-dark = Switch to dark

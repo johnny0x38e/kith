@@ -36,15 +36,25 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new((cmd_tx, mut updates): live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.send_message(window, cx);
             }
         });
+        let handle = window.window_handle();
+        let view = cx.weak_entity();
+        App::on_action(cx, move |_: &super::palette::OpenPalette, cx| {
+            if cx.active_window() == Some(handle) {
+                let view = view.clone();
+                cx.defer(move |cx| {
+                    let _ =
+                        handle.update(cx, |_, window, cx| view.update(cx, |view, cx| view.open_palette(window, cx)));
+                });
+            }
+        });
         let live = cx.new(|cx| TextViewState::markdown("", cx));
-        let (cmd_tx, mut updates) = live::spawn_daemon();
         cx.spawn_in(window, async move |this, cx| {
             while let Some((epoch, update)) = updates.next().await {
                 if this.update_in(cx, |view, window, cx| view.apply_update(epoch, update, window, cx)).is_err() {
@@ -77,6 +87,11 @@ impl AppView {
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
     }
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {

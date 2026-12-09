@@ -51,10 +51,7 @@ impl AppView {
                     .selected(self.sidebar_open)
                     .icon(if self.sidebar_open { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
                     .tooltip(if self.sidebar_open { t("toolbar-sidebar-hide") } else { t("toolbar-sidebar-show") })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_open = !this.sidebar_open;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
             .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
@@ -62,8 +59,15 @@ impl AppView {
                 h_flex()
                     .gap_1()
                     .items_center()
-                    .child(Button::new("palette").ghost().small().icon(IconName::Search).tooltip(t("toolbar-search")))
-                    .when_some(Keystroke::parse("ctrl-k").ok(), |el, ks| el.child(Kbd::new(ks))),
+                    .child(
+                        Button::new("palette")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Search)
+                            .tooltip(t("toolbar-search"))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                    )
+                    .when_some(Keystroke::parse(super::palette::SHORTCUT).ok(), |el, ks| el.child(Kbd::new(ks))),
             )
             .child(
                 Button::new("theme")

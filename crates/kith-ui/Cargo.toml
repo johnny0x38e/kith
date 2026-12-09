@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+ui-tests = ["gpui", "gpui-kit/test-support"]
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
 gpui = ["dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "kith-client/native"]
 

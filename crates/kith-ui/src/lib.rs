@@ -20,6 +20,8 @@ mod i18n;
 #[cfg(feature = "gpui")]
 mod live;
 #[cfg(feature = "gpui")]
+mod palette;
+#[cfg(feature = "gpui")]
 mod preferences;
 #[cfg(feature = "gpui")]
 mod settings;
@@ -60,6 +62,7 @@ mod gpui_app {
     pub fn run() {
         gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
+            cx.bind_keys([KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None)]);
             super::i18n::apply_process_locale();
             let mode = match std::env::var("KITH_PROTO_THEME").as_deref() {
                 Ok("dark") => ThemeMode::Dark,
@@ -87,8 +90,10 @@ mod gpui_app {
                 gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::spike::SpikeView::new(window, cx)))
                     .detach_and_log_err(cx);
             } else {
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::app::AppView::new(window, cx)))
-                    .detach_and_log_err(cx);
+                gpui_kit::open_window(options, cx, |window, cx| {
+                    cx.new(|cx| super::app::AppView::new(super::live::spawn_daemon(), window, cx))
+                })
+                .detach_and_log_err(cx);
             }
             cx.activate(true);
         });

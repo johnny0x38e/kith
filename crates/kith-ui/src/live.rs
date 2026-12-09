@@ -51,7 +51,9 @@ pub(super) fn session_label(session: &SessionSummary) -> String {
     format!("{} {short}", super::i18n::t("session-untitled"))
 }
 
-pub(super) fn spawn_daemon() -> (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>) {
+pub(super) type DaemonLink = (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>);
+
+pub(super) fn spawn_daemon() -> DaemonLink {
     let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
     let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
     let _ = std::thread::Builder::new().name("kith-ui-link".into()).spawn(move || {
