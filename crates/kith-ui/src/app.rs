@@ -1,10 +1,12 @@
-use super::approval::ApprovalForm;
+use super::approval::{ApprovalDiff, ApprovalForm};
+use super::diff;
 use super::file_tree::FileTree;
 use super::i18n::t;
 use super::live::{self, UiCmd, UiUpdate};
 use super::transcript::{self, Transcript};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::component::diff::{DiffFile, DiffState};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
@@ -12,8 +14,17 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
 use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
-use kith_protocol::ids::SessionId;
+use kith_protocol::ids::{SessionId, ToolCallId};
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+#[derive(Clone)]
+pub(super) struct CachedToolDiff {
+    pub state: Entity<DiffState>,
+    pub additions: usize,
+    pub deletions: usize,
+    pub line_count: usize,
+}
 
 pub struct AppView {
     pub(super) sidebar_open: bool,
@@ -29,6 +40,7 @@ pub struct AppView {
     pub(super) sessions: Vec<SessionSummary>,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
+    pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
     /// Lines typed locally, removed when kithd echoes the same user text.
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
@@ -81,6 +93,7 @@ impl AppView {
             sessions: Vec::new(),
             current: None,
             transcript: Transcript::default(),
+            tool_diffs: HashMap::new(),
             outgoing: Vec::new(),
             live,
             approval: None,
@@ -165,9 +178,40 @@ impl AppView {
 
     fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.transcript = Transcript::default();
+        self.tool_diffs.clear();
         self.outgoing.clear();
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.stick_bottom = true;
+    }
+
+    pub(super) fn tool_diff(&mut self, id: &ToolCallId, cx: &mut Context<Self>) -> Option<CachedToolDiff> {
+        if let Some(cached) = self.tool_diffs.get(id) {
+            return Some(cached.clone());
+        }
+        let line = self.transcript.tool_by_id(id)?.clone();
+        let cwd = self.file_tree.root();
+        let read_disk = line.output.is_none();
+        let tool_diff = diff::build_tool_diff(&line.name, &line.input, cwd, line.before.as_deref(), read_disk)?;
+        let files = DiffFile::parse(&tool_diff.patch).ok()?;
+        let line_count = tool_diff.patch.lines().count();
+        let state = cx.new(|cx| DiffState::new(files, cx));
+        let cached =
+            CachedToolDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions, line_count };
+        self.tool_diffs.insert(id.clone(), cached.clone());
+        Some(cached)
+    }
+
+    fn build_approval_diff(
+        &self,
+        request: &kith_protocol::permission::PermissionRequest,
+        cx: &mut Context<Self>,
+    ) -> Option<ApprovalDiff> {
+        let line = self.transcript.tool_by_id(&request.tool_call_id)?;
+        let cwd = self.file_tree.root();
+        let tool_diff = diff::build_tool_diff(&request.tool, &line.input, cwd, line.before.as_deref(), true)?;
+        let files = DiffFile::parse(&tool_diff.patch).ok()?;
+        let state = cx.new(|cx| DiffState::new(files, cx));
+        Some(ApprovalDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions })
     }
 
     fn sync_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -178,17 +222,19 @@ impl AppView {
             window.close_dialog_by_id(*dialog, cx);
             self.approval = None;
         }
-        if let (Some(request), Some(session)) = (self.transcript.pending.first(), &self.current) {
-            let form =
-                cx.new(|cx| ApprovalForm::new(request.clone(), session.clone(), self.cmd_tx.clone(), window, cx));
+        if let (Some(request), Some(session)) = (self.transcript.pending.first().cloned(), self.current.clone()) {
+            let approval_diff = self.build_approval_diff(&request, cx);
+            let wide = approval_diff.is_some();
+            let form = cx.new(|cx| ApprovalForm::new(request, session, approval_diff, self.cmd_tx.clone(), window, cx));
             let content = form.clone();
             let dialog = window.open_dialog(cx, move |dialog, _, _| {
-                dialog
+                let dialog = dialog
                     .title(t("permission-title"))
                     .keyboard(false)
                     .overlay_closable(false)
                     .close_button(false)
-                    .child(content.clone())
+                    .child(content.clone());
+                if wide { dialog.w(px(720.)) } else { dialog }
             });
             self.approval = Some((dialog, form));
         }
@@ -246,6 +292,7 @@ impl AppView {
                 }
                 self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.outgoing.clear();
+                self.tool_diffs.clear();
                 self.transcript.apply_snapshot(&snap);
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
@@ -262,6 +309,19 @@ impl AppView {
                     transcript::take_outgoing(&mut self.outgoing, message);
                 }
                 self.transcript.apply_event(&env);
+                if let kith_protocol::event::AgentEvent::ItemStarted {
+                    item: kith_protocol::event::ItemStart::ToolCall { tool_call_id, name, input },
+                    ..
+                } = &env.event
+                {
+                    if name == "write"
+                        && let Some(raw_path) = input.get("path").and_then(serde_json::Value::as_str)
+                        && let Some(before) = diff::read_local_file(raw_path, self.file_tree.root())
+                    {
+                        self.transcript.set_tool_before(tool_call_id, before);
+                    }
+                    self.tool_diffs.remove(tool_call_id);
+                }
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
             }

@@ -1,10 +1,13 @@
 use super::app::AppView;
 use super::i18n::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::ops::Range;
@@ -233,7 +236,7 @@ impl AppView {
 
     fn drawer_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let lines = &self.transcript.tools;
+        let lines = self.transcript.tools.clone();
         if lines.is_empty() {
             return div()
                 .text_sm()
@@ -272,9 +275,60 @@ impl AppView {
                     .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
             );
             if line.expanded {
-                card = card
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-input")))
-                    .child(div().text_sm().child(format!("{:#}", line.input)));
+                if let Some(diff) = self.tool_diff(&line.id, cx) {
+                    let mode = diff.state.read(cx).mode();
+                    let unified_state = diff.state.clone();
+                    let split_state = diff.state.clone();
+                    let height = (diff.line_count as f32 * 22.0 + 48.0).clamp(120.0, 260.0);
+                    card = card
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(t("diff-preview")))
+                                .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
+                                .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                                .child(div().flex_1())
+                                .child(
+                                    Button::new(("tool-diff-unified", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(mode == DiffMode::Unified)
+                                        .label(t("diff-mode-unified"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("tool-diff-split", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(mode == DiffMode::Split)
+                                        .label(t("diff-mode-split"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(("tool-diff-view", index))
+                                .w_full()
+                                .h(px(height))
+                                .rounded(theme.radius)
+                                .border_1()
+                                .border_color(theme.border)
+                                .overflow_hidden()
+                                .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                        );
+                } else {
+                    card = card
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-input")))
+                        .child(div().text_sm().child(format!("{:#}", line.input)));
+                }
                 if let Some(output) = &line.output {
                     card = card
                         .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-output")))
@@ -450,6 +504,196 @@ mod tests {
         cx.update(|_, cx| {
             let paths: Vec<String> = app.read(cx).file_tree.rows().iter().map(|r| r.rel_path.clone()).collect();
             assert_eq!(paths, vec!["added.rs", "notes.txt"]);
+        });
+    }
+
+    #[gpui::test]
+    fn approval_dialog_and_tool_cards_render_edit_and_write_diffs(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::diff::DiffMode;
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDone, ItemStart, ResolvedBy};
+        use kith_protocol::ids::{ItemId, PermissionRequestId, ToolCallId};
+        use kith_protocol::permission::{PermissionRequest, Risk};
+        use serde_json::json;
+
+        cx.update(|cx| gpui_kit::init(cx));
+
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("lib.rs"), "pub fn greet() -> &'static str {\n    \"old\"\n}\n").unwrap();
+
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        let sid = SessionId::new("s1");
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
+
+        let edit_call_id = ToolCallId::new("call-edit");
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 1,
+                    ts: 0,
+                    event: AgentEvent::ItemStarted {
+                        item_id: ItemId::new("item-1"),
+                        item: ItemStart::ToolCall {
+                            tool_call_id: edit_call_id.clone(),
+                            name: "edit".into(),
+                            input: json!({
+                                "path": "lib.rs",
+                                "old_string": "\"old\"",
+                                "new_string": "\"new\"",
+                            }),
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+
+        let perm_id = PermissionRequestId::new("perm-1");
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 2,
+                    ts: 0,
+                    event: AgentEvent::PermissionRequested {
+                        request: PermissionRequest {
+                            id: perm_id.clone(),
+                            session_id: sid.clone(),
+                            tool_call_id: edit_call_id.clone(),
+                            tool: "edit".into(),
+                            action: "fs.write".into(),
+                            resource: repo.path().join("lib.rs").display().to_string(),
+                            risk: Risk::LocalWrite,
+                            summary: "Edit lib.rs".into(),
+                            subagent: None,
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Approval dialog should open with the embedded diff and allow switching to Split mode.
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find("approval-diff-unified").is_some());
+            assert!(window.try_find("approval-diff-split").is_some());
+            window.click("approval-diff-split", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        // Resolve the approval and complete the edit, then send a write call that overwrites `lib.rs`.
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 3,
+                    ts: 0,
+                    event: AgentEvent::PermissionResolved { request_id: perm_id, allowed: true, by: ResolvedBy::Human },
+                }),
+            ))
+            .unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 4,
+                    ts: 0,
+                    event: AgentEvent::ItemCompleted {
+                        item_id: ItemId::new("item-1"),
+                        item: ItemDone::ToolCall {
+                            tool_call_id: edit_call_id.clone(),
+                            is_error: false,
+                            summary: "edited lib.rs".into(),
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+
+        let write_call_id = ToolCallId::new("call-write");
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 5,
+                    ts: 0,
+                    event: AgentEvent::ItemStarted {
+                        item_id: ItemId::new("item-2"),
+                        item: ItemStart::ToolCall {
+                            tool_call_id: write_call_id.clone(),
+                            name: "write".into(),
+                            input: json!({
+                                "path": "lib.rs",
+                                "content": "pub fn greet() -> &'static str {\n    \"rewritten\"\n}\n",
+                            }),
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Simulate disk mutation after ItemStarted; the captured before snapshot keeps the overwrite diff intact.
+        fs::write(repo.path().join("lib.rs"), "pub fn greet() -> &'static str {\n    \"rewritten\"\n}\n").unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid,
+                    seq: 6,
+                    ts: 0,
+                    event: AgentEvent::ItemCompleted {
+                        item_id: ItemId::new("item-2"),
+                        item: ItemDone::ToolCall {
+                            tool_call_id: write_call_id.clone(),
+                            is_error: false,
+                            summary: "wrote lib.rs".into(),
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Expand both tool cards in the activity drawer and verify diff rendering and mode toggle.
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            window.click(("tool-details", 0usize), cx);
+            window.click(("tool-details", 1usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-diff-split", 0usize)).is_some());
+            assert!(window.try_find(("tool-diff-split", 1usize)).is_some());
+            window.click(("tool-diff-split", 1usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let view = app.read(cx);
+            let edit_cached = view.tool_diffs.get(&edit_call_id).unwrap();
+            assert_eq!((edit_cached.additions, edit_cached.deletions), (1, 1));
+            let write_cached = view.tool_diffs.get(&write_call_id).unwrap();
+            assert_eq!((write_cached.additions, write_cached.deletions), (1, 1));
+            assert_eq!(write_cached.state.read(cx).mode(), DiffMode::Split);
         });
     }
 }

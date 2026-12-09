@@ -16,6 +16,8 @@ pub(super) struct ToolLine {
     pub name: String,
     pub detail: String,
     pub input: serde_json::Value,
+    /// Original file content captured before a `write` call mutates disk, when readable locally.
+    pub before: Option<String>,
     pub output: Option<String>,
     pub expanded: bool,
     pub error: bool,
@@ -77,12 +79,25 @@ impl Transcript {
         }
     }
 
+    pub(super) fn tool_by_id(&self, id: &ToolCallId) -> Option<&ToolLine> {
+        self.tools.iter().rev().find(|line| &line.id == id)
+    }
+
+    pub(super) fn set_tool_before(&mut self, id: &ToolCallId, before: String) {
+        if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == id)
+            && line.before.is_none()
+        {
+            line.before = Some(before);
+        }
+    }
+
     fn start_tool(&mut self, id: &ToolCallId, name: &str, input: &serde_json::Value) {
         self.tools.push(ToolLine {
             id: id.clone(),
             name: name.to_owned(),
             detail: brief_input(input),
             input: input.clone(),
+            before: None,
             output: None,
             expanded: false,
             error: false,
@@ -282,6 +297,7 @@ mod tests {
                 name: "bash".into(),
                 detail: String::new(),
                 input: serde_json::Value::Null,
+                before: None,
                 output: None,
                 expanded: false,
                 error: false,

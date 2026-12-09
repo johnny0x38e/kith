@@ -13,6 +13,7 @@ mod approval;
 mod chat;
 #[cfg(all(feature = "gpui", test))]
 mod data;
+mod diff;
 #[cfg(feature = "gpui")]
 mod drawer;
 mod file_tree;

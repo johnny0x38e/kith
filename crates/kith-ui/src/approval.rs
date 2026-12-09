@@ -2,17 +2,26 @@ use super::i18n::t;
 use super::live::UiCmd;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::SessionId;
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
 
+#[derive(Clone)]
+pub(super) struct ApprovalDiff {
+    pub state: Entity<DiffState>,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
 pub(super) struct ApprovalForm {
     pub request: PermissionRequest,
     // Child requests are resolved through the parent session's approval broker.
     session: SessionId,
+    diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
     confirming_rule: bool,
@@ -24,12 +33,13 @@ impl ApprovalForm {
     pub fn new(
         request: PermissionRequest,
         session: SessionId,
+        diff: Option<ApprovalDiff>,
         tx: UnboundedSender<UiCmd>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
-        Self { request, session, tx, reason, confirming_rule: false, submitting: false, error: None }
+        Self { request, session, diff, tx, reason, confirming_rule: false, submitting: false, error: None }
     }
 
     fn submit(&mut self, reply: PermissionReply, cx: &mut Context<Self>) {
@@ -70,6 +80,60 @@ impl Render for ApprovalForm {
             .when_some(req.subagent.as_ref(), |el, name| el.child(format!("{} · {name}", t("approval-subagent"))))
             .when(!req.resource.is_empty(), |el| el.child(div().text_sm().child(req.resource.clone())));
         let mut body = v_flex().gap_2().child(details);
+        if let Some(diff) = &self.diff {
+            let theme = cx.theme().clone();
+            let mode = diff.state.read(cx).mode();
+            let unified_state = diff.state.clone();
+            let split_state = diff.state.clone();
+            body = body.child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(t("diff-preview")))
+                            .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
+                            .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("approval-diff-unified")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(mode == DiffMode::Unified)
+                                    .label(t("diff-mode-unified"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("approval-diff-split")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(mode == DiffMode::Split)
+                                    .label(t("diff-mode-split"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("approval-diff-view")
+                            .w_full()
+                            .h(px(280.))
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.border)
+                            .overflow_hidden()
+                            .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                    ),
+            );
+        }
         let button = |id, label| Button::new(id).small().disabled(self.submitting).label(t(label));
         if self.confirming_rule {
             body = body
