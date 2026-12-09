@@ -1,19 +1,23 @@
 # Kith
 
-通用 agent 应用（办公 + 编码；家庭 / 小团队）。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。
+以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。单用户：只服务 kithd 的 owner，没有多用户、profile、家庭或团队模式。
 
-- 架构文档：[`docs/architecture.md`](docs/architecture.md)（含路线图 M0–M3 与开放问题）
-- 进度：[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)；Web 客户端启动方式见 [`docs/web.md`](docs/web.md)。
+- 架构文档：[`docs/architecture.md`](docs/architecture.md)；数据模型：[`docs/data-model.md`](docs/data-model.md)。
+- 路线图（M0–M5）、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
+- Web 客户端（远程访问自己的 kithd）启动方式见 [`docs/web.md`](docs/web.md)。
+
+> 2026-12-09 转向：以编程为核心，办公通过可开关的插件兼顾；单用户。数据模型改为「owner + 项目 + 会话」，记忆分全局和项目两层。代码还留着旧的 Workspace / User / Profile 模型，移除任务见 TASKS 的 M3.5（K-120–K-131）。
 
 ## Workspace
 
 | crate             | 作用                                                   |
 | ----------------- | ------------------------------------------------------ |
 | `kith-protocol`   | 线上数据类型（wasm 可编）                              |
-| `kith-tools`      | `Tool` trait + 内置 read/write/edit/glob/grep/bash     |
+| `kith-tools`      | `Tool` trait + 内置 read/write/edit/glob/grep/bash 等  |
 | `kith-plugin-api` | 插件契约（manifest、Plugin/Hook/MemoryProvider）       |
 | `kith-core`       | agent 主循环、Provider trait、权限引擎、压缩、subagent |
 | `kith-store`      | SQLite 迁移与持久化                                    |
+| `kith-i18n`       | Fluent 文案（en + zh-CN）                              |
 | `kith-client`     | 前端共用的 Transport 抽象                              |
 | `kith-ui`         | 桌面与 Web 共用的 GPUI 视图                            |
 | `kith-web`        | GPUI WASM 浏览器入口                                   |

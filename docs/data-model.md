@@ -1,175 +1,202 @@
-# Kith 数据模型（已决定部分的落地设计）
+# Kith 数据模型（单用户；编程为核心，办公通过可开关的插件兼顾）
 
-> 状态：Q2（数据模型）已决定，本文是落地设计；代码在 `kith-protocol`（serde 结构、`authz`、`locale`、模板）、`kith-store`（迁移、仓库层、目录布局）。
+> 状态：2026-12-09 Johnny 决定 Kith 转向**以编程为核心、办公通过可开关的插件兼顾**，本文按新方向重写，描述**目标模型**。
+> 代码仍是旧的 Workspace → User → Profile 模型，移除工作见 [TASKS.md](plan/TASKS.md) 的 K-120–K-131（M3.5）。各节末尾和 §9 列出哪些现有代码和表会被删掉。
 > 与 `docs/architecture.md` §11–§13 保持一致；冲突时以本文为准。
+> 标注「**建议，待确认**」的条目是我根据新方向补出来的具体设计，Johnny 没有逐项拍板，动手前要先问他。
 
 ## 1. 一句话概括
 
 ```
-Workspace (kind: personal | household | team)  租户根；默认语言、共享记忆确认策略
- └─ User (role: admin | member)                安全边界；用量按人；工具运行按人隔离
-     └─ Profile (由模板创建)                    人格/提示词、启用的插件、权限、模型、记忆偏好、语言覆盖
+Owner（唯一的用户，不建 users 表，不分角色）
+ ├─ 全局：config.toml（人设、模型、限额、记忆偏好）、provider 与密钥、全局记忆、全局权限规则
+ └─ Project（一个代码目录，按工作目录或 Git 根登记）
+     ├─ 项目记忆、项目权限规则
+     └─ Session（含 subagent 子会话；entries 追加式树）
 ```
 
-**首次启动默认 `kind = personal`**（`WorkspaceKind::DEFAULT`）：恰好一个用户，且必须是 admin。需要加人时，由 admin 原地升级为 household（不迁移数据）。
+- **只有一个用户**：kithd 的主人。没有多用户、没有 profile、没有 workspace，也没有家庭和团队模式。
+- **记忆两层**：全局、项目。取代原来的 Profile / User / Workspace 三层。
+- **仓库层不再带身份参数**：原来每个方法收 `&Principal` 并强制 `workspace_id` 过滤，新模型没有租户，删掉。
+- 保留的数据：会话与事件、权限规则、工具调用记录、用量、记忆、插件。
+- 不做（本期）：多用户、角色、SSO、按人计费、跨设备同步。
 
-- 所有业务行都带 `workspace_id`，用户私有的行再带 `user_id`；仓库层每个方法都收 `&Principal`，查询强制过滤。
-- **隔离不只靠应用层 `WHERE`**：外键是复合的（`sessions → profiles` 用 `(workspace_id,user_id,profile_id)`，`scheduled_tasks`、`memories` 同理），数据库本身拒绝「别人的 profile 挂到我的 session」这类跨租户/跨用户写入。
-- 不做（本期）：SSO、细粒度 RBAC、按人计费。用量按人**记录**（`usage_records`），但没有价格/配额逻辑。
+## 2. 鉴权与身份（单 owner）
 
-## 2. 角色与授权（`kith_protocol::authz`，纯函数，kithd 与客户端共用）
+没有用户表，也没有 `Principal`。一个请求要么带着 owner 的凭据，要么被拒绝。
 
-只有两种角色：`admin`、`member`。原先草案里的 owner / restricted 删除：「孩子」靠 **模板（`kids_homework`：Plan 模式、deny 联网）+ `profiles.locked`（管理员锁定，成员不可改）** 表达。每个 workspace 至少有一个未禁用的 admin（触发器保证）。
+| 凭据                        | 用途                                   | 现状            |
+| --------------------------- | -------------------------------------- | --------------- |
+| `<KITH_HOME>/token`（0600） | 本机 CLI、桌面端的 Bearer token        | 已实现（K-041） |
+| 会话 Cookie                 | 浏览器用 token 换取，12 小时，重启失效 | 已实现（K-077） |
+| owner 口令（argon2id）      | Web 远程登录                           | 计划 K-079      |
+| 设备令牌                    | 手机、笔记本等远程设备，可单独撤销     | 计划 K-145      |
 
-| 操作                                       | admin                      | member           |
-| ------------------------------------------ | -------------------------- | ---------------- |
-| 工作区设置、插件安装、workspace 级规则     | ✔                          | ✘                |
-| 创建/改角色/禁用用户                       | ✔                          | ✘                |
-| **定时任务**增删改（任务属于某个 profile） | ✔                          | ✘（可读自己的）  |
-| 创建自己的 profile                         | ✔                          | ✔                |
-| 改 profile 配置                            | 任何人的（含已锁定）       | 仅自己的且未锁定 |
-| 锁定/解锁 profile                          | ✔                          | ✘                |
-| 改用户偏好（显示名、语言）                 | 任何人                     | 仅自己           |
-| 读会话、User/Profile 层记忆、用量明细      | **仅本人（admin 也不行）** | 仅本人           |
-| 提议 Workspace 共享记忆                    | ✔                          | ✔                |
-| 确认共享记忆                               | 见 §5                      | 见 §5            |
-| 读工具调用审计                             | 全员                       | 仅自己           |
+- 口令哈希和设备令牌哈希放在瘦身后的 `credentials` 表（去掉 `user_id`，`kind` 只剩 `password`、`device`）。**建议，待确认**：0001 迁移里先保留这张表的瘦身版，K-079 / K-145 再用。
+- 授权不再分角色：能通过鉴权就是 owner，可做一切管理操作。**agent 能做什么**仍由权限规则和权限模式管（见 architecture §7），两者独立。
 
-「家庭级配置与定时任务只有管理员能改」= 上表第 1、4 行。管理员可以管配置、看审计元数据，但**读不了别人的会话和私有记忆**（决定项 D2）。
+## 3. 语言（locale）
 
-### 2.1 个人模式（`kind = personal`，已决定，2026-12-06）
+只剩一个偏好：owner 配置里的 `locale`（`en` 或 `zh-CN`，输入经 `normalize_locale` 归一）。
 
-单用户工作区，语义如下：
+| 用途                                       | 优先级（高→低）                                                          |
+| ------------------------------------------ | ------------------------------------------------------------------------ |
+| **内容语言**（agent 回复语言、系统提示词） | 请求显式指定 > owner 配置 `locale` > `en`                                |
+| **界面语言**（客户端文案、kithd 错误消息） | 请求显式指定 > owner 配置 `locale` > `Accept-Language` / 环境变量 > `en` |
 
-- **恰好一个用户，角色必须是 admin。** 仓库层拒绝第二个用户和 `member` 角色；schema 触发器同样拒绝（即使绕过仓库、直接写 SQL）。
-- **Workspace 记忆层照常保留**，写入仍由本人确认（与 household 相同，`shared_memory_confirmation = author`）。以后升级为家庭时，这些共享条目无需迁移即可被新成员检索。
-- **成员管理对 UI/API 隐藏**：纯函数 `WorkspaceKind::capabilities()` 返回 `{ manage_members: false, upgrade_to_household: true }`。授权（`authz`）仍按角色判断；仓库在 `create_user` / `set_user_role` 上再按 kind 拦截。
-- **原地升级为 household**：仅 admin 可操作（`Action::UpgradeWorkspaceKind`），写审计事件 `workspace.kind_upgrade`（from/to），**不迁移数据、不改 settings**（确认策略保持 `author`，与新建 household 的默认一致）。升级后 `capabilities.manage_members` 变为 true，即可添加成员。
-- **不允许直接升级为 team，也不支持任何降级**（个人 ↛ team、household ↛ personal、team ↛ household 等）。schema 触发器只允许 `personal → household` 这一条 kind 变更。理由见 §9 的建议。
-- 首次启动默认创建 personal workspace。
-
-## 3. 语言（locale）与解析优先级
-
-`locale` 字段：`workspaces.settings.default_locale`（默认语言）、`users.locale`（个人偏好，可空）、`profiles.config.locale`（覆盖，可空）。取值目前为 `en`、`zh-CN`（DB 里有 CHECK；新增语言 = 加一行 CHECK 的迁移 + 加资源）。输入会被 `normalize_locale` 归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` 等）。
-
-| 用途                                                 | 优先级（高→低）                                       |
-| ---------------------------------------------------- | ----------------------------------------------------- |
-| **内容语言**（agent 回复语言、系统提示词、模板文本） | 请求显式指定 > Profile > User > Workspace 默认 > `en` |
-| **界面语言**（客户端文案、kithd 错误消息）           | 请求显式指定 > User > Workspace 默认 > `en`           |
-
-Profile 的语言只影响 agent 说话的语言，不改变界面语言（用户的界面语言是个人偏好）。实现：`kith_protocol::locale::{resolve_content_locale, resolve_ui_locale, from_accept_language}`；仓库层 `resolve_locales(principal)` 一次取齐。
+原来的 Profile > User > Workspace 三级解析（`resolve_locales(principal)`、`users.locale`、`profiles.config.locale`、`workspaces.settings.default_locale`）删除，见 K-122、K-129。
 
 ## 4. SQLite 与文件各放什么
 
-**原则：所有「行」的事实来源是 SQLite；文件目录只放「不适合进行」的东西，以及 profile 配置的人类可编辑镜像。**
+**原则：所有「行」的事实来源是 SQLite；文件只放不适合进行的东西，以及可手改的配置和记忆镜像。**
 
-| 数据                                                         | 存放                                                                    | 说明                                                       |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------- |
-| workspace / user / profile 元数据、角色、锁、语言            | SQLite                                                                  | 复合外键、触发器保证不变量                                 |
-| **Profile 配置**（人格、插件开关、权限模式、模型、记忆偏好） | SQLite `profiles.config_toml`（TOML 文本）+ 磁盘镜像 `config.toml`      | 见下「冲突与推荐」                                         |
-| 权限规则                                                     | SQLite `permission_rules`（`origin`: user/admin/template/isolation）    | 模板规则落库时 origin=template，可审计、可撤               |
-| 会话、条目（entries）                                        | SQLite                                                                  | 追加式树；FTS 后续                                         |
-| 三层记忆                                                     | SQLite `memories`（带来源/确认列）+ FTS5（`trigram`，支持中文子串检索） | `memory/` 目录只放附件/大文本溢出/导出                     |
-| 定时任务                                                     | SQLite `scheduled_tasks`                                                | 不放插件 KV：归属与「仅管理员可改」需要在 schema 层保证    |
-| 工具调用记录                                                 | SQLite `tool_calls`（追加式，完成一次后不可改）                         |                                                            |
-| 管理/安全事件审计                                            | SQLite `audit_log`（追加式）                                            | 两张审计表都**不加外键**，删用户/会话后仍保留              |
-| 用量                                                         | SQLite `usage_records`（追加式，按用户）                                |                                                            |
-| 插件在 workspace / user 级的可用性                           | SQLite `plugin_enablement`（scope 仅 workspace/user）                   | **每个 profile 的启用清单在 profile 配置里**（allow-list） |
-| 密钥（API key）                                              | 系统钥匙串 / `0600` 文件，**不入 SQLite、不入 config.toml**             | 配置里只引用环境变量名（如 `DEEPSEEK_API_KEY`）            |
-| 附件、导出、用户文件、会话工作目录                           | 文件系统                                                                | 见下目录树                                                 |
+| 数据                                  | 存放                                                                                                  | 说明                                                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 项目                                  | SQLite `projects`                                                                                     | 按工作目录或 Git 根登记（K-128）                                                              |
+| 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering                           |
+| 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                        | 见 §6                                                                                         |
+| 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                       | 取代原来的 `audit_log` 作为唯一的行为记录                                                     |
+| 用量                                  | SQLite `usage_records`（追加式）                                                                      | K-136 接上写入，并加价格表                                                                    |
+| 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                          | 见 §5                                                                                         |
+| 插件                                  | SQLite `plugins`（manifest、已授予能力、全局是否启用）、`plugin_kv`，另加按项目的开关覆盖（表名待定） | 去掉 `plugin_enablement` 的 workspace / user 作用域；全局开关放 `plugins`，项目级开关见 K-158 |
+| **owner 配置**                        | **文件 `config.toml` 为准**（**建议，待确认**）                                                       | 取代 `profiles.config_toml` 和「库为准、磁盘镜像」的做法，见 §7                               |
+| provider 配置                         | `providers.toml`（现有）                                                                              | 密钥不进 SQLite、不进配置文件，走系统钥匙串或 0600 文件（K-134）                              |
+| 附件、大输出、导出                    | 文件系统                                                                                              | 见下目录树                                                                                    |
 
-### 目录布局（`kith_store::layout::DataLayout`）
-
-对最初草案（`data/household/…`）的调整：**`data/workspace/`**（通用命名，team 也适用）。
+### 目录布局（**建议，待确认**；落地时在 `kith_store::layout::DataLayout` 里改）
 
 ```
-<KITH_HOME>/
+<KITH_HOME>/                               默认 ~/.kith，可用 --home 或 KITH_HOME 覆盖
   kith.db                                  SQLite（WAL）
-  data/
-    workspace/                               工作区共享（附件、共享记忆的附件/导出）      0700
-    users/<user_id>/                         每用户一个根                                0700
-      memory/                                User 层记忆的附件/导出
-      files/                                 该用户工具运行的工作区（文件隔离的 allow 根）
-      profiles/<profile_id>/
-        config.toml                          Profile 配置镜像（见下）
-        memory/                              Profile 层记忆附件/导出
-        sessions/<session_id>/               会话工作目录、附件
+  token                                    本机 Bearer token（0600）
+  config.toml                              owner 配置
+  providers.toml                           provider 配置
+  memory/MEMORY.md                         全局记忆镜像
+  projects/<project_id>/
+    memory/MEMORY.md                       项目记忆镜像
+    sessions/<session_id>/                 会话附件、溢出的大输出
+  plugins/<plugin_id>/plugin.toml          插件目录
+  web/                                     Web 静态资源（可选）
 ```
 
-- 目录名是**不可变 ID**（不是显示名），且必须通过 `safe_segment` 校验（拒绝 `..`、分隔符、空串等），改名不搬目录。
-- 隔离规则 `isolation_rules(principal)`：对其他用户的 `data/users/*` 生成 deny 规则，叠加在权限引擎的「deny 优先」上。**这只是纵深防御**：bash 命令只在命令行里出现该路径时才会被拦住，真正的隔离是 M3 的 OS 沙箱/每用户子进程（决定项 D5）。
+- 记忆镜像放在 `KITH_HOME` 下而不是代码仓库里，避免把记忆提交进别人的仓库。项目目录里不写 kith 的文件。
+- 目录名是**不可变 ID**，必须通过 `safe_segment` 校验（拒绝 `..`、分隔符、空串），改名不搬目录。
+- 原来的 `data/workspace/`、`data/users/<id>/`、`profiles/<id>/` 层级和 `isolation_rules(principal)`（对其他用户目录生成 deny 规则）全部删除：没有别的用户了。
 
-### 冲突与推荐
+## 5. 记忆：全局 + 项目
 
-1. **草案把 `config.toml` 放磁盘，而 0001 迁移里 profile 配置在库里。**
-   推荐：**库为准，磁盘为镜像（写穿）**。每次 `update_profile_config` 在一个事务里写库并原子替换 `config.toml`。手工改了文件后，需显式 `import_profile_config`：校验 schema、检查是否锁定、`config_version` +1 后才生效。好处：一致性、审计、乐观并发（`expected_version`）；代价：热改文件不会自动生效（避免「改个文件就绕过锁/审计」）。
-2. **草案把记忆放目录，而迁移里有 `memories` 表。** 推荐：行进库（要 FTS、确认状态、来源、复合外键），目录只放附件。
-3. **`plugin_enablement` 与「每 profile 的插件」重叠。** 推荐：workspace/user 层表示「可用」，profile 的 `plugins` allow-list 表示「启用」，二者取交集（`plugin_effective`）。
-4. **迁移直接改了 `0001_init.sql`**：项目未发布、没有任何已应用的库。**首个版本发布后迁移只追加**（决定项 D8）。
+| 层       | 谁可读         | 写入                     | 典型内容                                   |
+| -------- | -------------- | ------------------------ | ------------------------------------------ |
+| **全局** | 所有项目的会话 | owner 或 agent（经确认） | 个人偏好、常用工具、跨项目的习惯、固定约定 |
+| **项目** | 该项目的会话   | owner 或 agent（经确认） | 项目约定、架构决定、踩过的坑、常用命令     |
 
-## 5. 三层记忆与共享层的确认
+- 检索顺序：**项目 > 全局**（窄层覆盖宽层）。按需检索（`search_memories`），不整体塞进提示词。FTS5 `trigram` 使中文可检索，查询需 ≥3 个字符，更短的退化为 `LIKE`（决定项 D7，沿用）。
+- 来源 `MemoryProvenance` 保留：`source`（user / agent / import）、来源会话和条目、备注、时间。去掉「提议者 user / profile」「确认人」等多用户字段，确认只记时间。
+- **确认策略（Q10 的修订，建议，待确认）**：agent 提议的记忆默认 `pending_review`，owner 确认后才 `active`；owner 可在配置里打开 `memory.auto_adopt`，让两层都直接生效。原来的「Workspace 层始终要人确认」「按 workspace 配置确认策略」（`SharedMemoryConfirmation`）随 Workspace 一起删除。待审记忆的确认界面见 K-093。
+- 两份 `MEMORY.md`（全局、每个项目一份）仍是数据库的写穿镜像，手改文件后自动同步（K-067 已有私有层的同步逻辑，改成对两层都适用）。
+- `memory.*` 工具的 `scope` 参数只剩 `global`、`project`。`MemoryContext` 由宿主按当前会话的项目填充，插件无法自选。
+- 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 随代码仓库走（K-072，Q12 已决定不引入 `KITH.md`）；记忆是随你和项目走、存在 `KITH_HOME` 里的事实。
 
-| 层                | 谁可读              | 写入                                                                                |
-| ----------------- | ------------------- | ----------------------------------------------------------------------------------- |
-| Profile           | 该 profile 所属用户 | 用户或该 profile 的 agent                                                           |
-| User              | 仅本人              | 同上                                                                                |
-| Workspace（共享） | 工作区全员          | **显式写入 + 用户确认 + 记录来源**；按需检索（`search_memories`），不整体塞进提示词 |
+## 6. 权限规则的作用域
 
-- 共享层写入永远先是 `pending_review`，确认后才 `active`（`CHECK` 保证：workspace 层 active 必有确认人/时间）。**确认策略**由 `WorkspaceSettings.shared_memory_confirmation` 决定：personal 与 household 默认 `author`（提议者自己确认即可，管理员也可确认），team 默认 `admin`（只有管理员确认）。
-- 来源 `MemoryProvenance`：`source`（user_said/agent_proposed/import…）、提议者 user/profile/session、时间、确认人、确认时间。
-- 私有层：agent 的提议默认 `pending_review`，profile 开启 `auto_adopt` 后直接 active（私有层只能由所有者本人写，`CHECK` 保证）。
-- 检索顺序：Profile > User > Workspace（窄层覆盖宽层）；FTS5 `trigram` 分词使中文可检索，**FTS 查询需 ≥3 个字符**，更短的（如两字中文词）自动退化为 `LIKE`（通配符按字面处理）（决定项 D7）。
+原来的分层 workspace < user < profile < session 改为 **global < project < session**。
 
-## 6. 模板（`kith_protocol::profile::builtin_templates`）
+- `permission_rules.scope` 取 `global`、`project`、`session`；`owner_id` 对应项目 ID 或会话 ID（global 为空）。
+- 「总是允许」由客户端选择 scope（本会话 / 本项目 / 全局）和 pattern，kithd 写入对应层；不再校验「谁有权写该 scope」。
+- deny 绝对优先、同层后写者优先的评估顺序不变（architecture §7.2）。
+- 现状：kithd 创建会话时传给引擎的规则是空的（`kithd/src/session.rs` 里的 `vec![]`），「总是允许」也不落库。K-132 负责持久化与加载。
+- 受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）的写入永远 `Ask`，除非规则显式允许；文件工具的路径边界见 K-133。
 
-模板 = 一份预置的 `ProfileConfig` + 权限规则 + `locked` 初值。创建 profile 时拷贝（之后与模板脱钩，只记 `template_id`）。
+## 6.1 工作模式与插件开关（2026-12-09 提出，设计待详细讨论）
 
-| id                 | 名称         | 插件                                                                                   | 权限               | 其他                                                  |
-| ------------------ | ------------ | -------------------------------------------------------------------------------------- | ------------------ | ----------------------------------------------------- |
-| `daily_assistant`  | 日常助手     | 仅 `builtin.memory`；**`builtin.coding`、`builtin.shell`、`builtin.scheduler` 均关闭** | Manual             | 家庭默认                                              |
-| `coding_assistant` | 编码助手     | `builtin.coding`、`builtin.shell`、`builtin.memory`（scheduler 关）                    | Manual             | 编码工具是**每 profile 的插件**                       |
-| `office_assistant` | 办公助手     | `builtin.memory`、`builtin.scheduler`                                                  | Manual             |                                                       |
-| `kids_homework`    | 儿童作业辅导 | 全部关闭（含记忆）                                                                     | Plan；deny `net.*` | `locked=true`，仅管理员可改；不读 User/Workspace 记忆 |
+- **工作模式** `WorkMode`（`coding` 编码模式 / `office` 办公模式）与权限模式 `PermissionMode` 是两个不同的概念，命名区分开。
+- **模式是共享能力之上的过滤器**：共享核心（基础工具、MCP server、skills、会话历史和记忆）两种模式都用；编码模式（默认）再打开编辑类工具和 diff 相关能力，办公模式再打开办公插件和对应的提示词段。
+- 会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`）。会话内切换模式保留会话历史和共享状态，只改变之后发送的工具 schema 和提示词段。
+- 插件、MCP server 和 skills 的开关按全局（`plugins`）和项目（项目级覆盖）保存，各有自己的启用状态；工作模式可以给默认值，但不绑定它们。生效状态 = 共享核心 + 模式附加项 + 单独开关的覆盖。具体优先级、表结构和会话中途切换的语义待讨论，见 architecture §9.5。
+- K-120 改写 `0001_init.sql` 时要为这些列和项目级开关预留。
 
-模板的名称/描述/人设文本由 `kith-i18n` 按语言提供（见 architecture.md §18）；行为部分（插件、权限、锁）不随语言变化。内置工具到插件的映射：`plugin_for_builtin_tool`（read/write/edit/glob/grep → `builtin.coding`，bash → `builtin.shell` 等）；`ProfileConfig::allows_tool` 在下发工具列表时过滤。
+## 7. owner 配置（`config.toml`，**建议，待确认**）
 
-## 7. 定时任务
+原 `ProfileConfig` 的内容迁进来，变成一份全局配置：
 
-`scheduled_tasks`：属于某个 profile（复合外键 `(workspace_id,user_id,profile_id)`），`schedule` 为 `cron | once | every`，`enabled`、`next_run_at`、`last_run_at`。**只有 admin 能增删改**；成员可读自己的。无头执行使用 `dont_ask` 权限模式：未预先批准的操作直接拒绝，不卡死（沿用 §7 的 `DontAsk`）。任务以所属 profile 的身份执行，产生的工具调用同样落审计。
+| 段            | 内容                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `locale`      | 界面与内容语言                                                                        |
+| `persona`     | 附加到系统提示词的自定义说明（原样，不翻译）                                          |
+| `model`       | 默认模型 `provider/model`、思考设置、压缩摘要模型 `compaction_model`、Auto 分类器模型 |
+| `limits`      | 步数、token、费用、墙钟上限（`RunLimits`）                                            |
+| `memory`      | `enabled`、`auto_adopt`                                                               |
+| `permissions` | 默认权限模式                                                                          |
 
-## 8. 工具调用审计
+- **文件为准**：手写、可进版本管理；kithd 在创建会话时读取，改动对新会话生效。设置页保存时写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
+- 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
+- 原来的模板（`daily_assistant`、`coding_assistant`、`office_assistant`、`kids_homework`）、`profiles.locked`、按 profile 的工具 allow-list（`ProfileConfig::allows_tool`）和 `plugin_for_builtin_tool` 映射全部删除。内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不再靠「插件开关」隐藏。
 
-- `tool_calls`：每次工具调用一行 —— 谁（`user_id`）、哪个 profile、哪个 session、什么工具/动作/资源、风险级别、决定（allow/deny）、**谁决定**（规则/模式/人工）、状态（pending→ok/error/denied/interrupted）、输出摘要。触发器：不可删除；只能「完成一次」（pending 才可更新，且不可改身份列）。进程崩溃遗留的 pending 由 `reconcile_abandoned_tool_calls` 标为 interrupted。
-- `audit_log`：管理/安全类事件（建用户、改角色、改配置、共享记忆确认、锁定…），事件名常量在 `kith_protocol::audit::events`。追加式。
-- 接入：`kith_core::audit::ToolAudit`（`begin`/`finish`）由 agent 在 `execute` 内调用（allow 与 deny 都记录）；`SessionState.identity` 为空（单机 demo）则不记。子 agent 继承父会话身份。**目前只有内存实现（`MemoryAudit`）；Store 版适配器未写**（`rusqlite::Connection` 非 `Sync`，需要一个专用写线程/通道，列入 M1）。
-- 可升级为正式审计日志：保留期、导出、哈希链可在不改表结构的前提下追加。
+## 8. 表结构（目标）
 
-## 9. 决定记录
+完整 DDL 在 `crates/kith-store/migrations/0001_init.sql`（K-120 改写，首个发布版前可原地改）。
 
-### 已决定（2026-12-06，Johnny）
+| 表                          | 关键列                                                                                                                                           | 说明                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `projects`                  | `id, root_path (UNIQUE), name, default_work_mode, created_at, last_used_at`                                                                      | 一个代码目录；子目录和 worktree 的会话归到同一个项目（规则见 K-128） |
+| `sessions`                  | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 由 K-135 加入                                 |
+| `entries`                   | `id, session_id, parent_id, seq, kind, payload`                                                                                                  | 不变                                                                 |
+| `session_events`            | `session_id, seq, ts, payload`                                                                                                                   | 不变                                                                 |
+| `session_queue`             | steering 与排队消息                                                                                                                              | 不变（去掉身份列）                                                   |
+| `permission_rules`          | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                    | 见 §6                                                                |
+| `tool_calls`                | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                             | 去掉 `workspace_id / user_id / profile_id`；仍追加式                 |
+| `usage_records`             | `session_id, project_id, model, input / output / cache_read / reasoning_tokens, cost`                                                            | `cost` 由 K-136 加入                                                 |
+| `memories` + `memories_fts` | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                 | `CHECK`：global 层 `project_id` 为空，project 层不为空               |
+| `plugins`                   | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                 | 合并原 `plugin_enablement`                                           |
+| `plugin_kv`                 | `plugin_id, key, value`                                                                                                                          | 去掉 `workspace_id`                                                  |
+| `credentials`               | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                          | 瘦身版，见 §2                                                        |
+| `schema_migrations`         | `version`                                                                                                                                        | 不变                                                                 |
 
-| #   | 决定                                                                          | 落地                                                               |
-| --- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| D1  | 角色只有 admin / member，「孩子」用模板 + 锁定表达                            | 已实现。如以后需要「受限成员」作为一等角色再加。                   |
-| D2  | 管理员**不能**读成员的会话与私有记忆（只能管配置/看审计元数据）               | 已实现。若 team 场景需要合规可读，应走显式「审计导出」而不是默认。 |
-| D3  | household（及 personal）的共享记忆由**提议者自己确认**，team 由**管理员确认** | 已实现，可按 workspace 调整 `shared_memory_confirmation`。         |
-| D4  | Profile 配置：库为准 + 磁盘镜像，手改文件需显式 import                        | 见 §4。                                                            |
-| D5  | 文件隔离目前是规则级纵深防御，真正的隔离是 M3 沙箱                            | 沙箱前，多用户 team 不应给非 admin 开放 shell。                    |
-| D10 | 新增 `personal` 工作区；首次启动默认；可原地升级为 household；不支持降级      | 见 §2.1。                                                          |
+约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；会话文本以 JSON 存 `payload`。
 
-### 建议（待确认）与未决项
+## 9. 现状：哪些代码和表会被删除
 
-**不建议允许 personal 直接升级为 team。** 只开放 `personal → household`：
+现有代码仍是多用户模型，下表是移除范围，各任务详见 [TASKS.md](plan/TASKS.md) M3.5。
 
-1. Team 的默认确认策略是 `admin`，与 personal/household 的 `author` 不同。原地升级「不迁移数据、不改 settings」会让一个 team 工作区带着 household 的确认策略；若升级时偷偷改 settings，又是一次静默的策略变更。两种都不干净。
-2. Team 意味着多用户隔离与更严的插件/shell 策略（Q9）。从「只有我」一步跨到 team，跳过了「先加人」这个家庭场景，安全姿态变化过大。
-3. 需要 team 策略的用户可以先升级为 household（一键、无数据搬迁），再走以后单独提供的 `household → team` 升级（那次可以明确提示「确认策略将变为管理员确认」等差异）。本期不实现 household → team。
+| 位置                                  | 删除或改造的内容                                                                                                                                                                                                                                                                                                                           | 任务  |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
+| `kith-store` 迁移 `0001_init.sql`     | 表 `workspaces`、`users`、`profiles`、`audit_log`、`scheduled_tasks`、`plugin_enablement`；触发器 `users_keep_one_admin_*`、`users_personal_*`、`workspaces_kind_upgrade_only`；所有表的 `workspace_id / user_id / profile_id` 列和复合外键；`memories` 的三层 `CHECK`                                                                     | K-120 |
+| `kith-store` 仓库层、目录布局         | `&Principal` 参数、`ensure_personal_principal`、`resolve_locales`、用户和 profile 的增删改、角色与 kind 校验、`isolation_rules`、审计事件写入、`data/users/…` 布局                                                                                                                                                                         | K-121 |
+| `kith-protocol`                       | `model.rs`（`Workspace`、`WorkspaceKind`、`WorkspaceCapabilities`、`WorkspaceSettings`、`SharedMemoryConfirmation`、`Role`、`User`、`Profile`、`Principal`）、`authz.rs`、`profile.rs` 里的模板与 profile 权限、`plugins::plugin_effective`、`audit.rs` 的管理事件、`schedule.rs`、`WorkspaceId / UserId / ProfileId`、`locale` 的多级解析 | K-122 |
+| `kith-core`                           | `SessionState.identity`、`ToolAudit` 的身份参数、记忆上下文里的 workspace / user / profile、会话创建对 profile 的依赖                                                                                                                                                                                                                      | K-123 |
+| `kithd`                               | `RequestPrincipal`、启动时创建 personal 工作区、会话请求和快照里的 `profile_id`、`/v1/profiles`、插件路由里的 `ManageWorkspace` 等授权检查                                                                                                                                                                                                 | K-124 |
+| `kith` CLI、`kith-client`             | `--profile` 等参数和对应请求字段                                                                                                                                                                                                                                                                                                           | K-125 |
+| `kith-ui`、`kith-desktop`、`kith-web` | 界面里的 profile 概念（设置页「恢复 profile 默认」、记忆抽屉的 profile 层、会话和事件里的 `profile_id`）                                                                                                                                                                                                                                   | K-126 |
+| 记忆（store、plugin-api、协议、工具） | 三层改两层；`MemoryScope`、`MemoryContext`、`MEMORY.md` 的三套路径、确认策略                                                                                                                                                                                                                                                               | K-127 |
+| `kith-i18n`                           | `templates.ftl` 和模板本地化函数、profile 与 workspace 相关文案                                                                                                                                                                                                                                                                            | K-129 |
 
-其余未决：
+仍有价值、保留的部分：复合外键之外的完整性约束（追加式 `tool_calls` 触发器、`usage_records` 不可改）、`StoreHandle` 写线程、事件序号与 `session_events`、FTS5 记忆检索、Cookie 会话与 CORS 白名单。
 
-| #   | 决定                                                         | 当前实现 / 推荐       |
-| --- | ------------------------------------------------------------ | --------------------- |
-| D6  | 定时任务无头模式用 `dont_ask`                                | 已按此实现            |
-| D7  | 记忆 FTS 用 `trigram`（中文友好），短查询退化为 LIKE         | 未来可换 jieba 类分词 |
-| D8  | `0001_init.sql` 已原地修改（未发布）；首个发布版起只追加迁移 |                       |
-| D9  | 一人多 workspace（Q6）仍不支持；表结构可后加 `accounts`      |                       |
+## 10. 决定记录
+
+### 2026-12-09（Johnny，转向：编程为核心，办公通过可开关的插件兼顾）
+
+| #   | 决定                                                                                                                                                                                                                                                                                                                                                                          |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1  | Kith 以编程为核心，办公通过可开关的插件兼顾（办公能力仍在计划内，但不是核心，不能是内置插件）。去掉多用户、多 profile，不做家庭助手和小企业场景                                                                                                                                                                                                                               |
+| P2  | 删除 Workspace → User → Profile 模型，包括 workspace 类型（personal / household / team）、profile 锁、儿童和家庭模板、按 profile 的工具与模式约束                                                                                                                                                                                                                             |
+| P3  | 只保留单一用户（owner）、项目和会话                                                                                                                                                                                                                                                                                                                                           |
+| P4  | 记忆分全局和项目两层，取代 Profile / User / Workspace                                                                                                                                                                                                                                                                                                                         |
+| P5  | 插件机制保留（进程插件、RPC、hooks）；办公类插件（文档、浏览器和桌面控制、定时任务）仍要做，但是可选、非内置的插件，能开启和关闭，关闭时不进入 LLM 上下文                                                                                                                                                                                                                     |
+| P6  | Web 客户端保留，用途是远程访问自己的 kithd；Web 鉴权保留，改为单 owner                                                                                                                                                                                                                                                                                                        |
+| P7  | 两个工作模式：编码模式（默认）和办公模式。模式是共享能力之上的过滤器：共享核心（基础工具、MCP、skills）两种模式都用，每个模式再打开自己的附加项；MCP 和 skills 有自己的开关，不绑定模式；用户可在模式之上单独开关插件；模式按会话选择，项目可设默认；会话内切换保留历史和共享状态。代码命名 `WorkMode`，与权限模式 `PermissionMode` 区分。**设计待详细讨论后再动手**（K-158） |
+
+### 旧决定项的去向
+
+| 旧编号 | 原内容                                   | 现状                                                                      |
+| ------ | ---------------------------------------- | ------------------------------------------------------------------------- |
+| D1     | 角色只有 admin / member                  | 作废：没有角色                                                            |
+| D2     | 管理员不能读成员的会话与私有记忆         | 作废：只有一个用户                                                        |
+| D3     | 共享记忆由提议者或管理员确认             | 作废：改为 owner 确认，见 §5（Q10 修订）                                  |
+| D4     | Profile 配置库为准、磁盘镜像             | 作废：改为 `config.toml` 为准（建议，待确认），见 §7                      |
+| D5     | 文件隔离是纵深防御，真隔离靠沙箱         | 作废：没有多用户隔离；沙箱（K-097–K-099）仍做，目的改为约束 agent 的 bash |
+| D6     | 定时任务无头模式用 `dont_ask`            | 定时任务插件回来时沿用                                                    |
+| D7     | 记忆 FTS 用 `trigram`，短查询退化 LIKE   | 保留                                                                      |
+| D8     | 首个发布版前原地改 `0001_init.sql`       | 保留；K-120 正是用这条直接重写迁移                                        |
+| D9     | 不支持一人多 workspace（Q6）             | 作废：没有 workspace                                                      |
+| D10    | 新增 personal 工作区，可升级为 household | 作废                                                                      |

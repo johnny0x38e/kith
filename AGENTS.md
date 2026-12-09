@@ -5,31 +5,33 @@
 
 ## 1. 项目简介
 
-Kith 是一个通用 agent 应用：以办公和编码为主，也服务于家人的日常使用，之后可能用于小企业内部。
+Kith 是一个**以编程为核心**的 agent，单用户：只服务 kithd 的 owner；**办公通过可开关的插件兼顾**。办公能力（文档、浏览器和桌面控制、定时任务）仍要做，但不是核心，也不能做成内置插件：插件能按全局和项目开启、关闭，关闭的插件不向 LLM 上下文加入工具、提示词或 skills，以减轻上下文压力。2026-12-09 起不做多用户、profile、家庭助手和小企业场景（见 `docs/plan/ROADMAP.md` §2.0）。
 
 - **技术栈**：纯 Rust + GPUI Kit（[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)）。不用 Node，不用 Python。
 - **进程**：core 作为独立服务 `kithd`（axum，HTTP + SSE），命令行是 `kith`。会话在客户端断开后继续跑。
-- **客户端**：桌面端（GPUI）和 Web（GPUI WASM / PWA）。UI 层只依赖 `kith-client` 和 `kith-protocol`，不依赖 core。
+- **客户端**：桌面端（GPUI）和 Web（GPUI WASM / PWA）。Web 端用于远程访问自己的 kithd。UI 层只依赖 `kith-client` 和 `kith-protocol`，不依赖 core。
 - **core 自己从零写**，不使用 ACP。MCP 只作为可选适配（待定，见 `docs/architecture.md` §16 Q1）。
-- **插件热插拔**：文档、记忆、浏览器/桌面控制、定时任务都是插件；core 只含主循环、上下文压缩、subagent、自动权限和常用编码工具。
-- **数据模型**：Workspace（`kind` = personal / household / team）→ User → Profile。首次启动默认 `personal`，可原地升级为 `household`。
-- **记忆三层**：Profile / User / Workspace，窄层覆盖宽层。
+- **插件热插拔**：core 只含主循环、上下文压缩、subagent、自动权限和常用编码工具；记忆是内置插件，机制（进程插件、RPC、hooks）保留。文档、浏览器/桌面控制、定时任务是可选的办公插件，不是核心，不是内置插件，可开启和关闭（K-158）。
+- **数据模型**：单一 owner → 项目 → 会话，没有 Workspace / User / Profile。详见 `docs/data-model.md`。
+- **记忆两层**：全局 / 项目，窄层覆盖宽层。
+- **转向进行中**：代码里还留着旧的 Workspace → User → Profile 模型（`Principal`、`profile_id`、三层记忆、模板），移除任务是 TASKS 的 M3.5（K-120–K-131）。动这些代码前先看那几个任务，新代码不要再依赖旧模型。
 
 ## 2. Crate 地图
 
-| crate             | 作用                                                                                                                                 |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、Workspace/User/Profile、`authz` 纯函数。**必须保持 wasm 可编** |
-| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash（glob、grep 目前是 stub）                            |
-| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                    |
-| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计         |
-| `kith-store`      | SQLite 迁移、按 `Principal` 作用域的仓库层、数据目录布局                                                                             |
-| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、模板和系统提示词本地化。wasm 可编                                                      |
-| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                |
-| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。依赖 `kith-client`、`kith-protocol`、`kith-i18n`；`gpui` feature 默认关闭，打开后连 kithd              |
-| `kithd`           | 守护进程。目前只有 `/healthz` 和 `/v1/version`                                                                                       |
-| `kith`            | CLI。目前只有参数解析，子命令都是 stub                                                                                               |
-| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                               |
+| crate             | 作用                                                                                                                                                           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型。**必须保持 wasm 可编**。现状还含 Workspace/User/Profile、`authz`（K-122 删除） |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                                                  |
+| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                              |
+| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计                       |
+| `kith-store`      | SQLite 迁移、仓库层、数据目录布局。现状仍按 `Principal` 作用域（K-120、K-121 改为单用户）                                                                      |
+| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编。模板文案随 K-129 删除                                                               |
+| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                          |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。依赖 `kith-client`、`kith-protocol`、`kith-i18n`；`gpui` feature 默认关闭，打开后连 kithd                                        |
+| `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                                                   |
+| `kith`            | CLI：`run`、`chat`、`daemon`、`plugin`                                                                                                                         |
+| `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                                           |
+| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                                         |
 
 依赖方向：`kith-protocol` 在最底层；`kith-core` 依赖 protocol、tools、plugin-api；`kithd` 依赖 core、store、plugin-api、i18n。新增 crate 前先看 `docs/architecture.md` §3。
 
@@ -64,14 +66,14 @@ Kith 是一个通用 agent 应用：以办公和编码为主，也服务于家�
 
 ## 4. 文档在哪里
 
-| 文件                          | 内容                                                                            |
-| ----------------------------- | ------------------------------------------------------------------------------- |
-| `docs/plan/PROGRESS.md`       | 进度日志，最新在最上面。**接手先读它**                                          |
-| `docs/plan/TASKS.md`          | 任务清单：编号、状态、依赖、涉及的 crate、验收标准                              |
-| `docs/plan/ROADMAP.md`        | 里程碑、已决定事项、实施顺序、待定事项                                          |
-| `docs/architecture.md`        | 整体架构、协议、权限、插件、provider、记忆、客户端、i18n；§16 是开放问题 Q1–Q17 |
-| `docs/data-model.md`          | 数据模型、角色与授权、存储布局、决定记录                                        |
-| `docs/research/agent-loop.md` | 主循环调研（Pi、Claude Code、Codex、OpenCode、Goose）和决策点                   |
+| 文件                          | 内容                                                                                                                                                                                        |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docs/plan/PROGRESS.md`       | 顶部「当前状态」（在哪里、下一步），下面是进度日志，最新在最上面。**接手先读它**                                                                                                            |
+| `docs/plan/TASKS.md`          | 任务清单：编号、状态、依赖、涉及的 crate、验收标准                                                                                                                                          |
+| `docs/plan/ROADMAP.md`        | §0 产品目标、里程碑、已决定事项、实施顺序、待定事项、§7 架构组件与任务的对照                                                                                                                |
+| `docs/architecture.md`        | 目标架构：crate、进程与客户端、主循环、压缩、subagent、权限、工具、插件、工作模式、MCP、skills、provider、存储、记忆、鉴权、客户端、i18n、§19 安全边界、§20 组件一览；§16 是开放问题 Q1–Q17 |
+| `docs/data-model.md`          | 单用户数据模型（owner、项目、会话、两层记忆）、存储布局、决定记录、待移除的旧模型清单                                                                                                       |
+| `docs/research/agent-loop.md` | 主循环调研（Pi、Claude Code、Codex、OpenCode、Goose）和决策点                                                                                                                               |
 
 ## 5. 怎么接手一项工作
 
@@ -79,7 +81,12 @@ Kith 是一个通用 agent 应用：以办公和编码为主，也服务于家�
 2. 打开 `docs/plan/TASKS.md`，挑一个状态是 `todo`、依赖都已 `done` 的任务，把状态改成 `doing`。
 3. 动手前看一下 `ROADMAP.md` 里相关的已决定事项。标了「待定」的事项不要自行决定，先问 Johnny。改 `kith-core` 的行为设计之前，也先对齐设计，不要直接动手。
 4. 一个任务一个 PR，范围小。按验收标准写测试，`just ci` 通过。
-5. 做完后在同一个提交里更新两个文件：`TASKS.md` 里改状态并写上提交号，`PROGRESS.md` 顶部加一条（日期、做了什么、做了哪些决定、下一步）。
+5. 做完后在**同一个提交**里让四份计划文档保持一致（Johnny 要求：产品目标、架构、实施计划、进度跟踪都不能遗漏）：
+    - **`docs/plan/TASKS.md`**：把任务状态改成 `done` 并写上提交号；新增或取消的任务用新编号或标 `canceled`；更新开头「任务统计」表和各里程碑标题里的数字。每个 `done` 任务都必须有提交号。
+    - **`docs/plan/PROGRESS.md`**：顶部「当前状态」改成最新的「在哪里、下一步做什么」，并在最新日期下加一条日志（做了什么、做了哪些决定、下一步）。
+    - **`docs/architecture.md` 和 `docs/data-model.md`**：设计或行为变了就改对应章节，并更新「现状 / 目标」标注和 architecture §20 组件一览；两份文档的数据模型描述要一致，冲突以 data-model 为准。
+    - **`docs/plan/ROADMAP.md`**：里程碑范围或完成标准、已决定事项、待定事项变了就改；新增组件或模块时在 §7 的对照表里补上对应的 K 编号。
+    - 只改文档、没有代码任务的工作，也在 PROGRESS 里记一条。
 6. 做的过程中发现新任务或新问题，写进 `TASKS.md`（新编号）或 `ROADMAP.md` 的「待定事项」，不要只留在对话里。
 
 ## 6. 提交规范
