@@ -154,23 +154,33 @@ async fn kith_chat_interrupts_pending_approval_and_continues_session() {
 
     // Send turn 1 prompt; wait until kithd has a pending permission request, then send interrupt.
     writer.write_all(b"write aborted file\n").await.unwrap();
-    let mut saw_pending = false;
+    let mut sid = None;
     for _ in 0..100 {
         let sessions = daemon.client.list_sessions(None, Some(10)).await.unwrap();
         if let Some(first) = sessions.first() {
             let snap = daemon.client.get_session(&first.id).await.unwrap();
             if !snap.pending_permissions.is_empty() {
-                saw_pending = true;
+                sid = Some(first.id.clone());
                 break;
             }
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(saw_pending, "expected pending permission before interrupt");
+    let sid = sid.expect("expected pending permission before interrupt");
 
     interrupt_tx.send(()).unwrap();
-    // Wait briefly for the turn to settle back to the prompt, then send turn 2 and /exit.
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    // Wait until kithd marks the turn interrupted before sending turn 2.
+    let mut saw_interrupted = false;
+    for _ in 0..100 {
+        let snap = daemon.client.get_session(&sid).await.unwrap();
+        if snap.pending_permissions.is_empty() && snap.status == "interrupted" {
+            saw_interrupted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(saw_interrupted, "expected session to reach interrupted status");
+
     writer.write_all(b"continue please\n/exit\n").await.unwrap();
     drop(writer);
 

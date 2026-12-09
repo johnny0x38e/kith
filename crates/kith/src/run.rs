@@ -256,12 +256,14 @@ where
     let i18n = I18n::global();
     let mut streamed_text = false;
     let mut last_char_newline = true;
+    let mut interrupted = false;
     let mut tool_names: HashMap<ItemId, String> = HashMap::new();
 
     loop {
         let next = tokio::select! {
             item = stream.next() => item,
             () = wait_for_interrupt(&mut interrupt_rx) => {
+                interrupted = true;
                 writeln!(err)?;
                 writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
                 err.flush()?;
@@ -318,6 +320,9 @@ where
                         err.flush()?;
                     }
                     AgentEvent::PermissionRequested { request } => {
+                        if interrupted {
+                            continue;
+                        }
                         if streamed_text && !last_char_newline {
                             writeln!(out)?;
                             out.flush()?;
@@ -325,14 +330,18 @@ where
                         }
                         match prompt_for_approval(&request, locale, input, err, &mut interrupt_rx).await? {
                             PromptOutcome::Value(reply) => {
-                                client.resolve_permission(session_id, &request.id, reply).await?;
+                                match client.resolve_permission(session_id, &request.id, reply).await {
+                                    Ok(()) | Err(ClientError::NotFound(_)) => {}
+                                    Err(e) => return Err(e.into()),
+                                }
                             }
                             PromptOutcome::Eof => {
-                                client
+                                let _ = client
                                     .resolve_permission(session_id, &request.id, PermissionReply::Deny { reason: None })
-                                    .await?;
+                                    .await;
                             }
                             PromptOutcome::Interrupted => {
+                                interrupted = true;
                                 writeln!(err)?;
                                 writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
                                 err.flush()?;
@@ -341,6 +350,9 @@ where
                         }
                     }
                     AgentEvent::UserQuestionAsked { question } => {
+                        if interrupted {
+                            continue;
+                        }
                         if streamed_text && !last_char_newline {
                             writeln!(out)?;
                             out.flush()?;
@@ -348,12 +360,17 @@ where
                         }
                         match prompt_for_question(&question, locale, input, err, &mut interrupt_rx).await? {
                             PromptOutcome::Value(answer) => {
-                                client.answer_question(session_id, &question.id, answer).await?;
+                                match client.answer_question(session_id, &question.id, answer).await {
+                                    Ok(()) | Err(ClientError::NotFound(_)) => {}
+                                    Err(e) => return Err(e.into()),
+                                }
                             }
                             PromptOutcome::Eof => {
+                                interrupted = true;
                                 let _ = client.interrupt(session_id).await;
                             }
                             PromptOutcome::Interrupted => {
+                                interrupted = true;
                                 writeln!(err)?;
                                 writeln!(err, "{}", i18n.t(locale, "cli-chat-interrupting"))?;
                                 err.flush()?;
