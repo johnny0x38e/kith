@@ -26,6 +26,7 @@ impl AppView {
         let status_color = if self.link_is_error() { theme.danger } else { theme.muted_foreground };
 
         Sidebar::new("sidebar")
+            .border_r_0()
             .w_full()
             .header(
                 SidebarHeader::new().child(

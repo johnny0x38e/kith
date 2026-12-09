@@ -14,6 +14,7 @@ use kith_client::SessionSummary;
 use kith_protocol::ids::SessionId;
 
 pub struct AppView {
+    pub(super) sidebar_open: bool,
     pub(super) drawer_open: bool,
     pub(super) drawer_tab: usize,
     pub(super) composer: Entity<TextareaState>,
@@ -54,6 +55,7 @@ impl AppView {
         .detach();
 
         Self {
+            sidebar_open: true,
             drawer_open: true,
             drawer_tab: 0,
             composer,
@@ -236,6 +238,7 @@ impl Render for AppView {
                                 .size(px(272.))
                                 .size_range(px(220.)..px(360.))
                                 .fixed()
+                                .visible(self.sidebar_open)
                                 .child(self.render_sidebar(cx)),
                         )
                         .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))

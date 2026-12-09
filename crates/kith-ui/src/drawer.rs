@@ -20,8 +20,6 @@ impl AppView {
         v_flex()
             .size_full()
             .min_w_0()
-            .border_l_1()
-            .border_color(theme.border)
             .bg(theme.sidebar)
             .child(
                 h_flex()

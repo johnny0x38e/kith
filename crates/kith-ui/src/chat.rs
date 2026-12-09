@@ -44,6 +44,18 @@ impl AppView {
             .px_2()
             .gap_2()
             .items_center()
+            .child(
+                Button::new("sidebar-toggle")
+                    .ghost()
+                    .small()
+                    .selected(self.sidebar_open)
+                    .icon(if self.sidebar_open { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
+                    .tooltip(if self.sidebar_open { t("toolbar-sidebar-hide") } else { t("toolbar-sidebar-show") })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_open = !this.sidebar_open;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
             .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
             .child(

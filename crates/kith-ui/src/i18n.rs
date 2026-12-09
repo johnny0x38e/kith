@@ -20,6 +20,8 @@ const DESKTOP_KEYS: &[&str] = &[
     "toolbar-theme-light",
     "toolbar-theme-dark",
     "toolbar-drawer-show",
+    "toolbar-sidebar-hide",
+    "toolbar-sidebar-show",
     "toolbar-drawer-hide",
     "profile-coding",
     "profile-daily",
