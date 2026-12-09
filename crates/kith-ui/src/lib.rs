@@ -11,6 +11,7 @@ mod app;
 mod approval;
 #[cfg(feature = "gpui")]
 mod chat;
+mod copy_cache;
 #[cfg(all(feature = "gpui", test))]
 mod data;
 mod diff;
