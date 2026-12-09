@@ -4,6 +4,7 @@ pub mod chat;
 pub mod daemon;
 pub mod plugin;
 pub mod run;
+pub mod service;
 
 use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,11 @@ pub fn default_home() -> PathBuf {
         return PathBuf::from(p);
     }
     if let Ok(h) = std::env::var("HOME")
+        && !h.trim().is_empty()
+    {
+        return PathBuf::from(h).join(".kith");
+    }
+    if let Ok(h) = std::env::var("USERPROFILE")
         && !h.trim().is_empty()
     {
         return PathBuf::from(h).join(".kith");

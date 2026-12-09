@@ -92,6 +92,11 @@ pub(super) fn kith_home() -> PathBuf {
     {
         return PathBuf::from(home).join(".kith");
     }
+    if let Ok(home) = std::env::var("USERPROFILE")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home).join(".kith");
+    }
     PathBuf::from(".kith")
 }
 

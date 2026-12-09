@@ -16,19 +16,62 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 fn default_home() -> PathBuf {
-    if let Ok(p) = std::env::var("KITH_HOME") {
+    if let Ok(p) = std::env::var("KITH_HOME")
+        && !p.trim().is_empty()
+    {
         return PathBuf::from(p);
     }
-    if let Ok(h) = std::env::var("HOME") {
+    if let Ok(h) = std::env::var("HOME")
+        && !h.trim().is_empty()
+    {
+        return PathBuf::from(h).join(".kith");
+    }
+    if let Ok(h) = std::env::var("USERPROFILE")
+        && !h.trim().is_empty()
+    {
         return PathBuf::from(h).join(".kith");
     }
     PathBuf::from(".kith")
 }
 
+#[derive(Default)]
+struct CliOverrides {
+    home: Option<PathBuf>,
+    listen: Option<String>,
+}
+
+fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<CliOverrides> {
+    let mut out = CliOverrides::default();
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--home" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--home requires a directory path"))?;
+                out.home = Some(PathBuf::from(val));
+            }
+            "--listen" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--listen requires a host:port address"))?;
+                out.listen = Some(val);
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--home=") {
+                    out.home = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--listen=") {
+                    out.listen = Some(val.to_owned());
+                } else {
+                    return Err(anyhow::anyhow!("unknown argument `{other}`"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
-    let home = default_home();
+    let cli = parse_cli_args(std::env::args())?;
+    let home = cli.home.unwrap_or_else(default_home);
     let store = open_and_reconcile_store(&home)?;
     let principal = store.call(ensure_personal_principal).await?;
     let token = load_or_create_token(&home)?;
@@ -41,7 +84,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Loopback only by default; remote exposure requires explicit opt-in + TLS/reverse proxy + auth.
-    let addr: SocketAddr = std::env::var("KITHD_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.into()).parse()?;
+    let addr: SocketAddr = cli
+        .listen
+        .or_else(|| std::env::var("KITHD_LISTEN").ok())
+        .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.into())
+        .parse()?;
     let allow_remote = matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
     ListenConfig { addr, allow_remote }.validate().map_err(anyhow::Error::msg)?;
 
@@ -82,6 +129,22 @@ mod tests {
     use kith_protocol::permission::{PermissionMode, Risk};
     use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
     use kith_store::{SessionStatus, Store, layout::DataLayout};
+
+    #[test]
+    fn parse_cli_args_accepts_home_and_listen_flags() {
+        let parsed = parse_cli_args([
+            "kithd".into(),
+            "--home".into(),
+            "/tmp/kith-home".into(),
+            "--listen=127.0.0.1:7999".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.home, Some(PathBuf::from("/tmp/kith-home")));
+        assert_eq!(parsed.listen.as_deref(), Some("127.0.0.1:7999"));
+
+        assert!(parse_cli_args(["kithd".into(), "--bogus".into()]).is_err());
+        assert!(parse_cli_args(["kithd".into(), "--home".into()]).is_err());
+    }
 
     #[tokio::test]
     async fn startup_reconciles_interrupted_sessions_and_abandoned_tool_calls() {

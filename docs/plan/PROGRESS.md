@@ -5,13 +5,24 @@
 
 ## 下一步（next up）
 
-1. **下一步：无待定依赖的 M3 任务还有 `K-071`（用户级服务托管）、`K-112`（桌面文案缺键检查改为扫源码）、`K-113`（桌面文案查找缓存）；`K-061`（编码模式终端）与 `K-070`（UDS）继续等待确认。**
+1. **下一步：M3 全部无待定依赖的后端与桌面主线任务已清完；M3 剩余项为两项桌面优化（`K-112` 桌面文案缺键扫源码检查、`K-113` 桌面文案查找缓存）以及两项待确认任务（`K-061` 编码模式终端、`K-070` UDS/named pipe 本机监听）。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
-3. 还没开工的 M3 后端任务剩 `K-071`（`K-070` UDS 待定）。
+3. 如继续推进，可先收掉 `K-112` / `K-113`，或先与 Johnny 确认 `K-061`、`K-070` 范围以及 M4 启动项（如 `K-074` GPUI WASM spike、`K-075` WASM 传输、`K-079` 口令登录、`K-084` 插件热插拔）。
 
 ---
 
 ## 2026-12-09
+
+### K-071：用户级服务托管与桌面端自动拉起 `kithd`
+
+- 在 `kithd` 支持 `--home` 和 `--listen` 命令行参数及 Windows `USERPROFILE` 回退，便于三端用户级服务管理器直接启动 `kithd` 而不依赖 shell 包装脚本；同步在 `kith` 与 `kith-ui` 补上 `USERPROFILE` 回退。
+- 在 `kith` 新增 `service` 模块与 `kith daemon install` / `uninstall` 子命令（补齐 `en` / `zh-CN` 文案）：
+  - macOS：生成并注册 `~/Library/LaunchAgents/io.kith.kithd.plist`（`launchctl bootstrap` / `kickstart` / `bootout`）。
+  - Linux：生成并启用 `~/.config/systemd/user/kithd.service`（`systemctl --user daemon-reload` / `enable --now` / `disable --now`）。
+  - Windows：生成 `<home>/kithd-task.xml`（`LogonTrigger`、`LeastPrivilege`、`ExecutionTimeLimit=PT0S`）并通过 `schtasks` 注册与卸载用户级登录任务。
+- 在 `kith-desktop` 新增纯标准库 `bootstrap` 模块并在打开 GPUI 窗口前执行：仅对本机回环地址探测 `/healthz`，未运行时优先尝试触发已安装的用户级服务，否则直接拉起同目录或 `PATH` 中的 `kithd` 并等待就绪（支持 `KITH_NO_AUTOSTART=1` 关闭，Windows 下带 `CREATE_NO_WINDOW` 避免弹黑窗）。
+- 单元测试覆盖三平台服务定义渲染与转义、`kithd` 参数解析、回环地址判定、`/healthz` 探测以及真实 `kithd` 二进制自动拉起。
+- 下一步：可继续收掉 `K-112`、`K-113`，或确认 `K-061`、`K-070` 范围。
 
 ### K-068：Process runtime 初版与 `kith plugin *`
 

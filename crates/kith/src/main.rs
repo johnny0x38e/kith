@@ -108,6 +108,14 @@ enum DaemonCmd {
     },
     Stop,
     Status,
+    /// Install and start `kithd` as a user-level OS service (launchd / systemd --user / Windows Task Scheduler).
+    Install {
+        /// Optional path to the `kithd` executable.
+        #[arg(long)]
+        bin: Option<PathBuf>,
+    },
+    /// Stop and remove the user-level OS service for `kithd`.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -285,6 +293,44 @@ async fn handle_daemon(action: DaemonCmd, home: &std::path::Path, ep: &Endpoint,
             }
             DaemonStatus::Stopped { url, .. } => {
                 println!("{}", i18n.t_args(locale, "cli-daemon-stopped", &[("url", FluentValue::from(url.as_str()))]));
+                ExitCode::from(1)
+            }
+        },
+        DaemonCmd::Install { bin } => match kith::service::install_user_service(home, ep, bin.as_deref()) {
+            Ok(outcome) => {
+                let path = outcome.path.to_string_lossy();
+                println!(
+                    "{}",
+                    i18n.t_args(
+                        locale,
+                        "cli-daemon-installed",
+                        &[("backend", FluentValue::from(outcome.backend)), ("path", FluentValue::from(path.as_ref()))],
+                    )
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
+                );
+                ExitCode::from(1)
+            }
+        },
+        DaemonCmd::Uninstall => match kith::service::uninstall_user_service(home) {
+            Ok(path) => {
+                let path_str = path.to_string_lossy();
+                println!(
+                    "{}",
+                    i18n.t_args(locale, "cli-daemon-uninstalled", &[("path", FluentValue::from(path_str.as_ref()))])
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
+                );
                 ExitCode::from(1)
             }
         },
