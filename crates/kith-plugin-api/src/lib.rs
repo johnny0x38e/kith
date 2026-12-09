@@ -8,6 +8,7 @@ pub mod hooks;
 pub mod host;
 pub mod manifest;
 pub mod memory;
+pub mod rpc;
 
 use async_trait::async_trait;
 use kith_tools::Tool;

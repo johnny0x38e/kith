@@ -1,6 +1,7 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
 use crate::auth::{AuthConfig, RequestPrincipal, security_and_auth_middleware};
+use crate::plugins::PluginSummary;
 use crate::session::{
     CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
 };
@@ -12,7 +13,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures::stream::{self, Stream};
-use kith_protocol::ids::{PermissionRequestId, ProfileId, QuestionId, SessionId};
+use kith_plugin_api::{PluginError, PluginHost};
+use kith_protocol::authz::{Action, authorize};
+use kith_protocol::ids::{PermissionRequestId, PluginId, ProfileId, QuestionId, SessionId};
 use kith_protocol::model::Principal;
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, StoreError};
@@ -172,17 +175,32 @@ pub struct EventsQuery {
     pub after_seq: Option<u64>,
 }
 
+/// Response body for `GET /v1/plugins`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListPluginsResponse {
+    pub plugins: Vec<PluginSummary>,
+}
+
 /// Consistent JSON error response returned by HTTP handlers.
 #[derive(Debug)]
 pub enum ApiError {
     Unauthorized,
+    Forbidden(String),
     BadRequest(String),
+    NotFound(String),
     Session(SessionError),
+    Plugin(PluginError),
 }
 
 impl From<SessionError> for ApiError {
     fn from(err: SessionError) -> Self {
         Self::Session(err)
+    }
+}
+
+impl From<PluginError> for ApiError {
+    fn from(err: PluginError) -> Self {
+        Self::Plugin(err)
     }
 }
 
@@ -196,7 +214,21 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", "authentication required".to_string()),
+            Self::Forbidden(msg) => (StatusCode::FORBIDDEN, "forbidden", msg),
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, "invalid_request", msg),
+            Self::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+            Self::Plugin(err) => match err {
+                PluginError::Manifest(msg) => (StatusCode::BAD_REQUEST, "invalid_manifest", msg),
+                PluginError::CapabilityDenied(msg) => (StatusCode::FORBIDDEN, "capability_denied", msg),
+                PluginError::Unavailable(msg) => (StatusCode::BAD_GATEWAY, "plugin_unavailable", msg),
+                PluginError::Other(msg) => {
+                    if msg.contains("not found") {
+                        (StatusCode::NOT_FOUND, "not_found", msg)
+                    } else {
+                        (StatusCode::INTERNAL_SERVER_ERROR, "plugin_error", msg)
+                    }
+                }
+            },
             Self::Session(err) => match err {
                 SessionError::NotFound(_) | SessionError::Store(StoreError::NotFound(_)) => {
                     (StatusCode::NOT_FOUND, "not_found", err.to_string())
@@ -243,6 +275,10 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
+        .route("/v1/plugins", get(list_plugins))
+        .route("/v1/plugins/{id}/enable", post(enable_plugin))
+        .route("/v1/plugins/{id}/disable", post(disable_plugin))
+        .route("/v1/plugins/{id}/reload", post(reload_plugin))
         .with_state(state)
 }
 
@@ -464,6 +500,65 @@ async fn session_events(
     });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
+}
+
+async fn list_plugins(
+    State(state): State<AppState>,
+    RequestPrincipal(_principal): RequestPrincipal,
+) -> Result<Json<ListPluginsResponse>, ApiError> {
+    let plugins = state.sessions.plugins().list_summaries().await;
+    Ok(Json(ListPluginsResponse { plugins }))
+}
+
+async fn enable_plugin(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<PluginSummary>, ApiError> {
+    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
+    let pid = PluginId::new(id);
+    state.sessions.plugins().enable(&pid).await?;
+    let summary = state
+        .sessions
+        .plugins()
+        .summary(&pid)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("plugin `{pid}` not found")))?;
+    Ok(Json(summary))
+}
+
+async fn disable_plugin(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<PluginSummary>, ApiError> {
+    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
+    let pid = PluginId::new(id);
+    state.sessions.plugins().disable(&pid).await?;
+    let summary = state
+        .sessions
+        .plugins()
+        .summary(&pid)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("plugin `{pid}` not found")))?;
+    Ok(Json(summary))
+}
+
+async fn reload_plugin(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path(id): Path<String>,
+) -> Result<Json<PluginSummary>, ApiError> {
+    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
+    let pid = PluginId::new(id);
+    state.sessions.plugins().reload(&pid).await?;
+    let summary = state
+        .sessions
+        .plugins()
+        .summary(&pid)
+        .await
+        .ok_or_else(|| ApiError::NotFound(format!("plugin `{pid}` not found")))?;
+    Ok(Json(summary))
 }
 
 #[cfg(test)]

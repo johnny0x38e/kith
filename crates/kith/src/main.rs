@@ -92,7 +92,7 @@ enum Cmd {
         #[command(subcommand)]
         action: DaemonCmd,
     },
-    /// List / manage plugins. (M3)
+    /// List / manage plugins.
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,
@@ -180,16 +180,28 @@ async fn main() -> ExitCode {
             }
         }
         Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
-        Cmd::Plugin { action } => todo_cmd(
-            match action {
-                PluginCmd::List => "plugin list",
-                PluginCmd::Enable { .. } => "plugin enable",
-                PluginCmd::Disable { .. } => "plugin disable",
-                PluginCmd::Reload { .. } => "plugin reload",
-            },
-            "M3",
-            "",
-        ),
+        Cmd::Plugin { action } => {
+            let client = HttpSseTransport::new(ep);
+            let mapped = match action {
+                PluginCmd::List => kith::plugin::PluginAction::List,
+                PluginCmd::Enable { id } => kith::plugin::PluginAction::Enable(id),
+                PluginCmd::Disable { id } => kith::plugin::PluginAction::Disable(id),
+                PluginCmd::Reload { id } => kith::plugin::PluginAction::Reload(id),
+            };
+            let mut stdout = std::io::stdout();
+            match kith::plugin::execute_plugin(&client, mapped, locale, &mut stdout).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
     }
 }
 
@@ -277,9 +289,4 @@ async fn handle_daemon(action: DaemonCmd, home: &std::path::Path, ep: &Endpoint,
             }
         },
     }
-}
-
-fn todo_cmd(name: &str, milestone: &str, detail: &str) -> ExitCode {
-    println!("kith {name}: not implemented yet (planned {milestone}) {detail}");
-    ExitCode::SUCCESS
 }

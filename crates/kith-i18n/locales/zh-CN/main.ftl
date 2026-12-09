@@ -167,3 +167,7 @@ cli-chat-mode = 权限模式：{ $mode }
 cli-chat-invalid-mode = 未知权限模式：{ $mode }。可选：plan、manual、accept-edits、auto、dont-ask。
 cli-chat-interrupting = 正在中断当前回复……
 cli-chat-bye = 再见。
+cli-plugin-empty = 当前没有已安装的插件。
+cli-plugin-enabled = 已启用插件 { $id }（{ $state }）。
+cli-plugin-disabled = 已禁用插件 { $id }（{ $state }）。
+cli-plugin-reloaded = 已重新加载插件 { $id }（{ $state }）。

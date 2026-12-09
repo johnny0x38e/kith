@@ -4,6 +4,7 @@
 //! clients disconnect, persists durable events to SQLite while broadcasting all events to live
 //! subscribers, and bridges interactive permission prompts.
 
+use crate::plugins::PluginManager;
 use async_trait::async_trait;
 use kith_core::agent::{Agent, AgentConfig, EventSink};
 use kith_core::audit::now_ms;
@@ -12,8 +13,8 @@ use kith_core::permission::{Approver, PermissionEngine};
 use kith_core::provider::{Provider, ProviderRegistry};
 use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
 use kith_core::subagent::tighten;
-use kith_plugin_api::Hook;
 use kith_plugin_api::memory::MemoryContext;
+use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
@@ -462,7 +463,8 @@ impl SessionManagerConfig {
 struct ManagerInner {
     store: StoreHandle,
     config: SessionManagerConfig,
-    memory_plugin: BuiltinMemoryPlugin,
+    memory_plugin: Arc<BuiltinMemoryPlugin>,
+    plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
     id_counter: AtomicU64,
 }
@@ -477,12 +479,18 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
-        let memory_plugin = BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone());
+        let memory_plugin = Arc::new(BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone()));
+        let plugins_dir = config.data_layout.as_ref().map(DataLayout::plugins_dir);
+        let plugins = Arc::new(PluginManager::new(plugins_dir));
+        plugins
+            .register_builtin_active(memory_plugin.manifest().clone(), Arc::clone(&memory_plugin) as Arc<dyn Plugin>);
+        plugins.discover_sync();
         Self {
             inner: Arc::new(ManagerInner {
                 store,
                 config,
                 memory_plugin,
+                plugins,
                 sessions: Mutex::new(HashMap::new()),
                 id_counter: AtomicU64::new(0),
             }),
@@ -491,6 +499,10 @@ impl SessionManager {
 
     pub fn store(&self) -> &StoreHandle {
         &self.inner.store
+    }
+
+    pub fn plugins(&self) -> &Arc<PluginManager> {
+        &self.inner.plugins
     }
 
     fn next_session_id(&self) -> SessionId {
@@ -1042,7 +1054,11 @@ impl SessionManager {
             user: principal.user_id.clone(),
             profile: principal.profile_id.clone(),
         });
+        let plugin_snap = self.inner.plugins.active_snapshot();
         let mut tools = self.inner.config.tools.clone();
+        for tool in plugin_snap.tools {
+            tools.register(tool);
+        }
         if let Some(ctx) = &mem_ctx {
             for tool in self.inner.memory_plugin.tools_for(ctx.clone()) {
                 tools.register(tool);
@@ -1053,6 +1069,7 @@ impl SessionManager {
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
+        agent.hooks.extend(plugin_snap.hooks);
         agent.summarizer =
             Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
         if let Some(ctx) = mem_ctx {

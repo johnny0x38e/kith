@@ -2,8 +2,8 @@
 
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, SendResult,
-    SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, PluginSummary,
+    SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -207,6 +207,54 @@ impl HttpSseTransport {
             .map_err(|e| ClientError::Transport(e.to_string()))?;
         Self::check_response(resp).await?;
         Ok(())
+    }
+
+    pub async fn list_plugins(&self) -> Result<Vec<PluginSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            plugins: Vec<PluginSummary>,
+        }
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/plugins")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let body: Body = resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.plugins)
+    }
+
+    pub async fn enable_plugin(&self, id: &str) -> Result<PluginSummary, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/plugins/{id}/enable"))))
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn disable_plugin(&self, id: &str) -> Result<PluginSummary, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/plugins/{id}/disable"))))
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn reload_plugin(&self, id: &str) -> Result<PluginSummary, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/plugins/{id}/reload"))))
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
     pub async fn subscribe_events(

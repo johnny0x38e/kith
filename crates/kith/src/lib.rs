@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod daemon;
+pub mod plugin;
 pub mod run;
 
 use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};

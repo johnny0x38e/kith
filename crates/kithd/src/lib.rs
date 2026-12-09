@@ -1,6 +1,7 @@
 //! kithd library: session lifecycle management, HTTP/SSE routes, and auth placeholders.
 
 pub mod auth;
+pub mod plugins;
 pub mod routes;
 pub mod session;
 

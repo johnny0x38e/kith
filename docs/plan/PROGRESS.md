@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-071`（用户级服务托管）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：无待定依赖的 M3 任务还有 `K-071`（用户级服务托管）、`K-112`（桌面文案缺键检查改为扫源码）、`K-113`（桌面文案查找缓存）；`K-061`（编码模式终端）与 `K-070`（UDS）继续等待确认。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
-3. 还没开工的 M3 后端任务有 `K-068`、`K-071`（`K-070` UDS 待定）。
+3. 还没开工的 M3 后端任务剩 `K-071`（`K-070` UDS 待定）。
 
 ---
 
 ## 2026-12-09
+
+### K-068：Process runtime 初版与 `kith plugin *`
+
+- 在 `kith-plugin-api` 新增 `rpc` 模块，定义 stdio 按行 JSON-RPC 2.0 线格式（`initialize`、`tools.list`、`tools.call`、`hook.<event>`、`shutdown`），并约束非只读插件工具不能自报 `Risk::ReadOnly`；同时为 `PluginState` 补充序列化支持。
+- 在 `kith-store::layout::DataLayout` 补充 `plugins_dir()`（`<home>/plugins`）。
+- 在 `kithd` 新增 `plugins` 模块：实现 `ProcessPlugin`（管理子进程生命周期、`ProcessTool` 按 `<plugin_id>.<tool>` 命名空间暴露并支持取消与崩溃隔离、`ProcessHook` 按订阅事件转发）和 `PluginManager`（实现 `PluginHost`，支持目录扫描发现 `<home>/plugins/<id>/plugin.toml`、内置 `builtin.memory` 注册、原子切换活跃工具/hook 快照及失败保旧的重载）。
+- 在 `kithd::routes` 新增 `/v1/plugins` 及 `/v1/plugins/{id}/{enable,disable,reload}`（变更接口校验 `Action::ManageWorkspace`），在 `kith-client` 补充对应 HTTP 方法，在 `kith` 实现 `kith plugin list/enable/disable/reload` 并补齐 `en` / `zh-CN` 文案。
+- 新增纯 Rust 跨平台子进程集成测试 `crates/kithd/tests/process_plugin.rs` 与 `crates/kith/tests/plugin_cmd.rs`，覆盖目录发现、启用、工具调用、`PreToolUse` 拦截、重载更新与失败回退、禁用及子进程崩溃隔离。
+- 下一步：实现 `K-071`（用户级服务托管：macOS launchd / Linux systemd --user / Windows 及桌面端启动自动拉起 `kithd`）。
 
 ### K-069：`kith chat` 交互式命令行
 

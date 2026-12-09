@@ -152,3 +152,18 @@ pub struct DaemonVersion {
     pub protocol: u32,
     pub plugin_api: u32,
 }
+
+/// Summary row returned by `GET /v1/plugins` and `POST /v1/plugins/{id}/{enable,disable,reload}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSummary {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub runtime: String,
+    pub state: String,
+    pub description: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}

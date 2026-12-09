@@ -48,6 +48,10 @@ impl DataLayout {
     pub fn db_path(&self) -> PathBuf {
         self.home.join("kith.db")
     }
+    /// Directory containing installed process/WASM plugins (`<home>/plugins/<id>/plugin.toml`).
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.home.join("plugins")
+    }
     pub fn data_root(&self) -> PathBuf {
         self.home.join("data")
     }

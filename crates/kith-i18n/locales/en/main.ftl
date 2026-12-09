@@ -173,3 +173,7 @@ cli-chat-mode = Permission mode: { $mode }
 cli-chat-invalid-mode = Unknown mode: { $mode }. Use plan, manual, accept-edits, auto, or dont-ask.
 cli-chat-interrupting = Interrupting current turn...
 cli-chat-bye = Bye.
+cli-plugin-empty = No plugins installed.
+cli-plugin-enabled = Enabled plugin { $id } ({ $state }).
+cli-plugin-disabled = Disabled plugin { $id } ({ $state }).
+cli-plugin-reloaded = Reloaded plugin { $id } ({ $state }).
