@@ -1,4 +1,5 @@
 use super::approval::ApprovalForm;
+use super::file_tree::FileTree;
 use super::i18n::t;
 use super::live::{self, UiCmd, UiUpdate};
 use super::transcript::{self, Transcript};
@@ -12,11 +13,14 @@ use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::ids::SessionId;
+use std::path::PathBuf;
 
 pub struct AppView {
     pub(super) sidebar_open: bool,
     pub(super) drawer_open: bool,
     pub(super) drawer_tab: usize,
+    pub(super) file_tree: FileTree,
+    pub(super) file_tree_scroll: UniformListScrollHandle,
     pub(super) composer: Entity<TextareaState>,
     pub(super) chat_scroll: ScrollHandle,
     /// Scroll the conversation to its end on the next render.
@@ -68,6 +72,8 @@ impl AppView {
             sidebar_open: true,
             drawer_open: true,
             drawer_tab: 0,
+            file_tree: FileTree::default(),
+            file_tree_scroll: UniformListScrollHandle::default(),
             composer,
             chat_scroll: ScrollHandle::new(),
             stick_bottom: true,
@@ -99,6 +105,35 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.drawer_open = true;
+        self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
+        self.sync_file_tree_from_session();
+        cx.notify();
+    }
+
+    pub(super) fn sync_file_tree_from_session(&mut self) {
+        let cwd = self.current_session().and_then(|session| session.cwd.clone());
+        self.set_file_tree_cwd(cwd.as_deref());
+    }
+
+    fn set_file_tree_cwd(&mut self, cwd: Option<&str>) {
+        let root = cwd.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
+        self.file_tree.set_root(root);
+    }
+
+    pub(super) fn reference_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |state, cx| {
+            let existing = state.value();
+            let cursor = state.cursor();
+            let snippet = super::file_tree::format_file_reference(&existing, cursor, rel_path);
+            state.insert(snippet, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if cx.theme().is_dark() { ThemeMode::Light } else { ThemeMode::Dark };
         super::apply_theme(next, Some(window), cx);
@@ -113,6 +148,7 @@ impl AppView {
         self.epoch = self.epoch.saturating_add(1);
         self.current = Some(id.clone());
         self.reset_transcript(cx);
+        self.sync_file_tree_from_session();
         let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
         cx.notify();
     }
@@ -122,6 +158,7 @@ impl AppView {
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
+        self.file_tree.set_root(None);
         let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch });
         cx.notify();
     }
@@ -196,15 +233,18 @@ impl AppView {
                     self.current = rows.first().map(|session| session.id.clone());
                 }
                 self.sessions = rows;
+                self.sync_file_tree_from_session();
             }
             UiUpdate::Snapshot(snap) => {
                 self.current = Some(snap.id.clone());
                 if let Some(row) = self.sessions.iter_mut().find(|session| session.id == snap.id) {
                     row.model.clone_from(&snap.model);
                     row.title.clone_from(&snap.title);
+                    row.cwd.clone_from(&snap.cwd);
                     row.permission_mode = snap.permission_mode;
                     row.status.clone_from(&snap.status);
                 }
+                self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.outgoing.clear();
                 self.transcript.apply_snapshot(&snap);
                 let draft = self.transcript.draft.clone();

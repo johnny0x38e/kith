@@ -4402,6 +4402,7 @@ version = "0.0.1"
 dependencies = [
  "futures",
  "gpui-kit",
+ "ignore",
  "kith-client",
  "kith-i18n",
  "kith-protocol",

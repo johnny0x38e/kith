@@ -15,6 +15,7 @@ mod chat;
 mod data;
 #[cfg(feature = "gpui")]
 mod drawer;
+mod file_tree;
 #[cfg(feature = "gpui")]
 mod i18n;
 #[cfg(feature = "gpui")]

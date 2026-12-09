@@ -1,20 +1,42 @@
 use super::app::AppView;
 use super::i18n::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::ops::Range;
+
+pub(super) const DRAWER_TAB_TOOLS: usize = 0;
+pub(super) const DRAWER_TAB_FILES: usize = 1;
+pub(super) const DRAWER_TAB_APPROVALS: usize = 2;
+pub(super) const DRAWER_TAB_MEMORY: usize = 3;
 
 impl AppView {
     pub(super) fn render_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let tab = self.drawer_tab.min(2);
+        let tab = self.drawer_tab.min(DRAWER_TAB_MEMORY);
         let pending = self.transcript.pending.len();
 
-        let body = match tab {
-            0 => self.drawer_tools(cx).into_any_element(),
-            1 => self.drawer_approvals(cx).into_any_element(),
-            _ => self.drawer_memory(cx).into_any_element(),
+        let content = if tab == DRAWER_TAB_FILES {
+            self.drawer_files(cx).into_any_element()
+        } else {
+            let body = match tab {
+                DRAWER_TAB_TOOLS => self.drawer_tools(cx).into_any_element(),
+                DRAWER_TAB_APPROVALS => self.drawer_approvals(cx).into_any_element(),
+                _ => self.drawer_memory(cx).into_any_element(),
+            };
+            div()
+                .id("drawer-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_4()
+                .pb_4()
+                .child(body)
+                .into_any_element()
         };
 
         v_flex()
@@ -46,9 +68,13 @@ impl AppView {
                         .selected_index(tab)
                         .on_click(cx.listener(|this, ix: &usize, _, cx| {
                             this.drawer_tab = *ix;
+                            if *ix == DRAWER_TAB_FILES {
+                                this.sync_file_tree_from_session();
+                            }
                             cx.notify();
                         }))
                         .child(Tab::new().label(t("drawer-tab-tools")))
+                        .child(Tab::new().label(t("drawer-tab-files")))
                         .child(Tab::new().label(if pending > 0 {
                             format!("{} {pending}", t("drawer-tab-approvals"))
                         } else {
@@ -57,7 +83,152 @@ impl AppView {
                         .child(Tab::new().label(t("drawer-tab-memory"))),
                 ),
             )
-            .child(div().id("drawer-scroll").flex_1().min_h_0().overflow_y_scroll().px_4().pb_4().child(body))
+            .child(content)
+    }
+
+    fn drawer_files(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let Some(root_label) = self.file_tree.root_label() else {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .px_4()
+                .pb_4()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t("files-no-cwd"))
+                .into_any_element();
+        };
+        let root_path = self.file_tree.root().map(|p| p.display().to_string()).unwrap_or_default();
+        let error = self.file_tree.error().map(str::to_owned);
+        let truncated = self.file_tree.is_truncated();
+        let row_count = self.file_tree.rows().len();
+
+        let body = if row_count == 0 && error.is_none() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .px_1()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t("files-empty"))
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    uniform_list(
+                        "file-tree-rows",
+                        row_count,
+                        cx.processor(|this, range: Range<usize>, _, cx| {
+                            let theme = cx.theme().clone();
+                            range
+                                .filter_map(|index| {
+                                    let row = this.file_tree.rows().get(index)?.clone();
+                                    let rel_path = row.rel_path.clone();
+                                    let is_dir = row.is_dir;
+                                    let leading = if is_dir {
+                                        Icon::new(if row.expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .size(px(14.))
+                                        .text_color(theme.muted_foreground)
+                                        .into_any_element()
+                                    } else {
+                                        div().w(px(14.)).flex_none().into_any_element()
+                                    };
+                                    let kind_icon = Icon::new(if is_dir {
+                                        if row.expanded { IconName::FolderOpen } else { IconName::FolderClosed }
+                                    } else {
+                                        IconName::File
+                                    })
+                                    .size(px(14.))
+                                    .text_color(theme.muted_foreground);
+
+                                    Some(
+                                        ListItem::new(("file-tree-row", index))
+                                            .h(px(26.))
+                                            .rounded(theme.radius)
+                                            .pl(px(6. + row.depth as f32 * 14.))
+                                            .pr_2()
+                                            .accessibility_label(row.rel_path)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if is_dir {
+                                                    this.file_tree.toggle_dir(&rel_path);
+                                                    cx.notify();
+                                                } else {
+                                                    this.reference_file(&rel_path, window, cx);
+                                                }
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(leading)
+                                                    .child(kind_icon)
+                                                    .child(
+                                                        div().flex_1().min_w_0().truncate().text_sm().child(row.name),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&self.file_tree_scroll)
+                    .size_full(),
+                )
+                .vertical_scrollbar(&self.file_tree_scroll)
+                .into_any_element()
+        };
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_3()
+            .pb_3()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .px_1()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_xs().font_semibold().child(root_label))
+                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(root_path)),
+                    )
+                    .child(
+                        Button::new("files-refresh")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t("files-refresh"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.file_tree.refresh();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-hint")))
+            .when_some(error, |el, msg| el.child(div().px_1().text_xs().text_color(theme.danger).child(msg)))
+            .when(truncated, |el| {
+                el.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-truncated")))
+            })
+            .child(body)
+            .into_any_element()
     }
 
     fn drawer_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -153,5 +324,132 @@ impl AppView {
                 .child(div().text_sm().font_semibold().child(t("memory-scope-workspace")))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-workspace-desc"))),
         )
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::AppView;
+    use crate::live::UiUpdate;
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
+    use kith_client::SessionSummary;
+    use kith_protocol::ids::{ProfileId, SessionId};
+    use std::fs;
+
+    fn session_summary(id: &str, cwd: &std::path::Path) -> SessionSummary {
+        SessionSummary {
+            id: SessionId::new(id),
+            profile_id: ProfileId::new("coding"),
+            title: Some(id.into()),
+            cwd: Some(cwd.display().to_string()),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_tree_rows_expands_directories_and_references_files_in_composer(cx: &mut TestAppContext) {
+        cx.update(|cx| gpui_kit::init(cx));
+
+        let repo_a = tempfile::tempdir().unwrap();
+        fs::create_dir(repo_a.path().join("src")).unwrap();
+        fs::write(repo_a.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(repo_a.path().join("README.md"), "# Repo A\n").unwrap();
+
+        let repo_b = tempfile::tempdir().unwrap();
+        fs::write(repo_b.path().join("notes.txt"), "hello\n").unwrap();
+
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Sessions(vec![session_summary("s1", repo_a.path()), session_summary("s2", repo_b.path())]),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_files(cx));
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        // Top level: index 0 is `src/` (dir), index 1 is `README.md` (file).
+        cx.update(|window, cx| {
+            window.click(("file-tree-row", 0usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let paths: Vec<String> = app.read(cx).file_tree.rows().iter().map(|r| r.rel_path.clone()).collect();
+            assert_eq!(paths, vec!["src", "src/main.rs", "README.md"]);
+        });
+
+        // Clicking `src/main.rs` (index 1) inserts `@src/main.rs ` and focuses the composer.
+        cx.update(|window, cx| {
+            window.click(("file-tree-row", 1usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let view = app.read(cx);
+            assert_eq!(view.composer.read(cx).value().as_ref(), "@src/main.rs ");
+            assert!(view.composer.focus_handle(cx).is_focused(window));
+        });
+
+        // Clicking `README.md` (index 2) appends another reference cleanly.
+        cx.update(|window, cx| {
+            window.click(("file-tree-row", 2usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), "@src/main.rs @README.md ");
+        });
+
+        // Switching to another session refreshes the tree to that session's cwd.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| view.open_session(SessionId::new("s2"), cx));
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let paths: Vec<String> = app.read(cx).file_tree.rows().iter().map(|r| r.rel_path.clone()).collect();
+            assert_eq!(paths, vec!["notes.txt"]);
+        });
+
+        // Adding a file on disk and clicking refresh picks it up.
+        fs::write(repo_b.path().join("added.rs"), "pub fn ok() {}\n").unwrap();
+        cx.update(|window, cx| {
+            window.click("files-refresh", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let paths: Vec<String> = app.read(cx).file_tree.rows().iter().map(|r| r.rel_path.clone()).collect();
+            assert_eq!(paths, vec!["added.rs", "notes.txt"]);
+        });
     }
 }

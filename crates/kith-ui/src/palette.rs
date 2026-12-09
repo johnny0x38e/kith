@@ -18,6 +18,7 @@ struct RegisteredCommand {
 const COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand { label: "sidebar-new-session", run: |view, _, cx| view.new_session(cx) },
     RegisteredCommand { label: "sidebar-settings", run: AppView::show_settings },
+    RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
     RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
     RegisteredCommand { label: "palette-toggle-sidebar", run: |view, _, cx| view.toggle_sidebar(cx) },
 ];
