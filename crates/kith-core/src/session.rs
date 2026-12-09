@@ -1,4 +1,5 @@
 use crate::compaction::{SUMMARY_PREFIX, estimate_tokens};
+use crate::instructions::{InstructionCache, InstructionRefresh};
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::command::QueuedKind;
@@ -21,6 +22,8 @@ pub struct SessionState {
     /// Name of the subagent spec when `depth > 0` (for attributing approval prompts).
     pub subagent: Option<String>,
     pub cwd: PathBuf,
+    /// Project instruction files (`AGENTS.md` / `CLAUDE.md`) cached by content hash (K-072).
+    pub instructions: InstructionCache,
     /// Tracks files read (or created) in this session to enforce read-before-write.
     pub read_tracker: ReadTracker,
     pub messages: Vec<Message>,
@@ -51,6 +54,7 @@ impl SessionState {
             depth: 0,
             subagent: None,
             cwd: cwd.into(),
+            instructions: InstructionCache::default(),
             read_tracker: ReadTracker::new(),
             messages: Vec::new(),
             leaf: None,
@@ -78,6 +82,10 @@ impl SessionState {
         if self.next_id < min_next {
             self.next_id = min_next;
         }
+    }
+
+    pub fn refresh_instructions(&mut self) -> InstructionRefresh {
+        self.instructions.refresh(&self.cwd)
     }
 
     /// Current context size in tokens: last provider-reported `input_tokens` plus an estimate of

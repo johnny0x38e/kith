@@ -5,11 +5,13 @@
 pub mod agent;
 pub mod audit;
 pub mod compaction;
+pub mod instructions;
 pub mod permission;
 pub mod provider;
 pub mod session;
 pub mod subagent;
 
 pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing};
+pub use instructions::{InstructionCache, InstructionEntry, InstructionRefresh};
 pub use session::SessionState;
 pub use subagent::{MAX_CONCURRENT_SUBAGENTS, SubagentResult, SubagentSpec};

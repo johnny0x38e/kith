@@ -291,6 +291,7 @@ impl Agent {
         session.last_turn_steps = 0;
         session.turn_usage = Usage::default();
         session.turn_cost_usd = 0.0;
+        session.refresh_instructions();
         let turn_start = tokio::time::Instant::now();
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
 
@@ -604,10 +605,22 @@ impl Agent {
         tools
     }
 
+    fn compose_system_prompt(&self, session: &SessionState) -> String {
+        let mut sections = Vec::new();
+        if !self.config.system_prompt.is_empty() {
+            sections.push(self.config.system_prompt.as_str());
+        }
+        let instructions = session.instructions.rendered();
+        if !instructions.is_empty() {
+            sections.push(instructions);
+        }
+        sections.join("\n\n")
+    }
+
     fn chat_request(&self, session: &SessionState, tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
             model: self.config.model.clone(),
-            system: self.config.system_prompt.clone(),
+            system: self.compose_system_prompt(session),
             messages: session.messages.clone(),
             tools,
             max_tokens: self.config.max_tokens,
@@ -2097,5 +2110,38 @@ mod tests {
         }
         assert!(saw_message && saw_tool && saw_compaction && saw_subagent && saw_delta);
         assert_eq!(started, completed, "every started item must complete with the same item_id");
+    }
+
+    #[tokio::test]
+    async fn turn_loads_and_incrementally_refreshes_project_instructions() {
+        use crate::provider::fake::{FakeOutcome, FakeProvider};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "root rule v1").unwrap();
+        std::fs::write(root.join("KITH.md"), "ignored kith file").unwrap();
+        let sub = root.join("pkg");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("CLAUDE.md"), "pkg claude rule").unwrap();
+
+        let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("first"), FakeOutcome::text("second")]));
+        let agent = Agent::new(provider.clone(), ToolRegistry::new(), Arc::new(DenyAll), Arc::new(VecSink::default()));
+        let mut session = SessionState::new("s-instr", &sub, PermissionEngine::default());
+
+        agent.run_turn(&mut session, "hello".into(), CancellationToken::new()).await.unwrap();
+        std::fs::write(root.join("AGENTS.md"), "root rule v2").unwrap();
+        agent.run_turn(&mut session, "again".into(), CancellationToken::new()).await.unwrap();
+
+        let reqs = provider.requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].system.contains("root rule v1"));
+        assert!(reqs[0].system.contains("pkg claude rule"));
+        assert!(!reqs[0].system.contains("ignored kith file"));
+        assert!(reqs[0].system.find("root rule v1").unwrap() < reqs[0].system.find("pkg claude rule").unwrap());
+
+        assert!(reqs[1].system.contains("root rule v2"));
+        assert!(!reqs[1].system.contains("root rule v1"));
+        assert!(reqs[1].system.contains("pkg claude rule"));
     }
 }
