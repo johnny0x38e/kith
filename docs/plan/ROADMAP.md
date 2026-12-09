@@ -47,6 +47,7 @@
 - 记忆写入（Q10，2026-12-08）：默认 `pending_review`。profile 可以单独开自动采纳；Workspace 层始终要人确认。
 - 项目指令文件（Q12，2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。
 - 桌面端平台（2026-12-08）：M3 覆盖 macOS、Linux 和 Windows。
+- 编码模式终端（`K-061`，2026-12-09）：采用完整交互式 PTY 方案——`kithd` 用 `portable-pty` + WebSocket（按 Q4 在需要时引入），`kith-ui` 用 `libghostty-vt` 做 VT 仿真（外包薄 trait 以解耦底层库）并用 GPUI 渲染；用户交互终端与 Agent 的 `bash` 工具分离（`bash` 另补 `ItemDelta::ToolOutput` 实时输出）。无下游任务依赖，往后放，不阻塞 M3 收口。
 - 仓库 `johnny0x38e/kith`，私有；`main` 保持线性历史；代码和文档在 bot 电脑、Johnny 的 Mac 和 GitHub 三边保持一致。
 
 ### 2.2 主循环 L1–L11（2026-12-07 全部采纳，详见 `docs/research/agent-loop.md` §6）

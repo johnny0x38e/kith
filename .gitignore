@@ -3,6 +3,7 @@
 *.db-wal
 *.db-shm
 .DS_Store
+.openidea/
 
 # Local-only rules and secrets
 env.development
