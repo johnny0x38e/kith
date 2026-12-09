@@ -75,10 +75,16 @@ pub struct MemoryItem {
     pub scope: MemoryScope,
     pub content: String,
     pub tags: Vec<String>,
+    #[serde(default = "default_active_status")]
+    pub status: MemoryStatus,
+}
+
+fn default_active_status() -> MemoryStatus {
+    MemoryStatus::Active
 }
 
 impl From<&MemoryRecord> for MemoryItem {
     fn from(r: &MemoryRecord) -> Self {
-        Self { id: r.id.clone(), scope: r.scope, content: r.content.clone(), tags: r.tags.clone() }
+        Self { id: r.id.clone(), scope: r.scope, content: r.content.clone(), tags: r.tags.clone(), status: r.status }
     }
 }

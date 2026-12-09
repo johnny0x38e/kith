@@ -45,7 +45,9 @@ async fn main() -> anyhow::Result<()> {
     let allow_remote = matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
     ListenConfig { addr, allow_remote }.validate().map_err(anyhow::Error::msg)?;
 
-    let sessions = SessionManager::new(store, SessionManagerConfig::with_providers(providers));
+    let mut session_cfg = SessionManagerConfig::with_providers(providers);
+    session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
+    let sessions = SessionManager::new(store, session_cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token, principal));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

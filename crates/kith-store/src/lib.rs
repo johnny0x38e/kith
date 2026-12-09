@@ -8,11 +8,14 @@
 pub mod audit;
 pub mod handle;
 pub mod layout;
+pub mod memory_markdown;
+pub mod memory_plugin;
 pub mod repo;
 pub mod session;
 
 pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;
+pub use memory_plugin::{BuiltinMemoryPlugin, StoreMemoryProvider, memory_tools};
 pub use session::{EventSequencer, SessionMeta, SessionStatus};
 
 use rusqlite::Connection;

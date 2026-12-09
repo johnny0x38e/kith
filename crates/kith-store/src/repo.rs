@@ -767,6 +767,194 @@ impl Store {
         Ok(out)
     }
 
+    /// List memories visible to `p`, ordered narrowest scope first (`Profile > User > Workspace`) and
+    /// newest first within each scope.
+    pub fn list_memories(
+        &self,
+        p: &Principal,
+        scope: Option<MemoryScope>,
+        include_pending: bool,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>> {
+        let prof = self.get_profile(p, &p.profile_id)?;
+        let limit = limit.max(1);
+        let allow_ws = match scope {
+            Some(MemoryScope::Workspace) => true,
+            Some(_) => false,
+            None => prof.config.memory.use_workspace_memory,
+        };
+        let allow_user = match scope {
+            Some(MemoryScope::User) => true,
+            Some(_) => false,
+            None => prof.config.memory.use_user_memory,
+        };
+        let allow_profile = matches!(scope, None | Some(MemoryScope::Profile));
+        let status_clause =
+            if include_pending { "m.status IN ('active', 'pending_review')" } else { "m.status = 'active'" };
+
+        let sql = format!(
+            "SELECT {} FROM memories m
+             WHERE m.workspace_id = ?1 AND {status_clause}
+               AND ((m.scope = 'workspace' AND ?4)
+                 OR (m.scope = 'user' AND m.user_id = ?2 AND ?5)
+                 OR (m.scope = 'profile' AND m.user_id = ?2 AND m.profile_id = ?3 AND ?6))
+             ORDER BY CASE m.scope WHEN 'profile' THEN 0 WHEN 'user' THEN 1 ELSE 2 END,
+                      m.updated_at DESC, m.id DESC
+             LIMIT ?7",
+            Self::MEM_COLS
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let mut rows = st.query(params![
+            p.workspace_id.as_str(),
+            p.user_id.as_str(),
+            p.profile_id.as_str(),
+            allow_ws,
+            allow_user,
+            allow_profile,
+            limit as i64
+        ])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(Self::memory_from_row(r)?);
+        }
+        Ok(out)
+    }
+
+    /// List all non-archived memories (`active` and `pending_review`) in one exact scope owned by `p`
+    /// (or the workspace layer), in stable creation order for Markdown mirroring.
+    pub fn list_scope_memories(&self, p: &Principal, scope: MemoryScope) -> Result<Vec<MemoryRecord>> {
+        let sql = match scope {
+            MemoryScope::Workspace => format!(
+                "SELECT {} FROM memories m
+                 WHERE m.workspace_id = ?1 AND m.scope = 'workspace' AND m.status IN ('active', 'pending_review')
+                 ORDER BY m.created_at ASC, m.id ASC",
+                Self::MEM_COLS
+            ),
+            MemoryScope::User => format!(
+                "SELECT {} FROM memories m
+                 WHERE m.workspace_id = ?1 AND m.scope = 'user' AND m.user_id = ?2 AND m.status IN ('active', 'pending_review')
+                 ORDER BY m.created_at ASC, m.id ASC",
+                Self::MEM_COLS
+            ),
+            MemoryScope::Profile => format!(
+                "SELECT {} FROM memories m
+                 WHERE m.workspace_id = ?1 AND m.scope = 'profile' AND m.user_id = ?2 AND m.profile_id = ?3 AND m.status IN ('active', 'pending_review')
+                 ORDER BY m.created_at ASC, m.id ASC",
+                Self::MEM_COLS
+            ),
+        };
+        let mut st = self.conn.prepare(&sql)?;
+        let mut out = Vec::new();
+        match scope {
+            MemoryScope::Workspace => {
+                let mut rows = st.query(params![p.workspace_id.as_str()])?;
+                while let Some(r) = rows.next()? {
+                    out.push(Self::memory_from_row(r)?);
+                }
+            }
+            MemoryScope::User => {
+                let mut rows = st.query(params![p.workspace_id.as_str(), p.user_id.as_str()])?;
+                while let Some(r) = rows.next()? {
+                    out.push(Self::memory_from_row(r)?);
+                }
+            }
+            MemoryScope::Profile => {
+                let mut rows = st.query(params![p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str()])?;
+                while let Some(r) = rows.next()? {
+                    out.push(Self::memory_from_row(r)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Edit a memory's content and optionally replace its tags.
+    ///
+    /// Users can always edit their own `profile` and `user` memories. Shared `workspace` memories
+    /// follow the workspace confirmation policy and record an audit event.
+    pub fn update_memory(
+        &self,
+        p: &Principal,
+        id: &str,
+        content: &str,
+        tags: Option<&[String]>,
+        now: i64,
+    ) -> Result<MemoryRecord> {
+        let m = self.get_memory(&p.workspace_id, id)?;
+        match m.scope {
+            MemoryScope::Workspace => {
+                let policy = self.get_workspace(p)?.settings.shared_memory_confirmation;
+                authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy })?;
+            }
+            MemoryScope::User | MemoryScope::Profile => {
+                let owner = m.user_id.as_ref().ok_or(StoreError::NotFound("memory"))?;
+                if authorize(p, &Action::ReadUserData { owner }).is_err() {
+                    return Err(StoreError::NotFound("memory"));
+                }
+            }
+        }
+        if m.status == MemoryStatus::Archived {
+            return Err(StoreError::Conflict("cannot edit an archived memory".into()));
+        }
+        let next_tags = tags.map(|t| serde_json::to_string(t).unwrap_or_else(|_| "[]".into()));
+        if let Some(tags_json) = next_tags {
+            self.conn.execute(
+                "UPDATE memories SET content = ?3, tags = ?4, updated_at = ?5 WHERE workspace_id = ?1 AND id = ?2",
+                params![p.workspace_id.as_str(), id, content, tags_json, now],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE memories SET content = ?3, updated_at = ?4 WHERE workspace_id = ?1 AND id = ?2",
+                params![p.workspace_id.as_str(), id, content, now],
+            )?;
+        }
+        if m.scope == MemoryScope::Workspace {
+            self.audit(
+                Some(p),
+                &p.workspace_id,
+                events::WORKSPACE_MEMORY_UPDATE,
+                "memory",
+                id,
+                json!({"edited_by": p.user_id}),
+                now,
+            )?;
+        }
+        self.get_memory(&p.workspace_id, id)
+    }
+
+    /// Archive (soft-delete) a memory. Private layers: owner only. Workspace layer: per confirmation policy.
+    pub fn archive_memory(&self, p: &Principal, id: &str, now: i64) -> Result<MemoryRecord> {
+        let m = self.get_memory(&p.workspace_id, id)?;
+        match m.scope {
+            MemoryScope::Workspace => {
+                let policy = self.get_workspace(p)?.settings.shared_memory_confirmation;
+                authorize(p, &Action::ConfirmWorkspaceMemory { proposer: &m.provenance.created_by_user, policy })?;
+            }
+            MemoryScope::User | MemoryScope::Profile => {
+                let owner = m.user_id.as_ref().ok_or(StoreError::NotFound("memory"))?;
+                if authorize(p, &Action::ReadUserData { owner }).is_err() {
+                    return Err(StoreError::NotFound("memory"));
+                }
+            }
+        }
+        self.conn.execute(
+            "UPDATE memories SET status = 'archived', updated_at = ?3 WHERE workspace_id = ?1 AND id = ?2",
+            params![p.workspace_id.as_str(), id, now],
+        )?;
+        if m.scope == MemoryScope::Workspace {
+            self.audit(
+                Some(p),
+                &p.workspace_id,
+                events::WORKSPACE_MEMORY_ARCHIVE,
+                "memory",
+                id,
+                json!({"archived_by": p.user_id}),
+                now,
+            )?;
+        }
+        self.get_memory(&p.workspace_id, id)
+    }
+
     // ---- scheduled tasks (admin-only writes) ----------------------------------------------------
 
     fn profile_owner(&self, ws: &WorkspaceId, profile: &ProfileId) -> Result<UserId> {

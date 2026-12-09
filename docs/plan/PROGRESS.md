@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **下一步：依次实现 `K-067`（记忆插件，含 FTS5 与 `MEMORY.md` 镜像及私有层手改自动同步）、`K-065`（`todo` 工具）、`K-066`（`ask_user` 工具）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：依次实现 `K-065`（`todo` 工具）和 `K-066`（`ask_user` 工具）；`K-061`（编码模式终端）继续暂放。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-09
+
+### K-067：记忆插件（Builtin runtime）与 `MEMORY.md` 镜像
+
+- 扩展 `kith-plugin-api` 的 `MemoryProvider`（新增 `update`、`list`）与 `kith-store` 仓库层（新增 `list_memories`、`list_scope_memories`、`update_memory`、`archive_memory`），支持本人直接修改自己的记忆。
+- 新增 `memory_markdown.rs`：每次记忆增、改、删或确认后原子写穿对应层的 `MEMORY.md`；个人私有层（Profile / User）在读取/召回前检测 `MEMORY.md` 改动并自动同步回 SQLite（编辑、新增段落与删除归档），Workspace 共享层仍遵守确认策略与审计。
+- 新增 `memory_plugin.rs`：实现 `BuiltinMemoryPlugin`（`builtin.memory`）、`StoreMemoryProvider` 与绑定会话身份的 `memory.search` / `memory.list` / `memory.remember` / `memory.update` / `memory.forget` 工具，写入默认 `pending_review`（Profile 开启 `auto_adopt` 时私有层自动采纳，Workspace 层始终需确认），FTS5 `trigram` 短查询退化为 `LIKE`。
+- 接入 `kith-core`（turn 开始按 `Profile > User > Workspace` 注入记忆块）与 `kithd`（按 Profile 的 `builtin.memory` 插件开关动态决定是否注入记忆块和暴露 `memory.*` 工具）。
+- 集成测试覆盖默认待审、`auto_adopt`、共享确认、中文短查询、手改 `MEMORY.md` 自动同步及插件开关控制。
+- 下一步：实现 `K-065`（`todo` 工具）。
 
 ### K-072：项目指令文件加载
 

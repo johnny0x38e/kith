@@ -13,6 +13,7 @@ use kith_core::provider::{Provider, ProviderRegistry};
 use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::Hook;
+use kith_plugin_api::memory::MemoryContext;
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason};
@@ -20,7 +21,11 @@ use kith_protocol::ids::{EntryId, PermissionRequestId, ProfileId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::model::{Principal, Profile};
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, RuleScope};
-use kith_store::{EventSequencer, SessionMeta, SessionStatus, StoreError, StoreHandle, StoreToolAudit};
+use kith_protocol::plugins;
+use kith_store::layout::DataLayout;
+use kith_store::{
+    BuiltinMemoryPlugin, EventSequencer, SessionMeta, SessionStatus, StoreError, StoreHandle, StoreToolAudit,
+};
 use kith_tools::ToolRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -363,6 +368,7 @@ pub struct SessionManagerConfig {
     pub default_agent_config: AgentConfig,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub default_cwd: PathBuf,
+    pub data_layout: Option<DataLayout>,
     pub event_channel_capacity: usize,
 }
 
@@ -382,6 +388,7 @@ impl SessionManagerConfig {
             default_agent_config,
             hooks: Vec::new(),
             default_cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            data_layout: None,
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
         }
     }
@@ -390,6 +397,7 @@ impl SessionManagerConfig {
 struct ManagerInner {
     store: StoreHandle,
     config: SessionManagerConfig,
+    memory_plugin: BuiltinMemoryPlugin,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
     id_counter: AtomicU64,
 }
@@ -404,10 +412,12 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
+        let memory_plugin = BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone());
         Self {
             inner: Arc::new(ManagerInner {
                 store,
                 config,
+                memory_plugin,
                 sessions: Mutex::new(HashMap::new()),
                 id_counter: AtomicU64::new(0),
             }),
@@ -911,10 +921,26 @@ impl SessionManager {
         };
 
         let store_arc = Arc::new(self.inner.store.clone());
-        let mut agent = Agent::new(provider, self.inner.config.tools.clone(), approvals.clone(), hub.clone());
+        let memory_enabled = profile.config.plugins.get(plugins::MEMORY).is_some_and(|s| s.enabled);
+        let mut tools = self.inner.config.tools.clone();
+        if memory_enabled {
+            let mem_ctx = MemoryContext {
+                workspace: principal.workspace_id.clone(),
+                user: principal.user_id.clone(),
+                profile: principal.profile_id.clone(),
+            };
+            for tool in self.inner.memory_plugin.tools_for(mem_ctx) {
+                tools.register(tool);
+            }
+        }
+        let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
+        if memory_enabled {
+            agent.memory = Some(self.inner.memory_plugin.provider());
+            agent.memory_recall_limit = (profile.config.memory.recall_limit as usize).max(1);
+        }
         agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone(), principal.clone())));
         agent.compaction = compaction;
         agent.config = agent_cfg;

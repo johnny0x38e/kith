@@ -4366,6 +4366,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "kith-core",
+ "kith-plugin-api",
  "kith-protocol",
  "kith-tools",
  "rusqlite",

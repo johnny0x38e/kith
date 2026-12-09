@@ -17,11 +17,13 @@ use crate::subagent::{
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Hook, HookDecision, HookEvent};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage};
 use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
+use kith_protocol::memory::{MemoryItem, MemoryScope};
 use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
@@ -189,6 +191,10 @@ pub struct Agent {
     pub queue: Option<Arc<dyn MessageQueue>>,
     /// Lifecycle hooks invoked in registration order. Hooks can only tighten permissions, never grant.
     pub hooks: Vec<Arc<dyn Hook>>,
+    /// Optional memory provider (contributed by `builtin.memory` or a replacement plugin; K-067).
+    pub memory: Option<Arc<dyn MemoryProvider>>,
+    /// Maximum number of active memories injected into the system prompt at turn start.
+    pub memory_recall_limit: usize,
     /// Receives one record per tool call when the session has an `identity`.
     pub audit: Option<Arc<dyn ToolAudit>>,
     pub compaction: CompactionPolicy,
@@ -214,6 +220,8 @@ impl Agent {
             store: None,
             queue: None,
             hooks: Vec::new(),
+            memory: None,
+            memory_recall_limit: 16,
             audit: None,
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
@@ -292,6 +300,7 @@ impl Agent {
         session.turn_usage = Usage::default();
         session.turn_cost_usd = 0.0;
         session.refresh_instructions();
+        self.refresh_memory_block(session).await;
         let turn_start = tokio::time::Instant::now();
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
 
@@ -605,6 +614,25 @@ impl Agent {
         tools
     }
 
+    async fn refresh_memory_block(&self, session: &mut SessionState) {
+        let (Some(provider), Some(identity)) = (&self.memory, &session.identity) else {
+            session.memory_block.clear();
+            return;
+        };
+        let ctx = MemoryContext {
+            workspace: identity.workspace_id.clone(),
+            user: identity.user_id.clone(),
+            profile: identity.profile_id.clone(),
+        };
+        let limit = self.memory_recall_limit.max(1);
+        match provider.recall(&ctx, None, limit).await {
+            Ok(items) => session.memory_block = render_memory_block(&items),
+            Err(err) => {
+                tracing::warn!(session = %session.id, error = %err, "memory recall failed; skipping memory block");
+            }
+        }
+    }
+
     fn compose_system_prompt(&self, session: &SessionState) -> String {
         let mut sections = Vec::new();
         if !self.config.system_prompt.is_empty() {
@@ -613,6 +641,9 @@ impl Agent {
         let instructions = session.instructions.rendered();
         if !instructions.is_empty() {
             sections.push(instructions);
+        }
+        if !session.memory_block.is_empty() {
+            sections.push(session.memory_block.as_str());
         }
         sections.join("\n\n")
     }
@@ -1751,6 +1782,29 @@ impl Agent {
             serde_json::to_string(&payload).map_err(|e| e.to_string())
         })
     }
+}
+
+fn render_memory_block(items: &[MemoryItem]) -> String {
+    const MAX_MEMORY_BLOCK_BYTES: usize = 16 * 1024;
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("# Memory\n(Precedence on conflict: profile > user > workspace)\n");
+    for item in items {
+        let scope = match item.scope {
+            MemoryScope::Profile => "profile",
+            MemoryScope::User => "user",
+            MemoryScope::Workspace => "workspace",
+        };
+        let tags = if item.tags.is_empty() { String::new() } else { format!(" [{}]", item.tags.join(", ")) };
+        let line = format!("- ({scope}) {}{tags}\n", item.content.trim());
+        if out.len() + line.len() > MAX_MEMORY_BLOCK_BYTES {
+            out.push_str("[memory block truncated]\n");
+            break;
+        }
+        out.push_str(&line);
+    }
+    out.trim_end().to_owned()
 }
 
 fn min_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {

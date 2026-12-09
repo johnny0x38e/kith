@@ -54,6 +54,12 @@ impl DataLayout {
     pub fn workspace_dir(&self) -> PathBuf {
         self.data_root().join("workspace")
     }
+    pub fn workspace_memory_dir(&self) -> PathBuf {
+        self.workspace_dir().join("memory")
+    }
+    pub fn workspace_memory_markdown_path(&self) -> PathBuf {
+        self.workspace_memory_dir().join("MEMORY.md")
+    }
     pub fn users_root(&self) -> PathBuf {
         self.data_root().join("users")
     }
@@ -62,6 +68,9 @@ impl DataLayout {
     }
     pub fn user_memory_dir(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
         Ok(self.user_dir(u)?.join("memory"))
+    }
+    pub fn user_memory_markdown_path(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
+        Ok(self.user_memory_dir(u)?.join("MEMORY.md"))
     }
     pub fn user_files_dir(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
         Ok(self.user_dir(u)?.join("files"))
@@ -74,6 +83,9 @@ impl DataLayout {
     }
     pub fn profile_memory_dir(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
         Ok(self.profile_dir(u, p)?.join("memory"))
+    }
+    pub fn profile_memory_markdown_path(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
+        Ok(self.profile_memory_dir(u, p)?.join("MEMORY.md"))
     }
     pub fn session_dir(&self, u: &UserId, p: &ProfileId, s: &SessionId) -> Result<PathBuf, LayoutError> {
         Ok(self.profile_dir(u, p)?.join("sessions").join(safe_segment(s.as_str())?))
@@ -111,6 +123,21 @@ impl DataLayout {
 
     pub fn read_profile_config(&self, u: &UserId, p: &ProfileId) -> Result<String, LayoutError> {
         Ok(std::fs::read_to_string(self.profile_config_path(u, p)?)?)
+    }
+
+    /// Atomically write a memory layer's `MEMORY.md` mirror.
+    pub fn write_memory_markdown(&self, path: &Path, markdown: &str) -> Result<(), LayoutError> {
+        if let Some(parent) = path.parent() {
+            create_private_dir(parent)?;
+        }
+        let tmp = path.with_extension("md.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(markdown.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 
     /// Defense-in-depth permission rules for file tools of `me`: deny every `fs.*` action on other

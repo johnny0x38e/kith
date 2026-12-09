@@ -626,3 +626,63 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].model, "mock-1");
 }
+
+#[tokio::test]
+async fn memory_plugin_toggle_controls_tools_and_prompt_injection() {
+    use kith_protocol::memory::{MemoryScope, MemorySource};
+    use kith_protocol::plugins;
+
+    let env = TestEnv::new();
+    let admin = env.admin.clone();
+    env.store
+        .call(move |s| {
+            s.add_memory(
+                &admin,
+                "m-toggle",
+                MemoryScope::User,
+                "喜欢简洁回答",
+                &[],
+                MemorySource::User,
+                None,
+                None,
+                None,
+                10,
+            )
+        })
+        .await
+        .unwrap();
+
+    let no_mem_pid = ProfileId::new("p-no-mem");
+    let admin_p = env.admin.clone();
+    let no_mem_pid_clone = no_mem_pid.clone();
+    env.store
+        .call(move |s| {
+            let mut tmpl = template_by_id(TEMPLATE_CODING).unwrap();
+            tmpl.config.plugins.insert(plugins::MEMORY.into(), kith_protocol::profile::PluginSetting::off());
+            s.create_profile(&admin_p, &admin_p.user_id, &no_mem_pid_clone, "no-memory", &tmpl, 10)
+        })
+        .await
+        .unwrap();
+
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("on"), FakeOutcome::text("off")]));
+    let mgr = env.manager(Arc::clone(&provider) as Arc<dyn Provider>);
+
+    let s_on = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
+    mgr.send_message(&env.admin, &s_on.id, "hi".into()).await.unwrap();
+    mgr.wait_idle(&s_on.id).await;
+
+    let mut no_mem_principal = env.admin.clone();
+    no_mem_principal.profile_id = no_mem_pid;
+    let s_off = mgr.create_session(&no_mem_principal, CreateSessionParams::default()).await.unwrap();
+    mgr.send_message(&no_mem_principal, &s_off.id, "hi".into()).await.unwrap();
+    mgr.wait_idle(&s_off.id).await;
+
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].system.contains("喜欢简洁回答"));
+    assert!(reqs[0].tools.iter().any(|t| t.name == "memory.search"));
+    assert!(reqs[0].tools.iter().any(|t| t.name == "memory.remember"));
+
+    assert!(!reqs[1].system.contains("喜欢简洁回答"));
+    assert!(reqs[1].tools.iter().all(|t| !t.name.starts_with("memory.")));
+}

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 kith-protocol.workspace = true
 kith-core.workspace = true
+kith-plugin-api.workspace = true
+kith-tools.workspace = true
 async-trait.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror.workspace = true
@@ -21,7 +23,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-kith-tools.workspace = true
 tempfile.workspace = true
 tokio-util.workspace = true
 

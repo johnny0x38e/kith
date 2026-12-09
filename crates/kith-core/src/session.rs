@@ -24,6 +24,8 @@ pub struct SessionState {
     pub cwd: PathBuf,
     /// Project instruction files (`AGENTS.md` / `CLAUDE.md`) cached by content hash (K-072).
     pub instructions: InstructionCache,
+    /// Rendered memory block recalled from the active memory plugin for the system prompt (K-067).
+    pub memory_block: String,
     /// Tracks files read (or created) in this session to enforce read-before-write.
     pub read_tracker: ReadTracker,
     pub messages: Vec<Message>,
@@ -55,6 +57,7 @@ impl SessionState {
             subagent: None,
             cwd: cwd.into(),
             instructions: InstructionCache::default(),
+            memory_block: String::new(),
             read_tracker: ReadTracker::new(),
             messages: Vec::new(),
             leaf: None,

@@ -75,6 +75,8 @@ pub mod events {
     pub const WORKSPACE_SETTINGS_UPDATE: &str = "workspace.settings_update";
     pub const WORKSPACE_KIND_UPGRADE: &str = "workspace.kind_upgrade";
     pub const WORKSPACE_MEMORY_CONFIRM: &str = "workspace_memory.confirm";
+    pub const WORKSPACE_MEMORY_UPDATE: &str = "workspace_memory.update";
+    pub const WORKSPACE_MEMORY_ARCHIVE: &str = "workspace_memory.archive";
     pub const SCHEDULED_TASK_CREATE: &str = "scheduled_task.create";
     pub const SCHEDULED_TASK_UPDATE: &str = "scheduled_task.update";
     pub const SCHEDULED_TASK_DELETE: &str = "scheduled_task.delete";
