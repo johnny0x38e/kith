@@ -5,13 +5,24 @@
 
 ## 下一步（next up）
 
-1. **下一步：M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余小项为 `K-112`（桌面文案缺键扫源码检查）、`K-113`（桌面文案查找缓存）及待确认的 `K-070`（UDS/named pipe 本机监听）。**
+1. **下一步：M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余小项为 `K-113`（桌面文案查找缓存）、`K-116`（清理未使用的桌面文案，删前确认）及待确认的 `K-070`（UDS/named pipe 本机监听）。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-112：桌面文案缺键检查改为扫源码
+
+- 新增集成测试 `crates/kith-ui/tests/i18n_keys.rs`，从 `kith-ui/src/*.rs` 收集 key（跳过末尾的测试模块），替代手写的 `DESKTOP_KEYS` 清单：
+  - `t("…")` 和 `i18n::t("…")` 的字面量参数，必须是 Fluent message id 的形状；
+  - 其余 key 形字面量，只要首段命名空间出现在 Fluent 资源里（`mode-*`、`approval-risk-*`、`profile-*` 等），也算 key，覆盖 `mode_key`、`label_key` 这类先返回 key 再传给 `t()` 的写法；GPUI 元素 id（`Button::new("…")`、`.id("…")`）除外；
+  - 用 `message_ids` 精确核对 en 和 zh-CN，不再经过回退链（旧测试里 zh-CN 缺键会回退到 en 而漏报）；
+  - 禁止 `t(format!(..))`，保证 key 在源码里可见。
+- 旧测试在 `gpui` feature 后面，`just test` 实际不跑；新测试不依赖 GPUI，`cargo test --workspace` 即覆盖。
+- 发现 18 个桌面 key 在代码里已无引用，记为 `K-116`。
+- 下一步：`K-113`（桌面文案查找缓存）。
 
 ### 决策记录：`K-061` 交互式终端选型与排期
 
