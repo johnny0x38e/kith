@@ -1,7 +1,7 @@
 //! Server -> client event stream (SSE `data:` payloads). `seq` is the per-session event sequence
 //! number used for SSE `Last-Event-ID` resumption (separate from `entries.seq`).
 
-use crate::ids::{EntryId, ItemId, SessionId, ToolCallId};
+use crate::ids::{EntryId, ItemId, QuestionId, SessionId, ToolCallId};
 use crate::message::{Message, Role};
 use crate::permission::PermissionRequest;
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,22 @@ pub struct TodoItem {
     pub id: String,
     pub content: String,
     pub status: TodoStatus,
+}
+
+/// One interactive question posed by the model via `ask_user` (K-066).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserQuestion {
+    pub id: QuestionId,
+    pub session_id: SessionId,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default = "default_allow_free_text")]
+    pub allow_free_text: bool,
+}
+
+fn default_allow_free_text() -> bool {
+    true
 }
 
 /// Persistence classification of an [`AgentEvent`] (L5).
@@ -157,6 +173,15 @@ pub enum AgentEvent {
         allowed: bool,
         by: ResolvedBy,
     },
+    /// The model asked the user an interactive question and is waiting for an answer (K-066).
+    UserQuestionAsked {
+        question: UserQuestion,
+    },
+    /// A pending `ask_user` question was answered or cancelled (`answer: None`).
+    UserQuestionAnswered {
+        question_id: QuestionId,
+        answer: Option<String>,
+    },
     UsageUpdated {
         usage: Usage,
     },
@@ -190,6 +215,8 @@ impl AgentEvent {
             | AgentEvent::ItemCompleted { .. }
             | AgentEvent::PermissionRequested { .. }
             | AgentEvent::PermissionResolved { .. }
+            | AgentEvent::UserQuestionAsked { .. }
+            | AgentEvent::UserQuestionAnswered { .. }
             | AgentEvent::UsageUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }

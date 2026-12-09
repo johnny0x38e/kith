@@ -247,6 +247,7 @@ mod tests {
             last_event_seq: 2,
             messages: vec![call, result],
             pending_permissions: vec![],
+            pending_questions: vec![],
         };
         for resync in [false, true] {
             if resync {
@@ -329,6 +330,7 @@ mod tests {
             last_event_seq: 9,
             messages: vec![Message::user_text("hi"), assistant("there")],
             pending_permissions: vec![],
+            pending_questions: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert!(transcript.draft.is_empty());
@@ -371,6 +373,7 @@ mod tests {
                 }),
             }])],
             pending_permissions: vec![],
+            pending_questions: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);

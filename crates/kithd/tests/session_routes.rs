@@ -909,3 +909,84 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(snap.permission_mode, PermissionMode::Plan);
 }
+
+#[tokio::test]
+async fn ask_user_question_can_be_answered_or_interrupted_via_http() {
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("q1", "ask_user", json!({ "question": "Pick target?", "options": ["macOS", "Linux"] })),
+        FakeOutcome::text("Building for macOS."),
+        FakeOutcome::tool("q2", "ask_user", json!({ "question": "Proceed?" })),
+    ]));
+    let env = RouteTestEnv::new(Arc::clone(&provider) as Arc<dyn Provider>);
+    let app = env.app_with_default(env.admin_coding.clone());
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let sid = created.id;
+
+    // Turn 1: model asks a question, HTTP client inspects snapshot and posts the answer.
+    let (status, _) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{sid}/messages"), Some(json!({ "text": "build" })), None)
+            .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let qid = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (st, snap_body) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+            assert_eq!(st, StatusCode::OK);
+            let snap: SessionSnapshot = serde_json::from_value(snap_body).unwrap();
+            if let Some(q) = snap.pending_questions.first() {
+                break q.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (status, ans_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{sid}/questions/{qid}"),
+        Some(json!({ "answer": "macOS" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ans_body["answered"], true);
+
+    env.sessions.wait_idle(&sid).await;
+    assert!(provider.requests()[1].messages.iter().any(|m| {
+        m.content.iter().any(|b| {
+            matches!(b, kith_protocol::message::ContentBlock::ToolResult { content, is_error: false, .. } if content == "macOS")
+        })
+    }));
+
+    // Turn 2: model asks another question, HTTP client interrupts instead of answering.
+    let (status, _) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{sid}/messages"), Some(json!({ "text": "deploy" })), None)
+            .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, snap_body) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+            let snap: SessionSnapshot = serde_json::from_value(snap_body).unwrap();
+            if !snap.pending_questions.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (status, _) = send_json(&app, Method::POST, &format!("/v1/sessions/{sid}/interrupt"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    env.sessions.wait_idle(&sid).await;
+
+    let (_, snap_body) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(snap_body).unwrap();
+    assert!(snap.pending_questions.is_empty());
+}

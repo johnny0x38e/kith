@@ -16,7 +16,7 @@ pub use http_sse::HttpSseTransport;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use kith_protocol::command::ClientCommand;
-use kith_protocol::event::EventEnvelope;
+use kith_protocol::event::{EventEnvelope, UserQuestion};
 use kith_protocol::ids::{EntryId, ProfileId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::{PermissionMode, PermissionRequest};
@@ -119,6 +119,8 @@ pub struct SessionSnapshot {
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
     pub pending_permissions: Vec<PermissionRequest>,
+    #[serde(default)]
+    pub pending_questions: Vec<UserQuestion>,
 }
 
 /// Response from `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer`.

@@ -21,12 +21,12 @@ use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Hook, HookDecision, HookEvent};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::command::QueuedKind;
-use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage};
+use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage, UserQuestion};
 use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::memory::{MemoryItem, MemoryScope};
 use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
-use kith_tools::{ActionAssessment, Tool, ToolContext, ToolRegistry, ToolSpec};
+use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolRegistry, ToolSpec, UserQuestionBroker};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -181,6 +181,8 @@ pub struct Agent {
     pub provider: Arc<dyn Provider>,
     pub tools: ToolRegistry,
     pub approver: Arc<dyn Approver>,
+    /// Optional interactive user-question bridge for `ask_user` (K-066).
+    pub question_broker: Option<Arc<dyn UserQuestionBroker>>,
     pub auto: Option<Arc<dyn AutoApprover>>,
     pub summarizer: Option<Arc<dyn Summarizer>>,
     pub sink: Arc<dyn EventSink>,
@@ -214,6 +216,7 @@ impl Agent {
             provider,
             tools,
             approver,
+            question_broker: None,
             auto: None,
             summarizer: None,
             sink,
@@ -940,13 +943,16 @@ impl Agent {
                     && let Some(tool) = self.tools.get(&name)
                     && tool.spec().read_only
                 {
-                    let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+                    let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
                         .with_read_tracker(session.read_tracker.clone())
                         .with_todo_list(session.todo_list.clone());
+                    if let Some(broker) = self.wrapped_question_broker() {
+                        ctx = ctx.with_question_broker(broker);
+                    }
                     if let Ok(assessment) = tool.assess(&input, &ctx)
                         && assessment.risk == Risk::ReadOnly
                     {
-                        return ClassifiedCall::Concurrent(ConcurrentItem::Tool(ConcurrentCandidate {
+                        return ClassifiedCall::Concurrent(ConcurrentItem::Tool(Box::new(ConcurrentCandidate {
                             index,
                             id,
                             name,
@@ -954,7 +960,7 @@ impl Agent {
                             tool,
                             assessment,
                             ctx,
-                        }));
+                        })));
                     }
                 }
                 ClassifiedCall::Exclusive { index, id, name, input }
@@ -1101,6 +1107,7 @@ impl Agent {
                     }
                 }
                 ConcurrentItem::Tool(item) => {
+                    let item = *item;
                     let item_id = ItemId::new(session.fresh_id("item"));
                     self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
                     if denied_stop {
@@ -1518,9 +1525,12 @@ impl Agent {
         let Some(tool) = self.tools.get(name) else {
             return (format!("unknown tool `{name}`"), true, false);
         };
-        let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+        let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
             .with_read_tracker(session.read_tracker.clone())
             .with_todo_list(session.todo_list.clone());
+        if let Some(broker) = self.wrapped_question_broker() {
+            ctx = ctx.with_question_broker(broker);
+        }
         let assessment = match tool.assess(&effective_input, &ctx) {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
@@ -1560,6 +1570,11 @@ impl Agent {
             self.sink.emit(AgentEvent::TodoUpdated { items: session.todo_list.snapshot() });
         }
         (content, is_error, false)
+    }
+
+    fn wrapped_question_broker(&self) -> Option<Arc<dyn UserQuestionBroker>> {
+        let inner = self.question_broker.as_ref()?;
+        Some(Arc::new(EventEmittingQuestionBroker { inner: Arc::clone(inner), sink: Arc::clone(&self.sink) }))
     }
 
     fn audit_record(&self, session: &SessionState, req: &PermissionRequest) -> Option<ToolCallRecord> {
@@ -1790,6 +1805,41 @@ impl Agent {
     }
 }
 
+struct EventEmittingQuestionBroker {
+    inner: Arc<dyn UserQuestionBroker>,
+    sink: Arc<dyn EventSink>,
+}
+
+struct QuestionEventGuard {
+    sink: Arc<dyn EventSink>,
+    question_id: kith_protocol::ids::QuestionId,
+    completed: bool,
+}
+
+impl Drop for QuestionEventGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.sink.emit(AgentEvent::UserQuestionAnswered { question_id: self.question_id.clone(), answer: None });
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl UserQuestionBroker for EventEmittingQuestionBroker {
+    async fn ask_user(&self, question: UserQuestion, cancel: &CancellationToken) -> Result<String, ToolError> {
+        let question_id = question.id.clone();
+        self.sink.emit(AgentEvent::UserQuestionAsked { question: question.clone() });
+        let mut guard =
+            QuestionEventGuard { sink: Arc::clone(&self.sink), question_id: question_id.clone(), completed: false };
+        let result = self.inner.ask_user(question, cancel).await;
+        if let Ok(answer) = &result {
+            guard.completed = true;
+            self.sink.emit(AgentEvent::UserQuestionAnswered { question_id, answer: Some(answer.clone()) });
+        }
+        result
+    }
+}
+
 fn render_memory_block(items: &[MemoryItem]) -> String {
     const MAX_MEMORY_BLOCK_BYTES: usize = 16 * 1024;
     if items.is_empty() {
@@ -1840,7 +1890,7 @@ struct ConcurrentCandidate {
 }
 
 enum ConcurrentItem {
-    Tool(ConcurrentCandidate),
+    Tool(Box<ConcurrentCandidate>),
     Subagent { index: usize, id: ToolCallId, input: Value },
 }
 
@@ -2244,5 +2294,81 @@ mod tests {
                 .iter()
                 .any(|ev| matches!(ev, AgentEvent::TodoUpdated { items } if *items == snap && ev.is_durable()))
         );
+    }
+
+    #[tokio::test]
+    async fn ask_user_tool_emits_question_events_and_can_be_interrupted() {
+        use crate::provider::fake::{FakeOutcome, FakeProvider};
+
+        struct ChannelBroker(Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<String>>>>);
+
+        #[async_trait::async_trait]
+        impl UserQuestionBroker for ChannelBroker {
+            async fn ask_user(&self, _q: UserQuestion, cancel: &CancellationToken) -> Result<String, ToolError> {
+                let rx = self.0.lock().await.take().expect("receiver");
+                tokio::select! {
+                    _ = cancel.cancelled() => Err(ToolError::Cancelled),
+                    res = rx => res.map_err(|_| ToolError::Cancelled),
+                }
+            }
+        }
+
+        // 1. Answered question flows back to the model and emits durable Asked/Answered events.
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send("Use SQLite".into());
+        let provider = Arc::new(FakeProvider::new(vec![
+            FakeOutcome::tool(
+                "c1",
+                "ask_user",
+                serde_json::json!({"question": "Which DB?", "options": ["SQLite", "Postgres"]}),
+            ),
+            FakeOutcome::text("Got it, using SQLite."),
+        ]));
+        let sink = Arc::new(VecSink::default());
+        let mut agent = Agent::new(provider.clone(), ToolRegistry::with_builtin(), Arc::new(DenyAll), sink.clone());
+        agent.question_broker = Some(Arc::new(ChannelBroker(Arc::new(tokio::sync::Mutex::new(Some(rx))))));
+        let mut session = SessionState::new("s-ask", dir.path(), PermissionEngine::default());
+
+        let stop = agent.run_turn(&mut session, "setup db".into(), CancellationToken::new()).await.unwrap();
+        assert_eq!(stop, StopReason::EndTurn);
+        assert!(provider.requests()[1].messages.iter().any(|m| {
+            m.content.iter().any(
+                |b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. } if content == "Use SQLite"),
+            )
+        }));
+        let events = sink.0.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::UserQuestionAsked { question } if question.question == "Which DB?"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::UserQuestionAnswered { answer: Some(a), .. } if a == "Use SQLite"))
+        );
+
+        // 2. Interrupt cancels a pending ask_user cleanly without hanging.
+        let (_tx2, rx2) = tokio::sync::oneshot::channel::<String>();
+        let provider2 = Arc::new(FakeProvider::new(vec![FakeOutcome::tool(
+            "c2",
+            "ask_user",
+            serde_json::json!({"question": "Confirm?"}),
+        )]));
+        let sink2 = Arc::new(VecSink::default());
+        let mut agent2 = Agent::new(provider2, ToolRegistry::with_builtin(), Arc::new(DenyAll), sink2.clone());
+        agent2.question_broker = Some(Arc::new(ChannelBroker(Arc::new(tokio::sync::Mutex::new(Some(rx2))))));
+        let mut session2 = SessionState::new("s-ask-cancel", dir.path(), PermissionEngine::default());
+        let cancel = CancellationToken::new();
+        let c = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            c.cancel();
+        });
+        let stop2 = agent2.run_turn(&mut session2, "go".into(), cancel).await.unwrap();
+        assert_eq!(stop2, StopReason::Interrupted);
+        let events2 = sink2.0.lock().unwrap().clone();
+        assert!(events2.iter().any(|e| matches!(e, AgentEvent::UserQuestionAnswered { answer: None, .. })));
     }
 }

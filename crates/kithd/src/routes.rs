@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures::stream::{self, Stream};
-use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProfileId, QuestionId, SessionId};
 use kith_protocol::model::Principal;
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, StoreError};
@@ -95,6 +95,20 @@ pub struct SteerRequest {
 pub struct InterruptResponse {
     pub session_id: SessionId,
     pub interrupted: bool,
+}
+
+/// Request body for `POST /v1/sessions/{id}/questions/{qid}`.
+#[derive(Debug, Deserialize)]
+pub struct AnswerQuestionRequest {
+    pub answer: String,
+}
+
+/// Response body for `POST /v1/sessions/{id}/questions/{qid}`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AnswerQuestionResponse {
+    pub session_id: SessionId,
+    pub question_id: QuestionId,
+    pub answered: bool,
 }
 
 /// Response body for `POST /v1/sessions/{id}/permissions/{pid}`.
@@ -227,6 +241,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/steer", post(steer_session))
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
+        .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
         .with_state(state)
 }
@@ -383,6 +398,18 @@ async fn resolve_permission(
     let request_id = PermissionRequestId::new(pid);
     state.sessions.resolve_permission(&principal, &session_id, &request_id, reply).await?;
     Ok(Json(ResolvePermissionResponse { session_id, request_id, resolved: true }))
+}
+
+async fn answer_question(
+    State(state): State<AppState>,
+    RequestPrincipal(principal): RequestPrincipal,
+    Path((id, qid)): Path<(String, String)>,
+    Json(req): Json<AnswerQuestionRequest>,
+) -> Result<Json<AnswerQuestionResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let question_id = QuestionId::new(qid);
+    state.sessions.answer_question(&principal, &session_id, &question_id, req.answer).await?;
+    Ok(Json(AnswerQuestionResponse { session_id, question_id, answered: true }))
 }
 
 fn parse_last_event_id(headers: &HeaderMap, query: &EventsQuery) -> Result<Option<u64>, ApiError> {

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use kith_protocol::event::TodoItem;
+use kith_protocol::event::{TodoItem, UserQuestion};
 use kith_protocol::ids::SessionId;
 use kith_protocol::permission::Risk;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,13 @@ impl TodoStore {
     }
 }
 
+/// Host bridge allowing [`crate::builtin::AskUserTool`] to pose an interactive question to the user
+/// and wait for an answer (cancelable via `cancel`).
+#[async_trait]
+pub trait UserQuestionBroker: Send + Sync {
+    async fn ask_user(&self, question: UserQuestion, cancel: &CancellationToken) -> Result<String, ToolError>;
+}
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub session_id: SessionId,
@@ -101,11 +108,20 @@ pub struct ToolContext {
     pub read_tracker: ReadTracker,
     /// Per-session task checklist updated by `todo`.
     pub todo_list: TodoStore,
+    /// Optional interactive user-question bridge for `ask_user`.
+    pub question_broker: Option<Arc<dyn UserQuestionBroker>>,
 }
 
 impl ToolContext {
     pub fn new(session_id: SessionId, cwd: PathBuf, cancel: CancellationToken) -> Self {
-        Self { session_id, cwd, cancel, read_tracker: ReadTracker::new(), todo_list: TodoStore::new() }
+        Self {
+            session_id,
+            cwd,
+            cancel,
+            read_tracker: ReadTracker::new(),
+            todo_list: TodoStore::new(),
+            question_broker: None,
+        }
     }
 
     pub fn with_read_tracker(mut self, tracker: ReadTracker) -> Self {
@@ -115,6 +131,11 @@ impl ToolContext {
 
     pub fn with_todo_list(mut self, todo_list: TodoStore) -> Self {
         self.todo_list = todo_list;
+        self
+    }
+
+    pub fn with_question_broker(mut self, broker: Arc<dyn UserQuestionBroker>) -> Self {
+        self.question_broker = Some(broker);
         self
     }
 }

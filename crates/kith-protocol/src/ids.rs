@@ -34,5 +34,6 @@ id_type!(
     /// Model-issued tool call id (`tool_use.id`).
     ToolCallId,
     PermissionRequestId,
+    QuestionId,
     PluginId,
 );

@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **下一步：实现 `K-066`（`ask_user` 工具）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：无待定依赖的 M3 后端任务还有 `K-068`（Process runtime 初版与 `kith plugin *`）、`K-069`（`kith chat` 交互式命令行）、`K-071`（用户级服务托管）、`K-073`（压缩摘要模型配置与 `PreCompact` 写记忆）；`K-061`（编码模式终端）继续暂放。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-09
+
+### K-066：`ask_user` 工具
+
+- 在 `kith-protocol` 新增 `QuestionId`、`UserQuestion` 及持久事件 `AgentEvent::UserQuestionAsked` / `UserQuestionAnswered`。
+- 在 `kith-tools` 新增 `UserQuestionBroker` trait 与 `AskUserTool`（注册进 `builtin::all()`），`read_only = false` 保证独占提问、`risk = ReadOnly`（R0）避免叠弹权限审批；无交互通道时返回可恢复错误，等待期间响应 `CancellationToken` 中断。
+- 在 `kith-core` 的 `Agent` 中挂载 `question_broker` 并包装事件发射，确保提问前后发出对应事件，中断后自动关闭等待。
+- 在 `kithd` 实现 `SessionQuestionBroker`、`SessionSnapshot.pending_questions` 与 `POST /v1/sessions/{id}/questions/{qid}` 路由，在 `kith-client` 补充 `answer_question`。
+- 单元测试、`Agent` 测试与 `kithd` HTTP 集成测试覆盖提问回答、无 broker 回退与中途中断。
+- 下一步：可从 `K-068`、`K-069`、`K-071`、`K-073` 中选择继续推进。
 
 ### K-065：`todo` 工具
 

@@ -16,8 +16,8 @@ use kith_plugin_api::Hook;
 use kith_plugin_api::memory::MemoryContext;
 use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::command::QueuedKind;
-use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason};
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProfileId, SessionId};
+use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProfileId, QuestionId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::model::{Principal, Profile};
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, RuleScope};
@@ -26,7 +26,7 @@ use kith_store::layout::DataLayout;
 use kith_store::{
     BuiltinMemoryPlugin, EventSequencer, SessionMeta, SessionStatus, StoreError, StoreHandle, StoreToolAudit,
 };
-use kith_tools::ToolRegistry;
+use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -81,6 +81,8 @@ pub struct SessionSnapshot {
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
     pub pending_permissions: Vec<PermissionRequest>,
+    #[serde(default)]
+    pub pending_questions: Vec<UserQuestion>,
 }
 
 /// Errors returned while reading from an [`EventSubscription`].
@@ -292,11 +294,72 @@ impl Approver for SessionApprover {
     }
 }
 
+struct PendingQuestion {
+    question: UserQuestion,
+    tx: oneshot::Sender<String>,
+}
+
+struct SessionQuestionBroker {
+    pending: Mutex<HashMap<QuestionId, PendingQuestion>>,
+}
+
+struct QuestionGuard<'a> {
+    broker: &'a SessionQuestionBroker,
+    question_id: QuestionId,
+}
+
+impl Drop for QuestionGuard<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.broker.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.remove(&self.question_id);
+    }
+}
+
+impl SessionQuestionBroker {
+    fn new() -> Self {
+        Self { pending: Mutex::new(HashMap::new()) }
+    }
+
+    fn answer(&self, question_id: &QuestionId, answer: String) -> Result<(), SessionError> {
+        let entry = {
+            let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.remove(question_id)
+        };
+        let Some(entry) = entry else {
+            return Err(SessionError::NotFound("question"));
+        };
+        entry.tx.send(answer).map_err(|_| SessionError::NotFound("question"))
+    }
+
+    fn list_pending(&self) -> Vec<UserQuestion> {
+        let pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.values().map(|p| p.question.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl UserQuestionBroker for SessionQuestionBroker {
+    async fn ask_user(&self, question: UserQuestion, cancel: &CancellationToken) -> Result<String, ToolError> {
+        let question_id = question.id.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.insert(question_id.clone(), PendingQuestion { question, tx });
+        }
+        let _guard = QuestionGuard { broker: self, question_id };
+        tokio::select! {
+            _ = cancel.cancelled() => Err(ToolError::Cancelled),
+            res = rx => res.map_err(|_| ToolError::Cancelled),
+        }
+    }
+}
+
 struct LiveSession {
     id: SessionId,
     store: StoreHandle,
     hub: Arc<EventHub>,
     approvals: Arc<SessionApprover>,
+    questions: Arc<SessionQuestionBroker>,
     agent: Agent,
     control: Arc<Mutex<RunControl>>,
     state: tokio::sync::Mutex<SessionState>,
@@ -534,13 +597,13 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, live_mode) = {
+        let (status, pending_permissions, pending_questions, live_mode) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
-                (st, live.approvals.list_pending(), Some(current_mode(live)))
+                (st, live.approvals.list_pending(), live.questions.list_pending(), Some(current_mode(live)))
             } else {
-                (meta.status, Vec::new(), None)
+                (meta.status, Vec::new(), Vec::new(), None)
             }
         };
 
@@ -556,6 +619,7 @@ impl SessionManager {
             last_event_seq: meta.last_event_seq,
             messages,
             pending_permissions,
+            pending_questions,
         })
     }
 
@@ -707,6 +771,28 @@ impl SessionManager {
         }
 
         live.approvals.resolve(request_id, reply)
+    }
+
+    /// Answer an active `ask_user` question waiting on `session_id`.
+    pub async fn answer_question(
+        &self,
+        principal: &Principal,
+        session_id: &SessionId,
+        question_id: &QuestionId,
+        answer: String,
+    ) -> Result<(), SessionError> {
+        let p = principal.clone();
+        let sid = session_id.clone();
+        self.inner.store.call(move |s| s.get_session(&p, &sid)).await?;
+
+        let live = {
+            let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(session_id).cloned()
+        };
+        let Some(live) = live else {
+            return Err(SessionError::NotFound("question"));
+        };
+        live.questions.answer(question_id, answer)
     }
 
     /// Switch the session's permission mode. A child session cannot become looser than its parent.
@@ -902,6 +988,7 @@ impl SessionManager {
         ));
         let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
+        let questions = Arc::new(SessionQuestionBroker::new());
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
@@ -934,6 +1021,7 @@ impl SessionManager {
             }
         }
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
+        agent.question_broker = Some(questions.clone());
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
@@ -964,6 +1052,7 @@ impl SessionManager {
             store: self.inner.store.clone(),
             hub,
             approvals,
+            questions,
             agent,
             control,
             state: tokio::sync::Mutex::new(state),

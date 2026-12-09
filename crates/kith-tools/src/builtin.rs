@@ -1,5 +1,6 @@
 //! Built-in coding tools. Intentionally few and sharp (Pi/Claude Code style).
 
+mod ask_user;
 mod bash;
 mod edit;
 mod glob;
@@ -12,6 +13,7 @@ mod write;
 use crate::tool::Tool;
 use std::sync::Arc;
 
+pub use ask_user::AskUserTool;
 pub use bash::{BashTool, CommandAnalysis, SubCommand, WriteRedirect, analyze_command};
 pub use edit::EditTool;
 pub use glob::GlobTool;
@@ -31,5 +33,6 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(BashTool),
         Arc::new(WebFetchTool),
         Arc::new(TodoTool),
+        Arc::new(AskUserTool),
     ]
 }

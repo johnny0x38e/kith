@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProfileId, QuestionId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -186,6 +186,22 @@ impl HttpSseTransport {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/permissions/{request_id}"))))
             .json(&reply)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn answer_question(
+        &self,
+        session: &SessionId,
+        question_id: &QuestionId,
+        answer: impl Into<String>,
+    ) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/questions/{question_id}"))))
+            .json(&json!({ "answer": answer.into() }))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
