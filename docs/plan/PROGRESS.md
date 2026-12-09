@@ -5,13 +5,22 @@
 
 ## 下一步（next up）
 
-1. **下一步：依次实现 `K-065`（`todo` 工具）和 `K-066`（`ask_user` 工具）；`K-061`（编码模式终端）继续暂放。**
+1. **下一步：实现 `K-066`（`ask_user` 工具）；`K-061`（编码模式终端）继续暂放。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 还没开工的后端任务有 `K-063`、`K-064`、`K-065`、`K-066`、`K-068`、`K-069`。
 
 ---
 
 ## 2026-12-09
+
+### K-065：`todo` 工具
+
+- 在 `kith-protocol` 新增 `TodoStatus`、`TodoItem` 与持久事件 `AgentEvent::TodoUpdated`。
+- 在 `kith-tools` 新增 `TodoStore` 与 `TodoTool`（注册进 `builtin::all()`），支持 `read` / `write`、去重与上限（200 项）校验；`read_only = false` 保证批次内顺序写入，`risk = ReadOnly`（R0）保证 Plan/Manual 模式免审批。
+- `kith-core` 的 `SessionState` 持有 `TodoStore`，写入变更后自动发出 `AgentEvent::TodoUpdated`。
+- `kith-ui` 在 `Transcript` 中同步实时事件并支持从快照恢复，在右侧活动面板顶部展示任务清单及中英文状态文案。
+- 单元测试与 `Agent` 集成测试覆盖读写校验、Plan 模式运行、事件广播与快照恢复。
+- 下一步：实现 `K-066`（`ask_user` 工具）。
 
 ### K-067：记忆插件（Builtin runtime）与 `MEMORY.md` 镜像
 

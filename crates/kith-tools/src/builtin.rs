@@ -5,6 +5,7 @@ mod edit;
 mod glob;
 mod grep;
 mod read;
+mod todo;
 mod web_fetch;
 mod write;
 
@@ -16,6 +17,7 @@ pub use edit::EditTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::ReadTool;
+pub use todo::TodoTool;
 pub use web_fetch::WebFetchTool;
 pub use write::WriteTool;
 
@@ -28,5 +30,6 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(GrepTool),
         Arc::new(BashTool),
         Arc::new(WebFetchTool),
+        Arc::new(TodoTool),
     ]
 }

@@ -941,7 +941,8 @@ impl Agent {
                     && tool.spec().read_only
                 {
                     let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
-                        .with_read_tracker(session.read_tracker.clone());
+                        .with_read_tracker(session.read_tracker.clone())
+                        .with_todo_list(session.todo_list.clone());
                     if let Ok(assessment) = tool.assess(&input, &ctx)
                         && assessment.risk == Risk::ReadOnly
                     {
@@ -1518,7 +1519,8 @@ impl Agent {
             return (format!("unknown tool `{name}`"), true, false);
         };
         let ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
-            .with_read_tracker(session.read_tracker.clone());
+            .with_read_tracker(session.read_tracker.clone())
+            .with_todo_list(session.todo_list.clone());
         let assessment = match tool.assess(&effective_input, &ctx) {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
@@ -1549,9 +1551,13 @@ impl Agent {
             }
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+        let todo_before = session.todo_list.version();
         let (content, is_error, status) = invoke_tool(tool.as_ref(), effective_input, &ctx, cancel).await;
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
             audit.finish(&aid, status, content.chars().take(500).collect());
+        }
+        if !is_error && session.todo_list.version() != todo_before {
+            self.sink.emit(AgentEvent::TodoUpdated { items: session.todo_list.snapshot() });
         }
         (content, is_error, false)
     }
@@ -2197,5 +2203,46 @@ mod tests {
         assert!(reqs[1].system.contains("root rule v2"));
         assert!(!reqs[1].system.contains("root rule v1"));
         assert!(reqs[1].system.contains("pkg claude rule"));
+    }
+
+    #[tokio::test]
+    async fn todo_tool_updates_session_list_and_emits_durable_event_even_in_plan_mode() {
+        use crate::provider::fake::{FakeOutcome, FakeProvider};
+        use kith_protocol::event::TodoStatus;
+        use kith_protocol::permission::PermissionMode;
+
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Arc::new(FakeProvider::new(vec![
+            FakeOutcome::tool(
+                "c1",
+                "todo",
+                serde_json::json!({
+                    "action": "write",
+                    "items": [
+                        {"id": "1", "content": "Read docs", "status": "completed"},
+                        {"id": "2", "content": "Implement feature", "status": "in_progress"}
+                    ]
+                }),
+            ),
+            FakeOutcome::text("checklist updated"),
+        ]));
+        let sink = Arc::new(VecSink::default());
+        let agent = Agent::new(provider, ToolRegistry::with_builtin(), Arc::new(DenyAll), sink.clone());
+        let mut session = SessionState::new("s-todo", dir.path(), PermissionEngine::new(PermissionMode::Plan, vec![]));
+
+        let stop = agent.run_turn(&mut session, "track tasks".into(), CancellationToken::new()).await.unwrap();
+        assert_eq!(stop, StopReason::EndTurn);
+
+        let snap = session.todo_list.snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].status, TodoStatus::Completed);
+        assert_eq!(snap[1].status, TodoStatus::InProgress);
+
+        let events = sink.0.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::TodoUpdated { items } if *items == snap && ev.is_durable()))
+        );
     }
 }

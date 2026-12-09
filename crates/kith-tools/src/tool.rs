@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use kith_protocol::event::TodoItem;
 use kith_protocol::ids::SessionId;
 use kith_protocol::permission::Risk;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,36 @@ impl ReadTracker {
     }
 }
 
+/// Shared per-session task checklist maintained by [`crate::builtin::TodoTool`].
+#[derive(Clone, Default)]
+pub struct TodoStore {
+    inner: Arc<Mutex<(u64, Vec<TodoItem>)>>,
+}
+
+impl TodoStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn version(&self) -> u64 {
+        self.inner.lock().map(|g| g.0).unwrap_or(0)
+    }
+
+    pub fn snapshot(&self) -> Vec<TodoItem> {
+        self.inner.lock().map(|g| g.1.clone()).unwrap_or_default()
+    }
+
+    pub fn replace(&self, items: Vec<TodoItem>) -> u64 {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.0 = guard.0.saturating_add(1);
+            guard.1 = items;
+            guard.0
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub session_id: SessionId,
@@ -68,15 +99,22 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     /// Per-session record of files that have been read, enforcing read-before-write.
     pub read_tracker: ReadTracker,
+    /// Per-session task checklist updated by `todo`.
+    pub todo_list: TodoStore,
 }
 
 impl ToolContext {
     pub fn new(session_id: SessionId, cwd: PathBuf, cancel: CancellationToken) -> Self {
-        Self { session_id, cwd, cancel, read_tracker: ReadTracker::new() }
+        Self { session_id, cwd, cancel, read_tracker: ReadTracker::new(), todo_list: TodoStore::new() }
     }
 
     pub fn with_read_tracker(mut self, tracker: ReadTracker) -> Self {
         self.read_tracker = tracker;
+        self
+    }
+
+    pub fn with_todo_list(mut self, todo_list: TodoStore) -> Self {
+        self.todo_list = todo_list;
         self
     }
 }

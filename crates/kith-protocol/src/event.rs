@@ -58,6 +58,23 @@ impl Usage {
     }
 }
 
+/// Status of one item in a session's model-maintained todo list (K-065).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// One task tracked in a session's todo list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: String,
+    pub content: String,
+    pub status: TodoStatus,
+}
+
 /// Persistence classification of an [`AgentEvent`] (L5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,6 +160,10 @@ pub enum AgentEvent {
     UsageUpdated {
         usage: Usage,
     },
+    /// The model updated the session's task checklist (K-065).
+    TodoUpdated {
+        items: Vec<TodoItem>,
+    },
     /// A retryable model-request failure; the loop will wait `delay_ms` then retry.
     /// Clients can show "retrying in Ns (attempt k/max)".
     RetryScheduled {
@@ -170,6 +191,7 @@ impl AgentEvent {
             | AgentEvent::PermissionRequested { .. }
             | AgentEvent::PermissionResolved { .. }
             | AgentEvent::UsageUpdated { .. }
+            | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Error { .. } => EventDurability::Durable,

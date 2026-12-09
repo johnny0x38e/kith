@@ -236,8 +236,9 @@ impl AppView {
 
     fn drawer_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let todos = self.transcript.todos.clone();
         let lines = self.transcript.tools.clone();
-        if lines.is_empty() {
+        if lines.is_empty() && todos.is_empty() {
             return div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -245,6 +246,29 @@ impl AppView {
                 .into_any_element();
         }
         let mut col = v_flex().gap_2();
+        if !todos.is_empty() {
+            let mut todo_box =
+                v_flex().w_full().gap_1().p_2().rounded(theme.radius).border_1().border_color(theme.border).child(
+                    div().text_xs().font_semibold().text_color(theme.muted_foreground).child(t("drawer-todos-title")),
+                );
+            for item in &todos {
+                let (marker, color) = match item.status {
+                    kith_protocol::event::TodoStatus::Pending => (t("todo-status-pending"), theme.muted_foreground),
+                    kith_protocol::event::TodoStatus::InProgress => (t("todo-status-in-progress"), theme.primary),
+                    kith_protocol::event::TodoStatus::Completed => (t("todo-status-completed"), theme.success),
+                };
+                todo_box = todo_box.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().text_xs().child(item.content.clone()))
+                        .child(div().flex_none().text_xs().text_color(color).child(marker)),
+                );
+            }
+            col = col.child(todo_box);
+        }
         for (index, line) in lines.iter().enumerate() {
             let status = if line.output.is_none() {
                 t("tool-status-running")

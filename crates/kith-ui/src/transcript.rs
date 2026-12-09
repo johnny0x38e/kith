@@ -5,7 +5,7 @@
 #![cfg_attr(not(feature = "gpui"), allow(dead_code))]
 
 use kith_client::SessionSnapshot;
-use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart};
+use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, TodoItem};
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
@@ -29,6 +29,7 @@ pub(super) struct Transcript {
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
     pub tools: Vec<ToolLine>,
+    pub todos: Vec<TodoItem>,
     pub last_seq: u64,
     pub notice: String,
 }
@@ -40,6 +41,7 @@ impl Transcript {
         self.last_seq = snap.last_event_seq;
         self.draft.clear();
         self.tools.clear();
+        self.todos.clear();
         for message in &snap.messages {
             self.record_tools(message);
         }
@@ -74,6 +76,7 @@ impl Transcript {
                 self.pending.push(request.clone())
             }
             AgentEvent::PermissionResolved { request_id, .. } => self.pending.retain(|p| &p.id != request_id),
+            AgentEvent::TodoUpdated { items } => self.todos = items.clone(),
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
         }
@@ -107,7 +110,16 @@ impl Transcript {
     fn record_tools(&mut self, message: &Message) {
         for block in &message.content {
             match block {
-                ContentBlock::ToolUse { id, name, input } => self.start_tool(id, name, input),
+                ContentBlock::ToolUse { id, name, input } => {
+                    self.start_tool(id, name, input);
+                    if name == "todo"
+                        && input.get("action").and_then(|v| v.as_str()) == Some("write")
+                        && let Some(raw_items) = input.get("items")
+                        && let Ok(items) = serde_json::from_value::<Vec<TodoItem>>(raw_items.clone())
+                    {
+                        self.todos = items;
+                    }
+                }
                 ContentBlock::ToolResult { tool_use_id, content, is_error } => {
                     if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_use_id) {
                         line.output = Some(content.clone());
@@ -323,5 +335,45 @@ mod tests {
         assert!(transcript.tools.is_empty());
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(transcript.last_seq, 9);
+    }
+
+    #[test]
+    fn todo_events_and_snapshot_replay_keep_checklist_in_sync() {
+        use kith_protocol::event::TodoStatus;
+
+        let mut transcript = Transcript::default();
+        let items = vec![
+            TodoItem { id: "1".into(), content: "Read code".into(), status: TodoStatus::Completed },
+            TodoItem { id: "2".into(), content: "Write tests".into(), status: TodoStatus::InProgress },
+        ];
+        transcript.apply_event(&env(1, AgentEvent::TodoUpdated { items: items.clone() }));
+        assert_eq!(transcript.todos, items);
+
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            profile_id: ProfileId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 2,
+            messages: vec![Message::assistant(vec![ContentBlock::ToolUse {
+                id: ToolCallId::new("t-todo"),
+                name: "todo".into(),
+                input: serde_json::json!({
+                    "action": "write",
+                    "items": [
+                        {"id": "1", "content": "Read code", "status": "completed"},
+                        {"id": "2", "content": "Write tests", "status": "completed"}
+                    ]
+                }),
+            }])],
+            pending_permissions: vec![],
+        };
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.todos.len(), 2);
+        assert_eq!(transcript.todos[1].status, TodoStatus::Completed);
     }
 }

@@ -272,6 +272,7 @@ where
                     | AgentEvent::ItemDelta { .. }
                     | AgentEvent::ItemCompleted { .. }
                     | AgentEvent::PermissionResolved { .. }
+                    | AgentEvent::TodoUpdated { .. }
                     | AgentEvent::UsageUpdated { .. } => {}
                 }
             }

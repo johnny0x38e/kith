@@ -7,7 +7,7 @@ use kith_protocol::event::Usage;
 use kith_protocol::ids::{EntryId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::model::Principal;
-use kith_tools::ReadTracker;
+use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,6 +28,8 @@ pub struct SessionState {
     pub memory_block: String,
     /// Tracks files read (or created) in this session to enforce read-before-write.
     pub read_tracker: ReadTracker,
+    /// In-session task checklist updated by `todo` (K-065).
+    pub todo_list: TodoStore,
     pub messages: Vec<Message>,
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
@@ -59,6 +61,7 @@ impl SessionState {
             instructions: InstructionCache::default(),
             memory_block: String::new(),
             read_tracker: ReadTracker::new(),
+            todo_list: TodoStore::new(),
             messages: Vec::new(),
             leaf: None,
             permissions,
