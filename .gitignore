@@ -9,3 +9,6 @@
 env.development
 .env
 .env.*
+
+# Generated browser bindings
+/crates/kith-web/www/pkg/

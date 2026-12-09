@@ -4423,6 +4423,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kith-web"
+version = "0.0.1"
+dependencies = [
+ "gpui-kit",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kithd"
 version = "0.0.1"
 dependencies = [

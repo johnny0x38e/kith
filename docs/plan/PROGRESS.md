@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **下一步：继续 K-074 的 GPUI WASM 浏览器 spike；K-070（UDS / named pipe 本机监听）待确认。**
+1. **下一步：继续 K-076 的 Web 入口与静态托管；M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余只有待确认的 `K-070`（UDS/named pipe 本机监听）。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-074：GPUI WASM 浏览器 spike
+
+- 新增 `kith-web` 浏览器入口，复用 `kith-ui` 的 K-051 spike；`just web-spike-build` 生成浏览器绑定。
+- 无头 Chrome 中验证了聊天列表、Markdown、流式文本、中文文本提交和滚动。无障碍树未暴露聊天内容；系统输入法组字与候选框尚未实测。测量条件和结果见 `docs/research/gpui-web-spike.md`。
+- 新增 K-117（Web 无障碍）和 K-118（中文输入法真机验证）；真实 kithd 联调留到 K-076。`just ci` 和浏览器入口的 WASM clippy 检查通过。
+- 下一步：K-076（Web 入口与静态托管）。
 
 ### K-075：WASM 传输
 
@@ -38,10 +45,10 @@
 ### K-112：桌面文案缺键检查改为扫源码
 
 - 新增集成测试 `crates/kith-ui/tests/i18n_keys.rs`，从 `kith-ui/src/*.rs` 收集 key（跳过末尾的测试模块），替代手写的 `DESKTOP_KEYS` 清单：
-  - `t("…")` 和 `i18n::t("…")` 的字面量参数，必须是 Fluent message id 的形状；
-  - 其余 key 形字面量，只要首段命名空间出现在 Fluent 资源里（`mode-*`、`approval-risk-*`、`profile-*` 等），也算 key，覆盖 `mode_key`、`label_key` 这类先返回 key 再传给 `t()` 的写法；GPUI 元素 id（`Button::new("…")`、`.id("…")`）除外；
-  - 用 `message_ids` 精确核对 en 和 zh-CN，不再经过回退链（旧测试里 zh-CN 缺键会回退到 en 而漏报）；
-  - 禁止 `t(format!(..))`，保证 key 在源码里可见。
+    - `t("…")` 和 `i18n::t("…")` 的字面量参数，必须是 Fluent message id 的形状；
+    - 其余 key 形字面量，只要首段命名空间出现在 Fluent 资源里（`mode-*`、`approval-risk-*`、`profile-*` 等），也算 key，覆盖 `mode_key`、`label_key` 这类先返回 key 再传给 `t()` 的写法；GPUI 元素 id（`Button::new("…")`、`.id("…")`）除外；
+    - 用 `message_ids` 精确核对 en 和 zh-CN，不再经过回退链（旧测试里 zh-CN 缺键会回退到 en 而漏报）；
+    - 禁止 `t(format!(..))`，保证 key 在源码里可见。
 - 旧测试在 `gpui` feature 后面，`just test` 实际不跑；新测试不依赖 GPUI，`cargo test --workspace` 即覆盖。
 - 发现 18 个桌面 key 在代码里已无引用，记为 `K-116`。
 - 下一步：`K-113`（桌面文案查找缓存）。
@@ -56,9 +63,9 @@
 
 - 在 `kithd` 支持 `--home` 和 `--listen` 命令行参数及 Windows `USERPROFILE` 回退，便于三端用户级服务管理器直接启动 `kithd` 而不依赖 shell 包装脚本；同步在 `kith` 与 `kith-ui` 补上 `USERPROFILE` 回退。
 - 在 `kith` 新增 `service` 模块与 `kith daemon install` / `uninstall` 子命令（补齐 `en` / `zh-CN` 文案）：
-  - macOS：生成并注册 `~/Library/LaunchAgents/io.kith.kithd.plist`（`launchctl bootstrap` / `kickstart` / `bootout`）。
-  - Linux：生成并启用 `~/.config/systemd/user/kithd.service`（`systemctl --user daemon-reload` / `enable --now` / `disable --now`）。
-  - Windows：生成 `<home>/kithd-task.xml`（`LogonTrigger`、`LeastPrivilege`、`ExecutionTimeLimit=PT0S`）并通过 `schtasks` 注册与卸载用户级登录任务。
+    - macOS：生成并注册 `~/Library/LaunchAgents/io.kith.kithd.plist`（`launchctl bootstrap` / `kickstart` / `bootout`）。
+    - Linux：生成并启用 `~/.config/systemd/user/kithd.service`（`systemctl --user daemon-reload` / `enable --now` / `disable --now`）。
+    - Windows：生成 `<home>/kithd-task.xml`（`LogonTrigger`、`LeastPrivilege`、`ExecutionTimeLimit=PT0S`）并通过 `schtasks` 注册与卸载用户级登录任务。
 - 在 `kith-desktop` 新增纯标准库 `bootstrap` 模块并在打开 GPUI 窗口前执行：仅对本机回环地址探测 `/healthz`，未运行时优先尝试触发已安装的用户级服务，否则直接拉起同目录或 `PATH` 中的 `kithd` 并等待就绪（支持 `KITH_NO_AUTOSTART=1` 关闭，Windows 下带 `CREATE_NO_WINDOW` 避免弹黑窗）。
 - 单元测试覆盖三平台服务定义渲染与转义、`kithd` 参数解析、回环地址判定、`/healthz` 探测以及真实 `kithd` 二进制自动拉起。
 - 下一步：可继续收掉 `K-112`、`K-113`，或确认 `K-061`、`K-070` 范围。

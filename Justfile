@@ -54,7 +54,7 @@ check-desktop:
 
 # Check crates that build for WASM / 检查能编成 WASM 的 crate
 check-wasm:
-    cargo check --target wasm32-unknown-unknown -p kith-protocol -p kith-client -p kith-i18n
+    cargo check --target wasm32-unknown-unknown -p kith-protocol -p kith-client -p kith-i18n -p kith-web
 
 # Start the kithd service (127.0.0.1:7433) / 启动 kithd 服务
 kithd *args:
@@ -70,3 +70,8 @@ desktop:
 
 # Full pre-commit check / 提交前全套检查
 ci: fmt-check lint test check-desktop check-wasm
+
+# Build the shared GPUI browser spike / 构建 GPUI 浏览器 spike
+web-spike-build:
+    cargo build -p kith-web --target wasm32-unknown-unknown
+    wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/debug/kith_web.wasm

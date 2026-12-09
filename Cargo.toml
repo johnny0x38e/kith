@@ -12,6 +12,7 @@ members = [
     "crates/kith",
     "crates/kith-desktop",
     "crates/kith-ui",
+    "crates/kith-web",
 ]
 
 [workspace.package]
