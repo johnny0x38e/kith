@@ -8,6 +8,8 @@
 #[cfg(feature = "gpui")]
 mod app;
 #[cfg(feature = "gpui")]
+mod approval;
+#[cfg(feature = "gpui")]
 mod chat;
 #[cfg(all(feature = "gpui", test))]
 mod data;

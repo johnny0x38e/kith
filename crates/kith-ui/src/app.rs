@@ -1,3 +1,4 @@
+use super::approval::ApprovalForm;
 use super::i18n::t;
 use super::live::{self, UiCmd, UiUpdate};
 use super::transcript::{self, Transcript};
@@ -7,9 +8,10 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex};
+use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
-use kith_protocol::ids::{PermissionRequestId, SessionId};
+use kith_protocol::ids::SessionId;
 
 pub struct AppView {
     pub(super) drawer_open: bool,
@@ -25,6 +27,7 @@ pub struct AppView {
     /// Lines typed locally, removed when kithd echoes the same user text.
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
+    approval: Option<(DialogId, Entity<ApprovalForm>)>,
     epoch: u64,
     cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
@@ -40,9 +43,9 @@ impl AppView {
         });
         let live = cx.new(|cx| TextViewState::markdown("", cx));
         let (cmd_tx, mut updates) = live::spawn_daemon();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some((epoch, update)) = updates.next().await {
-                if this.update(cx, |view, cx| view.apply_update(epoch, update, cx)).is_err() {
+                if this.update_in(cx, |view, window, cx| view.apply_update(epoch, update, window, cx)).is_err() {
                     break;
                 }
             }
@@ -61,6 +64,7 @@ impl AppView {
             transcript: Transcript::default(),
             outgoing: Vec::new(),
             live,
+            approval: None,
             epoch: 0,
             cmd_tx,
             _subscriptions: vec![enter],
@@ -107,10 +111,28 @@ impl AppView {
         self.stick_bottom = true;
     }
 
-    pub(super) fn resolve_live(&mut self, id: PermissionRequestId, allow: bool, cx: &mut Context<Self>) {
-        self.transcript.pending.retain(|request| request.id != id);
-        let _ = self.cmd_tx.unbounded_send(UiCmd::Resolve { id, allow });
-        cx.notify();
+    fn sync_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((dialog, form)) = &self.approval {
+            if self.transcript.pending.iter().any(|req| req.id == form.read(cx).request.id) {
+                return;
+            }
+            window.close_dialog_by_id(*dialog, cx);
+            self.approval = None;
+        }
+        if let (Some(request), Some(session)) = (self.transcript.pending.first(), &self.current) {
+            let form =
+                cx.new(|cx| ApprovalForm::new(request.clone(), session.clone(), self.cmd_tx.clone(), window, cx));
+            let content = form.clone();
+            let dialog = window.open_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .title(t("permission-title"))
+                    .keyboard(false)
+                    .overlay_closable(false)
+                    .close_button(false)
+                    .child(content.clone())
+            });
+            self.approval = Some((dialog, form));
+        }
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -125,11 +147,21 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_update(&mut self, epoch: u64, update: UiUpdate, cx: &mut Context<Self>) {
+    fn apply_update(&mut self, epoch: u64, update: UiUpdate, window: &mut Window, cx: &mut Context<Self>) {
         if epoch != self.epoch {
             return;
         }
         match update {
+            UiUpdate::ApprovalResult { id, result } => match result {
+                Ok(()) => self.transcript.pending.retain(|req| req.id != id),
+                Err(error) => {
+                    if let Some((_, form)) = &self.approval
+                        && form.read(cx).request.id == id
+                    {
+                        form.update(cx, |form, cx| form.failed(error, cx));
+                    }
+                }
+            },
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Sessions(rows) => {
                 if self.current.is_none() {
@@ -166,6 +198,7 @@ impl AppView {
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
             }
         }
+        self.sync_approval(window, cx);
         self.stick_bottom = true;
         cx.notify();
     }

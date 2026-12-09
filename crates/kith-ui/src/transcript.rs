@@ -68,7 +68,9 @@ impl Transcript {
                     line.output.get_or_insert_with(|| summary.clone());
                 }
             }
-            AgentEvent::PermissionRequested { request } => self.pending.push(request.clone()),
+            AgentEvent::PermissionRequested { request } if !self.pending.iter().any(|p| p.id == request.id) => {
+                self.pending.push(request.clone())
+            }
             AgentEvent::PermissionResolved { request_id, .. } => self.pending.retain(|p| &p.id != request_id),
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
@@ -230,6 +232,36 @@ mod tests {
             assert_eq!(line.output.as_deref(), Some("full error"));
             assert!(line.error);
         }
+    }
+
+    #[test]
+    fn sibling_approvals_keep_their_owner_and_resolve_independently() {
+        use kith_protocol::event::ResolvedBy;
+        use kith_protocol::ids::PermissionRequestId;
+        use kith_protocol::permission::Risk;
+        let request = |child: &str| PermissionRequest {
+            id: PermissionRequestId::new(format!("{child}-approval")),
+            session_id: SessionId::new(child),
+            tool_call_id: ToolCallId::new("call"),
+            tool: "write".into(),
+            action: "fs.write".into(),
+            resource: "note.txt".into(),
+            risk: Risk::LocalWrite,
+            summary: "Write a note".into(),
+            subagent: Some(child.into()),
+        };
+        let first = request("first");
+        let second = request("second");
+        let mut transcript = Transcript::default();
+        for req in [&first, &second, &first] {
+            transcript.apply_event(&env(0, AgentEvent::PermissionRequested { request: req.clone() }));
+        }
+        assert_eq!(transcript.pending, [first.clone(), second.clone()]);
+        transcript.apply_event(&env(
+            0,
+            AgentEvent::PermissionResolved { request_id: second.id, allowed: false, by: ResolvedBy::Human },
+        ));
+        assert_eq!(transcript.pending, [first]);
     }
 
     #[test]

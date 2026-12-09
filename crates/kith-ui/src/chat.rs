@@ -8,13 +8,11 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::message::{Message as ChatBubble, MessageAlignment, MessageContent};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::message::Role;
-use kith_protocol::permission::{PermissionMode, PermissionRequest, Risk};
+use kith_protocol::permission::PermissionMode;
 
 impl AppView {
     pub(super) fn render_main(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -76,7 +74,6 @@ impl AppView {
             self.transcript.messages.iter().map(|message| (message.role, message.text())).collect();
         let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
-        let pending = self.transcript.pending.first().cloned();
         let notice = self.transcript.notice.clone();
         let mut column = v_flex().w_full().max_w(px(768.)).mx_auto().px_6().py_6().gap_6();
 
@@ -102,9 +99,6 @@ impl AppView {
             column =
                 column.child(div().w_full().min_w_0().text_sm().child(TextView::new(&self.live).stream_fade(true)));
         }
-        if let Some(request) = pending {
-            column = column.child(self.render_pending(request, cx));
-        }
         if !notice.is_empty() {
             column = column.child(div().text_sm().text_color(cx.theme().danger).child(notice));
         }
@@ -121,60 +115,6 @@ impl AppView {
             .w_full()
             .overflow_y_scroll()
             .child(column)
-    }
-
-    fn render_pending(&mut self, request: PermissionRequest, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let allow_id = request.id.clone();
-        let deny_id = request.id;
-        let summary = request.summary;
-        let detail = format!("{} · {}", request.tool, t(risk_key(request.risk)));
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_2()
-            .p_3()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.warning.opacity(0.5))
-            .bg(theme.warning.opacity(0.08))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Icon::new(IconName::TriangleAlert).small().text_color(theme.warning))
-                    .child(div().text_sm().font_semibold().child(t("permission-title")))
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(detail)),
-            )
-            .child(div().text_sm().child(summary))
-            .when(!request.resource.is_empty(), |card| {
-                card.child(
-                    div()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(request.resource),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("live-allow")
-                            .primary()
-                            .small()
-                            .label(t("approval-allow"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.resolve_live(allow_id.clone(), true, cx))),
-                    )
-                    .child(
-                        Button::new("live-deny")
-                            .outline()
-                            .small()
-                            .label(t("permission-deny"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.resolve_live(deny_id.clone(), false, cx))),
-                    ),
-            )
     }
 
     fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,14 +168,5 @@ fn mode_key(mode: PermissionMode) -> &'static str {
         PermissionMode::Auto => "mode-auto",
         PermissionMode::Plan => "mode-plan",
         PermissionMode::DontAsk => "mode-dont-ask",
-    }
-}
-
-fn risk_key(risk: Risk) -> &'static str {
-    match risk {
-        Risk::ReadOnly => "approval-risk-r0",
-        Risk::LocalWrite => "approval-risk-r1",
-        Risk::Exec => "approval-risk-r2",
-        Risk::Critical => "approval-risk-r3",
     }
 }

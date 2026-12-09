@@ -20,11 +20,12 @@ pub(super) enum UiCmd {
     Send(String),
     NewSession { epoch: u64 },
     Open { id: SessionId, epoch: u64 },
-    Resolve { id: PermissionRequestId, allow: bool },
+    Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
 }
 
 #[derive(Debug)]
 pub(super) enum UiUpdate {
+    ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     Link(String),
     Sessions(Vec<SessionSummary>),
     Snapshot(SessionSnapshot),
@@ -161,12 +162,11 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             }
             CmdEffect::Stay
         }
-        UiCmd::Resolve { id, allow } => {
-            let reply = if allow { PermissionReply::AllowOnce } else { PermissionReply::Deny { reason: None } };
-            if let Err(err) = client.resolve_permission(current, &id, reply).await {
-                out.send(UiUpdate::Link(err.to_string()));
-            }
-            CmdEffect::Stay
+        UiCmd::Resolve { session, id, reply } => {
+            let result = client.resolve_permission(&session, &id, reply).await;
+            let missing = matches!(result, Err(ClientError::NotFound(_)));
+            out.send(UiUpdate::ApprovalResult { id, result: result.map_err(|err| err.to_string()) });
+            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::Open { id, epoch } => {
             out.epoch = epoch;
