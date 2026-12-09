@@ -64,37 +64,58 @@ impl AppView {
 
     fn drawer_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let lines = self.transcript.tools.clone();
+        let lines = &self.transcript.tools;
         if lines.is_empty() {
             return div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(t("drawer-approvals-empty"))
+                .child(t("drawer-tools-empty"))
                 .into_any_element();
         }
         let mut col = v_flex().gap_2();
-        for line in lines {
-            let status = if !line.done {
+        for (index, line) in lines.iter().enumerate() {
+            let status = if line.output.is_none() {
                 t("tool-status-running")
             } else if line.error {
                 t("tool-status-error")
             } else {
                 t("tool-status-done")
             };
-            col = col.child(
-                v_flex()
+            let mut card = v_flex().w_full().gap_1().child(
+                h_flex()
                     .w_full()
-                    .gap_0p5()
+                    .items_center()
+                    .gap_2()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .items_center()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(line.name))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
+                        Button::new(("tool-details", index))
+                            .ghost()
+                            .small()
+                            .icon(if line.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .tooltip(if line.expanded { t("tool-collapse") } else { t("tool-expand") })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(line) = this.transcript.tools.get_mut(index) {
+                                    line.expanded = !line.expanded;
+                                    cx.notify();
+                                }
+                            })),
                     )
-                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line.detail)),
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(line.name.clone()))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
             );
+            if line.expanded {
+                card = card
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-input")))
+                    .child(div().text_sm().child(format!("{:#}", line.input)));
+                if let Some(output) = &line.output {
+                    card = card
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-output")))
+                        .child(div().text_sm().child(output.clone()));
+                }
+            } else {
+                card = card
+                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line.detail.clone()));
+            }
+            col = col.child(card);
         }
         col.into_any_element()
     }

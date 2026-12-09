@@ -7,7 +7,7 @@
 use kith_client::SessionSnapshot;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart};
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::message::{Message, Role};
+use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
 
 #[derive(Debug, Clone)]
@@ -15,7 +15,9 @@ pub(super) struct ToolLine {
     pub id: ToolCallId,
     pub name: String,
     pub detail: String,
-    pub done: bool,
+    pub input: serde_json::Value,
+    pub output: Option<String>,
+    pub expanded: bool,
     pub error: bool,
 }
 
@@ -36,6 +38,9 @@ impl Transcript {
         self.last_seq = snap.last_event_seq;
         self.draft.clear();
         self.tools.clear();
+        for message in &snap.messages {
+            self.record_tools(message);
+        }
         self.notice.clear();
     }
 
@@ -46,22 +51,21 @@ impl Transcript {
         match &env.event {
             AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => self.draft.push_str(text),
             AgentEvent::ItemStarted { item: ItemStart::ToolCall { tool_call_id, name, input }, .. } => {
-                self.tools.push(ToolLine {
-                    id: tool_call_id.clone(),
-                    name: name.clone(),
-                    detail: brief_input(input),
-                    done: false,
-                    error: false,
-                });
+                if self
+                    .tools
+                    .iter()
+                    .rev()
+                    .find(|line| &line.id == tool_call_id)
+                    .is_none_or(|line| line.output.is_some())
+                {
+                    self.start_tool(tool_call_id, name, input);
+                }
             }
             AgentEvent::ItemCompleted { item: ItemDone::Message { message, .. }, .. } => self.push_message(message),
             AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
                 if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_call_id) {
-                    line.done = true;
                     line.error = *is_error;
-                    if !summary.is_empty() {
-                        line.detail = summary.clone();
-                    }
+                    line.output.get_or_insert_with(|| summary.clone());
                 }
             }
             AgentEvent::PermissionRequested { request } => self.pending.push(request.clone()),
@@ -71,7 +75,35 @@ impl Transcript {
         }
     }
 
+    fn start_tool(&mut self, id: &ToolCallId, name: &str, input: &serde_json::Value) {
+        self.tools.push(ToolLine {
+            id: id.clone(),
+            name: name.to_owned(),
+            detail: brief_input(input),
+            input: input.clone(),
+            output: None,
+            expanded: false,
+            error: false,
+        });
+    }
+
+    fn record_tools(&mut self, message: &Message) {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse { id, name, input } => self.start_tool(id, name, input),
+                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                    if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_use_id) {
+                        line.output = Some(content.clone());
+                        line.error = *is_error;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn push_message(&mut self, message: &Message) {
+        self.record_tools(message);
         self.messages.push(message.clone());
         if message.role == Role::Assistant {
             self.draft.clear();
@@ -138,6 +170,69 @@ mod tests {
     }
 
     #[test]
+    fn tool_details_match_after_resync() {
+        let id = ToolCallId::new("call");
+        let input = serde_json::json!({"command": "x".repeat(100)});
+        let call = Message::assistant(vec![ContentBlock::ToolUse {
+            id: id.clone(),
+            name: "bash".into(),
+            input: input.clone(),
+        }]);
+        let result = Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.clone(),
+                content: "full error".into(),
+                is_error: true,
+            }],
+        };
+        let mut transcript = Transcript::default();
+        transcript.push_message(&call);
+        let item_id = ItemId::new("i");
+        transcript.apply_event(&env(
+            1,
+            AgentEvent::ItemStarted {
+                item_id: item_id.clone(),
+                item: ItemStart::ToolCall { tool_call_id: id.clone(), name: "bash".into(), input: input.clone() },
+            },
+        ));
+        assert_eq!(transcript.tools.len(), 1);
+        assert!(transcript.tools[0].output.is_none());
+        transcript.push_message(&result);
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::ItemCompleted {
+                item_id,
+                item: ItemDone::ToolCall { tool_call_id: id, is_error: true, summary: "err".into() },
+            },
+        ));
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            profile_id: ProfileId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 2,
+            messages: vec![call, result],
+            pending_permissions: vec![],
+        };
+        for resync in [false, true] {
+            if resync {
+                transcript.apply_snapshot(&snap);
+            }
+            assert_eq!(transcript.tools.len(), 1);
+            let line = &transcript.tools[0];
+            assert_eq!(line.detail.len(), 80);
+            assert_eq!(line.input, input);
+            assert_eq!(line.output.as_deref(), Some("full error"));
+            assert!(line.error);
+        }
+    }
+
+    #[test]
     fn echoed_user_text_drops_only_the_matching_outgoing_line() {
         let mut outgoing = vec!["hi".into(), "hi".into()];
         take_outgoing(&mut outgoing, &Message::user_text("hi"));
@@ -154,7 +249,9 @@ mod tests {
                 id: ToolCallId::new("t"),
                 name: "bash".into(),
                 detail: String::new(),
-                done: false,
+                input: serde_json::Value::Null,
+                output: None,
+                expanded: false,
                 error: false,
             }],
             last_seq: 4,
