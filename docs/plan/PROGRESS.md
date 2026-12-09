@@ -13,14 +13,14 @@
 
 ## 2026-12-09
 
-### K-077：Cookie 鉴权与 CORS
+### K-077：Cookie 鉴权与 CORS（`2a3eeb4`）
 
 - 浏览器以本机 Bearer token 换取独立随机会话，Cookie 带 `HttpOnly; SameSite=Strict`，HTTPS 下附带 `Secure`。会话有效期 12 小时，服务重启后失效；设置页支持退出，退出或过期会关闭对应 SSE 连接。CLI 和桌面端继续使用 Bearer token。
 - `KITHD_CORS_ORIGINS` 接受显式来源白名单，默认不授权跨域；Cookie 请求另校验来源，拒绝未授权的回环端口和缺少 Origin 的修改请求。
 - 测试覆盖会话创建、过期、退出、SSE 撤销、HTTPS Cookie、CORS 预检和来源限制。无头 Chrome 使用隔离数据目录与本地模拟模型验证登录、刷新恢复、聊天和退出。`just ci` 和浏览器客户端测试通过。
 - 下一步：K-079（口令登录）；K-078 的 Service Worker 方案仍待确认。
 
-### K-076：Web 入口与静态托管
+### K-076：Web 入口与静态托管（`06b70ee`）
 
 - 确认沿用 Rust stable、单线程和 `wasm-bindgen-cli`。`just web-build` 生成 release 资源，`kithd` 从 `--web-dir`、`KITH_WEB_DIR` 或 `<KITH_HOME>/web` 同源提供页面和 WASM；API 继续使用 Bearer token 鉴权。
 - 浏览器入口连接共享 `kith-ui` 和 `FetchSse`，补充会话、消息、模式与审批接口。令牌只保留在当前页面内存；界面偏好保存在浏览器本地。
