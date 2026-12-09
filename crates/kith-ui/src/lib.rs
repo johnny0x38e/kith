@@ -20,6 +20,10 @@ mod i18n;
 #[cfg(feature = "gpui")]
 mod live;
 #[cfg(feature = "gpui")]
+mod preferences;
+#[cfg(feature = "gpui")]
+mod settings;
+#[cfg(feature = "gpui")]
 mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;

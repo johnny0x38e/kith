@@ -6,9 +6,7 @@
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use kith_client::{
-    ClientError, CreateSessionOpts, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary,
-};
+use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, SessionId};
 use kith_protocol::permission::PermissionReply;
@@ -18,6 +16,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Send(String),
+    SetMode { id: SessionId, mode: kith_protocol::permission::PermissionMode },
     NewSession { epoch: u64 },
     Open { id: SessionId, epoch: u64 },
     Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
@@ -26,6 +25,7 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
+    Mode(kith_client::SetModeResult),
     Link(String),
     Sessions(Vec<SessionSummary>),
     Snapshot(SessionSnapshot),
@@ -79,7 +79,7 @@ fn endpoint() -> Endpoint {
     Endpoint { base_url, token }
 }
 
-fn kith_home() -> PathBuf {
+pub(super) fn kith_home() -> PathBuf {
     if let Ok(path) = std::env::var("KITH_HOME")
         && !path.trim().is_empty()
     {
@@ -114,12 +114,18 @@ async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<()
     Ok(())
 }
 
+async fn create_session(client: &HttpSseTransport) -> Result<CreatedSession, ClientError> {
+    let prefs =
+        super::preferences::Preferences::load(&kith_home()).map_err(|err| ClientError::Transport(err.to_string()))?;
+    client.create_session(prefs.session_options()).await
+}
+
 async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, ClientError> {
     client.healthz().await?;
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
-        let created = client.create_session(CreateSessionOpts::default()).await?;
+        let created = create_session(client).await?;
         sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
         if sessions.is_empty() {
             sessions.push(summary_from_created(created));
@@ -154,6 +160,13 @@ enum CmdEffect {
 
 async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
     match cmd {
+        UiCmd::SetMode { id, mode } => {
+            match client.set_mode(&id, mode).await {
+                Ok(result) => out.send(UiUpdate::Mode(result)),
+                Err(err) => out.send(UiUpdate::Link(err.to_string())),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::Send(text) => {
             if let Err(err) = client.send_message(current, text).await {
                 out.send(UiUpdate::Link(err.to_string()));
@@ -175,17 +188,18 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
         }
         UiCmd::NewSession { epoch } => {
             out.epoch = epoch;
-            match client.create_session(CreateSessionOpts::default()).await {
+            match create_session(client).await {
                 Ok(created) => {
-                    if let Err(err) = publish_sessions(client, out).await {
-                        out.send(UiUpdate::Link(err.to_string()));
+                    match publish_sessions(client, out).await {
+                        Ok(()) => out.send(UiUpdate::Link(String::new())),
+                        Err(err) => out.send(UiUpdate::Link(err.to_string())),
                     }
                     *current = created.id;
                     CmdEffect::Reopen
                 }
                 Err(err) => {
                     out.send(UiUpdate::Link(err.to_string()));
-                    CmdEffect::Stay
+                    CmdEffect::Reopen
                 }
             }
         }

@@ -454,7 +454,6 @@ pub trait Provider: Send + Sync {
 
     ```toml
     default = "deepseek/deepseek-flash"
-
     [providers.deepseek]
     kind = "deepseek"
     api_key_env = "DEEPSEEK_API_KEY"
@@ -717,7 +716,7 @@ flowchart LR
 | 表面                 | 策略                                                                                                                                                                                                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **CLI（kith）**      | 启动时按 `--lang` > 用户偏好（若已登录）> 环境 `LANG`（归一后）> Workspace 默认 > `en` 解析；文案走 `I18n::global().t(locale, key)`。                                                                                                                                                                                                      |
-| **桌面（GPUI）**     | 应用文案走 Fluent；组件字符串走 gpui-kit 的 rust-i18n，登录后/切换语言时同时调用 `set_locale` 并触发重绘。字体回退（中文）需在 UI 层配置（见 §14）。                                                                                                                                                                                       |
+| **桌面（GPUI）**     | 应用文案走 Fluent，组件走 gpui-kit 的 rust-i18n。桌面设置页切换语言后调用 `set_locale` 并重绘。启动时依次读取 `KITH_LOCALE`、`$KITH_HOME/desktop.json` 的语言偏好，缺省为 zh-CN。字体回退（中文）需在 UI 层配置（见 §14）。                                                                                                                |
 | **Web（wasm）**      | 与桌面同一 `kith-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。                                                                                                                                                                                                                      |
 | **kithd 错误信息**   | 线上传输 **稳定错误码 + 参数**（如 `forbidden.admin_only`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 kithd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
 | **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ Profile 人设（用户/模板写的原文，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。                                                                                                           |

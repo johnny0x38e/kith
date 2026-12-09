@@ -29,7 +29,8 @@ pub struct AppView {
     pub(super) live: Entity<TextViewState>,
     approval: Option<(DialogId, Entity<ApprovalForm>)>,
     epoch: u64,
-    cmd_tx: UnboundedSender<UiCmd>,
+    pub(super) settings: Option<super::settings::SettingsPage>,
+    pub(super) cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,6 +66,7 @@ impl AppView {
             outgoing: Vec::new(),
             live,
             approval: None,
+            settings: None,
             epoch: 0,
             cmd_tx,
             _subscriptions: vec![enter],
@@ -86,6 +88,8 @@ impl AppView {
     }
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.settings = None;
+        cx.notify();
         if self.current.as_ref() == Some(&id) {
             return;
         }
@@ -97,6 +101,7 @@ impl AppView {
     }
 
     pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
@@ -162,6 +167,12 @@ impl AppView {
                     }
                 }
             },
+            UiUpdate::Mode(result) => {
+                if let Some(row) = self.sessions.iter_mut().find(|row| row.id == result.session_id) {
+                    row.permission_mode = result.permission_mode;
+                }
+                self.link.clear();
+            }
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Sessions(rows) => {
                 if self.current.is_none() {
@@ -207,7 +218,11 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let drawer_open = self.drawer_open;
+        let drawer_open = self.drawer_open && self.settings.is_none();
+        let center = match &self.settings {
+            Some(page) => self.render_settings(page, cx),
+            None => self.render_main(window, cx).into_any_element(),
+        };
         h_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
             h_resizable("main-split")
                 .child(
@@ -217,7 +232,7 @@ impl Render for AppView {
                         .fixed()
                         .child(self.render_sidebar(cx)),
                 )
-                .child(resizable_panel().size_range(px(420.)..px(4000.)).child(self.render_main(window, cx)))
+                .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))
                 .child(
                     resizable_panel()
                         .size(px(340.))

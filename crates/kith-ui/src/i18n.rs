@@ -1,6 +1,6 @@
 //! Desktop copy, looked up through `kith-i18n` (Fluent).
 //!
-//! The process has one UI language: `KITH_LOCALE`, otherwise zh-CN. gpui-kit's own component
+//! The desktop uses `KITH_LOCALE`, the saved preference, then zh-CN. gpui-kit's own component
 //! strings follow the same tag via its rust-i18n `set_locale`.
 
 use gpui_kit::SharedString;
@@ -29,6 +29,16 @@ const DESKTOP_KEYS: &[&str] = &[
     "sidebar-earlier",
     "sidebar-workspace-household",
     "sidebar-workspace-team",
+    "settings-language",
+    "settings-new",
+    "settings-model",
+    "settings-default-mode",
+    "settings-profile-default",
+    "settings-current-mode",
+    "settings-save",
+    "settings-close",
+    "settings-invalid-model",
+    "settings-link-closed",
     "sidebar-settings",
     "session-untitled",
     "link-connecting",
@@ -96,7 +106,8 @@ const DESKTOP_KEYS: &[&str] = &[
 
 /// Read `KITH_LOCALE` and point both Fluent and gpui-kit's rust-i18n at it.
 pub fn apply_process_locale() {
-    let raw = std::env::var("KITH_LOCALE").unwrap_or_else(|_| UI_DEFAULT.to_string());
+    let saved = super::preferences::Preferences::load(&super::live::kith_home()).ok().and_then(|p| p.locale);
+    let raw = std::env::var("KITH_LOCALE").ok().or(saved).unwrap_or_else(|| UI_DEFAULT.to_owned());
     let locale = normalize_locale(&raw).unwrap_or(UI_DEFAULT);
     set_ui_locale(locale);
 }
@@ -107,7 +118,7 @@ pub fn set_ui_locale(locale: &str) {
     gpui_kit::component::set_locale(locale);
 }
 
-fn ui_locale() -> String {
+pub(super) fn ui_locale() -> String {
     let guard = UI_LOCALE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_empty() { UI_DEFAULT.to_string() } else { guard.clone() }
 }

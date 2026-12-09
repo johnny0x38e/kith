@@ -161,7 +161,7 @@ fn user_message(text: &str) -> impl IntoElement {
     )
 }
 
-fn mode_key(mode: PermissionMode) -> &'static str {
+pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Manual => "mode-manual",
         PermissionMode::AcceptEdits => "mode-accept-edits",

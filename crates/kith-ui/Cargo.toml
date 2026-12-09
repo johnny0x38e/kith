@@ -10,13 +10,15 @@ publish.workspace = true
 [features]
 default = []
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
-gpui = ["dep:gpui-kit", "dep:tokio", "dep:futures", "kith-client/native"]
+gpui = ["dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "kith-client/native"]
 
 [dependencies]
 kith-protocol.workspace = true
 kith-client.workspace = true
 kith-i18n.workspace = true
 serde_json.workspace = true
+serde = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 # gpui-kit pins its exact GPUI snapshot (gpui-pre =0.3.16 as of 0.13.0) and re-exports it:

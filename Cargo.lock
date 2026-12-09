@@ -4181,7 +4181,9 @@ dependencies = [
  "kith-client",
  "kith-i18n",
  "kith-protocol",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

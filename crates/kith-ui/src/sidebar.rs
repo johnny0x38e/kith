@@ -64,7 +64,8 @@ impl AppView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::Settings)
-                                .tooltip(t("sidebar-settings")),
+                                .tooltip(t("sidebar-settings"))
+                                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
                         ),
                 ),
             )
