@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **下一步：继续 K-075 的 WASM 传输；K-070（UDS / named pipe 本机监听）待确认。**
+1. **下一步：继续 K-074 的 GPUI WASM 浏览器 spike；K-070（UDS / named pipe 本机监听）待确认。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-075：WASM 传输
+
+- 新增 `FetchSse`，使用浏览器 fetch 发送命令、读取 SSE 字节流，支持 Bearer token 和 `Last-Event-ID`，释放订阅时取消请求。WASM 事件流使用 `LocalBoxStream`，原生接口继续使用 `BoxStream`。
+- 新增命令路由与请求体测试，复用已有 SSE 分片和重同步测试。无头 Chrome 测试以模拟 fetch 响应验证请求头、逐字节分片、重同步、HTTP 错误和取消订阅。
+- `just check-wasm` 和 WASM clippy 通过；`just ci` 的非 Rust 格式检查因未安装 `oxfmt` 而跳过，其余检查通过。真实 `kithd` 的浏览器联调留到 K-076。
+- 下一步：K-074（GPUI WASM 浏览器 spike）。
 
 ### K-116：清理未使用的桌面文案
 

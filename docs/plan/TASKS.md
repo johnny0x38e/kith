@@ -137,7 +137,7 @@
 | ID    | 标题                            | 状态 | 依赖         | crates                   | 验收标准                                                                            | 备注                                      |
 | ----- | ------------------------------- | ---- | ------------ | ------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------- |
 | K-074 | GPUI WASM 浏览器 spike          | todo | K-052        | kith-web（新）           | 浏览器里渲染聊天界面；记录输入法、无障碍、性能结论                                  | 先 spike，结论写进文档                    |
-| K-075 | `kith-client` 的 WASM 传输      | todo | K-043        | kith-client              | `web-sys` fetch + 流式解析 SSE；`just check-wasm` 通过                              |                                           |
+| K-075 | `kith-client` 的 WASM 传输      | done | K-043        | kith-client              | `web-sys` fetch + 流式解析 SSE；`just check-wasm` 通过                              | 本提交；浏览器测试模拟 fetch，真实 kithd 联调在 K-076 完成 |
 | K-076 | `kith-web` 入口与静态托管       | todo | K-074, K-075 | kith-web, kithd          | kithd 同源托管静态资源；构建不引入 Node（用 Rust 工具）                             | 构建链细节待定                            |
 | K-077 | Cookie 鉴权与 CORS              | todo | K-076        | kithd                    | `HttpOnly; SameSite=Strict` cookie；跨域需显式 allow-list                           |                                           |
 | K-078 | PWA                             | todo | K-076        | kith-web                 | 可安装；离线只读缓存的会话                                                          | Q11：Service Worker 需要少量静态 JS，待定 |

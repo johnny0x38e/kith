@@ -6,15 +6,24 @@
 //!  - `FetchSse` (wasm32, web-sys fetch)     — web client (M4)
 //!  - `InProcess` (tokio channels)           — `kith --in-process`, tests
 
+#[cfg(target_arch = "wasm32")]
+pub mod fetch_sse;
+#[cfg(any(target_arch = "wasm32", test))]
+mod http_command;
 #[cfg(feature = "native")]
 pub mod http_sse;
 pub mod sse;
 
+#[cfg(target_arch = "wasm32")]
+pub use fetch_sse::FetchSse;
 #[cfg(feature = "native")]
 pub use http_sse::HttpSseTransport;
 
 use async_trait::async_trait;
+#[cfg(not(target_arch = "wasm32"))]
 use futures::stream::BoxStream;
+#[cfg(target_arch = "wasm32")]
+use futures::stream::LocalBoxStream as BoxStream;
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{EventEnvelope, UserQuestion};
 use kith_protocol::ids::{EntryId, ProfileId, SessionId};
