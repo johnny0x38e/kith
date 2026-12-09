@@ -68,6 +68,7 @@ settings-profile-default = Profile default
 settings-current-mode = Current session permissions (applied immediately)
 settings-save = Save defaults
 settings-close = Close
+settings-logout = Sign out
 settings-invalid-model = Enter provider/model, for example deepseek/deepseek-chat.
 settings-link-closed = The service connection is closed.
 sidebar-settings = Settings

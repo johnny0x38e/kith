@@ -137,7 +137,7 @@ fn title_bar() -> TitleBar {
 
 /// Start the browser interface or the rendering spike.
 #[wasm_bindgen]
-pub fn run(token: String, spike: bool) {
+pub fn run(spike: bool) {
     gpui_kit::platform::web_init();
     let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
         false,
@@ -160,7 +160,7 @@ pub fn run(token: String, spike: bool) {
         }
         Theme::change(ThemeMode::Light, None, cx);
         if !spike {
-            kith_ui::open_web(token, cx);
+            kith_ui::open_web(cx);
             return;
         }
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {

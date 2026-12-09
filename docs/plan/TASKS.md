@@ -134,31 +134,31 @@
 
 ## M4 多端、多用户、插件 — 23 个
 
-| ID    | 标题                            | 状态 | 依赖         | crates                   | 验收标准                                                                            | 备注                                                       |
-| ----- | ------------------------------- | ---- | ------------ | ------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| K-074 | GPUI WASM 浏览器 spike          | done | K-052        | kith-web（新）           | 浏览器里渲染聊天界面；记录输入法、无障碍、性能结论                                  | 本提交；结论见 `docs/research/gpui-web-spike.md`           |
-| K-075 | `kith-client` 的 WASM 传输      | done | K-043        | kith-client              | `web-sys` fetch + 流式解析 SSE；`just check-wasm` 通过                              | 本提交；浏览器测试模拟 fetch，真实 kithd 联调在 K-076 完成 |
-| K-076 | `kith-web` 入口与静态托管       | done | K-074, K-075 | kith-web, kithd          | kithd 同源托管静态资源；构建不引入 Node（用 Rust 工具）                             | 本提交；stable 单线程 + wasm-bindgen-cli，kithd 同源托管   |
-| K-077 | Cookie 鉴权与 CORS              | todo | K-076        | kithd                    | `HttpOnly; SameSite=Strict` cookie；跨域需显式 allow-list                           |                                                            |
-| K-078 | PWA                             | todo | K-076        | kith-web                 | 可安装；离线只读缓存的会话                                                          | Q11：Service Worker 需要少量静态 JS，待定                  |
-| K-079 | 口令登录                        | todo | K-041        | kithd, kith-store        | argon2id；短期会话 token；登录失败有限速                                            |                                                            |
-| K-080 | 角色与规则在 handler 里强制     | todo | K-079        | kithd, kith-protocol     | 所有 handler 经 `authz`；Admin 读不了成员的会话和私有记忆，有测试                   |                                                            |
-| K-081 | `personal → household` 升级流程 | todo | K-080        | kithd, kith-ui           | 一键原地升级，不迁移数据；不支持降级；界面入口                                      | 见 `docs/data-model.md` §2.1                               |
-| K-082 | audit_log 界面                  | todo | K-080        | kith-ui, kithd           | 管理员可查看审计元数据                                                              |                                                            |
-| K-083 | Restricted 地板规则             | todo | K-080        | kith-core, kith-protocol | 受限 profile 的规则不可被放宽；锁定的 profile 成员不能改                            | 具体规则待定                                               |
-| K-084 | 插件热插拔                      | todo | K-068        | kithd, kith-plugin-api   | 目录监听、原子替换、崩溃恢复；进行中的 turn 用 turn 开始时的工具快照                |                                                            |
-| K-085 | 文档插件                        | todo | K-084        | 新插件 crate             | 读写 docx / pdf / xlsx；权限声明正确                                                | 具体格式范围待定                                           |
-| K-086 | 定时任务插件                    | todo | K-084        | 新插件 crate, kith-store | 任务级授权；以 `dont_ask` 无头运行；用已有的 scheduled_tasks 表                     | data-model D6                                              |
-| K-087 | MCP 适配器                      | todo | K-068        | kithd                    | MCP server 作为 Process 插件接入                                                    | Q1 推荐，待定                                              |
-| K-088 | Auto 模式分类器                 | todo | K-020        | kith-core                | 独立便宜模型；未配置时退化为 Manual；连续拦截或拿不准 N 次后转人工；R3 永不自动放行 | Q8 推荐，待定；来自 `agent.rs` 的 TODO                     |
-| K-089 | 注入探针（可选开关）            | todo | K-088        | kith-core                | 可开关；默认关；测试覆盖                                                            | Q8 推荐，待定                                              |
-| K-090 | Subagent 返回检查与 `resume`    | todo | K-028, K-088 | kith-core                | 委派和返回时各过一次检查；`resume` 可续跑子会话                                     | L10、architecture §5                                       |
-| K-091 | 后台预先做摘要（L8 的方案 C）   | todo | K-027        | kith-core                | 接近阈值时后台算好摘要，到阈值直接换上                                              | 先用数据看收益                                             |
-| K-092 | Gemini provider                 | todo | K-029        | kith-core                | 流式和工具调用；样本测试                                                            | architecture Q2                                            |
-| K-093 | 待审记忆的确认界面              | todo | K-067, K-054 | kith-ui                  | 提议者或管理员确认 / 拒绝候选记忆；写 audit_log                                     | data-model D3                                              |
-| K-117 | Web 无障碍支持                  | todo | K-076        | kith-web, kith-ui        | 聊天内容和输入控件可被浏览器无障碍树识别，键盘及读屏检查通过                        | K-074 中 canvas 内容未暴露；范围和具体实现随 K-076 确定    |
-| K-118 | Web 中文输入法真机验证          | todo | K-076        | kith-web, kith-ui        | 在真实系统输入法下检查组字、选词、提交及候选框位置，记录结果                        | K-074 只验证自动化文本插入，未验证系统输入法               |
-| K-119 | 提问的桌面和 Web 界面           | todo | K-066, K-076 | kith-ui, kith-client     | 显示并回答 `ask_user` 提问；支持会话恢复、取消与选项或自由文本                      | 当前事件与快照已有提问，但共享界面未显示                   |
+| ID    | 标题                            | 状态 | 依赖         | crates                                | 验收标准                                                                            | 备注                                                       |
+| ----- | ------------------------------- | ---- | ------------ | ------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| K-074 | GPUI WASM 浏览器 spike          | done | K-052        | kith-web（新）                        | 浏览器里渲染聊天界面；记录输入法、无障碍、性能结论                                  | 本提交；结论见 `docs/research/gpui-web-spike.md`           |
+| K-075 | `kith-client` 的 WASM 传输      | done | K-043        | kith-client                           | `web-sys` fetch + 流式解析 SSE；`just check-wasm` 通过                              | 本提交；浏览器测试模拟 fetch，真实 kithd 联调在 K-076 完成 |
+| K-076 | `kith-web` 入口与静态托管       | done | K-074, K-075 | kith-web, kithd                       | kithd 同源托管静态资源；构建不引入 Node（用 Rust 工具）                             | 本提交；stable 单线程 + wasm-bindgen-cli，kithd 同源托管   |
+| K-077 | Cookie 鉴权与 CORS              | done | K-076        | kithd, kith-client, kith-ui, kith-web | `HttpOnly; SameSite=Strict` cookie；跨域需显式 allow-list                           | 本提交；Cookie 会话、退出及来源白名单                      |
+| K-078 | PWA                             | todo | K-076        | kith-web                              | 可安装；离线只读缓存的会话                                                          | Q11：Service Worker 需要少量静态 JS，待定                  |
+| K-079 | 口令登录                        | todo | K-041        | kithd, kith-store                     | argon2id；短期会话 token；登录失败有限速                                            |                                                            |
+| K-080 | 角色与规则在 handler 里强制     | todo | K-079        | kithd, kith-protocol                  | 所有 handler 经 `authz`；Admin 读不了成员的会话和私有记忆，有测试                   |                                                            |
+| K-081 | `personal → household` 升级流程 | todo | K-080        | kithd, kith-ui                        | 一键原地升级，不迁移数据；不支持降级；界面入口                                      | 见 `docs/data-model.md` §2.1                               |
+| K-082 | audit_log 界面                  | todo | K-080        | kith-ui, kithd                        | 管理员可查看审计元数据                                                              |                                                            |
+| K-083 | Restricted 地板规则             | todo | K-080        | kith-core, kith-protocol              | 受限 profile 的规则不可被放宽；锁定的 profile 成员不能改                            | 具体规则待定                                               |
+| K-084 | 插件热插拔                      | todo | K-068        | kithd, kith-plugin-api                | 目录监听、原子替换、崩溃恢复；进行中的 turn 用 turn 开始时的工具快照                |                                                            |
+| K-085 | 文档插件                        | todo | K-084        | 新插件 crate                          | 读写 docx / pdf / xlsx；权限声明正确                                                | 具体格式范围待定                                           |
+| K-086 | 定时任务插件                    | todo | K-084        | 新插件 crate, kith-store              | 任务级授权；以 `dont_ask` 无头运行；用已有的 scheduled_tasks 表                     | data-model D6                                              |
+| K-087 | MCP 适配器                      | todo | K-068        | kithd                                 | MCP server 作为 Process 插件接入                                                    | Q1 推荐，待定                                              |
+| K-088 | Auto 模式分类器                 | todo | K-020        | kith-core                             | 独立便宜模型；未配置时退化为 Manual；连续拦截或拿不准 N 次后转人工；R3 永不自动放行 | Q8 推荐，待定；来自 `agent.rs` 的 TODO                     |
+| K-089 | 注入探针（可选开关）            | todo | K-088        | kith-core                             | 可开关；默认关；测试覆盖                                                            | Q8 推荐，待定                                              |
+| K-090 | Subagent 返回检查与 `resume`    | todo | K-028, K-088 | kith-core                             | 委派和返回时各过一次检查；`resume` 可续跑子会话                                     | L10、architecture §5                                       |
+| K-091 | 后台预先做摘要（L8 的方案 C）   | todo | K-027        | kith-core                             | 接近阈值时后台算好摘要，到阈值直接换上                                              | 先用数据看收益                                             |
+| K-092 | Gemini provider                 | todo | K-029        | kith-core                             | 流式和工具调用；样本测试                                                            | architecture Q2                                            |
+| K-093 | 待审记忆的确认界面              | todo | K-067, K-054 | kith-ui                               | 提议者或管理员确认 / 拒绝候选记忆；写 audit_log                                     | data-model D3                                              |
+| K-117 | Web 无障碍支持                  | todo | K-076        | kith-web, kith-ui                     | 聊天内容和输入控件可被浏览器无障碍树识别，键盘及读屏检查通过                        | K-074 中 canvas 内容未暴露；范围和具体实现随 K-076 确定    |
+| K-118 | Web 中文输入法真机验证          | todo | K-076        | kith-web, kith-ui                     | 在真实系统输入法下检查组字、选词、提交及候选框位置，记录结果                        | K-074 只验证自动化文本插入，未验证系统输入法               |
+| K-119 | 提问的桌面和 Web 界面           | todo | K-066, K-076 | kith-ui, kith-client                  | 显示并回答 `ask_user` 提问；支持会话恢复、取消与选项或自由文本                      | 当前事件与快照已有提问，但共享界面未显示                   |
 
 ## M5 加固与扩展 — 16 个
 

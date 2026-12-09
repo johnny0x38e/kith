@@ -1,17 +1,20 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
-use crate::auth::{AuthConfig, RequestPrincipal, security_and_auth_middleware, web_security_middleware};
+use crate::auth::{
+    AuthConfig, BrowserSession, RequestPrincipal, create_web_session, delete_web_session, security_and_auth_middleware,
+    web_security_middleware,
+};
 use crate::plugins::PluginSummary;
 use crate::session::{
     CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
 };
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
 use kith_protocol::authz::{Action, authorize};
@@ -24,6 +27,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
+use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// Shared state passed to API route handlers.
@@ -283,10 +287,28 @@ pub fn api_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Full HTTP API router protected by `Host`/`Origin`/`Content-Type` validation and Bearer token
-/// authentication (docs §13, Q5).
+/// Full HTTP API router with origin checks and Bearer or browser session authentication.
 pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
-    api_router(state).layer(middleware::from_fn_with_state(auth, security_and_auth_middleware))
+    let origins: Vec<HeaderValue> =
+        auth.allowed_origins().iter().filter_map(|value| HeaderValue::from_str(value).ok()).collect();
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::PUT, Method::DELETE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            HeaderName::from_static("last-event-id"),
+        ]);
+    let sessions = Router::new()
+        .route("/v1/auth/session", get(web_session_status).post(create_web_session).delete(delete_web_session))
+        .with_state(auth.clone());
+    api_router(state)
+        .merge(sessions)
+        .layer(middleware::from_fn_with_state(auth.clone(), security_and_auth_middleware))
+        .layer(cors)
+        .layer(middleware::from_fn_with_state(auth, web_security_middleware))
 }
 
 /// Add public web assets while keeping API routes protected by bearer authentication.
@@ -297,6 +319,12 @@ pub fn api_router_with_web(state: AppState, auth: AuthConfig, web_dir: PathBuf) 
         .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
         .layer(middleware::from_fn_with_state(auth.clone(), web_security_middleware));
     api_router_with_auth(state, auth).merge(web)
+}
+
+async fn web_session_status() -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn version() -> Json<Value> {
@@ -478,37 +506,53 @@ async fn session_events(
     RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
     Query(query): Query<EventsQuery>,
+    browser_session: Option<Extension<BrowserSession>>,
     headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let after_seq = parse_last_event_id(&headers, &query)?;
     let session_id = SessionId::new(id);
     let sub = state.sessions.subscribe(&principal, &session_id, after_seq).await?;
 
-    let stream = stream::unfold((sub, session_id, false), |(mut sub, session_id, ended)| async move {
-        if ended {
-            return None;
-        }
-        match sub.recv().await {
-            Ok(envelope) => {
-                let event = match Event::default().id(envelope.seq.to_string()).json_data(&envelope) {
-                    Ok(ev) => ev,
-                    Err(err) => {
-                        tracing::error!(session_id = %session_id, seq = envelope.seq, %err, "failed to serialize SSE event");
-                        Event::default()
-                            .event("resync")
-                            .data(json!({ "session_id": session_id, "reason": "serialization_error" }).to_string())
+    let stream = stream::unfold(
+        (sub, session_id, false, browser_session.map(|Extension(session)| session)),
+        |(mut sub, session_id, ended, browser_session)| async move {
+            if ended {
+                return None;
+            }
+            let result = if let Some(session) = &browser_session {
+                tokio::select! {
+                    biased;
+                    _ = session.closed() => return None,
+                    result = sub.recv() => {
+                        if !session.is_active() { return None; }
+                        result
                     }
-                };
-                Some((Ok(event), (sub, session_id, false)))
+                }
+            } else {
+                sub.recv().await
+            };
+            match result {
+                Ok(envelope) => {
+                    let event = match Event::default().id(envelope.seq.to_string()).json_data(&envelope) {
+                        Ok(ev) => ev,
+                        Err(err) => {
+                            tracing::error!(session_id = %session_id, seq = envelope.seq, %err, "failed to serialize SSE event");
+                            Event::default()
+                                .event("resync")
+                                .data(json!({ "session_id": session_id, "reason": "serialization_error" }).to_string())
+                        }
+                    };
+                    Some((Ok(event), (sub, session_id, false, browser_session)))
+                }
+                Err(SubscriptionError::ResyncRequired { skipped }) => {
+                    let payload = json!({ "session_id": session_id, "skipped": skipped });
+                    let event = Event::default().event("resync").data(payload.to_string());
+                    Some((Ok(event), (sub, session_id, true, browser_session)))
+                }
+                Err(SubscriptionError::Closed) => None,
             }
-            Err(SubscriptionError::ResyncRequired { skipped }) => {
-                let payload = json!({ "session_id": session_id, "skipped": skipped });
-                let event = Event::default().event("resync").data(payload.to_string());
-                Some((Ok(event), (sub, session_id, true)))
-            }
-            Err(SubscriptionError::Closed) => None,
-        }
-    });
+        },
+    );
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
 }

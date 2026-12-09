@@ -24,7 +24,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

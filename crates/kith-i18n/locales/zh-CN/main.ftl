@@ -62,6 +62,7 @@ settings-profile-default = 跟随 Profile
 settings-current-mode = 当前会话权限模式（立即生效）
 settings-save = 保存默认设置
 settings-close = 关闭
+settings-logout = 退出登录
 settings-invalid-model = 请输入 provider/model，例如 deepseek/deepseek-chat。
 settings-link-closed = 服务连接已关闭
 sidebar-settings = 设置

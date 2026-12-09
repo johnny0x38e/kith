@@ -138,6 +138,17 @@ impl AppView {
                         },
                     ))),
             );
+        #[cfg(target_family = "wasm")]
+        {
+            body = body.child(Button::new("logout").small().label(t("settings-logout")).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
+                        this.link = t("settings-link-closed").to_string();
+                        cx.notify();
+                    }
+                },
+            )));
+        }
         if let Some(session) = self.current_session() {
             let mut row = h_flex().gap_1().flex_wrap();
             for (index, mode) in MODES.into_iter().enumerate() {

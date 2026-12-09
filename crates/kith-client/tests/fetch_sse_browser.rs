@@ -21,6 +21,7 @@ export function setup(payload) {
     window.fetch = async request => {
         requests.push({url: request.url, method: request.method,
             authorization: request.headers.get('Authorization'),
+            credentials: request.credentials,
             lastEventId: request.headers.get('Last-Event-ID'),
             accept: request.headers.get('Accept'),
             contentType: request.headers.get('Content-Type'),
@@ -87,6 +88,7 @@ async fn sends_commands_and_streams_browser_events() {
     );
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
     assert_eq!(requests[0]["method"], "POST");
+    assert_eq!(requests[0]["credentials"], "include");
     assert_eq!(requests[0]["authorization"], "Bearer test-token");
     assert_eq!(requests[0]["contentType"], "application/json");
     assert_eq!(
@@ -103,5 +105,12 @@ async fn sends_commands_and_streams_browser_events() {
     assert_eq!(snapshot.last_event_seq, 2);
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
     assert!(requests[4]["url"].as_str().unwrap().ends_with("?profile_id=p+1%26&limit=50"));
+    let cookie_client = FetchSse::new(Endpoint { base_url: transport.endpoint().base_url.clone(), token: None });
+    cookie_client.logout().await.unwrap();
+    let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
+    let logout = requests.as_array().unwrap().last().unwrap();
+    assert_eq!(logout["method"], "DELETE");
+    assert_eq!(logout["credentials"], "include");
+    assert!(logout["authorization"].is_null());
     restore();
 }

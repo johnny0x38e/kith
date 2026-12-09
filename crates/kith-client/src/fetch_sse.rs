@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestInit, Response};
+use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCredentials, RequestInit, Response};
 
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
@@ -92,6 +92,11 @@ impl FetchSse {
         self.json("PUT", &format!("/v1/sessions/{session}/mode"), Some(json!({ "mode": mode }))).await
     }
 
+    pub async fn logout(&self) -> Result<(), ClientError> {
+        self.request("DELETE", "/v1/auth/session", None, None, None).await?;
+        Ok(())
+    }
+
     pub async fn resolve_permission(
         &self,
         session: &SessionId,
@@ -114,6 +119,7 @@ impl FetchSse {
     ) -> Result<Response, ClientError> {
         let init = RequestInit::new();
         init.set_method(method);
+        init.set_credentials(RequestCredentials::Include);
         if let Some(signal) = signal {
             init.set_signal(Some(signal));
         }

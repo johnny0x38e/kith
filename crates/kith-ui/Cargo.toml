@@ -32,7 +32,7 @@ gpui-kit = { version = "=0.13.0", optional = true, default-features = false, fea
 [target.'cfg(target_family = "wasm")'.dependencies]
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
-web-sys = { version = "0.3.107", features = ["Navigator", "Storage", "Window"], optional = true }
+web-sys = { version = "0.3.107", features = ["Location", "Navigator", "Storage", "Window"], optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ignore.workspace = true

@@ -104,7 +104,11 @@ async fn main() -> anyhow::Result<()> {
     let sessions = SessionManager::new(store, session_cfg);
     let web_dir =
         cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
-    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local(token, principal), web_dir);
+    let mut auth = AuthConfig::local(token, principal);
+    let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
+    let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
+    auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
+    let app = api_router_with_web(AppState::new(sessions), auth, web_dir);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;

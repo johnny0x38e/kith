@@ -4,8 +4,8 @@
 //! Request pipeline:
 //! 1. Validate `Host` (anti-DNS-rebinding) and `Origin` (anti-CSRF) against loopback + allow-lists.
 //! 2. Reject non-JSON `Content-Type` on mutating methods (`POST`/`PUT`/`PATCH`/`DELETE`).
-//! 3. Require `Authorization: Bearer <token>` on all non-public routes (`/healthz`, `/v1/version`
-//!    stay readable without a token) and insert the resolved [`Principal`] into request extensions.
+//! 3. Authenticate non-public routes with a Bearer token or browser session cookie and insert
+//!    the resolved [`Principal`] into request extensions.
 //! 4. Handlers extract [`RequestPrincipal`] and pass it to every repository and
 //!    [`crate::session::SessionManager`] call.
 
@@ -22,9 +22,13 @@ use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::model::Principal;
 use kith_store::{Store, StoreError};
 use serde_json::json;
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 /// Default loopback listen address for `kithd`.
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:7433";
@@ -58,7 +62,7 @@ impl ListenConfig {
 }
 
 /// Configuration for [`security_and_auth_middleware`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthConfig {
     /// Expected Bearer token for local single-user authentication.
     pub local_token: String,
@@ -67,7 +71,8 @@ pub struct AuthConfig {
     /// Extra allowed `Host` names (lowercase, without port) in addition to loopback hosts.
     pub allowed_hosts: Vec<String>,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
-    pub allowed_origins: Vec<String>,
+    allowed_origins: Vec<String>,
+    web_sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
 }
 
 impl AuthConfig {
@@ -77,6 +82,83 @@ impl AuthConfig {
             local_principal: principal,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            web_sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Configure exact HTTP origins for cross-origin browser access.
+    pub fn set_allowed_origins(&mut self, origins: Vec<String>) -> Result<(), String> {
+        for origin in &origins {
+            parse_origin(origin).ok_or_else(|| format!("invalid CORS origin: {origin}"))?;
+        }
+        self.allowed_origins = origins;
+        Ok(())
+    }
+
+    pub fn allowed_origins(&self) -> &[String] {
+        &self.allowed_origins
+    }
+
+    fn create_web_session(&self) -> Result<String, Response> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "random number generator failed")
+        })?;
+        let mut token = String::with_capacity(64);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(token, "{byte:02x}");
+        }
+        let mut sessions = self.web_sessions.lock().map_err(|_| {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "session storage unavailable")
+        })?;
+        let now = Instant::now();
+        sessions.retain(|_, session| session.expires_at > now);
+        if sessions.len() >= 1024 {
+            return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "too many browser sessions"));
+        }
+        sessions.insert(
+            token.clone(),
+            BrowserSession {
+                expires_at: now + Duration::from_secs(SESSION_MAX_AGE),
+                revoked: CancellationToken::new(),
+            },
+        );
+        Ok(token)
+    }
+
+    fn get_web_session(&self, token: &str) -> Option<BrowserSession> {
+        let mut sessions = self.web_sessions.lock().ok()?;
+        let now = Instant::now();
+        sessions.retain(|_, session| session.expires_at > now);
+        sessions.get(token).cloned()
+    }
+
+    fn remove_web_session(&self, token: &str) {
+        if let Ok(mut sessions) = self.web_sessions.lock()
+            && let Some(session) = sessions.remove(token)
+        {
+            session.revoked.cancel();
+        }
+    }
+}
+
+/// Lifetime of a browser-authenticated request.
+#[derive(Clone)]
+pub struct BrowserSession {
+    expires_at: Instant,
+    revoked: CancellationToken,
+}
+
+impl BrowserSession {
+    pub fn is_active(&self) -> bool {
+        self.expires_at > Instant::now() && !self.revoked.is_cancelled()
+    }
+
+    pub async fn closed(&self) {
+        tokio::select! {
+            _ = self.revoked.cancelled() => {}
+            _ = tokio::time::sleep_until(self.expires_at.into()) => {}
         }
     }
 }
@@ -182,7 +264,7 @@ pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request
     next.run(req).await
 }
 
-/// Axum middleware enforcing `Host`, `Origin`, JSON `Content-Type`, and Bearer token auth.
+/// Axum middleware enforcing host, origin, content type, and credential checks.
 pub async fn security_and_auth_middleware(
     State(cfg): State<AuthConfig>,
     mut req: Request<Body>,
@@ -198,20 +280,33 @@ pub async fn security_and_auth_middleware(
         return resp;
     }
 
+    let mut cookie_authenticated = false;
     let path = req.uri().path();
     let is_public = *req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version");
     if !is_public {
-        match extract_bearer(req.headers()) {
-            Some(token) if constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()) => {
-                req.extensions_mut().insert(cfg.local_principal.clone());
+        let valid_bearer = extract_bearer(req.headers())
+            .is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()));
+        if valid_bearer {
+            req.extensions_mut().insert(cfg.local_principal.clone());
+        } else if !req.headers().contains_key(header::AUTHORIZATION)
+            && let Some(session) = extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
+        {
+            if let Err(resp) = validate_cookie_origin(req.headers(), req.method(), &cfg.allowed_origins) {
+                return resp;
             }
-            _ => {
-                return unauthorized_response("missing or invalid bearer token");
-            }
+            req.extensions_mut().insert(cfg.local_principal.clone());
+            req.extensions_mut().insert(session);
+            cookie_authenticated = true;
+        } else {
+            return unauthorized_response("missing or invalid credentials");
         }
     }
 
-    next.run(req).await
+    let mut response = next.run(req).await;
+    if cookie_authenticated {
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 fn validate_host(headers: &HeaderMap, authority: Option<&str>, extra_hosts: &[String]) -> Result<(), Response> {
@@ -256,6 +351,119 @@ fn validate_origin(headers: &HeaderMap, extra_origins: &[String]) -> Result<(), 
     } else {
         Err(error_response(StatusCode::FORBIDDEN, "forbidden", "disallowed Origin header"))
     }
+}
+
+const SESSION_COOKIE: &str = "kith_session";
+const SESSION_MAX_AGE: u64 = 12 * 60 * 60;
+
+fn parse_origin(value: &str) -> Option<axum::http::Uri> {
+    let uri: axum::http::Uri = value.parse().ok()?;
+    let scheme = uri.scheme_str()?;
+    let authority = uri.authority()?.as_str();
+    if !matches!(scheme, "http" | "https")
+        || value != format!("{scheme}://{authority}")
+        || value.contains('@')
+        || value.contains('*')
+    {
+        return None;
+    }
+    Some(uri)
+}
+
+fn validate_cookie_origin(headers: &HeaderMap, method: &Method, allowed: &[String]) -> Result<(), Response> {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return if matches!(*method, Method::GET | Method::HEAD) {
+            Ok(())
+        } else {
+            Err(error_response(StatusCode::FORBIDDEN, "forbidden", "Origin required for cookie mutations"))
+        };
+    };
+    let value =
+        origin.to_str().map_err(|_| error_response(StatusCode::FORBIDDEN, "forbidden", "invalid Origin header"))?;
+    let parsed = parse_origin(value)
+        .ok_or_else(|| error_response(StatusCode::FORBIDDEN, "forbidden", "invalid Origin header"))?;
+    if allowed.iter().any(|item| item == value) {
+        return Ok(());
+    }
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok());
+    if host
+        .is_some_and(|host| parsed.authority().is_some_and(|authority| authority.as_str().eq_ignore_ascii_case(host)))
+    {
+        Ok(())
+    } else {
+        Err(error_response(StatusCode::FORBIDDEN, "forbidden", "cookie origin is not allowed"))
+    }
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let mut found = None;
+    for value in headers.get_all(header::COOKIE) {
+        for part in value.to_str().ok()?.split(';') {
+            let Some((name, token)) = part.trim().split_once('=') else {
+                continue;
+            };
+            if name == SESSION_COOKIE {
+                if found.is_some() || token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                found = Some(token);
+            }
+        }
+    }
+    found
+}
+
+/// Exchange a local Bearer token for an independent, short-lived browser session.
+pub async fn create_web_session(State(cfg): State<AuthConfig>, headers: HeaderMap) -> Response {
+    if !extract_bearer(&headers).is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes())) {
+        return unauthorized_response("valid bearer token required");
+    }
+    if let Err(response) = validate_cookie_origin(&headers, &Method::POST, &cfg.allowed_origins) {
+        return response;
+    }
+    let token = match cfg.create_web_session() {
+        Ok(token) => token,
+        Err(response) => return response,
+    };
+    let secure = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_origin)
+        .is_some_and(|origin| origin.scheme_str() == Some("https"));
+    let cookie = format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}{}",
+        if secure { "; Secure" } else { "" }
+    );
+    let Ok(value) = HeaderValue::from_str(&cookie) else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "invalid session cookie");
+    };
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE, value);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Revoke a browser session and remove its cookie.
+pub async fn delete_web_session(State(cfg): State<AuthConfig>, headers: HeaderMap) -> Response {
+    if let Some(token) = extract_session_cookie(&headers) {
+        cfg.remove_web_session(token);
+    }
+    let secure = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_origin)
+        .is_some_and(|origin| origin.scheme_str() == Some("https"));
+    let cookie = format!(
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    );
+    let Ok(value) = HeaderValue::from_str(&cookie) else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "invalid session cookie");
+    };
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response.headers_mut().insert(header::SET_COOKIE, value);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn validate_content_type(method: &Method, headers: &HeaderMap) -> Result<(), Response> {
@@ -404,6 +612,41 @@ mod tests {
 
         let p2 = ensure_personal_principal(&store).unwrap();
         assert_eq!(p1, p2);
+    }
+
+    #[tokio::test]
+    async fn expired_browser_session_is_rejected_and_stream_lifetime_ends() {
+        let store = Store::open_in_memory().unwrap();
+        let principal = ensure_personal_principal(&store).unwrap();
+        let auth = AuthConfig::local("token", principal);
+        let token = auth.create_web_session().unwrap();
+        let mut session = auth.get_web_session(&token).unwrap();
+        session.expires_at = Instant::now() - Duration::from_millis(1);
+        auth.web_sessions.lock().unwrap().insert(token.clone(), session.clone());
+        assert!(auth.get_web_session(&token).is_none());
+        assert!(!session.is_active());
+        tokio::time::timeout(Duration::from_secs(1), session.closed()).await.unwrap();
+    }
+
+    #[test]
+    fn cors_origins_must_be_explicit_http_origins() {
+        let store = Store::open_in_memory().unwrap();
+        let principal = ensure_personal_principal(&store).unwrap();
+        let mut auth = AuthConfig::local("token", principal);
+        for origin in [
+            "*",
+            "null",
+            "https://*.example.com",
+            "https://example.com/path",
+            "https://example.com/",
+            "https://user@example.com",
+            "file://localhost",
+        ] {
+            assert!(auth.set_allowed_origins(vec![origin.into()]).is_err(), "{origin}");
+        }
+        assert!(
+            auth.set_allowed_origins(vec!["https://app.example.com".into(), "http://localhost:3000".into()]).is_ok()
+        );
     }
 
     #[test]

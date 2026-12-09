@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **下一步：继续 K-077 的 Cookie 鉴权与 CORS；M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余只有待确认的 `K-070`（UDS/named pipe 本机监听）。**
+1. **下一步：继续 K-079 的口令登录；M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余只有待确认的 `K-070`（UDS/named pipe 本机监听）。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-077：Cookie 鉴权与 CORS
+
+- 浏览器以本机 Bearer token 换取独立随机会话，Cookie 带 `HttpOnly; SameSite=Strict`，HTTPS 下附带 `Secure`。会话有效期 12 小时，服务重启后失效；设置页支持退出，退出或过期会关闭对应 SSE 连接。CLI 和桌面端继续使用 Bearer token。
+- `KITHD_CORS_ORIGINS` 接受显式来源白名单，默认不授权跨域；Cookie 请求另校验来源，拒绝未授权的回环端口和缺少 Origin 的修改请求。
+- 测试覆盖会话创建、过期、退出、SSE 撤销、HTTPS Cookie、CORS 预检和来源限制。无头 Chrome 使用隔离数据目录与本地模拟模型验证登录、刷新恢复、聊天和退出。`just ci` 和浏览器客户端测试通过。
+- 下一步：K-079（口令登录）；K-078 的 Service Worker 方案仍待确认。
 
 ### K-076：Web 入口与静态托管
 

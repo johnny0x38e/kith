@@ -64,19 +64,27 @@
             }
             const spike = new URLSearchParams(location.search).has("spike");
             const ready = init();
+            ready.catch(() => {});
+            async function start() {
+                await ready;
+                login.remove();
+                run(false);
+            }
             if (spike) {
                 login.remove();
                 await ready;
-                run("", true);
+                run(true);
             } else {
+                const button = form.querySelector("button");
+                button.disabled = true;
                 form.addEventListener("submit", async (event) => {
                     event.preventDefault();
                     error.textContent = "";
-                    const button = form.querySelector("button");
                     button.disabled = true;
                     try {
                         const credential = token.value.trim();
-                        const response = await fetch("/v1/sessions?limit=1", {
+                        const response = await fetch("/v1/auth/session", {
+                            method: "POST",
                             headers: { Authorization: `Bearer ${credential}` },
                             cache: "no-store",
                         });
@@ -84,16 +92,23 @@
                             throw new Error(
                                 chinese ? "连接失败，请检查访问令牌。" : "Connection failed. Check the access token.",
                             );
-                        await ready;
                         token.value = "";
-                        login.remove();
-                        run(credential, false);
+                        await start();
                     } catch (cause) {
                         error.textContent =
                             cause.message || (chinese ? "连接失败，请重试。" : "Connection failed. Try again.");
                         button.disabled = false;
                     }
                 });
+                try {
+                    const response = await fetch("/v1/auth/session", { cache: "no-store" });
+                    if (response.ok) await start();
+                    else button.disabled = false;
+                } catch (cause) {
+                    error.textContent =
+                        cause.message || (chinese ? "连接失败，请重试。" : "Connection failed. Try again.");
+                    button.disabled = false;
+                }
             }
         </script>
     </body>

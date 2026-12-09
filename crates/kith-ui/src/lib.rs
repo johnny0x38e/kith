@@ -110,14 +110,14 @@ mod gpui_app {
 #[cfg(feature = "gpui")]
 pub use gpui_app::run;
 
-/// Open the shared interface in a browser using a session-only bearer token.
+/// Open the shared interface in a browser with its authenticated session.
 #[cfg(all(feature = "web", not(feature = "gpui")))]
-pub fn open_web(token: String, cx: &mut gpui_kit::App) {
+pub fn open_web(cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     i18n::apply_process_locale();
     cx.bind_keys([KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None)]);
     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-        cx.new(|cx| app::AppView::new(live::spawn_daemon(token), window, cx))
+        cx.new(|cx| app::AppView::new(live::spawn_daemon(), window, cx))
     })
     .detach_and_log_err(cx);
     cx.activate(true);
