@@ -18,7 +18,7 @@ impl AppView {
     pub(super) fn render_main(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.link.clone();
         let show_link = !link.is_empty();
-        let mut column = v_flex().size_full().min_w_0().child(self.render_toolbar(cx));
+        let mut column = v_flex().size_full().min_w_0();
         if show_link {
             let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().muted_foreground };
             column = column.child(div().flex_none().px_4().py_1().text_xs().text_color(color).child(link));
@@ -26,23 +26,26 @@ impl AppView {
         column.child(self.render_conversation(cx)).child(self.render_composer(cx))
     }
 
-    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let title = self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string());
+        let title = if self.settings.is_some() {
+            t("sidebar-settings").to_string()
+        } else {
+            self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string())
+        };
         let mode = self.current_session().map(|session| session.permission_mode).unwrap_or(PermissionMode::Manual);
         let drawer_open = self.drawer_open;
         let dark = theme.is_dark();
 
         h_flex()
-            .h(px(48.))
-            .flex_none()
-            .px_4()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_2()
             .gap_2()
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
-            .child(Tag::secondary().small().child(t(mode_key(mode))))
+            .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
             .child(
                 h_flex()
                     .gap_1()
@@ -58,15 +61,17 @@ impl AppView {
                     .tooltip(if dark { t("toolbar-theme-light") } else { t("toolbar-theme-dark") })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             )
-            .child(
-                Button::new("drawer")
-                    .ghost()
-                    .small()
-                    .selected(drawer_open)
-                    .icon(if drawer_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
-                    .tooltip(if drawer_open { t("toolbar-drawer-hide") } else { t("toolbar-drawer-show") })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
-            )
+            .when(self.settings.is_none(), |bar| {
+                bar.child(
+                    Button::new("drawer")
+                        .ghost()
+                        .small()
+                        .selected(drawer_open)
+                        .icon(if drawer_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
+                        .tooltip(if drawer_open { t("toolbar-drawer-hide") } else { t("toolbar-drawer-show") })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
+                )
+            })
     }
 
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

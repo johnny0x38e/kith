@@ -7,7 +7,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, TitleBar, v_flex};
 use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -223,24 +223,31 @@ impl Render for AppView {
             Some(page) => self.render_settings(page, cx),
             None => self.render_main(window, cx).into_any_element(),
         };
-        h_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
-            h_resizable("main-split")
-                .child(
-                    resizable_panel()
-                        .size(px(272.))
-                        .size_range(px(220.)..px(360.))
-                        .fixed()
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))
-                .child(
-                    resizable_panel()
-                        .size(px(340.))
-                        .size_range(px(280.)..px(560.))
-                        .fixed()
-                        .visible(drawer_open)
-                        .child(self.render_drawer(cx)),
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(TitleBar::new().child(self.render_toolbar(cx)))
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("main-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(272.))
+                                .size_range(px(220.)..px(360.))
+                                .fixed()
+                                .child(self.render_sidebar(cx)),
+                        )
+                        .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))
+                        .child(
+                            resizable_panel()
+                                .size(px(340.))
+                                .size_range(px(280.)..px(560.))
+                                .fixed()
+                                .visible(drawer_open)
+                                .child(self.render_drawer(cx)),
+                        ),
                 ),
-        )
+            )
     }
 }

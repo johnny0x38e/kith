@@ -128,6 +128,7 @@
 | K-073 | 压缩摘要模型配置与 `PreCompact` 写记忆 | todo | K-027, K-067 | kith-core, kith-plugin-api   | profile 可配 `compaction_model`；压缩前触发 `PreCompact`，记忆插件写入候选记忆（默认待审）                                      |                                                                                                                                                                                                           |
 | K-112 | 桌面文案缺键检查改为扫源码             | todo | K-053        | kith-ui                      | 测试从 `kith-ui` 源码收集所有 `t("…")` 字面量（或改为 key 常量），逐个核对 en 和 zh-CN 都有译文；去掉手写的 `DESKTOP_KEYS` 清单 | 2026-12-08 评审 K-053 时提出：手写清单会和代码脱节，动态 key（如 `mode_key`）要一并覆盖                                                                                                                   |
 | K-113 | 桌面文案查找缓存                       | todo | K-053        | kith-ui                      | `t()` 按 (locale, key) 缓存 `SharedString`，切换界面语言时清空；不带参数的文案不再每帧加锁和格式化                              | 2026-12-08 评审 K-053 时提出；现在量级没问题，文案多了再做                                                                                                                                                |
+| K-114 | 桌面自绘标题栏                         | done | K-054        | kith-ui                      | 会话工具栏并入窗口标题栏，保留窗口拖动和平台按钮                                                                                | 本提交                                                                                                                                                                                                    |
 
 ## M4 多端、多用户、插件 — 20 个
 

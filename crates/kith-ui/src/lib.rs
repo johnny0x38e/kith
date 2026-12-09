@@ -31,7 +31,7 @@ mod transcript;
 
 #[cfg(feature = "gpui")]
 mod gpui_app {
-    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::component::{Theme, ThemeMode, TitleBar};
     use gpui_kit::*;
 
     /// Open the desktop window. `KITH_SPIKE=1` shows the rendering spike instead of the prototype.
@@ -49,8 +49,13 @@ mod gpui_app {
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some(super::i18n::t("app-name")), ..Default::default() }),
-                ..Default::default()
+                titlebar: Some(TitlebarOptions {
+                    title: Some(super::i18n::t("app-name")),
+                    ..TitleBar::title_bar_options()
+                }),
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(WindowDecorations::Client),
+                ..TitleBar::window_options()
             };
             // Opening is async as of gpui-kit 0.13. Dropping the task cancels it.
             let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
