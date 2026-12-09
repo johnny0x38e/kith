@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 kith-protocol.workspace = true
 async-trait.workspace = true
+futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

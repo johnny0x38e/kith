@@ -4384,10 +4384,12 @@ name = "kith-tools"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures",
  "globset",
  "ignore",
  "kith-protocol",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
