@@ -10,6 +10,8 @@
 //! Test modules are skipped, so tests may use deliberately unknown keys. Keys must stay literal:
 //! building one with `format!` would hide it from this check, so that is rejected too.
 //!
+//! The reverse also holds: every key in the desktop section of `en/main.ftl` must be used here.
+//!
 //! Runs without the `gpui` feature, so plain `cargo test --workspace` covers it.
 
 use kith_i18n::I18n;
@@ -244,6 +246,37 @@ fn every_ui_key_has_en_and_zh_cn_translations() {
         }
     }
     assert!(missing.is_empty(), "UI keys without a translation:\n  {}", missing.join("\n  "));
+}
+
+/// Message ids in the desktop section of `en/main.ftl` (from its `## Desktop ...` header to the
+/// next `## ` header).
+fn desktop_section_ids() -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kith-i18n/locales/en/main.ftl");
+    let ftl = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let mut in_desktop = false;
+    let mut ids = Vec::new();
+    for line in ftl.lines() {
+        if let Some(header) = line.strip_prefix("## ") {
+            in_desktop = header.starts_with("Desktop");
+        } else if in_desktop
+            && let Some((id, _)) = line.split_once(" =")
+            && is_key_shaped(id)
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+#[test]
+fn every_desktop_key_is_used() {
+    let i18n = I18n::global();
+    let namespaces: BTreeSet<String> = i18n.message_ids("en").iter().map(|id| namespace(id).to_owned()).collect();
+    let used: BTreeSet<String> = scan(&namespaces).keys.into_iter().map(|(key, _)| key).collect();
+    let defined = desktop_section_ids();
+    assert!(defined.len() > 50, "desktop section not found in en/main.ftl ({} ids)", defined.len());
+    let unused: Vec<&String> = defined.iter().filter(|id| !used.contains(*id)).collect();
+    assert!(unused.is_empty(), "desktop keys no longer used by kith-ui: {unused:?}");
 }
 
 /// Guards the scanner itself: literal calls and keys from helper functions must both be found.

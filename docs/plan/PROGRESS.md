@@ -5,13 +5,20 @@
 
 ## 下一步（next up）
 
-1. **下一步：M3 主线后端与桌面任务已完成；`K-061`（交互式终端，2026-12-09 已拍板用 `libghostty-vt` + `portable-pty` + WebSocket）无下游依赖，往后放。M3 剩余小项为 `K-116`（清理未使用的桌面文案，删前确认）及待确认的 `K-070`（UDS/named pipe 本机监听）。**
+1. **下一步：继续 K-075 的 WASM 传输；K-070（UDS / named pipe 本机监听）待确认。**
 2. 2026-12-08 已拍板：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 3. 2026-12-09 已拍板：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
 
 ---
 
 ## 2026-12-09
+
+### K-116：清理未使用的桌面文案
+
+- 删除 en 和 zh-CN `main.ftl` 里 18 个 `kith-ui` 已不再引用的 key（`sidebar-today/earlier/workspace-*`、`chat-mock-reply`、`tool-status-waiting/denied`、`approval-allow(ed)/denied/scope-{profile,user,workspace}`、`drawer-tools-running/finished`、`drawer-approvals-pending/history`、`memory-pending-tag`）。全仓库搜索确认 CLI 和 kithd 也没用到。
+- 决定：直接删，不为 `K-093` 预留；以后做到时按当时的界面重新加 key。
+- `crates/kith-ui/tests/i18n_keys.rs` 新增反向检查：`en/main.ftl` 桌面段（`## Desktop` 标题到下一个 `## ` 标题）里的每个 key 都必须被 `kith-ui` 用到，避免再积累无用文案。
+- 下一步：确认 `K-070`（UDS / named pipe 本机监听）是否做；否则进入 M4。
 
 ### K-113：桌面文案查找缓存
 
