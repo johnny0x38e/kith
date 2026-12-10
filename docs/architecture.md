@@ -1,7 +1,7 @@
 # Kith 架构文档
 
 > 状态：描述**目标架构**（单用户；编程为核心，办公通过可开关的插件兼顾）。初版 2026-12-06；2026-12-09 按新方向整体修订，并逐个组件标明**现状**与**目标**。产品目标与里程碑见 [ROADMAP §0](plan/ROADMAP.md#0-产品目标)。
-> **2026-12-09 方向调整**：Kith 转为以编程为核心、办公通过可开关的插件兼顾的单用户 agent，无 profile、无多用户；§1、§11–§13 已重写，其余章节里的 Workspace / User / Profile、household / team 说明已逐处改过或标注作废。决定与原因见 [ROADMAP](plan/ROADMAP.md) §2.0，目标数据模型见 [data-model.md](data-model.md)。协议、存储和服务端已切换；UI 与其余任务见 TASKS 的 M3.5（K-120–K-131、K-159）。
+> **2026-12-09 方向调整**：Kith 转为以编程为核心、办公通过可开关的插件兼顾的单用户 agent，无 profile、无多用户；§1、§11–§13 已重写，其余章节里的 Workspace / User / Profile、household / team 说明已逐处改过或标注作废。决定与原因见 [ROADMAP](plan/ROADMAP.md) §2.0，目标数据模型见 [data-model.md](data-model.md)。协议、存储、服务端和 UI 已切换；剩余回归见 TASKS 的 M3.5（K-131）。
 > 范围：整体架构；代码见 `crates/`，本文引用的 crate、模块和类型与代码一致。§15 是 v0.1 初稿的里程碑，只保留供对照。
 >
 > **怎么区分现状与目标**：标「**现状**」的是代码今天的样子；标「**目标**」「**计划**」的是要做的；没有标注的描述按目标读。各组件的现状、目标和对应任务的总表见 §20。
@@ -534,7 +534,7 @@ erDiagram
 
 > **已决定（2026-12-09，Johnny）。** Kith 转向以编程为核心、办公通过可开关的插件兼顾：数据模型只有**单一 owner + 项目 + 会话**，记忆分**全局 / 项目**两层。原来的 Workspace(personal/household/team) → User(admin/member) → Profile（模板）整套删除，包括 profile 锁、儿童和家庭模板、按 profile 的工具与模式约束。本节为概览，完整设计、目录布局、配置、决定记录见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。
 >
-> **现状**：运行时使用 `0001_init.sql` 中的单 owner schema；文案和设置接口仍有待办，见 M3.5。
+> **现状**：运行时使用 `0001_init.sql` 中的单 owner schema；项目、界面和设置接口已实现，回归见 K-131。
 
 ### 11.3 表结构概览（schema 见 `crates/kith-store/migrations/0001_init.sql`）
 
@@ -843,9 +843,9 @@ crates/kith-i18n/
 | Skills                | §9.7      | 计划：`kith-core`                                                                     | 未实现                                                               | 全局和项目两处加载、按需加载全文、有自己的开关                                     | K-141、K-158                                                         |
 | 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆插件已实现                                        | 待审确认界面                                                                       | K-067、K-073、K-127、K-093                                           |
 | 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话已实现                                            | 会话归档与删除                                                                     | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
-| i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面文案已接入；模板文案还在                                         | 删除模板；locale 只看 owner 配置                                                   | K-006、K-053、K-112、K-113、K-116、K-129                             |
+| i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面和 Web 文案已接入；owner locale 已生效                           | owner locale 覆盖所有界面                                                          | K-006、K-053、K-112、K-113、K-116、K-129                             |
 | Web 传输与鉴权        | §2.4、§13 | `kith-client::{fetch_sse,sse}`、`kithd/src/auth.rs`                                   | WASM 传输、静态托管、Cookie、CORS                                    | 口令登录、TLS、设备令牌                                                            | K-075–K-077、K-079、K-145                                            |
-| 配置（`config.toml`） | §11.4     | `kithd`（读取 owner 配置）、`kith_core::provider::registry`（`providers.toml`）       | 会话创建读取 owner 配置；provider 配置已实现                         | 配置读取与写回接口、设置界面                                                       | K-042、K-130、K-134                                                  |
+| 配置（`config.toml`） | §11.4     | `kithd`（读写 owner 配置）、`kith_core::provider::registry`（`providers.toml`）       | 会话读取、`GET/PUT /v1/config` 与设置页已实现                        | API key 配置                                                                       | K-042、K-130、K-134                                                  |
 | Provider              | §10       | `kith_core::provider`                                                                 | OpenAI-compatible、DeepSeek、Anthropic                               | Gemini、prompt caching、本地模型预设                                               | K-003、K-011、K-029、K-033、K-034、K-042、K-046、K-092、K-146、K-153 |
 | 项目指令              | §4.3      | `kith_core::instructions`                                                             | 已实现                                                               | 不变                                                                               | K-072                                                                |
 | 安全边界              | §19       | 见 §19                                                                                | 网络入口、token、Cookie 已实现                                       | 路径边界、SSRF、脱敏、沙箱                                                         | K-041、K-077、K-132、K-133、K-142、K-143、K-145、K-097–K-099         |

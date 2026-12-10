@@ -6,7 +6,7 @@
 - 路线图（M0–M5）、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
 - Web 客户端（远程访问自己的 kithd）启动方式见 [`docs/web.md`](docs/web.md)。
 
-> 2026-12-09 转向：以编程为核心，办公通过可开关的插件兼顾；单用户。数据模型改为「owner + 项目 + 会话」，记忆分全局和项目两层。协议、存储和服务端已切换；UI 等剩余工作见 TASKS 的 M3.5。
+> 2026-12-09 转向：以编程为核心，办公通过可开关的插件兼顾；单用户。数据模型改为「owner + 项目 + 会话」，记忆分全局和项目两层。协议、存储、服务端和 UI 已切换为单 owner；剩余回归见 TASKS 的 M3.5。
 
 ## Workspace
 

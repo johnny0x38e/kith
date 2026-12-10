@@ -346,7 +346,7 @@
 | Skills（§9.7）                | —                                                                           | K-141（M4，P1）；开关部分在 K-158                                                                                                             | 已覆盖   |
 | LLM Provider（§10）           | K-003、K-011、K-013、K-029、K-033、K-034、K-042、K-046                      | K-092 Gemini（M4，P2）、K-146 prompt caching（M4，P2）、K-153 本地模型预设（暂缓）                                                            | 已覆盖   |
 | 存储与数据模型（§11.1–§11.3） | K-004、K-015、K-018、K-022                                                  | K-120、K-121、K-128、K-159（M3.5，P0 / P1）、K-135 会话标题（M3 收口，P1）、K-136 用量（M3 收口，P1）、K-151 备份（暂缓）、K-155 保留（暂缓） | 已覆盖   |
-| 配置 `config.toml`（§11.4）   | K-042（provider 配置）                                                      | K-130 owner 配置（M3.5，P1）、K-134 provider 与 API key（M3 收口，P0）                                                                        | 已覆盖   |
+| 配置 `config.toml`（§11.4）   | K-042（provider 配置）、K-130 owner 配置                                    | K-134 provider 与 API key（M3 收口，P0）                                                                                                      | 已覆盖   |
 | 两层记忆（§12）               | K-067、K-073                                                                | K-127 两层（M3.5，P0）、K-093 待审确认界面（M3 收口，P1）                                                                                     | 已覆盖   |
 | 鉴权与远程访问（§13）         | K-041、K-077                                                                | K-079 口令登录（M4，P1）、K-145 TLS 与设备令牌（M4，P1）                                                                                      | 已覆盖   |
 | 客户端：桌面（§14）           | K-007、K-051–K-060、K-112–K-116                                             | K-061 交互式终端（M3，P2）、项目分组与切换已实现（K-126）                                                                                     | 已覆盖   |
@@ -365,11 +365,11 @@
 | Crate             | 模块                                                                                                                                               | 文档位置          | 任务                                            | 结论                            |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------- | ------------------------------- |
 | `kith-protocol`   | `command`、`event`、`message`、`ids`、`permission`、`lib`                                                                                          | §2、§4.2、§7      | K-038–K-040、K-021                              | 保留                            |
-| `kith-protocol`   | `model`、`authz`、`profile`                                                                                                                        | data-model §9     | K-122 删除（`schedule` 已删除）                 | M3.5 移除                       |
+| `kith-protocol`   | `model`、`authz`、`profile`                                                                                                                        | data-model §9     | K-122 删除（`schedule` 已删除）                 | 已删除                          |
 | `kith-protocol`   | `audit`                                                                                                                                            | data-model §9     | K-122（管理类审计事件）、K-123（工具调用记录）  | M3.5 改造为 `tool_calls`        |
 | `kith-protocol`   | `memory`                                                                                                                                           | §12               | K-127                                           | 已改为两层                      |
-| `kith-protocol`   | `locale`                                                                                                                                           | §18.3             | K-129                                           | M3.5 简化                       |
-| `kith-protocol`   | `plugins`（`builtin.coding` 等 ID、`plugin_effective`）                                                                                            | data-model §7     | K-122 已删除 `plugin_effective`                 | M3.5 移除                       |
+| `kith-protocol`   | `locale`                                                                                                                                           | §18.3             | K-129                                           | 保留（owner 优先级已实现）      |
+| `kith-protocol`   | `plugins`（`builtin.coding` 等 ID、`plugin_effective`）                                                                                            | data-model §7     | K-122 已删除 `plugin_effective`                 | 已删除                          |
 | `kith-tools`      | `tool`、`registry`、`builtin` 及 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                                            | §8                | K-030–K-032、K-063–K-066                        | 保留                            |
 | `kith-plugin-api` | `manifest`、`hooks`、`host`、`rpc`、`lib`                                                                                                          | §9                | K-024、K-068、K-084                             | 保留                            |
 | `kith-plugin-api` | `memory`                                                                                                                                           | §12               | K-067、K-127                                    | M3.5 改两层                     |
@@ -377,7 +377,7 @@
 | `kith-core`       | `audit`                                                                                                                                            | data-model §9     | K-005、K-123                                    | M3.5 改造                       |
 | `kith-core`       | `provider` 及 openai_compat / deepseek / anthropic / fake / cassette / registry / retry / sse                                                      | §10               | K-003、K-011、K-013、K-033、K-034、K-042、K-046 | 保留                            |
 | `kith-store`      | `session`、`handle`、`audit`、`lib`                                                                                                                | §11               | K-015–K-018                                     | 保留（身份参数由 K-121 去掉）   |
-| `kith-store`      | 项目、会话、记忆与审计仓库、`layout`、迁移 `0001_init.sql`                                                                                         | data-model §4、§9 | K-120、K-121、K-159                             | M3.5 移除旧模型                 |
+| `kith-store`      | 项目、会话、记忆与审计仓库、`layout`、迁移 `0001_init.sql`                                                                                         | data-model §4、§9 | K-120、K-121、K-159                             | 已切换单 owner                  |
 | `kith-store`      | `memory_plugin`、`memory_markdown`                                                                                                                 | §12               | K-067、K-127                                    | M3.5 改两层                     |
 | `kith-i18n`       | `lib`、`main.ftl`、`prompts.ftl`                                                                                                                   | §18               | K-006、K-053                                    | 保留                            |
 | `kith-i18n`       | `main.ftl`、`prompts.ftl`                                                                                                                          | §18.5             | K-006、K-053、K-129                             | 保留（模板已删除）              |
@@ -389,11 +389,11 @@
 | `kithd`           | `routes`、`session`、`auth`、`plugins`、`lib`、`main`                                                                                              | §2、§9、§13       | K-037–K-041、K-068、K-077                       | 保留（已移除 profile 请求字段） |
 | `kith`（CLI）     | `run`、`chat`、`daemon`、`service`、`plugin`、`lib`、`main`                                                                                        | §2.1              | K-044、K-045、K-068、K-069、K-071               | 保留（项目选择已实现）          |
 
-**结果**：`crates/` 下的每个模块都有文档和任务覆盖；属于旧多用户模型的模块都排在 M3.5（K-120–K-131）移除或改造。迁移切换另列 K-159。
+**结果**：`crates/` 下的每个模块都有文档和任务覆盖；旧多用户模型的模块已在 M3.5（K-120–K-131、K-159）移除或改造。
 
 ### 7.3 里程碑顺序
 
-- **执行顺序**：M3.5（K-120–K-131、K-159）→ M3 收口补缺（K-132、K-133、K-134 三个 P0，以及 K-093、K-135、K-136、K-137、K-138）→ M4 → M5。
+- **执行顺序**：M3.5（K-120–K-131、K-159，已完成）→ M3 收口补缺（K-132、K-133、K-134 三个 P0，以及 K-093、K-135、K-136、K-137、K-138）→ M4 → M5。
 - M3 收口补缺里有 6 个任务依赖 M3.5：K-093（依赖 K-127）、K-132（K-123、K-124）、K-133（K-123）、K-134（K-130）、K-135（K-128）、K-136（K-123）。它们在 TASKS 里列在 M3 一节，但要等 M3.5 做完才能开始。
 - M4 里依赖项目模型或新数据模型的任务（K-141、K-158 依赖 K-128；K-079、K-144、K-145 依赖 K-124；K-139 依赖 K-123）也都在 M3.5 之后。
 - 办公插件（K-085、K-086、K-094、K-095）依赖 K-158，K-158 依赖 K-128（M3.5），顺序成立。
