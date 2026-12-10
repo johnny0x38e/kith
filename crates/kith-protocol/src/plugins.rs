@@ -4,7 +4,6 @@
 pub const CODING: &str = "builtin.coding";
 pub const SHELL: &str = "builtin.shell";
 pub const MEMORY: &str = "builtin.memory";
-pub const SCHEDULER: &str = "builtin.scheduler";
 
 /// Builtin plugin that provides `tool`, if it is a first-party tool.
 pub fn plugin_for_builtin_tool(tool: &str) -> Option<&'static str> {
@@ -12,7 +11,6 @@ pub fn plugin_for_builtin_tool(tool: &str) -> Option<&'static str> {
         "read" | "write" | "edit" | "glob" | "grep" => Some(CODING),
         "bash" => Some(SHELL),
         t if t.starts_with("memory.") => Some(MEMORY),
-        t if t.starts_with("schedule.") => Some(SCHEDULER),
         _ => None,
     }
 }
@@ -27,5 +25,6 @@ mod tests {
         assert_eq!(plugin_for_builtin_tool("edit"), Some(CODING));
         assert_eq!(plugin_for_builtin_tool("memory.remember"), Some(MEMORY));
         assert_eq!(plugin_for_builtin_tool("weather.get"), None);
+        assert_eq!(plugin_for_builtin_tool("schedule.create"), None);
     }
 }

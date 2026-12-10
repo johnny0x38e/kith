@@ -235,7 +235,7 @@ pub fn builtin_templates() -> Vec<ProfileTemplate> {
             description: "Everyday help: questions, writing, planning, family notebook. No coding tools, no shell.".into(),
             config: ProfileConfig {
                 persona: Persona { name: None, system_prompt: "You are a friendly everyday assistant. Keep answers practical and short; ask before doing anything with side effects.".into() },
-                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, true), (plugins::SCHEDULER, false)]),
+                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, true)]),
                 ..ProfileConfig::default()
             },
             rules: vec![],
@@ -247,7 +247,7 @@ pub fn builtin_templates() -> Vec<ProfileTemplate> {
             description: "Software work: file tools and shell enabled, every change asks first.".into(),
             config: ProfileConfig {
                 persona: Persona { name: None, system_prompt: "You are a careful software engineer. Read before you edit; run tests before you claim success.".into() },
-                plugins: plugin_map(&[(plugins::CODING, true), (plugins::SHELL, true), (plugins::MEMORY, true), (plugins::SCHEDULER, false)]),
+                plugins: plugin_map(&[(plugins::CODING, true), (plugins::SHELL, true), (plugins::MEMORY, true)]),
                 ..ProfileConfig::default()
             },
             rules: vec![],
@@ -259,7 +259,7 @@ pub fn builtin_templates() -> Vec<ProfileTemplate> {
             description: "Documents, email-style drafting and reminders. No coding tools, no shell.".into(),
             config: ProfileConfig {
                 persona: Persona { name: None, system_prompt: "You are an office assistant: concise, structured, and careful with other people's information.".into() },
-                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, true), (plugins::SCHEDULER, true)]),
+                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, true)]),
                 ..ProfileConfig::default()
             },
             rules: vec![],
@@ -272,7 +272,7 @@ pub fn builtin_templates() -> Vec<ProfileTemplate> {
             config: ProfileConfig {
                 persona: Persona { name: None, system_prompt: "You are a patient tutor for a child. Explain step by step, encourage the child to think, never just give final answers to homework.".into() },
                 permissions: ProfilePermissions { mode: PermissionMode::Plan },
-                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, false), (plugins::SCHEDULER, false)]),
+                plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, false)]),
                 memory: ProfileMemoryPrefs { use_user_memory: false, use_workspace_memory: false, ..ProfileMemoryPrefs::default() },
                 ..ProfileConfig::default()
             },
