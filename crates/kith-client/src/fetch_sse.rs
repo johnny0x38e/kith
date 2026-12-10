@@ -8,6 +8,7 @@ use js_sys::{Reflect, Uint8Array};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, ProjectId, SessionId};
+use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -51,6 +52,15 @@ impl FetchSse {
     pub async fn healthz(&self) -> Result<(), ClientError> {
         self.request("GET", "/healthz", None, None, None).await?;
         Ok(())
+    }
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            projects: Vec<Project>,
+        }
+        let body: Body = self.json("GET", "/v1/projects", None).await?;
+        Ok(body.projects)
     }
 
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {

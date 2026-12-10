@@ -11,6 +11,7 @@ use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, SessionId};
+use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -27,6 +28,11 @@ pub struct HttpSseTransport {
 #[derive(Deserialize)]
 struct ListSessionsBody {
     sessions: Vec<SessionSummary>,
+}
+
+#[derive(Deserialize)]
+struct ListProjectsBody {
+    projects: Vec<Project>,
 }
 
 impl HttpSseTransport {
@@ -84,6 +90,17 @@ impl HttpSseTransport {
             self.client.get(self.url("/v1/version")).send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
         let resp = Self::check_response(resp).await?;
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/projects")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let body: ListProjectsBody =
+            Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.projects)
     }
 
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {
@@ -312,7 +329,8 @@ impl Transport for HttpSseTransport {
     async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
         match command {
             ClientCommand::CreateSession { cwd, model } => {
-                self.create_session(CreateSessionOpts { cwd, model, permission_mode: None }).await?;
+                self.create_session(CreateSessionOpts { cwd, model, permission_mode: None, expected_project_id: None })
+                    .await?;
                 Ok(())
             }
             ClientCommand::SendMessage { session_id, text } => {

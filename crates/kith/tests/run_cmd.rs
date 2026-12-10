@@ -67,6 +67,7 @@ async fn kith_run_streams_answer_and_handles_localized_approval() {
         RunOptions {
             prompt: "create hello.txt".into(),
             session: None,
+            project: None,
             model: None,
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
             mode: Some(PermissionMode::Manual),
@@ -103,6 +104,7 @@ async fn kith_run_returns_exit_code_2_when_user_denies_approval() {
         RunOptions {
             prompt: "write nope.txt".into(),
             session: None,
+            project: None,
             model: None,
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
             mode: Some(PermissionMode::Manual),

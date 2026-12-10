@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use kith::{default_home, resolve_cli_locale, resolve_token};
 use kith_client::{Endpoint, HttpSseTransport};
-use kith_protocol::ids::SessionId;
+use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,6 +56,9 @@ enum Cmd {
         /// Continue an existing session id instead of creating a new one.
         #[arg(long)]
         session: Option<String>,
+        /// Create a session in a registered project (project ID).
+        #[arg(long)]
+        project: Option<String>,
         /// Model spec (`provider/model` or bare model id).
         #[arg(long)]
         model: Option<String>,
@@ -71,6 +74,9 @@ enum Cmd {
         /// Continue an existing session id instead of creating a new one.
         #[arg(long)]
         session: Option<String>,
+        /// Create a session in a registered project (project ID).
+        #[arg(long)]
+        project: Option<String>,
         /// Model spec (`provider/model` or bare model id).
         #[arg(long)]
         model: Option<String>,
@@ -80,6 +86,11 @@ enum Cmd {
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
+    },
+    /// List registered projects.
+    Project {
+        #[command(subcommand)]
+        action: ProjectCmd,
     },
     /// Daemon lifecycle (`start` / `stop` / `status`).
     Daemon {
@@ -120,6 +131,11 @@ enum PluginCmd {
     Reload { id: String },
 }
 
+#[derive(Subcommand)]
+enum ProjectCmd {
+    List,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -129,11 +145,12 @@ async fn main() -> ExitCode {
     let ep = Endpoint { base_url: cli.url, token };
 
     match cli.cmd {
-        Cmd::Run { prompt, session, model, cwd, mode } => {
+        Cmd::Run { prompt, session, project, model, cwd, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::run::RunOptions {
                 prompt,
                 session: session.map(SessionId::new),
+                project: project.map(ProjectId::new),
                 model,
                 cwd,
                 mode: mode.map(Into::into),
@@ -155,10 +172,11 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat { session, model, cwd, mode } => {
+        Cmd::Chat { session, project, model, cwd, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
+                project: project.map(ProjectId::new),
                 model,
                 cwd,
                 mode: mode.map(Into::into),
@@ -168,6 +186,26 @@ async fn main() -> ExitCode {
             let mut stderr = std::io::stderr();
             match kith::chat::execute_chat(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Project { action: ProjectCmd::List } => {
+            let client = HttpSseTransport::new(ep);
+            match client.list_projects().await {
+                Ok(projects) => {
+                    for project in projects {
+                        println!("{}	{}", project.id, project.root_path);
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(err) => {
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,

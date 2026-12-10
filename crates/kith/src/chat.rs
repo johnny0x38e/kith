@@ -7,7 +7,7 @@
 use crate::run::{AsyncLines, drive_turn, wait_for_interrupt};
 use kith_client::{CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
-use kith_protocol::ids::SessionId;
+use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::io::Write;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {
     pub session: Option<SessionId>,
+    pub project: Option<ProjectId>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<PermissionMode>,
@@ -112,6 +113,7 @@ where
     WErr: Write,
 {
     let i18n = I18n::global();
+    let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
     let (session_id, mut last_seq) = match opts.session {
         Some(id) => {
             let snap = client.get_session(&id).await?;
@@ -129,9 +131,15 @@ where
             (id, snap.last_event_seq)
         }
         None => {
-            let cwd = opts.cwd.or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()));
-            let created =
-                client.create_session(CreateSessionOpts { cwd, model: opts.model, permission_mode: opts.mode }).await?;
+            let created = client
+                .create_session(CreateSessionOpts {
+                    cwd,
+                    model: opts.model,
+                    permission_mode: opts.mode,
+                    expected_project_id: opts.project.clone(),
+                })
+                .await?;
+            crate::check_session_project(opts.project.as_ref(), &created)?;
             writeln!(
                 err,
                 "{}",

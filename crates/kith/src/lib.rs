@@ -9,6 +9,39 @@ pub mod service;
 use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
 use std::path::{Path, PathBuf};
 
+async fn session_cwd(
+    client: &kith_client::HttpSseTransport,
+    project: Option<kith_protocol::ids::ProjectId>,
+    cwd: Option<String>,
+    has_session: bool,
+) -> anyhow::Result<Option<String>> {
+    if let Some(project) = project {
+        if cwd.is_some() || has_session {
+            anyhow::bail!("--project cannot be combined with --cwd or --session");
+        }
+        let project = client
+            .list_projects()
+            .await?
+            .into_iter()
+            .find(|item| item.id == project)
+            .ok_or_else(|| anyhow::anyhow!("project not found: {project}"))?;
+        return Ok(Some(project.root_path));
+    }
+    Ok(cwd.or_else(|| std::env::current_dir().ok().map(|path| path.to_string_lossy().into_owned())))
+}
+
+fn check_session_project(
+    requested: Option<&kith_protocol::ids::ProjectId>,
+    created: &kith_client::CreatedSession,
+) -> anyhow::Result<()> {
+    if let Some(requested) = requested
+        && created.project_id != *requested
+    {
+        anyhow::bail!("project root now belongs to a different project: {requested}");
+    }
+    Ok(())
+}
+
 /// Resolve `$KITH_HOME` (default `~/.kith`).
 pub fn default_home() -> PathBuf {
     if let Ok(p) = std::env::var("KITH_HOME")

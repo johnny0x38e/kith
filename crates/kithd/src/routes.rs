@@ -45,6 +45,8 @@ impl AppState {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct CreateSessionRequest {
     #[serde(default)]
+    pub expected_project_id: Option<ProjectId>,
+    #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
@@ -342,6 +344,7 @@ async fn create_session(
     let meta = state
         .sessions
         .create_session(CreateSessionParams {
+            expected_project_id: req.expected_project_id,
             cwd: req.cwd.map(PathBuf::from),
             model: req.model,
             permission_mode: req.permission_mode,

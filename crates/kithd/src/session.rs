@@ -50,6 +50,7 @@ pub enum SessionError {
 /// Parameters for creating a new top-level session.
 #[derive(Debug, Clone, Default)]
 pub struct CreateSessionParams {
+    pub expected_project_id: Option<ProjectId>,
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub permission_mode: Option<PermissionMode>,
@@ -543,6 +544,7 @@ impl SessionManager {
             cwd.to_str().ok_or_else(|| SessionError::Invalid("working directory is not UTF-8".into()))?.to_owned();
         let project_id = kith_protocol::ids::ProjectId::new(format!("p-{}", session_id.as_str()));
         let sid_create = session_id.clone();
+        let expected_project_id = params.expected_project_id;
         let session_config = config.clone();
         let now = now_ms();
         let meta = self
@@ -551,6 +553,13 @@ impl SessionManager {
             .call(move |s| {
                 let tx = s.conn.unchecked_transaction()?;
                 let project = ProjectRepository::new(&tx).register(&project_id, &root_str, &project_name, now)?;
+                if let Some(expected) = expected_project_id
+                    && project.id != expected
+                {
+                    return Err(StoreError::Invalid(format!(
+                        "project root now belongs to a different project: {expected}"
+                    )));
+                }
                 let repo = OwnerSessionRepository::new(&tx);
                 repo.create(NewOwnerSession {
                     id: &sid_create,

@@ -98,7 +98,7 @@ flowchart LR
 GET    /healthz                               **
 GET    /v1/version                            **  { protocol, plugin_api, version }
 GET    /v1/projects                              项目列表，按最近使用排序
-POST   /v1/sessions                           **  CreateSession
+POST   /v1/sessions                           **  CreateSession（可指定 expected_project_id 校验目录归属）
 GET    /v1/sessions                               列表（可按 project 过滤）
 GET    /v1/sessions/{id}                      **  快照（active branch 消息 + 状态）
 POST   /v1/sessions/{id}/messages             **  SendMessage → 202，事件走 SSE
@@ -172,7 +172,7 @@ flowchart TD
 | `kith-client`     | `Transport` trait、`Endpoint`；原生 HTTP + SSE（`http_sse`、`http_command`）、浏览器 fetch + SSE（`fetch_sse`）、共用 SSE 解码（`sse`）        | 前端共享；两种传输都已实现（K-043、K-075）                                                                                              |
 | `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd                         |
 | `kithd`           | axum 服务、鉴权（token + Cookie）、会话调度、事件扇出、插件宿主、Web 静态托管                                                                  | 已实现单 owner 会话、SSE、审批、插件路由与 Web 托管                                                                                     |
-| `kith`            | CLI（clap）                                                                                                                                    | `run`、`chat`、`daemon`、`plugin` 已实现；项目选择见 K-125                                                                              |
+| `kith`            | CLI（clap）                                                                                                                                    | `run`、`chat`、`project list`、`daemon`、`plugin` 已实现；可按项目 ID 创建会话                                                          |
 | `kith-desktop`    | 桌面窗口入口                                                                                                                                   | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14                                                                                   |
 
 后续新增：`kith-provider-*`（各家 LLM 适配，目前放 core 内模块）、`kith-plugin-*`（官方插件）。`kith-web`（WASM 入口）已建。
@@ -534,7 +534,7 @@ erDiagram
 
 > **已决定（2026-12-09，Johnny）。** Kith 转向以编程为核心、办公通过可开关的插件兼顾：数据模型只有**单一 owner + 项目 + 会话**，记忆分**全局 / 项目**两层。原来的 Workspace(personal/household/team) → User(admin/member) → Profile（模板）整套删除，包括 profile 锁、儿童和家庭模板、按 profile 的工具与模式约束。本节为概览，完整设计、目录布局、配置、决定记录见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。
 >
-> **现状**：运行时使用 `0001_init.sql` 中的单 owner schema；项目列表、UI 和设置接口仍有待办，见 M3.5。
+> **现状**：运行时使用 `0001_init.sql` 中的单 owner schema；UI 和设置接口仍有待办，见 M3.5。
 
 ### 11.3 表结构概览（schema 见 `crates/kith-store/migrations/0001_init.sql`）
 
