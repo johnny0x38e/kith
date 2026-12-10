@@ -14,6 +14,7 @@ pub mod owner_session_repo;
 pub mod project_repo;
 pub mod repo;
 pub mod session;
+pub mod usage_repo;
 
 pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;

@@ -4,7 +4,7 @@
 //! audit, config.toml mirror, locale resolution. See docs/data-model.md.
 
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
-use kith_protocol::event::{ResolvedBy, Usage};
+use kith_protocol::event::ResolvedBy;
 use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::model::{Principal, Role, SharedMemoryConfirmation, WorkspaceKind, WorkspaceSettings};
@@ -156,7 +156,6 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
             .is_err()
     );
     assert!(store.conn.execute("UPDATE users SET role = 'member' WHERE id = 'me'", []).is_err());
-    assert_eq!(store.list_users(&me).unwrap().len(), 1);
 }
 
 #[test]
@@ -290,7 +289,6 @@ fn workspace_isolation_between_tenants() {
     assert!(h.store.search_memories(&boss_p, "hunter2", None).unwrap().is_empty());
     assert!(is_not_found(h.store.confirm_memory(&boss_p, "m-shared", T)));
     assert!(is_not_found(h.store.get_profile(&boss_p, &pid("mom-daily"))));
-    assert!(h.store.list_users(&boss_p).unwrap().iter().all(|u| u.id.as_str() == "boss"));
 }
 
 // ---- profiles & templates -----------------------------------------------------------------------
@@ -578,24 +576,6 @@ fn tool_call_records_cannot_be_spoofed_across_users() {
     assert!(matches!(h.store.begin_tool_call(&h.mom, &record(&h.mom, "y", "s-kid")), Err(StoreError::Invalid(_))));
     h.store.begin_tool_call(&h.kid, &record(&h.kid, "k1", "s-kid")).unwrap();
     assert!(is_not_found(h.store.finish_tool_call(&h.mom, "k1", ToolCallStatus::Ok, "hijack", T)));
-}
-
-#[test]
-fn usage_is_counted_per_person() {
-    let h = household(WorkspaceKind::Household);
-    let u = |n| Usage { input_tokens: n, output_tokens: n / 2, cache_read_tokens: n / 4, reasoning_tokens: 1 };
-    h.store.record_usage(&h.mom, &SessionId::new("s1"), "deepseek/deepseek-flash", &u(100), T).unwrap();
-    h.store.record_usage(&h.mom, &SessionId::new("s1"), "deepseek/deepseek-flash", &u(200), T).unwrap();
-    h.store.record_usage(&h.kid, &SessionId::new("s2"), "deepseek/deepseek-flash", &u(40), T).unwrap();
-    let all = h.store.usage_by_user(&h.admin, 0).unwrap();
-    assert_eq!(all.len(), 2);
-    assert_eq!(
-        all.iter().find(|(u, _)| u.as_str() == "mom").unwrap().1,
-        Usage { input_tokens: 300, output_tokens: 150, cache_read_tokens: 75, reasoning_tokens: 2 }
-    );
-    let mine = h.store.usage_by_user(&h.kid, 0).unwrap();
-    assert_eq!(mine.len(), 1);
-    assert_eq!(mine[0].0, uid("kid"));
 }
 
 // ---- locale -------------------------------------------------------------------------------------

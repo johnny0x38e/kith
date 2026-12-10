@@ -7,7 +7,7 @@
 use crate::{Store, StoreError, layout::DataLayout};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::authz::{Action, authorize};
-use kith_protocol::event::{ResolvedBy, Usage};
+use kith_protocol::event::ResolvedBy;
 use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::locale::normalize_locale;
 use kith_protocol::memory::{MemoryProvenance, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
@@ -211,33 +211,6 @@ impl Store {
             locale: None,
             disabled_at: None,
         })
-    }
-
-    pub fn list_users(&self, p: &Principal) -> Result<Vec<User>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT id, display_name, role, locale, disabled_at FROM users WHERE workspace_id = ?1 ORDER BY created_at, id")?;
-        let rows = st.query_map([p.workspace_id.as_str()], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<i64>>(4)?,
-            ))
-        })?;
-        rows.map(|r| {
-            let (id, display_name, role, locale, disabled_at) = r?;
-            Ok(User {
-                id: UserId::new(id),
-                workspace_id: p.workspace_id.clone(),
-                display_name,
-                role: parse_role(&role),
-                locale,
-                disabled_at,
-            })
-        })
-        .collect()
     }
 
     /// Resolve an authenticated (workspace, user, profile) triple into a [`Principal`]. Fails unless the
@@ -843,37 +816,6 @@ impl Store {
             });
         }
         Ok(out)
-    }
-
-    // ---- usage (per person) ---------------------------------------------------------------------
-
-    pub fn record_usage(&self, p: &Principal, session: &SessionId, model: &str, u: &Usage, now: i64) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO usage_records(workspace_id, user_id, profile_id, session_id, model, input_tokens, output_tokens, cache_read_tokens, reasoning_tokens, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str(), session.as_str(), model, u.input_tokens as i64, u.output_tokens as i64, u.cache_read_tokens as i64, u.reasoning_tokens as i64, now],
-        )?;
-        Ok(())
-    }
-
-    /// Per-user totals since `since` (unix ms). Members only see themselves; admins see everyone (counts only).
-    pub fn usage_by_user(&self, p: &Principal, since: i64) -> Result<Vec<(UserId, Usage)>> {
-        let mut st = self.conn.prepare(
-            "SELECT user_id, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(reasoning_tokens) FROM usage_records
-             WHERE workspace_id = ?1 AND created_at >= ?2 AND (?4 OR user_id = ?3) GROUP BY user_id ORDER BY user_id",
-        )?;
-        let rows =
-            st.query_map(params![p.workspace_id.as_str(), since, p.user_id.as_str(), p.role.is_admin()], |r| {
-                Ok((
-                    UserId::new(r.get::<_, String>(0)?),
-                    Usage {
-                        input_tokens: r.get::<_, i64>(1)? as u64,
-                        output_tokens: r.get::<_, i64>(2)? as u64,
-                        cache_read_tokens: r.get::<_, i64>(3)? as u64,
-                        reasoning_tokens: r.get::<_, i64>(4)? as u64,
-                    },
-                ))
-            })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }
 

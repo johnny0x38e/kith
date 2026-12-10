@@ -56,7 +56,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering                           |
 | 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                        | 见 §6                                                                                         |
 | 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                       | 取代原来的 `audit_log` 作为唯一的行为记录                                                     |
-| 用量                                  | SQLite `usage_records`（追加式）                                                                      | K-136 接上写入，并加价格表                                                                    |
+| 用量                                  | SQLite `usage_records`（追加式）                                                                      | 单用户用量仓库已准备；K-136 接入运行时并加价格表                                              |
 | 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                          | 见 §5                                                                                         |
 | 插件                                  | SQLite `plugins`（manifest、已授予能力、全局是否启用）、`plugin_kv`，另加按项目的开关覆盖（表名待定） | 去掉 `plugin_enablement` 的 workspace / user 作用域；全局开关放 `plugins`，项目级开关见 K-158 |
 | **owner 配置**                        | **文件 `config.toml` 为准**（**建议，待确认**）                                                       | 取代 `profiles.config_toml` 和「库为准、磁盘镜像」的做法，见 §7                               |
