@@ -7,12 +7,27 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// Runs a command via `sh -c` (Unix) in the session cwd with a timeout.
+/// Runs a command via `sh -c` on Unix and PowerShell on Windows in the session cwd with a timeout.
 ///
 /// `assess` parses the command line with `tree-sitter-bash`, classifies every sub-command and
 /// output redirection, and reports the highest risk across the command.
 /// TODO(M5): OS sandbox (seatbelt / landlock / job objects; K-097..K-099).
 pub struct BashTool;
+
+fn shell_command(command: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut shell = tokio::process::Command::new("powershell.exe");
+        shell.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        shell
+    }
+    #[cfg(not(windows))]
+    {
+        let mut shell = tokio::process::Command::new("sh");
+        shell.args(["-c", command]);
+        shell
+    }
+}
 
 pub const MAX_BASH_OUTPUT_CHARS: usize = 30_000;
 
@@ -45,9 +60,8 @@ impl Tool for BashTool {
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let cmd = str_field(&input, "command")?;
         let timeout = Duration::from_millis(input.get("timeout_ms").and_then(Value::as_u64).unwrap_or(120_000));
-        let mut child = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
+        let mut command = shell_command(cmd);
+        let mut child = command
             .current_dir(&ctx.cwd)
             .kill_on_drop(true)
             .stdout(std::process::Stdio::piped())
@@ -121,6 +135,19 @@ mod tests {
         let full = std::fs::read_to_string(spill_path).unwrap();
         assert!(full.chars().count() > MAX_BASH_OUTPUT_CHARS);
         let _ = std::fs::remove_file(spill_path);
+    }
+
+    #[test]
+    fn shell_uses_powershell_on_windows_and_sh_elsewhere() {
+        let command = shell_command("echo hi");
+        let program = command.as_std().get_program().to_string_lossy().into_owned();
+        if cfg!(windows) {
+            assert_eq!(program, "powershell.exe");
+            assert!(command.as_std().get_args().any(|arg| arg == "-Command"));
+        } else {
+            assert_eq!(program, "sh");
+            assert!(command.as_std().get_args().any(|arg| arg == "-c"));
+        }
     }
 
     #[test]

@@ -341,7 +341,7 @@ flowchart TD
 
 - 用 `tree-sitter-bash` 解析成命令 AST，拆出所有子命令（管道、`&&`、`;`、`$(...)`、重定向）；**每个子命令都要过规则**，任一不通过则整体不通过（避免 `ls && rm -rf /` 绕过前缀规则）。
 - 白名单只读命令集（`ls/cat/rg/git status|diff|log|show/...`）→ R0；带重定向写入 → R1（目标路径用 fs 规则判断）；`rm -r`、`git push`、`sudo`、`chmod -R`、`curl|sh` 等 → R3；无法解析 → 至少 R2。
-- **现状**：`kith_tools::builtin::bash::analyze` 已用 `tree-sitter-bash` 拆出子命令分别评估风险（K-063）。它不是 OS 级隔离，沙箱见 M5（K-097–K-099）。bash 在 Windows 上写死 `sh -c`，不可用（K-137）。
+- **现状**：`kith_tools::builtin::bash::analyze` 已用 `tree-sitter-bash` 拆出子命令分别评估风险（K-063）。它不是 OS 级隔离，沙箱见 M5（K-097–K-099）。Windows 上通过 PowerShell 执行，Windows CI 仍待验证（K-137）。
 
 ### 7.4 自动审批（Auto 模式）
 
