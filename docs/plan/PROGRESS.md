@@ -34,7 +34,7 @@
 
 ## 2026-12-10
 
-### K-131：清理与回归
+### K-131：清理与回归（`63a5221`）
 
 - `crates/` 中不再有旧身份类型；确认消息角色 `Role`、DeepSeek `user_id` 字段和 Windows 任务计划 XML 的 `<Principal>` 不属于旧模型。
 - 更新 architecture、data-model 和 ROADMAP 里过期的现状说明、模块对照与执行顺序；M3.5 全部任务完成。
