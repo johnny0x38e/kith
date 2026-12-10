@@ -34,7 +34,7 @@
 
 ## 2026-12-10
 
-### K-132：权限规则持久化
+### K-132：权限规则持久化（`51d9664`）
 
 - 新增 `permission_rules` 仓库和 `GET/DELETE /v1/rules`；创建和恢复会话时加载 global、project、session 三层规则。
 - 「总是允许」按客户端选择的作用域写入；桌面审批弹窗增加三层选择，CLI 支持 `p` / `project` 和 `g` / `global`，默认仍是本会话。
