@@ -32,9 +32,18 @@ async fn daemon_stop_terminates_process_and_cleans_stale_pid_file() {
     // Missing PID file -> NotRunning.
     assert_eq!(daemon_stop(dir.path(), Duration::from_secs(2)).await.unwrap(), StopOutcome::NotRunning);
 
-    // Spawn a real background process (`sleep 60`), record its PID, and stop it via daemon_stop.
+    // Spawn a real background process, record its PID, and stop it via daemon_stop.
+    #[cfg(unix)]
     let mut child = Command::new("sleep")
         .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    #[cfg(windows)]
+    let mut child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

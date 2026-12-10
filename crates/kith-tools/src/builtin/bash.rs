@@ -122,6 +122,7 @@ mod tests {
         assert!(out.content.contains("hi") && !out.is_error);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn truncates_over_30k_chars_and_spills_full_output_to_temp_file() {
         let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
