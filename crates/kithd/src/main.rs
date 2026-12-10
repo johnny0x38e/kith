@@ -76,12 +76,15 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(kithd::RedactingMakeWriter::new(std::io::stderr))
-        .init();
     let cli = parse_cli_args(std::env::args())?;
     let home = cli.home.unwrap_or_else(default_home);
+    if let Err(err) = kithd::logging::init(&home) {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(kithd::RedactingMakeWriter::new(std::io::stderr))
+            .try_init();
+        tracing::warn!(%err, "failed to initialize rotating log file; logging to stderr only");
+    }
     let store = open_and_reconcile_store(&home)?;
     let token = load_or_create_token(&home)?;
     let providers = load_provider_registry(&home)?;

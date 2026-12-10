@@ -209,6 +209,7 @@ pub enum ApiError {
     Unauthorized,
     Forbidden(String),
     BadRequest(String),
+    InvalidLocale(String),
     NotFound(String),
     Session(SessionError),
     Plugin(PluginError),
@@ -234,44 +235,58 @@ impl From<StoreError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code, message) = match self {
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", "authentication required".to_string()),
-            Self::Forbidden(msg) => (StatusCode::FORBIDDEN, "forbidden", msg),
-            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, "invalid_request", msg),
-            Self::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg),
+        use kith_protocol::error::{ErrorCode, ErrorEnvelope, ErrorPayload};
+
+        let (status, payload) = match self {
+            Self::Unauthorized => {
+                (StatusCode::UNAUTHORIZED, ErrorPayload::new(ErrorCode::Unauthorized, "authentication required"))
+            }
+            Self::Forbidden(msg) => (StatusCode::FORBIDDEN, ErrorPayload::new(ErrorCode::Forbidden, msg)),
+            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidRequest, msg)),
+            Self::InvalidLocale(locale) => (
+                StatusCode::BAD_REQUEST,
+                ErrorPayload::new(ErrorCode::InvalidLocale, format!("unsupported language: {locale}"))
+                    .with_param("locale", locale),
+            ),
+            Self::NotFound(msg) => (StatusCode::NOT_FOUND, ErrorPayload::new(ErrorCode::NotFound, msg)),
             Self::Plugin(err) => match err {
-                PluginError::Manifest(msg) => (StatusCode::BAD_REQUEST, "invalid_manifest", msg),
-                PluginError::CapabilityDenied(msg) => (StatusCode::FORBIDDEN, "capability_denied", msg),
-                PluginError::Unavailable(msg) => (StatusCode::BAD_GATEWAY, "plugin_unavailable", msg),
+                PluginError::Manifest(msg) => {
+                    (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidManifest, msg))
+                }
+                PluginError::CapabilityDenied(msg) => {
+                    (StatusCode::FORBIDDEN, ErrorPayload::new(ErrorCode::CapabilityDenied, msg))
+                }
+                PluginError::Unavailable(msg) => {
+                    (StatusCode::BAD_GATEWAY, ErrorPayload::new(ErrorCode::PluginUnavailable, msg))
+                }
                 PluginError::Other(msg) => {
                     if msg.contains("not found") {
-                        (StatusCode::NOT_FOUND, "not_found", msg)
+                        (StatusCode::NOT_FOUND, ErrorPayload::new(ErrorCode::NotFound, msg))
                     } else {
-                        (StatusCode::INTERNAL_SERVER_ERROR, "plugin_error", msg)
+                        (StatusCode::INTERNAL_SERVER_ERROR, ErrorPayload::new(ErrorCode::PluginError, msg))
                     }
                 }
             },
             Self::Session(err) => match err {
                 SessionError::NotFound(_) | SessionError::Store(StoreError::NotFound(_)) => {
-                    (StatusCode::NOT_FOUND, "not_found", err.to_string())
+                    (StatusCode::NOT_FOUND, ErrorPayload::new(ErrorCode::NotFound, err.to_string()))
                 }
                 SessionError::Invalid(_) | SessionError::Store(StoreError::Invalid(_)) => {
-                    (StatusCode::BAD_REQUEST, "invalid_request", err.to_string())
+                    (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidRequest, err.to_string()))
                 }
-                SessionError::Store(StoreError::Conflict(_)) => (StatusCode::CONFLICT, "conflict", err.to_string()),
+                SessionError::Store(StoreError::Conflict(_)) => {
+                    (StatusCode::CONFLICT, ErrorPayload::new(ErrorCode::Conflict, err.to_string()))
+                }
                 other => {
                     tracing::error!(%other, "internal session error");
-                    (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error".to_string())
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        ErrorPayload::new(ErrorCode::InternalError, "internal server error"),
+                    )
                 }
             },
         };
-        let body = json!({
-            "error": {
-                "code": code,
-                "message": message,
-            }
-        });
-        (status, Json(body)).into_response()
+        (status, Json(ErrorEnvelope { error: payload })).into_response()
     }
 }
 
@@ -527,7 +542,7 @@ async fn save_owner_config(
     if let Some(locale) = config.locale.as_deref() {
         config.locale = Some(
             kith_protocol::locale::normalize_locale(locale)
-                .ok_or_else(|| ApiError::BadRequest(format!("unsupported language: {locale}")))?
+                .ok_or_else(|| ApiError::InvalidLocale(locale.to_owned()))?
                 .to_owned(),
         );
     }

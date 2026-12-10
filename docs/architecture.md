@@ -798,7 +798,7 @@ crates/kith-i18n/
 - 新增语言步骤：加 `locales/<tag>/` 的两个文件 → `SUPPORTED_LOCALES` 与归一化表 → gpui-kit 若无该语言的组件翻译，用 `ui.yml` 补。
 - 不使用 Fluent 的 bidi 隔离符（当前均为 LTR）；加入 RTL 语言时再启用。
 - 日期、数字、货币格式：本期不做（Fluent 的 `NUMBER` 已有，`DATETIME` 未实现）；需要时由客户端用平台能力或 `icu` 家族处理。
-- **现状**：桌面界面文案已接入 Fluent（K-053、K-112、K-113、K-116）；owner 配置的 `locale` 已接入 CLI、桌面和内容语言；旧模板文案已删除。kithd 错误的稳定错误码见 K-144。
+- **现状**：桌面界面文案已接入 Fluent（K-053、K-112、K-113、K-116）；owner 配置的 `locale` 已接入 CLI、桌面和内容语言；旧模板文案已删除；kithd 错误响应已携带稳定错误码和参数，CLI 与桌面/Web 客户端按界面语言渲染（K-144）。
 
 ### 18.6 参考
 

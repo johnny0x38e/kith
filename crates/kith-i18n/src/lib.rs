@@ -11,6 +11,7 @@
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
+use kith_protocol::error::ErrorPayload;
 use kith_protocol::locale::{DEFAULT_LOCALE, SUPPORTED_LOCALES, normalize_locale};
 use std::sync::LazyLock;
 use unic_langid::LanguageIdentifier;
@@ -126,6 +127,50 @@ impl I18n {
         self.message_ids(DEFAULT_LOCALE).into_iter().filter(|k| !have.contains(k)).collect()
     }
 
+    /// Render a structured server [`ErrorPayload`] in `locale` using its stable [`ErrorCode`].
+    /// Falls back to `payload.message` for unknown error codes, and appends server detail for
+    /// parameterless validation/resource errors so actionable context is preserved.
+    pub fn localize_error(&self, locale: &str, payload: &ErrorPayload) -> String {
+        use kith_protocol::error::ErrorCode;
+
+        let Some(key) = payload.code.i18n_key() else {
+            return payload.message.clone();
+        };
+        let localized = if payload.params.is_empty() {
+            let text = self.t(locale, key);
+            if text == key {
+                return payload.message.clone();
+            }
+            text
+        } else {
+            let mut fa = FluentArgs::new();
+            for (k, v) in &payload.params {
+                fa.set(k.clone(), FluentValue::from(v.as_str()));
+            }
+            match self.lookup(locale, key, Some(&fa)) {
+                Some(t) => t.text,
+                None => return payload.message.clone(),
+            }
+        };
+
+        let include_detail = matches!(
+            payload.code,
+            ErrorCode::InvalidRequest
+                | ErrorCode::NotFound
+                | ErrorCode::Forbidden
+                | ErrorCode::InvalidManifest
+                | ErrorCode::CapabilityDenied
+                | ErrorCode::PluginUnavailable
+                | ErrorCode::PluginError
+        );
+        let detail = payload.message.trim();
+        if include_detail && !detail.is_empty() && detail != localized {
+            format!("{localized} ({detail})")
+        } else {
+            localized
+        }
+    }
+
     /// Agent system prompt: core prompt + "reply in <language>" directive + the owner persona.
     /// `content_locale` selects the reply language and is normalized to a supported locale.
     pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
@@ -201,6 +246,22 @@ mod tests {
     fn missing_variable_still_renders_best_effort() {
         let s = i18n().t("en", "permission-summary");
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn localizes_structured_errors_with_params_and_fallback() {
+        use kith_protocol::error::{ErrorCode, ErrorPayload};
+
+        let invalid =
+            ErrorPayload::new(ErrorCode::InvalidLocale, "unsupported language: fr").with_param("locale", "fr");
+        assert_eq!(i18n().localize_error("en", &invalid), "Unsupported language: fr.");
+        assert_eq!(i18n().localize_error("zh-CN", &invalid), "不支持的语言：fr。");
+
+        let conflict = ErrorPayload::new(ErrorCode::Conflict, "row changed");
+        assert_eq!(i18n().localize_error("zh-CN", &conflict), "内容已更改，请刷新后重试。");
+
+        let unknown = ErrorPayload::new(ErrorCode::Unknown, "raw server detail");
+        assert_eq!(i18n().localize_error("zh-CN", &unknown), "raw server detail");
     }
 
     #[test]

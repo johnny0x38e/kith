@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 105、todo 32、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 106、todo 31、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,12 +19,12 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-119、K-142、K-143、K-146 已完成**：桌面与 Web 共享 `ask_user` 提问弹窗、`web_fetch` SSRF 防护与域名白名单、Anthropic prompt caching 与读写缓存用量统计、工具输出与日志密钥脱敏及敏感文件读取审批均已接入。
+- **K-119、K-142、K-143、K-144、K-146 已完成**：提问界面、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-079 owner 口令登录（前置 K-145）、K-139 手动压缩与分叉、K-140 文件改动检查点与撤销、K-141 Skills / 自定义 subagent / 斜杠命令、K-144 日志与诊断、K-084 插件热插拔等。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-139 手动压缩与分叉、K-079 owner 口令登录（前置 K-145）、K-084 插件热插拔、K-140 检查点撤销、K-141 Skills / 自定义 subagent。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
@@ -35,6 +35,13 @@
 ---
 
 ## 2026-12-10
+
+### K-144：日志、诊断与稳定错误码
+
+- `kith-protocol` 新增 `error::{ErrorCode, ErrorPayload, ErrorEnvelope}`，`kithd` 路由返回带稳定错误码与 `params` 的错误响应（含 `invalid_locale` 参数）；`kith-client` 解析为结构化 `ClientError::Api`，`kith-i18n::localize_error`、CLI 与桌面/Web 界面均按当前语言渲染错误。
+- `kithd` 新增 `logging` 模块，支持 `KITHD_LOG` / `RUST_LOG` 级别过滤、`<KITH_HOME>/logs/kithd.log` 按大小滚动与旧备份清理（默认 10 MiB / 保留 5 份），并与 `RedactingMakeWriter` 联动脱敏。
+- CLI 新增 `kith doctor [--json]`，依次检查 kithd、端口、token（含 0600 权限与鉴权）、provider API key 与 SQLite 数据库；测试覆盖日志滚动、错误码本地化和 `doctor` 在线/离线诊断；`just ci` 通过。
+- 下一步：推进 K-139（手动压缩与会话分叉）。
 
 ### K-143：工具输出与日志的密钥脱敏（`638ba50`）
 

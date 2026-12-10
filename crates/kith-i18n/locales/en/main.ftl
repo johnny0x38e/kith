@@ -34,13 +34,20 @@ memory-confirm = Confirm
 
 
 ## kithd error messages. The wire format carries a stable code plus params; the text is localized.
+error-unauthorized = Authentication required.
 error-forbidden = You are not allowed to do that.
 error-not-found = Not found.
 error-conflict = The item changed. Reload and try again.
+error-invalid-request = Invalid request.
 error-invalid-locale = Unsupported language: { $locale }.
 error-rate-limited = Too many requests. Try again in { $seconds } seconds.
 error-provider-auth = The model provider rejected the API key.
 error-context-overflow = The conversation is too long for this model.
+error-invalid-manifest = Invalid plugin manifest.
+error-capability-denied = The plugin does not have permission for this capability.
+error-plugin-unavailable = The plugin is unavailable.
+error-plugin-error = The plugin failed.
+error-internal = Internal server error.
 
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 app-connected = kithd connected

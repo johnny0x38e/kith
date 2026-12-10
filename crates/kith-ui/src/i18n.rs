@@ -65,6 +65,14 @@ pub fn t_args(key: &str, args: &[(&str, FluentValue<'_>)]) -> SharedString {
     I18n::global().t_args(&ui_locale(), key, args).into()
 }
 
+/// Render a [`kith_client::ClientError`] in the active UI language when it carries a stable code.
+pub(super) fn localize_client_error(error: &kith_client::ClientError) -> String {
+    match error.error_payload() {
+        Some(payload) => I18n::global().localize_error(&ui_locale(), &payload),
+        None => error.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

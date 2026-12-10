@@ -15,7 +15,6 @@ use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_protocol::usage::UsageReport;
-use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -73,16 +72,7 @@ impl HttpSseTransport {
             return Ok(resp);
         }
         let body = resp.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| if body.is_empty() { status.to_string() } else { body });
-        match status {
-            StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized),
-            StatusCode::FORBIDDEN => Err(ClientError::Forbidden(message)),
-            StatusCode::NOT_FOUND => Err(ClientError::NotFound(message)),
-            _ => Err(ClientError::Server(format!("HTTP {}: {message}", status.as_u16()))),
-        }
+        Err(crate::parse_api_error(status.as_u16(), &body))
     }
 
     pub async fn healthz(&self) -> Result<(), ClientError> {

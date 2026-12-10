@@ -25,6 +25,7 @@ use futures::stream::BoxStream;
 #[cfg(target_arch = "wasm32")]
 use futures::stream::LocalBoxStream as BoxStream;
 use kith_protocol::command::ClientCommand;
+use kith_protocol::error::{ErrorCode, ErrorEnvelope, ErrorPayload};
 use kith_protocol::event::{EventEnvelope, UserQuestion};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
@@ -44,8 +45,40 @@ pub enum ClientError {
     /// Server reported that this subscriber fell behind and must re-fetch the session snapshot.
     #[error("resync required (skipped {skipped} events)")]
     ResyncRequired { skipped: u64 },
+    /// Structured error returned by kithd with a stable [`ErrorCode`].
+    #[error("HTTP {status}: {}", error.message)]
+    Api { status: u16, error: ErrorPayload },
     #[error("server: {0}")]
     Server(String),
+}
+
+impl ClientError {
+    /// Structured error payload carried by or derived from this error, for localized UI rendering.
+    pub fn error_payload(&self) -> Option<ErrorPayload> {
+        match self {
+            Self::Unauthorized => Some(ErrorPayload::new(ErrorCode::Unauthorized, "authentication required")),
+            Self::Forbidden(msg) => Some(ErrorPayload::new(ErrorCode::Forbidden, msg)),
+            Self::NotFound(msg) => Some(ErrorPayload::new(ErrorCode::NotFound, msg)),
+            Self::Api { error, .. } => Some(error.clone()),
+            Self::Transport(_) | Self::ResyncRequired { .. } | Self::Server(_) => None,
+        }
+    }
+}
+
+/// Parse an HTTP error response body from kithd into a structured [`ClientError`].
+pub fn parse_api_error(status: u16, body: &str) -> ClientError {
+    let parsed = serde_json::from_str::<ErrorEnvelope>(body).ok().map(|env| env.error);
+    let fallback_msg = if body.is_empty() { status.to_string() } else { body.to_owned() };
+    let message = parsed.as_ref().map(|e| e.message.clone()).unwrap_or_else(|| fallback_msg.clone());
+    match status {
+        401 => ClientError::Unauthorized,
+        403 => ClientError::Forbidden(message),
+        404 => ClientError::NotFound(message),
+        _ => match parsed {
+            Some(error) => ClientError::Api { status, error },
+            None => ClientError::Server(format!("HTTP {status}: {fallback_msg}")),
+        },
+    }
 }
 
 /// `?Send` so the same trait works on single-threaded wasm.

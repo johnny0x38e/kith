@@ -116,6 +116,12 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// Check kithd, port, token, provider API key, and database health.
+    Doctor {
+        /// Output diagnostic results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -186,7 +192,7 @@ async fn main() -> ExitCode {
     let token = resolve_token(cli.token, &home);
     let ep = Endpoint { base_url: cli.url, token };
     let owner_locale = if cli.locale.as_deref().and_then(kith_protocol::locale::normalize_locale).is_none()
-        && !matches!(&cli.cmd, Cmd::Daemon { .. })
+        && !matches!(&cli.cmd, Cmd::Daemon { .. } | Cmd::Doctor { .. })
     {
         HttpSseTransport::new(ep.clone()).owner_config().await.ok().and_then(|config| config.locale)
     } else {
@@ -216,10 +222,11 @@ async fn main() -> ExitCode {
             match kith::run::execute_run(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
                 Ok(code) => ExitCode::from(code),
                 Err(err) => {
+                    let rendered = kith::localize_anyhow_error(locale, &err);
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
@@ -242,10 +249,11 @@ async fn main() -> ExitCode {
             match kith::chat::execute_chat(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
+                    let rendered = kith::localize_anyhow_error(locale, &err);
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
@@ -306,10 +314,11 @@ async fn main() -> ExitCode {
             match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
                     let msg = i18n.t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
@@ -349,10 +358,11 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
@@ -369,10 +379,11 @@ async fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
@@ -392,15 +403,31 @@ async fn main() -> ExitCode {
             match kith::plugin::execute_plugin(&client, mapped, locale, &mut stdout).await {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
+                    let rendered = kith::localize_anyhow_error(locale, &err);
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,
                         "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
                     ExitCode::from(1)
                 }
             }
+        }
+        Cmd::Doctor { json } => {
+            let report = kith::doctor::run_doctor(&home, &ep).await;
+            if json {
+                match serde_json::to_string_pretty(&report) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(err) => {
+                        eprintln!("{err}");
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                print!("{}", report.format_text());
+            }
+            if report.has_failures() { ExitCode::from(1) } else { ExitCode::SUCCESS }
         }
     }
 }

@@ -4,6 +4,7 @@
 
 pub mod audit;
 pub mod command;
+pub mod error;
 pub mod event;
 pub mod ids;
 pub mod locale;

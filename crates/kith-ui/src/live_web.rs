@@ -82,7 +82,7 @@ fn report_error(out: &LinkOut, error: ClientError) {
     if matches!(error, ClientError::Unauthorized) {
         reload_login();
     } else {
-        out.send(UiUpdate::Link(error.to_string()));
+        out.send(UiUpdate::Link(super::i18n::localize_client_error(&error)));
     }
 }
 
@@ -198,12 +198,12 @@ async fn memory_action(client: &FetchSse, out: &LinkOut, current: &SessionId, id
     match client.update_memory(id, &update).await {
         Ok(()) => {
             if let Err(err) = publish_memories(client, current, out).await {
-                out.send(UiUpdate::MemoryAction(Err(err.to_string())));
+                out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err))));
             } else {
                 out.send(UiUpdate::MemoryAction(Ok(())));
             }
         }
-        Err(err) => out.send(UiUpdate::MemoryAction(Err(err.to_string()))),
+        Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
     }
 }
 
@@ -237,7 +237,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             if matches!(result, Err(ClientError::Unauthorized)) {
                 reload_login();
             }
-            out.send(UiUpdate::ApprovalResult { id, result: result.map_err(|err| err.to_string()) });
+            out.send(UiUpdate::ApprovalResult {
+                id,
+                result: result.map_err(|err| super::i18n::localize_client_error(&err)),
+            });
             if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::AnswerQuestion { session, id, answer } => {
@@ -246,7 +249,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             if matches!(result, Err(ClientError::Unauthorized)) {
                 reload_login();
             }
-            out.send(UiUpdate::QuestionResult { id, result: result.map_err(|err| err.to_string()) });
+            out.send(UiUpdate::QuestionResult {
+                id,
+                result: result.map_err(|err| super::i18n::localize_client_error(&err)),
+            });
             if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::CancelQuestion { session, id } => {
@@ -255,7 +261,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             if matches!(result, Err(ClientError::Unauthorized)) {
                 reload_login();
             }
-            out.send(UiUpdate::QuestionResult { id, result: result.map_err(|err| err.to_string()) });
+            out.send(UiUpdate::QuestionResult {
+                id,
+                result: result.map_err(|err| super::i18n::localize_client_error(&err)),
+            });
             if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::Open { id, epoch } => {
@@ -288,7 +297,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                     }
                     out.send(UiUpdate::SessionAction(Ok(())));
                 }
-                Err(err) => out.send(UiUpdate::SessionAction(Err(err.to_string()))),
+                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -300,7 +309,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                     }
                     out.send(UiUpdate::SessionAction(Ok(())));
                 }
-                Err(err) => out.send(UiUpdate::SessionAction(Err(err.to_string()))),
+                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -341,27 +350,27 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                         CmdEffect::Reopen
                     }
                     Err(err) => {
-                        out.send(UiUpdate::SessionAction(Err(err.to_string())));
+                        out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::SessionAction(Err(err.to_string())));
+                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
                 CmdEffect::Stay
             }
         },
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
                 Ok(settings) => out.send(UiUpdate::ProviderSaved(Ok(settings))),
-                Err(err) => out.send(UiUpdate::ProviderSaved(Err(err.to_string()))),
+                Err(err) => out.send(UiUpdate::ProviderSaved(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::TestProvider(request) => {
             match client.test_provider(&request).await {
                 Ok(result) => out.send(UiUpdate::ProviderTest(Ok(result))),
-                Err(err) => out.send(UiUpdate::ProviderTest(Err(err.to_string()))),
+                Err(err) => out.send(UiUpdate::ProviderTest(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -369,7 +378,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             match client.save_owner_config(&config).await {
                 Ok(saved) => out.send(UiUpdate::ConfigSaved(Ok(saved))),
                 Err(err) => {
-                    let message = err.to_string();
+                    let message = super::i18n::localize_client_error(&err);
                     report_error(out, err);
                     out.send(UiUpdate::ConfigSaved(Err(message)));
                 }

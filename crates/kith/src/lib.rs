@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod daemon;
+pub mod doctor;
 pub mod plugin;
 pub mod run;
 pub mod service;
@@ -69,6 +70,23 @@ pub fn resolve_token(explicit: Option<String>, home: &Path) -> Option<String> {
     }
     let path = home.join("token");
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Render a [`kith_client::ClientError`] in `locale` when it carries a stable error code.
+pub fn localize_client_error(locale: &str, error: &kith_client::ClientError) -> String {
+    match error.error_payload() {
+        Some(payload) => kith_i18n::I18n::global().localize_error(locale, &payload),
+        None => error.to_string(),
+    }
+}
+
+/// Render an [`anyhow::Error`], localizing any wrapped [`kith_client::ClientError`].
+pub fn localize_anyhow_error(locale: &str, error: &anyhow::Error) -> String {
+    if let Some(client_err) = error.downcast_ref::<kith_client::ClientError>() {
+        localize_client_error(locale, client_err)
+    } else {
+        error.to_string()
+    }
 }
 
 /// Resolve CLI UI locale from the request, owner settings, or process environment.

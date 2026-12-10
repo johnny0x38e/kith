@@ -44,6 +44,11 @@ impl DataLayout {
     pub fn db_path(&self) -> PathBuf {
         self.home.join("kith.db")
     }
+
+    /// Directory containing rotating daemon log files (`<home>/logs/kithd.log`).
+    pub fn logs_dir(&self) -> PathBuf {
+        self.home.join("logs")
+    }
     /// Directory containing installed process/WASM plugins (`<home>/plugins/<id>/plugin.toml`).
     pub fn plugins_dir(&self) -> PathBuf {
         self.home.join("plugins")

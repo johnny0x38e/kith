@@ -299,16 +299,7 @@ impl FetchSse {
             Ok(text) => JsFuture::from(text).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
             Err(_) => String::new(),
         };
-        let message = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| if body.is_empty() { status.to_string() } else { body });
-        Err(match status {
-            401 => ClientError::Unauthorized,
-            403 => ClientError::Forbidden(message),
-            404 => ClientError::NotFound(message),
-            _ => ClientError::Server(format!("HTTP {status}: {message}")),
-        })
+        Err(crate::parse_api_error(status, &body))
     }
 }
 

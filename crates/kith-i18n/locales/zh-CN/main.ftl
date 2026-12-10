@@ -28,13 +28,20 @@ memory-confirm = 确认
 
 
 ## kithd 错误消息。线上传输的是稳定的错误码和参数，文本在这里本地化。
+error-unauthorized = 需要身份验证。
 error-forbidden = 你没有权限执行此操作。
 error-not-found = 未找到。
 error-conflict = 内容已更改，请刷新后重试。
+error-invalid-request = 请求参数无效。
 error-invalid-locale = 不支持的语言：{ $locale }。
 error-rate-limited = 请求过于频繁，请在 { $seconds } 秒后重试。
 error-provider-auth = 模型服务商拒绝了 API 密钥。
 error-context-overflow = 对话内容超出了该模型的上下文长度。
+error-invalid-manifest = 插件清单格式无效。
+error-capability-denied = 插件缺少该能力的授权。
+error-plugin-unavailable = 插件当前不可用。
+error-plugin-error = 插件执行失败。
+error-internal = 服务端内部错误。
 
 ## 桌面和 Web 的界面文案。键必须和 `kith-ui` 的查找一致。
 app-connected = kithd 已连接

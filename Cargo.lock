@@ -4299,9 +4299,11 @@ dependencies = [
  "kith-protocol",
  "kith-store",
  "kithd",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]
