@@ -5,7 +5,7 @@
 //! the second line of defence.
 
 use crate::{Store, StoreError, layout::DataLayout};
-use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus, events};
+use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::authz::{Action, authorize};
 use kith_protocol::event::{ResolvedBy, Usage};
 use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
@@ -15,7 +15,6 @@ use kith_protocol::model::{Principal, Profile, Role, User, Workspace, WorkspaceK
 use kith_protocol::permission::{Effect, Risk};
 use kith_protocol::profile::{ProfileConfig, ProfileTemplate};
 use rusqlite::{OptionalExtension, Row, params};
-use serde_json::json;
 
 type Result<T> = std::result::Result<T, StoreError>;
 
@@ -74,30 +73,8 @@ pub fn render_profile_config(cfg: &ProfileConfig) -> Result<String> {
 
 /// `(id, workspace_id, user_id, name, template_id, locked, config_toml, config_version)`.
 type ProfileRow = (String, String, String, String, Option<String>, bool, String, u32);
-/// `(event, actor_user_id, target_type, target_id)`.
-type AuditEventRow = (String, Option<String>, String, Option<String>);
 
 impl Store {
-    // ---- audit helper ---------------------------------------------------------------------------
-
-    #[expect(clippy::too_many_arguments)]
-    fn audit(
-        &self,
-        p: Option<&Principal>,
-        ws: &WorkspaceId,
-        event: &str,
-        target_type: &str,
-        target_id: &str,
-        detail: serde_json::Value,
-        now: i64,
-    ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO audit_log(workspace_id, actor_user_id, actor_profile_id, event, target_type, target_id, detail_json, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![ws.as_str(), p.map(|p| p.user_id.as_str()), p.map(|p| p.profile_id.as_str()), event, target_type, target_id, detail.to_string(), now],
-        )?;
-        Ok(())
-    }
-
     // ---- workspace / users ----------------------------------------------------------------------
 
     /// First-run setup (no principal exists yet): create the workspace and its first admin.
@@ -202,7 +179,7 @@ impl Store {
             .ok_or(StoreError::NotFound("workspace"))
     }
 
-    pub fn update_workspace_settings(&self, p: &Principal, settings: &WorkspaceSettings, now: i64) -> Result<()> {
+    pub fn update_workspace_settings(&self, p: &Principal, settings: &WorkspaceSettings, _now: i64) -> Result<()> {
         authorize(p, &Action::ManageWorkspace)?;
         checked_locale(&settings.default_locale)?;
         let text = serde_json::to_string(settings).map_err(|e| StoreError::Invalid(e.to_string()))?;
@@ -210,15 +187,7 @@ impl Store {
             "UPDATE workspaces SET settings_json = ?2 WHERE id = ?1",
             params![p.workspace_id.as_str(), text],
         )?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::WORKSPACE_SETTINGS_UPDATE,
-            "workspace",
-            p.workspace_id.as_str(),
-            json!({"settings": settings}),
-            now,
-        )
+        Ok(())
     }
 
     pub fn create_user(&self, p: &Principal, id: &UserId, display_name: &str, role: Role, now: i64) -> Result<User> {
@@ -234,7 +203,6 @@ impl Store {
             "INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1,?2,?3,?4,?5)",
             params![id.as_str(), p.workspace_id.as_str(), display_name, role_str(role), now],
         )?;
-        self.audit(Some(p), &p.workspace_id, events::USER_CREATE, "user", id.as_str(), json!({"role": role}), now)?;
         Ok(User {
             id: id.clone(),
             workspace_id: p.workspace_id.clone(),
@@ -340,15 +308,6 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::PROFILE_CREATE,
-            "profile",
-            id.as_str(),
-            json!({"owner": owner, "template": template.id}),
-            now,
-        )?;
         self.get_profile(p, id)
     }
 
@@ -404,15 +363,6 @@ impl Store {
                 "profile {id} changed (expected config_version {expected_version})"
             )));
         }
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::PROFILE_CONFIG_UPDATE,
-            "profile",
-            id.as_str(),
-            json!({"owner": cur.user_id, "from_version": expected_version}),
-            now,
-        )?;
         self.get_profile(p, id)
     }
 
@@ -553,17 +503,6 @@ impl Store {
             "UPDATE memories SET status = 'active', confirmed_by_user_id = ?3, confirmed_at = ?4, updated_at = ?4 WHERE workspace_id = ?1 AND id = ?2",
             params![p.workspace_id.as_str(), id, p.user_id.as_str(), now],
         )?;
-        if m.scope == MemoryScope::Workspace {
-            self.audit(
-                Some(p),
-                &p.workspace_id,
-                events::WORKSPACE_MEMORY_CONFIRM,
-                "memory",
-                id,
-                json!({"proposed_by": m.provenance.created_by_user}),
-                now,
-            )?;
-        }
         self.get_memory(&p.workspace_id, id)
     }
 
@@ -781,17 +720,6 @@ impl Store {
                 params![p.workspace_id.as_str(), id, content, now],
             )?;
         }
-        if m.scope == MemoryScope::Workspace {
-            self.audit(
-                Some(p),
-                &p.workspace_id,
-                events::WORKSPACE_MEMORY_UPDATE,
-                "memory",
-                id,
-                json!({"edited_by": p.user_id}),
-                now,
-            )?;
-        }
         self.get_memory(&p.workspace_id, id)
     }
 
@@ -814,17 +742,6 @@ impl Store {
             "UPDATE memories SET status = 'archived', updated_at = ?3 WHERE workspace_id = ?1 AND id = ?2",
             params![p.workspace_id.as_str(), id, now],
         )?;
-        if m.scope == MemoryScope::Workspace {
-            self.audit(
-                Some(p),
-                &p.workspace_id,
-                events::WORKSPACE_MEMORY_ARCHIVE,
-                "memory",
-                id,
-                json!({"archived_by": p.user_id}),
-                now,
-            )?;
-        }
         self.get_memory(&p.workspace_id, id)
     }
 
@@ -926,16 +843,6 @@ impl Store {
             });
         }
         Ok(out)
-    }
-
-    /// Admin-only: newest administrative events.
-    pub fn list_audit_events(&self, p: &Principal, limit: usize) -> Result<Vec<AuditEventRow>> {
-        authorize(p, &Action::ReadAudit { subject: None })?;
-        let mut st = self.conn.prepare("SELECT event, actor_user_id, COALESCE(target_type,''), target_id FROM audit_log WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
-        let rows = st.query_map(params![p.workspace_id.as_str(), limit as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     // ---- usage (per person) ---------------------------------------------------------------------

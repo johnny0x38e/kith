@@ -1,6 +1,4 @@
-//! Audit vocabulary. Two append-only streams:
-//! * `tool_calls`: one row per tool call (who, which profile, what, outcome) - [`ToolCallRecord`];
-//! * `audit_log`: administrative/security events (user/role/profile/rule/memory/schedule changes).
+//! Tool-call audit vocabulary.
 
 use crate::event::ResolvedBy;
 use crate::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
@@ -61,15 +59,4 @@ pub struct ToolCallRecord {
     pub finished_at: Option<i64>,
     /// Truncated output / error text (<= 500 chars). Full output stays in the session entry.
     pub output_summary: Option<String>,
-}
-
-/// Kinds written to `audit_log`.
-pub mod events {
-    pub const USER_CREATE: &str = "user.create";
-    pub const PROFILE_CREATE: &str = "profile.create";
-    pub const PROFILE_CONFIG_UPDATE: &str = "profile.config_update";
-    pub const WORKSPACE_SETTINGS_UPDATE: &str = "workspace.settings_update";
-    pub const WORKSPACE_MEMORY_CONFIRM: &str = "workspace_memory.confirm";
-    pub const WORKSPACE_MEMORY_UPDATE: &str = "workspace_memory.update";
-    pub const WORKSPACE_MEMORY_ARCHIVE: &str = "workspace_memory.archive";
 }

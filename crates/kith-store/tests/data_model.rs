@@ -410,7 +410,8 @@ fn workspace_memory_needs_confirmation_and_records_its_source() {
         "the kids template turns shared memory off"
     );
     assert!(matches!(h.store.confirm_memory(&h.mom, "m1", T), Err(StoreError::Conflict(_))));
-    assert!(h.store.list_audit_events(&h.admin, 50).unwrap().iter().any(|e| e.0 == "workspace_memory.confirm"));
+    let legacy_events: i64 = h.store.conn.query_row("SELECT count(*) FROM audit_log", [], |row| row.get(0)).unwrap();
+    assert_eq!(legacy_events, 0);
 }
 
 #[test]
@@ -562,8 +563,6 @@ fn tool_call_records_are_append_only_and_complete_once() {
     let rows = h.store.list_tool_calls(&h.admin, None, 10).unwrap();
     assert_eq!(rows.iter().find(|r| r.id == "tc2").unwrap().status, ToolCallStatus::Abandoned);
     assert_eq!(rows.iter().find(|r| r.id == "tc1").unwrap().status, ToolCallStatus::Error);
-    assert!(h.store.conn.execute("DELETE FROM audit_log", []).is_err());
-    assert!(h.store.conn.execute("UPDATE audit_log SET event = 'x'", []).is_err());
 }
 
 #[test]
