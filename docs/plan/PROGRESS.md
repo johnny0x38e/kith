@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-146：Anthropic prompt caching
+### K-146：Anthropic prompt caching（`d3cdef7`）
 
 - `anthropic/request.rs` 为工具定义末尾、系统提示词、独立记忆块以及消息历史末尾的可缓存内容块设置 `cache_control: { "type": "ephemeral" }`（每次请求最多 4 个断点），跳过 `thinking` / `redacted_thinking` 块。
 - `Usage` 与 `usage_records` 新增 `cache_write_tokens` 字段，`anthropic/stream.rs` 同时记录 `cache_read_input_tokens` 与 `cache_creation_input_tokens`；`TokenPricing` 为 Claude 系列按 0.1× 缓存读、1.25× 缓存写计费。
