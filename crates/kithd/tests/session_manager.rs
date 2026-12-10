@@ -54,7 +54,7 @@ impl TestEnv {
         store
             .create_profile(&boot, &admin_uid, &admin_pid, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), 100)
             .unwrap();
-        store.create_user(&boot, &member_uid, "Member", Role::Member, 100).unwrap();
+        store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, 'Member', 'member', 100)", [member_uid.as_str(), ws.as_str()]).unwrap();
         store
             .create_profile(&boot, &member_uid, &member_pid, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), 100)
             .unwrap();

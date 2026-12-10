@@ -26,13 +26,6 @@ fn effect_str(e: Effect) -> &'static str {
     }
 }
 
-fn role_str(r: Role) -> &'static str {
-    match r {
-        Role::Admin => "admin",
-        Role::Member => "member",
-    }
-}
-
 fn parse_role(s: &str) -> Role {
     if s == "admin" { Role::Admin } else { Role::Member }
 }
@@ -188,29 +181,6 @@ impl Store {
             params![p.workspace_id.as_str(), text],
         )?;
         Ok(())
-    }
-
-    pub fn create_user(&self, p: &Principal, id: &UserId, display_name: &str, role: Role, now: i64) -> Result<User> {
-        authorize(p, &Action::ManageUsers)?;
-        let kind = self.get_workspace(p)?.kind;
-        if !kind.allows_multiple_users() {
-            return Err(StoreError::Invalid("a personal workspace has exactly one user".into()));
-        }
-        if role == Role::Member && !kind.allows_member_role() {
-            return Err(StoreError::Invalid("a personal workspace user must be an admin".into()));
-        }
-        self.conn.execute(
-            "INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1,?2,?3,?4,?5)",
-            params![id.as_str(), p.workspace_id.as_str(), display_name, role_str(role), now],
-        )?;
-        Ok(User {
-            id: id.clone(),
-            workspace_id: p.workspace_id.clone(),
-            display_name: display_name.into(),
-            role,
-            locale: None,
-            disabled_at: None,
-        })
     }
 
     /// Resolve an authenticated (workspace, user, profile) triple into a [`Principal`]. Fails unless the

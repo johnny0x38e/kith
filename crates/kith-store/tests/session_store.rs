@@ -43,7 +43,7 @@ fn setup() -> (StoreHandle, Principal, Principal, SessionId) {
     };
     store.create_profile(&boot, &dad_id, &dad_prof, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), T).unwrap();
     let dad = store.principal(&ws, &dad_id, &dad_prof).unwrap();
-    store.create_user(&dad, &mom_id, "Mom", UserRole::Member, T).unwrap();
+    store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, 'Mom', 'member', 1000)", [mom_id.as_str(), ws.as_str()]).unwrap();
     store.create_profile(&dad, &mom_id, &mom_prof, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
     let mom = store.principal(&ws, &mom_id, &mom_prof).unwrap();
 

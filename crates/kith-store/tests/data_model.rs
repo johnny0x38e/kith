@@ -42,8 +42,9 @@ fn household(kind: WorkspaceKind) -> Home {
         .create_profile(&boot, &uid("dad"), &pid("dad-coding"), "coding", &template_by_id(TEMPLATE_CODING).unwrap(), T)
         .unwrap();
     let admin = store.principal(&ws, &uid("dad"), &pid("dad-coding")).unwrap();
-    store.create_user(&admin, &uid("mom"), "Mom", Role::Member, T).unwrap();
-    store.create_user(&admin, &uid("kid"), "Kid", Role::Member, T).unwrap();
+    for (id, name) in [("mom", "Mom"), ("kid", "Kid")] {
+        store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, ?3, 'member', 1000)", [id, ws.as_str(), name]).unwrap();
+    }
     store
         .create_profile(&admin, &uid("mom"), &pid("mom-daily"), "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T)
         .unwrap();
@@ -85,9 +86,6 @@ fn is_forbidden<V: std::fmt::Debug>(r: Result<V, StoreError>) -> bool {
 fn is_not_found<V: std::fmt::Debug>(r: Result<V, StoreError>) -> bool {
     matches!(r, Err(StoreError::NotFound(_)))
 }
-fn is_invalid<V: std::fmt::Debug>(r: Result<V, StoreError>) -> bool {
-    matches!(r, Err(StoreError::Invalid(_)))
-}
 
 /// A first-run personal workspace: one admin, one daily profile, no other users.
 fn personal() -> (Store, Principal) {
@@ -106,9 +104,8 @@ fn personal() -> (Store, Principal) {
 // ---- users / roles ----------------------------------------------------------------------------
 
 #[test]
-fn only_admins_manage_users_and_workspace_settings() {
+fn only_admins_manage_workspace_settings() {
     let h = household(WorkspaceKind::Household);
-    assert!(is_forbidden(h.store.create_user(&h.mom, &uid("x"), "X", Role::Member, T)));
     assert!(is_forbidden(h.store.update_workspace_settings(
         &h.kid,
         &WorkspaceSettings::defaults_for(WorkspaceKind::Team),
@@ -143,8 +140,6 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
     let ws = store.get_workspace(&me).unwrap();
     assert_eq!(ws.kind, WorkspaceKind::Personal);
     assert_eq!(ws.settings.shared_memory_confirmation, SharedMemoryConfirmation::Author);
-    assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Member, T)));
-    assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Admin, T)));
     // schema-level too: raw SQL cannot sneak a second user or a member role in
     assert!(
         store

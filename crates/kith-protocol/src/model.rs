@@ -29,21 +29,13 @@ pub enum WorkspaceKind {
     Personal,
     /// Family. A few users, high trust; shared memory is the family notebook.
     Household,
-    /// Small business. Admin-controlled plugins/policies, audit log matters.
+    /// Legacy team workspace.
     Team,
 }
 
 impl WorkspaceKind {
     /// First-run default: a single-user personal workspace.
     pub const DEFAULT: Self = Self::Personal;
-
-    pub fn allows_multiple_users(self) -> bool {
-        !matches!(self, Self::Personal)
-    }
-
-    pub fn allows_member_role(self) -> bool {
-        self.allows_multiple_users()
-    }
 }
 
 /// Who must confirm a write to the shared (workspace) memory layer.
