@@ -377,6 +377,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn renders_valid_launchd_plist_with_xml_escaping() {
         let mut spec = sample_spec();
@@ -389,6 +390,7 @@ mod tests {
         assert!(plist.contains("<string>127.0.0.1:7433</string>"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn renders_valid_systemd_user_unit() {
         let unit = render_systemd_unit(&sample_spec());
