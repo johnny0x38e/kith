@@ -10,6 +10,7 @@ pub mod handle;
 pub mod layout;
 pub mod memory_markdown;
 pub mod memory_plugin;
+pub mod owner_audit_repo;
 pub mod owner_session_repo;
 pub mod project_repo;
 pub mod repo;

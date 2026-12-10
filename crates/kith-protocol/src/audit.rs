@@ -1,7 +1,7 @@
 //! Tool-call audit vocabulary.
 
 use crate::event::ResolvedBy;
-use crate::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
+use crate::ids::{ProfileId, ProjectId, SessionId, ToolCallId, UserId, WorkspaceId};
 use crate::permission::Risk;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,27 @@ impl ToolCallStatus {
     pub fn is_final(self) -> bool {
         self != ToolCallStatus::Started
     }
+}
+
+/// A tool-call record associated with one project and session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerToolCallRecord {
+    pub id: String,
+    pub project_id: ProjectId,
+    pub session_id: SessionId,
+    pub subagent: Option<String>,
+    pub tool_call_id: ToolCallId,
+    pub tool: String,
+    pub action: String,
+    pub resource: String,
+    pub risk: Risk,
+    pub summary: String,
+    pub decision: AuditDecision,
+    pub decided_by: ResolvedBy,
+    pub started_at: i64,
+    pub status: ToolCallStatus,
+    pub finished_at: Option<i64>,
+    pub output_summary: Option<String>,
 }
 
 /// Who did what. Written *before* the tool runs (`status = Started`) and completed afterwards.
