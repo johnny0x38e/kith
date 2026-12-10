@@ -10,9 +10,9 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
-use kith_protocol::permission::{PermissionMode, PermissionReply};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +33,11 @@ struct ListSessionsBody {
 #[derive(Deserialize)]
 struct ListProjectsBody {
     projects: Vec<Project>,
+}
+
+#[derive(Deserialize)]
+struct ListRulesBody {
+    rules: Vec<PermissionRule>,
 }
 
 impl HttpSseTransport {
@@ -110,6 +115,27 @@ impl HttpSseTransport {
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn list_rules(&self) -> Result<Vec<PermissionRule>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/rules")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body: ListRulesBody =
+            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        Ok(body.rules)
+    }
+
+    pub async fn delete_rule(&self, id: &RuleId) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/rules/{id}"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
     }
 
     pub async fn save_owner_config(

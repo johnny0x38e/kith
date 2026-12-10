@@ -1,6 +1,6 @@
 //! Permission vocabulary shared by core (decides) and clients (render prompts / answer).
 
-use crate::ids::{PermissionRequestId, SessionId, ToolCallId};
+use crate::ids::{PermissionRequestId, RuleId, SessionId, ToolCallId};
 use serde::{Deserialize, Serialize};
 
 /// Blast-radius tiers. See docs/architecture.md §7.
@@ -80,4 +80,19 @@ pub enum RuleScope {
     Session,
     Project,
     Global,
+}
+
+/// A permission rule stored in the database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub id: RuleId,
+    pub scope: RuleScope,
+    /// Project or session id; `None` for global rules.
+    #[serde(default)]
+    pub owner_id: Option<String>,
+    pub effect: Effect,
+    pub action: String,
+    pub resource: String,
+    pub origin: String,
+    pub created_at: i64,
 }

@@ -17,6 +17,7 @@ use kith_client::SessionSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
+use kith_protocol::permission::PermissionRule;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -42,6 +43,7 @@ pub struct AppView {
     pub(super) sessions: Vec<SessionSummary>,
     pub(super) projects: Vec<Project>,
     pub(super) owner_config: OwnerConfig,
+    pub(super) rules: Vec<PermissionRule>,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -97,6 +99,7 @@ impl AppView {
             sessions: Vec::new(),
             projects: Vec::new(),
             owner_config: OwnerConfig::default(),
+            rules: Vec::new(),
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -295,6 +298,7 @@ impl AppView {
             }
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Projects(projects) => self.projects = projects,
+            UiUpdate::Rules(rules) => self.rules = rules,
             UiUpdate::OwnerConfig(config) => {
                 self.apply_owner_config(config, window, cx);
             }

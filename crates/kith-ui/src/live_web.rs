@@ -6,10 +6,10 @@ use futures::{FutureExt, StreamExt};
 use gloo_timers::future::TimeoutFuture;
 use kith_client::{ClientError, CreatedSession, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
-use kith_protocol::permission::PermissionReply;
+use kith_protocol::permission::{PermissionReply, PermissionRule};
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
@@ -20,6 +20,8 @@ pub(super) enum UiCmd {
     Open { id: SessionId, epoch: u64 },
     Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
     SaveConfig(OwnerConfig),
+    DeleteRule(RuleId),
+    RefreshRules,
 }
 
 #[derive(Debug)]
@@ -31,6 +33,7 @@ pub(super) enum UiUpdate {
     Projects(Vec<Project>),
     OwnerConfig(OwnerConfig),
     ConfigSaved(Result<OwnerConfig, String>),
+    Rules(Vec<PermissionRule>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -92,8 +95,14 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
     }
 }
 
+async fn publish_rules(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::Rules(client.list_rules().await?));
+    Ok(())
+}
+
 async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Projects(client.list_projects().await?));
+    publish_rules(client, out).await?;
     let sessions = client.list_sessions(None, Some(50)).await?;
     out.send(UiUpdate::Sessions(sessions));
     Ok(())
@@ -111,6 +120,7 @@ async fn create_session(client: &FetchSse, project: Option<Project>) -> Result<C
 async fn connect(client: &FetchSse, out: &LinkOut) -> Result<SessionId, ClientError> {
     client.healthz().await?;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
+    publish_rules(client, out).await?;
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
@@ -185,6 +195,23 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             out.epoch = epoch;
             *current = id;
             CmdEffect::Reopen
+        }
+        UiCmd::DeleteRule(id) => {
+            match client.delete_rule(&id).await {
+                Ok(()) => {
+                    if let Err(err) = publish_rules(client, out).await {
+                        report_error(out, err);
+                    }
+                }
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshRules => {
+            if let Err(err) = publish_rules(client, out).await {
+                report_error(out, err);
+            }
+            CmdEffect::Stay
         }
         UiCmd::SaveConfig(config) => {
             match client.save_owner_config(&config).await {

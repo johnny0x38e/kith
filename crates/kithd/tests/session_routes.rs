@@ -945,3 +945,45 @@ async fn ask_user_question_can_be_answered_or_interrupted_via_http() {
     let snap: SessionSnapshot = serde_json::from_value(snap_body).unwrap();
     assert!(snap.pending_questions.is_empty());
 }
+
+#[tokio::test]
+async fn stored_rules_require_owner_authentication_and_can_be_deleted() {
+    use kith_protocol::ids::RuleId;
+    use kith_protocol::permission::{Effect, RuleScope};
+    use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
+
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let stored = env
+        .sessions
+        .store()
+        .call(|store| {
+            PermissionRuleRepository::new(&store.conn).insert(NewPermissionRule {
+                id: &RuleId::new("r1"),
+                scope: RuleScope::Global,
+                owner_id: None,
+                effect: Effect::Allow,
+                action: "fs.write",
+                resource: "*",
+                origin: "user",
+                created_at: 1,
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored.scope, RuleScope::Global);
+    let (status, _) = send_json(&app, Method::GET, "/v1/rules", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send_json(&app, Method::GET, "/v1/rules", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rules"][0]["action"], "fs.write");
+    assert_eq!(body["rules"][0]["scope"], "global");
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/rules/r1", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/rules/r1", None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, "/v1/rules", None, None).await;
+    assert!(body["rules"].as_array().unwrap().is_empty());
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/rules/r1", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

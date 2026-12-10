@@ -13,13 +13,13 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
-use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
-use kith_protocol::permission::{PermissionMode, PermissionReply};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,6 +172,11 @@ pub struct ListProjectsResponse {
     pub projects: Vec<Project>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListRulesResponse {
+    pub rules: Vec<PermissionRule>,
+}
+
 /// Optional query parameters for `GET /v1/sessions/{id}/events`.
 #[derive(Debug, Default, Deserialize)]
 pub struct EventsQuery {
@@ -268,6 +273,8 @@ fn api_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
         .route("/v1/config", get(owner_config).put(save_owner_config))
+        .route("/v1/rules", get(list_rules))
+        .route("/v1/rules/{id}", delete(delete_rule))
         .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -342,6 +349,25 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
     Ok(Json(state.sessions.owner_config().await?))
+}
+
+async fn list_rules(State(state): State<AppState>) -> Result<Json<ListRulesResponse>, ApiError> {
+    let rules = state
+        .sessions
+        .store()
+        .call(|store| kith_store::permission_repo::PermissionRuleRepository::new(&store.conn).list_all())
+        .await?;
+    Ok(Json(ListRulesResponse { rules }))
+}
+
+async fn delete_rule(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    let id = RuleId::new(id);
+    let deleted = state
+        .sessions
+        .store()
+        .call(move |store| kith_store::permission_repo::PermissionRuleRepository::new(&store.conn).delete(&id))
+        .await?;
+    if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound("rule".into())) }
 }
 
 async fn save_owner_config(

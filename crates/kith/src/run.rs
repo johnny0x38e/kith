@@ -62,10 +62,18 @@ pub fn exit_code_for_stop(reason: StopReason) -> u8 {
 ///
 /// - `a` / `y` / `yes` / `allow` -> `AllowOnce`
 /// - `A` / `always` -> `AllowAlways` at `RuleScope::Session` matching `resource`
+/// - `p` / `project` -> `AllowAlways` at `RuleScope::Project`
+/// - `g` / `global` -> `AllowAlways` at `RuleScope::Global`
 /// - `d <reason>` / `deny <reason>` -> `Deny { reason: Some(...) }`
 /// - `d` / `n` / `no` / `deny` / empty / EOF -> `Deny { reason: None }`
 pub fn parse_approval_input(line: &str, resource: &str) -> PermissionReply {
     let trimmed = line.trim();
+    if trimmed.eq_ignore_ascii_case("p") || trimmed.eq_ignore_ascii_case("project") {
+        return PermissionReply::AllowAlways { rule_scope: RuleScope::Project, pattern: resource.to_string() };
+    }
+    if trimmed.eq_ignore_ascii_case("g") || trimmed.eq_ignore_ascii_case("global") {
+        return PermissionReply::AllowAlways { rule_scope: RuleScope::Global, pattern: resource.to_string() };
+    }
     if trimmed == "A" || trimmed.eq_ignore_ascii_case("always") {
         return PermissionReply::AllowAlways { rule_scope: RuleScope::Session, pattern: resource.to_string() };
     }
@@ -497,6 +505,14 @@ mod tests {
         assert_eq!(
             parse_approval_input("A\n", "/tmp/a"),
             PermissionReply::AllowAlways { rule_scope: RuleScope::Session, pattern: "/tmp/a".into() }
+        );
+        assert_eq!(
+            parse_approval_input("p\n", "/tmp/a"),
+            PermissionReply::AllowAlways { rule_scope: RuleScope::Project, pattern: "/tmp/a".into() }
+        );
+        assert_eq!(
+            parse_approval_input("global", "/tmp/a"),
+            PermissionReply::AllowAlways { rule_scope: RuleScope::Global, pattern: "/tmp/a".into() }
         );
         assert_eq!(parse_approval_input("d\n", "/tmp/a"), PermissionReply::Deny { reason: None });
         assert_eq!(parse_approval_input("", "/tmp/a"), PermissionReply::Deny { reason: None });

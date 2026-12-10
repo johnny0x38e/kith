@@ -7,7 +7,7 @@ use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProjectId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProjectId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use crate::{
     ClientError, CreateSessionOpts, CreatedSession, Endpoint, SendResult, SessionSnapshot, SessionSummary,
     SetModeResult, Transport,
 };
-use kith_protocol::permission::{PermissionMode, PermissionReply};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 
 /// Browser transport using fetch and a streaming response body.
 #[derive(Clone)]
@@ -65,6 +65,20 @@ impl FetchSse {
 
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         self.json("GET", "/v1/config", None).await
+    }
+
+    pub async fn list_rules(&self) -> Result<Vec<PermissionRule>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            rules: Vec<PermissionRule>,
+        }
+        let body: Body = self.json("GET", "/v1/rules", None).await?;
+        Ok(body.rules)
+    }
+
+    pub async fn delete_rule(&self, id: &RuleId) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/rules/{id}"), None, None, None).await?;
+        Ok(())
     }
 
     pub async fn save_owner_config(

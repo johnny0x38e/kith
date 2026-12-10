@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use kith_core::agent::{Agent, AgentConfig, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
-use kith_core::permission::{Approver, PermissionEngine};
+use kith_core::permission::{Approver, PermissionEngine, Rule};
 use kith_core::provider::{Provider, ProviderRegistry};
 use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
 use kith_core::subagent::tighten;
@@ -17,12 +17,13 @@ use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
-use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest};
+use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_store::layout::DataLayout;
 use kith_store::owner_session_repo::{NewOwnerSession, OwnerSession as SessionMeta, OwnerSessionRepository};
+use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
 use kith_store::project_repo::ProjectRepository;
 use kith_store::{BuiltinMemoryPlugin, EventSequencer, SessionStatus, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
@@ -353,6 +354,12 @@ impl UserQuestionBroker for SessionQuestionBroker {
     }
 }
 
+struct LiveSessionInputs {
+    messages: Vec<Message>,
+    resumed: bool,
+    rules: Vec<Rule>,
+}
+
 struct LiveSession {
     id: SessionId,
     store: StoreHandle,
@@ -528,6 +535,18 @@ impl SessionManager {
         &self.inner.plugins
     }
 
+    fn next_rule_id() -> Result<RuleId, SessionError> {
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random)
+            .map_err(|err| StoreError::Io(std::io::Error::other(format!("OS RNG failed: {err}"))))?;
+        let mut suffix = String::with_capacity(24);
+        for byte in random {
+            use std::fmt::Write as _;
+            let _ = write!(suffix, "{byte:02x}");
+        }
+        Ok(RuleId::new(format!("r-{}-{suffix}", now_ms())))
+    }
+
     fn next_session_id() -> Result<SessionId, SessionError> {
         let mut random = [0u8; 12];
         getrandom::fill(&mut random)
@@ -608,7 +627,14 @@ impl SessionManager {
             })
             .await?;
 
-        let live = self.build_live_session(&config, &meta, provider, bare_model, Vec::new(), false);
+        let rules = self.load_rules(&meta.project_id, &meta.id).await?;
+        let live = self.build_live_session(
+            &config,
+            &meta,
+            provider,
+            bare_model,
+            LiveSessionInputs { messages: Vec::new(), resumed: false, rules },
+        );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(session_id, live);
         Ok(meta)
@@ -796,6 +822,17 @@ impl SessionManager {
         Ok(false)
     }
 
+    async fn load_rules(&self, project: &ProjectId, session: &SessionId) -> Result<Vec<Rule>, SessionError> {
+        let project = project.clone();
+        let session = session.clone();
+        let rules = self
+            .inner
+            .store
+            .call(move |store| PermissionRuleRepository::new(&store.conn).list_for_session(&project, &session))
+            .await?;
+        Ok(rules.into_iter().map(|rule| Rule::new(rule.effect, rule.scope, &rule.action, &rule.resource)).collect())
+    }
+
     /// Answer a pending permission prompt for `session_id`.
     pub async fn resolve_permission(
         &self,
@@ -804,6 +841,46 @@ impl SessionManager {
         reply: PermissionReply,
     ) -> Result<(), SessionError> {
         let live = self.get_or_load(session_id).await?;
+        let pending = {
+            let approvals = live.approvals.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            approvals.get(request_id).map(|approval| approval.request.clone())
+        };
+        if let Some(request) = pending
+            && let PermissionReply::AllowAlways { rule_scope, pattern } = &reply
+        {
+            let session = session_id.clone();
+            let meta = self
+                .inner
+                .store
+                .call(move |store| {
+                    OwnerSessionRepository::new(&store.conn).get(&session)?.ok_or(StoreError::NotFound("session"))
+                })
+                .await?;
+            let (scope, owner_id) = match rule_scope {
+                RuleScope::Global => (RuleScope::Global, None),
+                RuleScope::Project => (RuleScope::Project, Some(meta.project_id.as_str().to_owned())),
+                RuleScope::Session => (RuleScope::Session, Some(session_id.as_str().to_owned())),
+            };
+            let id = Self::next_rule_id()?;
+            let action = request.action;
+            let resource = pattern.clone();
+            self.inner
+                .store
+                .call(move |store| {
+                    PermissionRuleRepository::new(&store.conn).insert(NewPermissionRule {
+                        id: &id,
+                        scope,
+                        owner_id: owner_id.as_deref(),
+                        effect: Effect::Allow,
+                        action: &action,
+                        resource: &resource,
+                        origin: "user",
+                        created_at: now_ms(),
+                    })?;
+                    Ok(())
+                })
+                .await?;
+        }
 
         live.approvals.resolve(request_id, reply)
     }
@@ -1006,7 +1083,14 @@ impl SessionManager {
             .resolve(meta.model.as_deref())
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
-        let candidate = self.build_live_session(&config, &meta, provider, bare_model, messages, resumed);
+        let rules = self.load_rules(&meta.project_id, &meta.id).await?;
+        let candidate = self.build_live_session(
+            &config,
+            &meta,
+            provider,
+            bare_model,
+            LiveSessionInputs { messages, resumed, rules },
+        );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
     }
@@ -1039,9 +1123,9 @@ impl SessionManager {
         meta: &SessionMeta,
         provider: Arc<dyn Provider>,
         bare_model: String,
-        messages: Vec<Message>,
-        resumed: bool,
+        inputs: LiveSessionInputs,
     ) -> Arc<LiveSession> {
+        let LiveSessionInputs { messages, resumed, rules } = inputs;
         let hub = Arc::new(EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
@@ -1114,7 +1198,7 @@ impl SessionManager {
         agent.config = agent_cfg;
 
         let cwd = meta.cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| self.inner.config.default_cwd.clone());
-        let engine = PermissionEngine::new(meta.permission_mode, vec![]);
+        let engine = PermissionEngine::new(meta.permission_mode, rules);
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
         state.project_id = Some(meta.project_id.clone());

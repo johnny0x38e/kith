@@ -104,7 +104,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 - `permission_rules.scope` 取 `global`、`project`、`session`；`owner_id` 对应项目 ID 或会话 ID（global 为空）。
 - 「总是允许」由客户端选择 scope（本会话 / 本项目 / 全局）和 pattern，kithd 写入对应层；不再校验「谁有权写该 scope」。
 - deny 绝对优先、同层后写者优先的评估顺序不变（architecture §7.2）。
-- 现状：kithd 创建会话时传给引擎的规则是空的（`kithd/src/session.rs` 里的 `vec![]`），「总是允许」也不落库。K-132 负责持久化与加载。
+- kithd 创建和恢复会话时从 `permission_rules` 读取 global / project / session 三层规则；「总是允许」写入所选层，重启后仍生效。`GET /v1/rules` 可查看，`DELETE /v1/rules/{id}` 可删除。
 - 受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）的写入永远 `Ask`，除非规则显式允许；文件工具的路径边界见 K-133。
 
 ## 6.1 工作模式与插件开关（2026-12-09 提出，设计待详细讨论）
@@ -158,7 +158,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 存储、协议、core、kithd 和记忆插件已使用单 owner 模型；旧身份表、接口和类型已移除。两层记忆的检索、待审和 Markdown 镜像已实现。会话创建时按 Git 根或工作目录登记项目并保存 owner 配置快照。`GET /v1/projects` 按最近使用时间返回项目；`GET /v1/sessions` 可按项目过滤。
 
-M3.5 只剩回归（K-131）。权限规则持久化和路径边界分别由 K-132、K-133 处理。
+M3.5 已完成。文件工具的路径边界由 K-133 处理。
 
 ## 10. 决定记录
 

@@ -8,12 +8,20 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::permission::PermissionMode;
+use kith_protocol::permission::{PermissionMode, RuleScope};
 
 pub(super) struct SettingsPage {
     model: Entity<InputState>,
     mode: PermissionMode,
     pub(super) error: Option<String>,
+}
+
+fn scope_key(scope: RuleScope) -> &'static str {
+    match scope {
+        RuleScope::Global => "settings-rule-scope-global",
+        RuleScope::Project => "settings-rule-scope-project",
+        RuleScope::Session => "settings-rule-scope-session",
+    }
 }
 
 const MODES: [PermissionMode; 5] = [
@@ -33,6 +41,7 @@ impl AppView {
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
         let mode = self.owner_config.permissions.mode;
         self.settings = Some(SettingsPage { model, mode, error: None });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         cx.notify();
     }
 
@@ -88,6 +97,32 @@ impl AppView {
                     })),
             );
         }
+        let mut saved_rules = v_flex().gap_1();
+        if self.rules.is_empty() {
+            saved_rules = saved_rules.child(div().text_xs().child(t("settings-rules-empty")));
+        }
+        for (index, rule) in self.rules.iter().enumerate() {
+            let id = rule.id.clone();
+            saved_rules = saved_rules.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().text_xs().child(format!(
+                        "{} · {} · {}",
+                        t(scope_key(rule.scope)),
+                        rule.action,
+                        rule.resource
+                    )))
+                    .child(Button::new(("delete-rule", index)).small().label(t("settings-rule-delete")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            );
+        }
         let mut body = v_flex()
             .p_5()
             .gap_3()
@@ -105,6 +140,8 @@ impl AppView {
             .child(Input::new(&page.model))
             .child(t("settings-default-mode"))
             .child(modes)
+            .child(div().font_semibold().child(t("settings-rules")))
+            .child(saved_rules)
             .when_some(page.error.as_ref(), |el, err| el.child(div().text_color(cx.theme().danger).child(err.clone())))
             .child(
                 h_flex()

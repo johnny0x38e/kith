@@ -24,6 +24,7 @@ pub(super) struct ApprovalForm {
     diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
+    rule_scope: RuleScope,
     confirming_rule: bool,
     submitting: bool,
     error: Option<String>,
@@ -39,7 +40,17 @@ impl ApprovalForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
-        Self { request, session, diff, tx, reason, confirming_rule: false, submitting: false, error: None }
+        Self {
+            request,
+            session,
+            diff,
+            tx,
+            reason,
+            rule_scope: RuleScope::Session,
+            confirming_rule: false,
+            submitting: false,
+            error: None,
+        }
     }
 
     fn submit(&mut self, reply: PermissionReply, cx: &mut Context<Self>) {
@@ -136,8 +147,25 @@ impl Render for ApprovalForm {
         }
         let button = |id, label| Button::new(id).small().disabled(self.submitting).label(t(label));
         if self.confirming_rule {
+            let scope = |index: usize, label, value: RuleScope| {
+                Button::new(("approval-scope", index))
+                    .small()
+                    .selected(self.rule_scope == value)
+                    .label(t(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.rule_scope = value;
+                        cx.notify();
+                    }))
+            };
             body = body
-                .child(t("approval-scope-session"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(scope(0, "approval-scope-session", RuleScope::Session))
+                        .child(scope(1, "approval-scope-project", RuleScope::Project))
+                        .child(scope(2, "approval-scope-global", RuleScope::Global)),
+                )
                 .child(
                     div()
                         .id("approval-rule")
@@ -157,7 +185,7 @@ impl Render for ApprovalForm {
                             |this, _, _, cx| {
                                 this.submit(
                                     PermissionReply::AllowAlways {
-                                        rule_scope: RuleScope::Session,
+                                        rule_scope: this.rule_scope,
                                         pattern: this.request.resource.clone(),
                                     },
                                     cx,
