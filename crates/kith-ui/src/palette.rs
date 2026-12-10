@@ -115,7 +115,7 @@ mod tests {
                 for id in ["one", "two"] {
                     view.sessions.push(SessionSummary {
                         id: SessionId::new(id),
-                        project_id: ProjectId::new("profile"),
+                        project_id: ProjectId::new("project"),
                         title: Some("Review".into()),
                         cwd: None,
                         model: None,

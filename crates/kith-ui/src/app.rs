@@ -15,6 +15,7 @@ use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
+use kith_protocol::model::Project;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -38,6 +39,7 @@ pub struct AppView {
     pub(super) stick_bottom: bool,
     pub(super) link: String,
     pub(super) sessions: Vec<SessionSummary>,
+    pub(super) projects: Vec<Project>,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -91,6 +93,7 @@ impl AppView {
             stick_bottom: true,
             link: t("link-connecting").to_string(),
             sessions: Vec::new(),
+            projects: Vec::new(),
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -167,12 +170,20 @@ impl AppView {
     }
 
     pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
+        let project = self
+            .current_session()
+            .and_then(|session| self.projects.iter().find(|p| p.id == session.project_id))
+            .cloned();
+        self.new_session_for_project(project, cx);
+    }
+
+    pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
         self.file_tree.set_root(None);
-        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch, project });
         cx.notify();
     }
 
@@ -274,6 +285,7 @@ impl AppView {
                 self.link.clear();
             }
             UiUpdate::Link(message) => self.link = message,
+            UiUpdate::Projects(projects) => self.projects = projects,
             UiUpdate::Sessions(rows) => {
                 if self.current.is_none() {
                     self.current = rows.first().map(|session| session.id.clone());

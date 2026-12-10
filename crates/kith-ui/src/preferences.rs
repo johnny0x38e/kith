@@ -64,7 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_creation_uses_saved_defaults_and_can_restore_profile_defaults() {
+    fn session_creation_uses_saved_defaults_and_can_restore_owner_defaults() {
         let home = tempfile::tempdir().unwrap();
         let initial = Preferences::load(home.path()).unwrap();
         assert!(initial.session_options().model.is_none());

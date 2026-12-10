@@ -10,16 +10,39 @@ use gpui_kit::*;
 impl AppView {
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mut menu = SidebarMenu::new();
-        for session in &self.sessions {
+        let mut groups = Vec::new();
+        for project in &self.projects {
+            let selected = project.clone();
+            let mut menu =
+                SidebarMenu::new().child(SidebarMenuItem::new(t("sidebar-new-session")).on_click(
+                    cx.listener(move |this, _, _, cx| this.new_session_for_project(Some(selected.clone()), cx)),
+                ));
+            for session in self.sessions.iter().filter(|session| session.project_id == project.id) {
+                let id = session.id.clone();
+                let active = self.current.as_ref() == Some(&session.id);
+                menu = menu.child(
+                    SidebarMenuItem::new(session_label(session))
+                        .active(active)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_session(id.clone(), cx))),
+                );
+            }
+            groups.push(SidebarGroup::new(project.name.clone()).child(menu));
+        }
+        let mut unlisted = SidebarMenu::new();
+        let mut has_unlisted = false;
+        for session in self.sessions.iter().filter(|session| !self.projects.iter().any(|p| p.id == session.project_id))
+        {
+            has_unlisted = true;
             let id = session.id.clone();
             let active = self.current.as_ref() == Some(&session.id);
-            let label = session_label(session);
-            menu = menu.child(
-                SidebarMenuItem::new(label)
+            unlisted = unlisted.child(
+                SidebarMenuItem::new(session_label(session))
                     .active(active)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_session(id.clone(), cx))),
             );
+        }
+        if has_unlisted {
+            groups.push(SidebarGroup::new(t("sidebar-sessions")).child(unlisted));
         }
 
         let status = if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() };
@@ -45,7 +68,7 @@ impl AppView {
                         ),
                 ),
             )
-            .child(SidebarGroup::new(t("sidebar-sessions")).child(menu))
+            .children(groups)
             .footer(
                 SidebarFooter::new().child(
                     h_flex()
@@ -74,5 +97,61 @@ impl AppView {
 
     pub(super) fn link_is_error(&self) -> bool {
         !self.link.is_empty() && self.link != t("link-connecting").as_ref()
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::AppView;
+    use crate::live::UiCmd;
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_client::SessionSummary;
+    use kith_protocol::ids::{ProjectId, SessionId};
+    use kith_protocol::model::Project;
+
+    #[gpui::test]
+    fn new_session_uses_selected_project_and_current_session_project(cx: &mut TestAppContext) {
+        cx.update(|cx| gpui_kit::init(cx));
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let project = Project {
+            id: ProjectId::new("project-a"),
+            root_path: "/repo/a".into(),
+            name: "a".into(),
+            default_work_mode: "coding".into(),
+            created_at: 0,
+            last_used_at: 0,
+        };
+        cx.update(|_, cx| {
+            app.update(cx, |view, cx| {
+                view.projects.push(project.clone());
+                view.sessions.push(SessionSummary {
+                    id: SessionId::new("session-a"),
+                    project_id: project.id.clone(),
+                    title: None,
+                    cwd: Some(project.root_path.clone()),
+                    model: None,
+                    permission_mode: Default::default(),
+                    status: "idle".into(),
+                    last_event_seq: 0,
+                    created_at: 0,
+                    updated_at: 0,
+                });
+                view.current = Some(SessionId::new("session-a"));
+                view.new_session(cx);
+            });
+        });
+        assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
+        cx.update(|_, cx| app.update(cx, |view, cx| view.new_session_for_project(Some(project.clone()), cx)));
+        assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
     }
 }

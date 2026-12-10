@@ -12,8 +12,6 @@ mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
 mod copy_cache;
-#[cfg(all(feature = "gpui", test))]
-mod data;
 mod diff;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod drawer;

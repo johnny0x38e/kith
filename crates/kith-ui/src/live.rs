@@ -9,6 +9,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, SessionId};
+use kith_protocol::model::Project;
 use kith_protocol::permission::PermissionReply;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use std::time::Duration;
 pub(super) enum UiCmd {
     Send(String),
     SetMode { id: SessionId, mode: kith_protocol::permission::PermissionMode },
-    NewSession { epoch: u64 },
+    NewSession { epoch: u64, project: Option<Project> },
     Open { id: SessionId, epoch: u64 },
     Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
 }
@@ -28,6 +29,7 @@ pub(super) enum UiUpdate {
     Mode(kith_client::SetModeResult),
     Link(String),
     Sessions(Vec<SessionSummary>),
+    Projects(Vec<Project>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -116,15 +118,21 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
 }
 
 async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::Projects(client.list_projects().await?));
     let sessions = client.list_sessions(None, Some(50)).await?;
     out.send(UiUpdate::Sessions(sessions));
     Ok(())
 }
 
-async fn create_session(client: &HttpSseTransport) -> Result<CreatedSession, ClientError> {
+async fn create_session(client: &HttpSseTransport, project: Option<Project>) -> Result<CreatedSession, ClientError> {
     let prefs =
         super::preferences::Preferences::load(&kith_home()).map_err(|err| ClientError::Transport(err.to_string()))?;
-    client.create_session(prefs.session_options()).await
+    let mut opts = prefs.session_options();
+    if let Some(project) = project {
+        opts.cwd = Some(project.root_path);
+        opts.expected_project_id = Some(project.id);
+    }
+    client.create_session(opts).await
 }
 
 async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, ClientError> {
@@ -132,7 +140,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
-        let created = create_session(client).await?;
+        let created = create_session(client, None).await?;
         sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
         if sessions.is_empty() {
             sessions.push(summary_from_created(created));
@@ -141,6 +149,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     let Some(current) = sessions.first().map(|session| session.id.clone()) else {
         return Err(ClientError::Transport("no session".into()));
     };
+    out.send(UiUpdate::Projects(client.list_projects().await?));
     out.send(UiUpdate::Sessions(sessions));
     Ok(current)
 }
@@ -193,9 +202,9 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             *current = id;
             CmdEffect::Reopen
         }
-        UiCmd::NewSession { epoch } => {
+        UiCmd::NewSession { epoch, project } => {
             out.epoch = epoch;
-            match create_session(client).await {
+            match create_session(client, project).await {
                 Ok(created) => {
                     match publish_sessions(client, out).await {
                         Ok(()) => out.send(UiUpdate::Link(String::new())),

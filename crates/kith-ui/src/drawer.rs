@@ -393,14 +393,22 @@ impl AppView {
     fn drawer_memory(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex().gap_3().child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint"))).child(
-            v_flex()
-                .gap_1()
-                .child(div().text_sm().font_semibold().child(t("memory-scope-profile")))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-profile-desc")))
-                .child(div().text_sm().font_semibold().child(t("memory-scope-user")))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-user-desc")))
-                .child(div().text_sm().font_semibold().child(t("memory-scope-workspace")))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-workspace-desc"))),
+            h_flex()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_1()
+                        .child(div().text_sm().font_semibold().child(t("memory-scope-project")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-project-desc"))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_1()
+                        .child(div().text_sm().font_semibold().child(t("memory-scope-global")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-global-desc"))),
+                ),
         )
     }
 }

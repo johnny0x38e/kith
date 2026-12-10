@@ -94,7 +94,7 @@ impl AppView {
                 Button::new(("default-mode", index))
                     .small()
                     .selected(page.mode == mode)
-                    .label(t(mode.map(mode_key).unwrap_or("settings-profile-default")))
+                    .label(t(mode.map(mode_key).unwrap_or("settings-owner-default")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings {
                             page.mode = mode;

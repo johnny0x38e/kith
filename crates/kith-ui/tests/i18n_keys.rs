@@ -285,7 +285,7 @@ fn scan_finds_literal_and_helper_keys() {
     let i18n = I18n::global();
     let namespaces: BTreeSet<String> = i18n.message_ids("en").iter().map(|id| namespace(id).to_owned()).collect();
     let found: BTreeSet<String> = scan(&namespaces).keys.into_iter().map(|(key, _)| key).collect();
-    for key in ["chat-send", "mode-dont-ask", "profile-daily", "approval-risk-r3", "todo-status-in-progress"] {
+    for key in ["chat-send", "mode-dont-ask", "memory-scope-global", "approval-risk-r3", "todo-status-in-progress"] {
         assert!(found.contains(key), "scanner missed {key}");
     }
     assert!(found.len() > 50, "scanner found only {} keys", found.len());
