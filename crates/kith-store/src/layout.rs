@@ -12,7 +12,7 @@
 //! Directory names are the immutable ids (never display names), validated as safe path segments so a
 //! hostile id can never escape its directory.
 
-use kith_protocol::ids::{ProfileId, SessionId, UserId};
+use kith_protocol::ids::{ProfileId, ProjectId, SessionId, UserId};
 use kith_protocol::permission::Effect;
 use kith_protocol::profile::RuleSpec;
 use std::io::Write;
@@ -61,19 +61,19 @@ impl DataLayout {
         self.global_memory_dir().join("MEMORY.md")
     }
 
-    pub fn project_dir(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
-        Ok(self.home.join("projects").join(safe_segment(project_id)?))
+    pub fn project_dir(&self, project_id: &ProjectId) -> Result<PathBuf, LayoutError> {
+        Ok(self.home.join("projects").join(safe_segment(project_id.as_str())?))
     }
 
-    pub fn project_memory_dir(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
+    pub fn project_memory_dir(&self, project_id: &ProjectId) -> Result<PathBuf, LayoutError> {
         Ok(self.project_dir(project_id)?.join("memory"))
     }
 
-    pub fn project_memory_markdown_path(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
+    pub fn project_memory_markdown_path(&self, project_id: &ProjectId) -> Result<PathBuf, LayoutError> {
         Ok(self.project_memory_dir(project_id)?.join("MEMORY.md"))
     }
 
-    pub fn project_session_dir(&self, project_id: &str, session_id: &SessionId) -> Result<PathBuf, LayoutError> {
+    pub fn project_session_dir(&self, project_id: &ProjectId, session_id: &SessionId) -> Result<PathBuf, LayoutError> {
         Ok(self.project_dir(project_id)?.join("sessions").join(safe_segment(session_id.as_str())?))
     }
 
@@ -82,7 +82,7 @@ impl DataLayout {
         Ok(())
     }
 
-    pub fn ensure_project_dirs(&self, project_id: &str) -> Result<(), LayoutError> {
+    pub fn ensure_project_dirs(&self, project_id: &ProjectId) -> Result<(), LayoutError> {
         let project_dir = self.project_dir(project_id)?;
         create_private_dir(&self.home.join("projects"))?;
         create_private_dir(&project_dir)?;

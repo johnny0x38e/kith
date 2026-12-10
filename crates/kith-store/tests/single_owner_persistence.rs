@@ -5,7 +5,7 @@
 use kith_core::session::{Entry, EntryKind};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
-use kith_protocol::ids::{EntryId, SessionId};
+use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::PermissionMode;
 use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
@@ -28,11 +28,11 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
         let store = open(&path);
         store.conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
         store.conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES ('0001_init', 0)", []).unwrap();
-        ProjectRepository::new(&store.conn).create("project-1", "/repo", "repo", 10).unwrap();
+        ProjectRepository::new(&store.conn).create(&ProjectId::new("project-1"), "/repo", "repo", 10).unwrap();
         OwnerSessionRepository::new(&store.conn)
             .create(NewOwnerSession {
                 id: &session,
-                project_id: "project-1",
+                project_id: &ProjectId::new("project-1"),
                 parent_session_id: None,
                 subagent: None,
                 cwd: Some("/repo"),

@@ -1,4 +1,4 @@
-//! Workspace -> User -> Profile: the three-layer tenancy model (docs/data-model.md).
+//! Project metadata and the legacy workspace -> user -> profile model (docs/data-model.md).
 //!
 //! * **Workspace**: the tenant root (`personal`, `household` or `team`). Owns shared memory, workspace policy,
 //!   installed plugins, scheduled tasks. First-run default is [`WorkspaceKind::Personal`].
@@ -6,9 +6,20 @@
 //!   sessions, usage and tool runs are isolated per user.
 //! * **Profile**: belongs to one user; a persona/config bundle created from a [`ProfileTemplate`](crate::profile::ProfileTemplate).
 
-use crate::ids::{ProfileId, UserId, WorkspaceId};
+use crate::ids::{ProfileId, ProjectId, UserId, WorkspaceId};
 use crate::profile::ProfileConfig;
 use serde::{Deserialize, Serialize};
+
+/// A project registered by its root path. Timestamps are Unix milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: ProjectId,
+    pub root_path: String,
+    pub name: String,
+    pub default_work_mode: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+}
 
 /// What a workspace is *for*. Drives defaults (shared-memory confirmation) and which management
 /// features the UI should offer ([`WorkspaceKind::capabilities`]).
@@ -163,6 +174,21 @@ pub struct Principal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_round_trips_with_a_string_id() {
+        let project = Project {
+            id: ProjectId::new("project-1"),
+            root_path: "/repo".into(),
+            name: "repo".into(),
+            default_work_mode: "coding".into(),
+            created_at: 1,
+            last_used_at: 2,
+        };
+        let value = serde_json::to_value(&project).unwrap();
+        assert_eq!(value["id"], "project-1");
+        assert_eq!(serde_json::from_value::<Project>(value).unwrap(), project);
+    }
 
     #[test]
     fn personal_is_the_first_run_default_and_hides_member_management() {

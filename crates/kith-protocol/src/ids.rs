@@ -26,6 +26,8 @@ id_type!(
     UserId,
     /// A persona/config bundle owned by a user ("work", "coding", "kids-homework").
     ProfileId,
+    /// A registered project.
+    ProjectId,
     SessionId,
     /// One node in a session's append-only entry tree.
     EntryId,
