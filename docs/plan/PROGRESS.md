@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-142：`web_fetch` 的 SSRF 防护
+### K-142：`web_fetch` 的 SSRF 防护（`9885168`）
 
 - `WebFetchTool` 新增 `WebFetchPolicy`：在 `assess` 与 `call` 阶段拒绝回环、RFC 1918 私网、CGNAT（含 `100.100.100.200`）、链路本地（含 `169.254.169.254`）、保留段、IPv6 ULA / 链路本地 / IPv4 映射与 NAT64 / 6to4 嵌址，以及 `localhost` / `*.local` / `*.internal` / `metadata.goog` 等受限主机名。
 - 禁用自动跳转并改为逐跳校验重定向（最多 5 跳），每跳先解析 DNS、校验全部解析 IP，并通过 `resolve_to_addrs` 固定连接地址，防止 DNS 重绑定。
