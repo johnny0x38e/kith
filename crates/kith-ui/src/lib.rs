@@ -26,6 +26,8 @@ mod live;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod question;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod session_actions;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod settings;

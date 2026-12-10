@@ -7,7 +7,7 @@ use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProjectId, RuleId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -18,8 +18,8 @@ use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCred
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CreateSessionOpts, CreatedSession, Endpoint, MemoryUpdate, SendResult, SessionSnapshot,
-    SessionSummary, SetModeResult, Transport,
+    ClientError, CreateSessionOpts, CreatedSession, Endpoint, InterruptResult, MemoryUpdate, SendResult,
+    SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -233,6 +233,27 @@ impl FetchSse {
         self.request("POST", &format!("/v1/sessions/{session}/permissions/{request_id}"), Some(body), None, None)
             .await?;
         Ok(())
+    }
+
+    pub async fn answer_question(
+        &self,
+        session: &SessionId,
+        question_id: &QuestionId,
+        answer: impl Into<String>,
+    ) -> Result<(), ClientError> {
+        self.request(
+            "POST",
+            &format!("/v1/sessions/{session}/questions/{question_id}"),
+            Some(json!({ "answer": answer.into() })),
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn interrupt(&self, session: &SessionId) -> Result<InterruptResult, ClientError> {
+        self.json("POST", &format!("/v1/sessions/{session}/interrupt"), None).await
     }
 
     async fn request(

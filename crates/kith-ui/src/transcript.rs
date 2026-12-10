@@ -5,7 +5,7 @@
 #![cfg_attr(not(feature = "gpui"), allow(dead_code))]
 
 use kith_client::SessionSnapshot;
-use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, TodoItem};
+use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, TodoItem, UserQuestion};
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
@@ -28,6 +28,7 @@ pub(super) struct Transcript {
     pub messages: Vec<Message>,
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
+    pub pending_questions: Vec<UserQuestion>,
     pub tools: Vec<ToolLine>,
     pub todos: Vec<TodoItem>,
     pub last_seq: u64,
@@ -38,6 +39,7 @@ impl Transcript {
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
         self.pending = snap.pending_permissions.clone();
+        self.pending_questions = snap.pending_questions.clone();
         self.last_seq = snap.last_event_seq;
         self.draft.clear();
         self.tools.clear();
@@ -76,6 +78,14 @@ impl Transcript {
                 self.pending.push(request.clone())
             }
             AgentEvent::PermissionResolved { request_id, .. } => self.pending.retain(|p| &p.id != request_id),
+            AgentEvent::UserQuestionAsked { question }
+                if !self.pending_questions.iter().any(|q| q.id == question.id) =>
+            {
+                self.pending_questions.push(question.clone())
+            }
+            AgentEvent::UserQuestionAnswered { question_id, .. } => {
+                self.pending_questions.retain(|q| &q.id != question_id)
+            }
             AgentEvent::TodoUpdated { items } => self.todos = items.clone(),
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
@@ -384,5 +394,58 @@ mod tests {
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);
         assert_eq!(transcript.todos[1].status, TodoStatus::Completed);
+    }
+
+    #[test]
+    fn user_questions_deduplicate_restore_from_snapshot_and_clear_on_answer_or_cancel() {
+        use kith_protocol::ids::QuestionId;
+
+        let question = |id: &str, text: &str| UserQuestion {
+            id: QuestionId::new(id),
+            session_id: SessionId::new("s"),
+            question: text.into(),
+            options: vec!["Rust".into(), "Go".into()],
+            allow_free_text: true,
+        };
+        let q1 = question("q1", "Which language?");
+        let q2 = question("q2", "Proceed?");
+
+        let mut transcript = Transcript::default();
+        for q in [&q1, &q2, &q1] {
+            transcript.apply_event(&env(1, AgentEvent::UserQuestionAsked { question: q.clone() }));
+        }
+        assert_eq!(transcript.pending_questions, [q1.clone(), q2.clone()]);
+
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::UserQuestionAnswered { question_id: q1.id.clone(), answer: Some("Rust".into()) },
+        ));
+        assert_eq!(transcript.pending_questions, std::slice::from_ref(&q2));
+
+        transcript.apply_event(&env(3, AgentEvent::UserQuestionAnswered { question_id: q2.id.clone(), answer: None }));
+        assert!(transcript.pending_questions.is_empty());
+
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: ProjectId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 4,
+            messages: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![q1.clone()],
+        };
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.pending_questions, [q1]);
+
+        let cleared = SessionSnapshot { pending_questions: vec![], ..snap };
+        transcript.apply_snapshot(&cleared);
+        assert!(transcript.pending_questions.is_empty());
     }
 }

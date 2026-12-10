@@ -9,7 +9,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, RuleId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
@@ -26,6 +26,8 @@ pub(super) enum UiCmd {
     NewSession { epoch: u64, project: Option<Project> },
     Open { id: SessionId, epoch: u64 },
     Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
+    AnswerQuestion { session: SessionId, id: QuestionId, answer: String },
+    CancelQuestion { session: SessionId, id: QuestionId },
     SaveConfig(OwnerConfig),
     DeleteRule(RuleId),
     RefreshRules,
@@ -43,6 +45,7 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
+    QuestionResult { id: QuestionId, result: Result<(), String> },
     Mode(kith_client::SetModeResult),
     Link(String),
     Sessions(Vec<SessionSummary>),
@@ -254,6 +257,18 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             let result = client.resolve_permission(&session, &id, reply).await;
             let missing = matches!(result, Err(ClientError::NotFound(_)));
             out.send(UiUpdate::ApprovalResult { id, result: result.map_err(|err| err.to_string()) });
+            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+        }
+        UiCmd::AnswerQuestion { session, id, answer } => {
+            let result = client.answer_question(&session, &id, answer).await;
+            let missing = matches!(result, Err(ClientError::NotFound(_)));
+            out.send(UiUpdate::QuestionResult { id, result: result.map_err(|err| err.to_string()) });
+            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+        }
+        UiCmd::CancelQuestion { session, id } => {
+            let result = client.interrupt(&session).await.map(|_| ());
+            let missing = matches!(result, Err(ClientError::NotFound(_)));
+            out.send(UiUpdate::QuestionResult { id, result: result.map_err(|err| err.to_string()) });
             if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::Open { id, epoch } => {

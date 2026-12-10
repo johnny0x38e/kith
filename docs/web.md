@@ -38,5 +38,4 @@ KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 - 浏览器不能直接读取运行 `kithd` 的机器上的工作目录；文件面板的本地目录浏览不可用。这是设计取舍：工具本来就在 `kithd` 所在机器上执行。
 - release WASM 约 29 MiB，kithd 的静态托管没有压缩，远程访问首次加载会很慢，见 K-148。
 - 聊天内容和控件尚未完整暴露到浏览器无障碍树，见 K-117。真实中文输入法的组字和候选框位置仍需真机验证，见 K-118。
-- 界面尚不能回答 `ask_user` 提问，见 K-119。
 - 界面里仍有 profile 相关的设置项和字段，随 M3.5 的 K-126 删除。

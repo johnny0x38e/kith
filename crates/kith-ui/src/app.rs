@@ -3,6 +3,7 @@ use super::diff;
 use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
+use super::question::QuestionForm;
 use super::transcript::{self, Transcript};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
@@ -61,6 +62,7 @@ pub struct AppView {
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
     approval: Option<(DialogId, Entity<ApprovalForm>)>,
+    pub(super) question: Option<(DialogId, Entity<QuestionForm>)>,
     epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
     pub(super) session_actions: Option<super::session_actions::SessionActionsPage>,
@@ -125,6 +127,7 @@ impl AppView {
             outgoing: Vec::new(),
             live,
             approval: None,
+            question: None,
             settings: None,
             session_actions: None,
             epoch: 0,
@@ -285,6 +288,37 @@ impl AppView {
         }
     }
 
+    fn sync_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((dialog, form)) = &self.question {
+            let keep = self.approval.is_none()
+                && self.current.as_ref() == Some(&form.read(cx).session)
+                && self.transcript.pending_questions.iter().any(|q| q.id == form.read(cx).question.id);
+            if keep {
+                return;
+            }
+            window.close_dialog_by_id(*dialog, cx);
+            self.question = None;
+        }
+        if self.approval.is_some() {
+            return;
+        }
+        if let (Some(question), Some(session)) =
+            (self.transcript.pending_questions.first().cloned(), self.current.clone())
+        {
+            let form = cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), window, cx));
+            let content = form.clone();
+            let dialog = window.open_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .title(t("question-title"))
+                    .keyboard(false)
+                    .overlay_closable(false)
+                    .close_button(false)
+                    .child(content.clone())
+            });
+            self.question = Some((dialog, form));
+        }
+    }
+
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() {
@@ -307,6 +341,16 @@ impl AppView {
                 Err(error) => {
                     if let Some((_, form)) = &self.approval
                         && form.read(cx).request.id == id
+                    {
+                        form.update(cx, |form, cx| form.failed(error, cx));
+                    }
+                }
+            },
+            UiUpdate::QuestionResult { id, result } => match result {
+                Ok(()) => self.transcript.pending_questions.retain(|q| q.id != id),
+                Err(error) => {
+                    if let Some((_, form)) = &self.question
+                        && form.read(cx).question.id == id
                     {
                         form.update(cx, |form, cx| form.failed(error, cx));
                     }
@@ -456,6 +500,7 @@ impl AppView {
             }
         }
         self.sync_approval(window, cx);
+        self.sync_question(window, cx);
         self.stick_bottom = true;
         cx.notify();
     }

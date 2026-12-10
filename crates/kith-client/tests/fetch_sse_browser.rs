@@ -4,7 +4,7 @@ use futures::StreamExt;
 use kith_client::{ClientError, CreateSessionOpts, Endpoint, FetchSse, Transport};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta};
-use kith_protocol::ids::{ItemId, ProjectId, SessionId};
+use kith_protocol::ids::{ItemId, ProjectId, QuestionId, SessionId};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -37,7 +37,9 @@ const path = new URL(request.url).pathname;
         if (path === '/v1/sessions' && request.method === 'GET')
             return new Response(JSON.stringify({sessions:[{...session,title:null,last_event_seq:2,updated_at:1}]}));
         if (path === '/v1/sessions/s1' && request.method === 'GET')
-            return new Response(JSON.stringify({...session,title:null,leaf_entry_id:null,last_event_seq:2,messages:[],pending_permissions:[]}));
+            return new Response(JSON.stringify({...session,title:null,leaf_entry_id:null,last_event_seq:2,messages:[],pending_permissions:[],pending_questions:[]}));
+        if (path === '/v1/sessions/s1/interrupt' && request.method === 'POST')
+            return new Response(JSON.stringify({session_id:'s1',interrupted:true}));
         if (!request.url.endsWith('/events')) return new Response('{}', {status: 200});
         request.signal.addEventListener('abort', () => { aborted = true; });
         const bytes = new TextEncoder().encode(payload);
@@ -103,8 +105,17 @@ async fn sends_commands_and_streams_browser_events() {
     assert_eq!(sessions[0].id, session);
     let snapshot = transport.get_session(&session).await.unwrap();
     assert_eq!(snapshot.last_event_seq, 2);
+    transport.answer_question(&session, &QuestionId::new("q1"), "Rust").await.unwrap();
+    let interrupted = transport.interrupt(&session).await.unwrap();
+    assert!(interrupted.interrupted);
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
     assert!(requests[4]["url"].as_str().unwrap().ends_with("?project_id=p+1%26&limit=50"));
+    assert!(requests[6]["url"].as_str().unwrap().ends_with("/v1/sessions/s1/questions/q1"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(requests[6]["body"].as_str().unwrap()).unwrap(),
+        serde_json::json!({"answer":"Rust"})
+    );
+    assert!(requests[7]["url"].as_str().unwrap().ends_with("/v1/sessions/s1/interrupt"));
     let cookie_client = FetchSse::new(Endpoint { base_url: transport.endpoint().base_url.clone(), token: None });
     cookie_client.logout().await.unwrap();
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
