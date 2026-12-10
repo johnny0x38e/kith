@@ -221,35 +221,6 @@ impl Store {
         )
     }
 
-    /// In-place kind change (currently only `personal → household`). Admin-only, no data migration,
-    /// settings (including shared-memory confirmation) are left as they are. There is no downgrade
-    /// and no skip to `team`.
-    pub fn upgrade_workspace_kind(&self, p: &Principal, to: WorkspaceKind, now: i64) -> Result<Workspace> {
-        authorize(p, &Action::UpgradeWorkspaceKind)?;
-        let ws = self.get_workspace(p)?;
-        if !ws.kind.can_upgrade_to(to) {
-            return Err(StoreError::Invalid(format!(
-                "cannot upgrade a {} workspace to {}",
-                json_enum(&ws.kind),
-                json_enum(&to)
-            )));
-        }
-        self.conn.execute(
-            "UPDATE workspaces SET kind = ?2 WHERE id = ?1",
-            params![p.workspace_id.as_str(), json_enum(&to)],
-        )?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::WORKSPACE_KIND_UPGRADE,
-            "workspace",
-            p.workspace_id.as_str(),
-            json!({"from": ws.kind, "to": to}),
-            now,
-        )?;
-        self.get_workspace(p)
-    }
-
     pub fn create_user(&self, p: &Principal, id: &UserId, display_name: &str, role: Role, now: i64) -> Result<User> {
         authorize(p, &Action::ManageUsers)?;
         let kind = self.get_workspace(p)?.kind;

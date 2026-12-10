@@ -14,11 +14,8 @@ use crate::model::{Principal, Role, SharedMemoryConfirmation};
 pub enum Action<'a> {
     /// Workspace settings, installed plugins, workspace-scope permission rules.
     ManageWorkspace,
-    /// Create users, change roles, disable users. Hidden in personal mode (see
-    /// [`crate::model::WorkspaceKind::capabilities`]); the repository also rejects it.
+    /// Create users, change roles, disable users.
     ManageUsers,
-    /// In-place kind change (currently only personal → household). Admin only; no downgrade.
-    UpgradeWorkspaceKind,
     CreateProfile {
         owner: &'a UserId,
     },
@@ -65,7 +62,7 @@ pub fn authorize(p: &Principal, action: &Action<'_>) -> Result<(), Denied> {
     let admin = p.role == Role::Admin;
     let me = |owner: &UserId| *owner == p.user_id;
     let ok = match action {
-        Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile | Action::UpgradeWorkspaceKind => admin,
+        Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile => admin,
         Action::CreateProfile { owner } => admin || me(owner),
         Action::EditProfile { owner, locked } => admin || (me(owner) && !locked),
         Action::EditUserPrefs { owner } => admin || me(owner),
@@ -84,7 +81,6 @@ fn reason(a: &Action<'_>) -> &'static str {
     match a {
         Action::ManageWorkspace => "workspace settings, plugins and workspace rules need an admin",
         Action::ManageUsers => "managing users needs an admin",
-        Action::UpgradeWorkspaceKind => "upgrading a workspace needs an admin",
         Action::LockProfile => "locking profiles needs an admin",
         Action::CreateProfile { .. } => "cannot create a profile for another user",
         Action::EditProfile { locked: true, .. } => "this profile is locked by an admin",
@@ -166,12 +162,5 @@ mod tests {
         assert!(authorize(&member, &Action::ReadAudit { subject: Some(&m) }).is_ok());
         assert!(authorize(&member, &Action::ReadAudit { subject: None }).is_err());
         assert!(authorize(&admin, &Action::ReadAudit { subject: None }).is_ok());
-    }
-
-    #[test]
-    fn only_an_admin_can_upgrade_workspace_kind() {
-        let (admin, member) = (p("a", Role::Admin), p("m", Role::Member));
-        assert!(authorize(&admin, &Action::UpgradeWorkspaceKind).is_ok());
-        assert!(authorize(&member, &Action::UpgradeWorkspaceKind).is_err());
     }
 }

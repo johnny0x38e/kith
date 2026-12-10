@@ -4,7 +4,7 @@
 //! audit, config.toml mirror, locale resolution. See docs/data-model.md.
 
 use kith_core::permission::{PermissionEngine, Rule, Verdict};
-use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus, events};
+use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::event::{ResolvedBy, Usage};
 use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
@@ -149,7 +149,6 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
     let (store, me) = personal();
     let ws = store.get_workspace(&me).unwrap();
     assert_eq!(ws.kind, WorkspaceKind::Personal);
-    assert!(!ws.kind.capabilities().manage_members);
     assert_eq!(ws.settings.shared_memory_confirmation, SharedMemoryConfirmation::Author);
     assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Member, T)));
     assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Admin, T)));
@@ -169,7 +168,7 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
 }
 
 #[test]
-fn admin_upgrades_personal_to_household_and_writes_an_audit_event() {
+fn personal_workspace_memory_can_be_confirmed() {
     let (store, me) = personal();
     // workspace-layer memory still works in personal mode, confirmed by the author
     store
@@ -177,38 +176,7 @@ fn admin_upgrades_personal_to_household_and_writes_an_audit_event() {
         .unwrap();
     assert_eq!(store.confirm_memory(&me, "note", T).unwrap().status, MemoryStatus::Active);
 
-    let upgraded = store.upgrade_workspace_kind(&me, WorkspaceKind::Household, T + 1).unwrap();
-    assert_eq!(upgraded.kind, WorkspaceKind::Household);
-    assert!(upgraded.kind.capabilities().manage_members);
-    assert!(!upgraded.kind.capabilities().upgrade_to_household);
-    // no data migration: settings and existing rows stay put
-    assert_eq!(upgraded.settings.shared_memory_confirmation, SharedMemoryConfirmation::Author);
     assert_eq!(store.search_memories(&me, "dentist", None).unwrap().len(), 1);
-
-    let ev = store.list_audit_events(&me, 10).unwrap();
-    let hit = ev.iter().find(|(e, _, _, _)| e == events::WORKSPACE_KIND_UPGRADE).expect("kind-upgrade audit event");
-    assert_eq!((hit.1.as_deref(), hit.2.as_str(), hit.3.as_deref()), (Some("me"), "workspace", Some("solo")));
-
-    // after upgrade, members can be added; downgrade and a jump to team are rejected
-    store.create_user(&me, &uid("friend"), "Friend", Role::Member, T + 2).unwrap();
-    assert_eq!(store.list_users(&me).unwrap().len(), 2);
-    assert!(is_invalid(store.upgrade_workspace_kind(&me, WorkspaceKind::Personal, T + 3)));
-    assert!(is_invalid(store.upgrade_workspace_kind(&me, WorkspaceKind::Team, T + 3)));
-    assert!(store.conn.execute("UPDATE workspaces SET kind = 'personal' WHERE id = 'solo'", []).is_err());
-    assert!(store.conn.execute("UPDATE workspaces SET kind = 'team' WHERE id = 'solo'", []).is_err());
-}
-
-#[test]
-fn only_an_admin_can_upgrade_a_personal_workspace() {
-    let (store, me) = personal();
-    // A personal workspace has no real member; a forged member principal must still be rejected.
-    let spoofed = Principal { role: Role::Member, ..me.clone() };
-    assert!(is_forbidden(store.upgrade_workspace_kind(&spoofed, WorkspaceKind::Household, T)));
-    assert_eq!(store.get_workspace(&me).unwrap().kind, WorkspaceKind::Personal);
-    // and a real member in a household cannot change kind either
-    let h = household(WorkspaceKind::Household);
-    assert!(is_forbidden(h.store.upgrade_workspace_kind(&h.mom, WorkspaceKind::Team, T)));
-    assert!(is_invalid(h.store.upgrade_workspace_kind(&h.admin, WorkspaceKind::Team, T)));
 }
 
 // ---- cross-user / cross-workspace isolation -----------------------------------------------------

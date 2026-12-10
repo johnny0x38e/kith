@@ -21,28 +21,16 @@ pub struct Project {
     pub last_used_at: i64,
 }
 
-/// What a workspace is *for*. Drives defaults (shared-memory confirmation) and which management
-/// features the UI should offer ([`WorkspaceKind::capabilities`]).
+/// Legacy workspace kind, used to select shared-memory confirmation defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceKind {
-    /// Exactly one user, who is the admin. First-run default. May be upgraded in place to
-    /// [`Self::Household`]. Member management is hidden.
+    /// Exactly one user, who is the admin. First-run default.
     Personal,
     /// Family. A few users, high trust; shared memory is the family notebook.
     Household,
     /// Small business. Admin-controlled plugins/policies, audit log matters.
     Team,
-}
-
-/// Flags the UI and API use to hide or show workspace-management features. Does not replace
-/// [`crate::authz`]: a hidden action is also rejected by the repository and by schema triggers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkspaceCapabilities {
-    /// Invite, list, change roles, or disable users. Off in personal mode.
-    pub manage_members: bool,
-    /// Offer the in-place "upgrade to household" action.
-    pub upgrade_to_household: bool,
 }
 
 impl WorkspaceKind {
@@ -55,19 +43,6 @@ impl WorkspaceKind {
 
     pub fn allows_member_role(self) -> bool {
         self.allows_multiple_users()
-    }
-
-    /// In-place upgrades that do not migrate data. Only `personal → household` is allowed: there is
-    /// no downgrade and no skip to `team` (see docs/data-model.md).
-    pub fn can_upgrade_to(self, to: Self) -> bool {
-        matches!((self, to), (Self::Personal, Self::Household))
-    }
-
-    pub fn capabilities(self) -> WorkspaceCapabilities {
-        WorkspaceCapabilities {
-            manage_members: self.allows_multiple_users(),
-            upgrade_to_household: self.can_upgrade_to(Self::Household),
-        }
     }
 }
 
@@ -191,19 +166,8 @@ mod tests {
     }
 
     #[test]
-    fn personal_is_the_first_run_default_and_hides_member_management() {
+    fn personal_is_the_first_run_default() {
         assert_eq!(WorkspaceKind::DEFAULT, WorkspaceKind::Personal);
-        let p = WorkspaceKind::Personal.capabilities();
-        assert!(!p.manage_members && p.upgrade_to_household);
-        let h = WorkspaceKind::Household.capabilities();
-        assert!(h.manage_members && !h.upgrade_to_household);
-        let t = WorkspaceKind::Team.capabilities();
-        assert!(t.manage_members && !t.upgrade_to_household);
-        assert!(WorkspaceKind::Personal.can_upgrade_to(WorkspaceKind::Household));
-        assert!(!WorkspaceKind::Personal.can_upgrade_to(WorkspaceKind::Team));
-        assert!(!WorkspaceKind::Household.can_upgrade_to(WorkspaceKind::Personal));
-        assert!(!WorkspaceKind::Household.can_upgrade_to(WorkspaceKind::Team));
-        assert!(!WorkspaceKind::Team.can_upgrade_to(WorkspaceKind::Household));
         assert_eq!(
             WorkspaceSettings::defaults_for(WorkspaceKind::Personal).shared_memory_confirmation,
             SharedMemoryConfirmation::Author

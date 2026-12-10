@@ -73,7 +73,6 @@ pub mod events {
     pub const PROFILE_CONFIG_UPDATE: &str = "profile.config_update";
     pub const PROFILE_LOCK: &str = "profile.lock";
     pub const WORKSPACE_SETTINGS_UPDATE: &str = "workspace.settings_update";
-    pub const WORKSPACE_KIND_UPGRADE: &str = "workspace.kind_upgrade";
     pub const WORKSPACE_MEMORY_CONFIRM: &str = "workspace_memory.confirm";
     pub const WORKSPACE_MEMORY_UPDATE: &str = "workspace_memory.update";
     pub const WORKSPACE_MEMORY_ARCHIVE: &str = "workspace_memory.archive";
