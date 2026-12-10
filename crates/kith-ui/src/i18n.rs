@@ -4,7 +4,7 @@
 
 use super::copy_cache::{self, CopyCache};
 use gpui_kit::SharedString;
-use kith_i18n::I18n;
+use kith_i18n::{FluentValue, I18n};
 use kith_protocol::locale::{DEFAULT_LOCALE, interface_locale, normalize_locale};
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -58,6 +58,11 @@ pub fn t(key: &str) -> SharedString {
     COPY.with_borrow_mut(|cache| {
         cache.get_or_insert_with(generation, key, || I18n::global().t(&ui_locale(), key).into())
     })
+}
+
+/// Like [`t`] for messages with variables; these are rare enough not to cache.
+pub fn t_args(key: &str, args: &[(&str, FluentValue<'_>)]) -> SharedString {
+    I18n::global().t_args(&ui_locale(), key, args).into()
 }
 
 #[cfg(test)]

@@ -987,3 +987,32 @@ async fn stored_rules_require_owner_authentication_and_can_be_deleted() {
     let (status, _) = send_json(&app, Method::DELETE, "/v1/rules/r1", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn provider_settings_require_owner_and_store_the_key_outside_providers_toml() {
+    let temp = tempfile::tempdir().unwrap();
+    let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
+    let (status, _) = send_json(&app, Method::GET, "/v1/providers", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send_json(&app, Method::GET, "/v1/providers", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["providers"].as_array().unwrap().len() >= 3);
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/providers",
+        Some(json!({"provider":"deepseek","model":"deepseek-flash","api_key":"secret-key"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["default"], "deepseek/deepseek-flash");
+    assert!(body["providers"].as_array().unwrap().iter().any(|provider| provider["selected"] == true));
+    let providers = std::fs::read_to_string(temp.path().join("providers.toml")).unwrap();
+    assert!(!providers.contains("secret-key"));
+    let keys = std::fs::read_to_string(temp.path().join("api_keys.toml")).unwrap();
+    assert!(keys.contains("secret-key"));
+}

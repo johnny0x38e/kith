@@ -160,7 +160,7 @@ impl Provider for UnconfiguredProvider {
 
     async fn stream(&self, _req: ChatRequest) -> Result<ProviderStream, ProviderError> {
         Err(ProviderError::Auth(
-            "no LLM provider configured; set DEEPSEEK_API_KEY or OPENAI_API_KEY, or add providers.toml".into(),
+            "no LLM provider configured; add an API key in settings or set DEEPSEEK_API_KEY / OPENAI_API_KEY".into(),
         ))
     }
 }

@@ -20,6 +20,7 @@ use kith_plugin_api::{PluginError, PluginHost};
 use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
+use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -275,6 +276,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/config", get(owner_config).put(save_owner_config))
         .route("/v1/rules", get(list_rules))
         .route("/v1/rules/{id}", delete(delete_rule))
+        .route("/v1/providers", get(provider_settings).put(save_provider))
+        .route("/v1/providers/test", post(test_provider))
         .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -349,6 +352,35 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
     Ok(Json(state.sessions.owner_config().await?))
+}
+
+async fn provider_settings(State(state): State<AppState>) -> Result<Json<ProviderSettings>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
+    let settings = tokio::task::spawn_blocking(move || crate::provider_config::provider_settings(&home))
+        .await
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    Ok(Json(settings))
+}
+
+async fn save_provider(
+    State(state): State<AppState>,
+    Json(request): Json<SaveProviderRequest>,
+) -> Result<Json<ProviderSettings>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
+    let settings = tokio::task::spawn_blocking(move || crate::provider_config::save_provider(&home, request))
+        .await
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    Ok(Json(settings))
+}
+
+async fn test_provider(
+    State(state): State<AppState>,
+    Json(request): Json<SaveProviderRequest>,
+) -> Result<Json<ProviderTestResult>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
+    Ok(Json(crate::provider_config::test_provider(&home, request).await))
 }
 
 async fn list_rules(State(state): State<AppState>) -> Result<Json<ListRulesResponse>, ApiError> {

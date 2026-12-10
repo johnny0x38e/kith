@@ -60,7 +60,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 | 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                          | 见 §5                                                                                         |
 | 插件                                  | SQLite `plugins`（manifest、已授予能力、全局是否启用）、`plugin_kv`，另加按项目的开关覆盖（表名待定） | 去掉 `plugin_enablement` 的 workspace / user 作用域；全局开关放 `plugins`，项目级开关见 K-158 |
 | **owner 配置**                        | **文件 `config.toml` 为准**（2026-12-10 确认）                                                        | 取代 `profiles.config_toml` 和「库为准、磁盘镜像」的做法，见 §7                               |
-| provider 配置                         | `providers.toml`（现有）                                                                              | 密钥不进 SQLite、不进配置文件，走系统钥匙串或 0600 文件（K-134）                              |
+| provider 配置                         | `providers.toml`（现有）                                                                              | 密钥不进 SQLite、不进配置文件；API key 存 `api_keys.toml`（0600）或环境变量（K-134）          |
 | 附件、大输出、导出                    | 文件系统                                                                                              | 见下目录树                                                                                    |
 
 ### 目录布局（记忆镜像位置已确认；其余布局为建议）
@@ -71,6 +71,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
   token                                    本机 Bearer token（0600）
   config.toml                              owner 配置
   providers.toml                           provider 配置
+  api_keys.toml                            API key（0600，不进版本控制）
   memory/MEMORY.md                         全局记忆镜像
   projects/<project_id>/
     memory/MEMORY.md                       项目记忆镜像

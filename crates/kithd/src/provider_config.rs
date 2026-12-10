@@ -1,0 +1,417 @@
+//! Provider catalog, private API key storage and connection tests.
+
+use crate::API_KEYS_FILE;
+use crate::PROVIDERS_CONFIG_FILE;
+use kith_core::provider::{
+    ChatRequest, ModelInfo, Provider, ProviderEntryConfig, ProviderError, ProviderKind, ProviderRegistry,
+    ProvidersConfig, ThinkingMode, anthropic, deepseek, parse_model_spec, registry::OPENAI_DEFAULT_MODEL,
+};
+use kith_protocol::message::Message;
+use kith_protocol::provider::{
+    ProviderModelInfo, ProviderOption, ProviderSettings, ProviderTestResult, SaveProviderRequest,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ApiKeysFile {
+    #[serde(default)]
+    keys: BTreeMap<String, String>,
+}
+
+/// Read `<home>/api_keys.toml`; a missing file means no stored keys.
+pub fn load_api_keys(home: &Path) -> anyhow::Result<BTreeMap<String, String>> {
+    match std::fs::read_to_string(home.join(API_KEYS_FILE)) {
+        Ok(text) => Ok(toml::from_str::<ApiKeysFile>(&text)?.keys),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_api_keys(home: &Path, keys: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    let file = ApiKeysFile { keys: keys.clone() };
+    let text = toml::to_string_pretty(&file)?;
+    crate::write_private_file(&home.join(API_KEYS_FILE), &text)
+}
+
+struct CatalogEntry {
+    id: &'static str,
+    kind: ProviderKind,
+    base_url: &'static str,
+    api_key_env: &'static str,
+}
+
+fn catalog() -> [CatalogEntry; 3] {
+    [
+        CatalogEntry {
+            id: deepseek::PROVIDER_ID,
+            kind: ProviderKind::Deepseek,
+            base_url: deepseek::BASE_URL,
+            api_key_env: deepseek::API_KEY_ENV,
+        },
+        CatalogEntry {
+            id: anthropic::PROVIDER_ID,
+            kind: ProviderKind::Anthropic,
+            base_url: anthropic::BASE_URL,
+            api_key_env: anthropic::API_KEY_ENV,
+        },
+        CatalogEntry {
+            id: "openai",
+            kind: ProviderKind::OpenaiCompat,
+            base_url: "https://api.openai.com/v1",
+            api_key_env: "OPENAI_API_KEY",
+        },
+    ]
+}
+
+fn catalog_entry(id: &str) -> Option<CatalogEntry> {
+    catalog().into_iter().find(|entry| entry.id == id)
+}
+
+fn kind_name(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::Deepseek => "deepseek",
+        ProviderKind::OpenaiCompat => "openai_compat",
+    }
+}
+
+fn model_info(model: ModelInfo) -> ProviderModelInfo {
+    ProviderModelInfo {
+        id: model.id,
+        context_window: model.context_window,
+        max_output: model.max_output,
+        supports_tools: model.supports_tools,
+        supports_images: model.supports_images,
+        supports_thinking: model.supports_thinking,
+    }
+}
+
+fn models_for(kind: ProviderKind) -> Vec<ProviderModelInfo> {
+    match kind {
+        ProviderKind::Anthropic => anthropic::models().into_iter().map(model_info).collect(),
+        ProviderKind::Deepseek => deepseek::models().into_iter().map(model_info).collect(),
+        ProviderKind::OpenaiCompat => vec![ProviderModelInfo {
+            id: OPENAI_DEFAULT_MODEL.into(),
+            context_window: 128_000,
+            max_output: 16_384,
+            supports_tools: true,
+            supports_images: true,
+            supports_thinking: false,
+        }],
+    }
+}
+
+fn default_env(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Anthropic => anthropic::API_KEY_ENV,
+        ProviderKind::Deepseek => deepseek::API_KEY_ENV,
+        ProviderKind::OpenaiCompat => "OPENAI_API_KEY",
+    }
+}
+
+fn load_editable_config(home: &Path) -> anyhow::Result<ProvidersConfig> {
+    let path = home.join(PROVIDERS_CONFIG_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(ProvidersConfig::from_toml(&text)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ProvidersConfig::from_env()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn has_key(keys: &BTreeMap<String, String>, env_name: &str) -> bool {
+    keys.get(env_name).is_some_and(|key| !key.trim().is_empty())
+        || std::env::var(env_name).is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// Current provider settings for the settings page. Secrets are reduced to `has_key`.
+pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
+    let cfg = load_editable_config(home)?;
+    let keys = load_api_keys(home)?;
+    let default = cfg.default.clone();
+    let default_parts = default.as_deref().map(parse_model_spec);
+    let selected_default =
+        default_parts.and_then(|(provider, model)| provider.map(|p| (p.to_string(), model.to_string())));
+    let mut selected_assigned = false;
+    let mut providers = Vec::new();
+    for catalog in catalog() {
+        let configured = cfg.providers.get(catalog.id);
+        let env_name =
+            configured.and_then(|entry| entry.api_key_env.clone()).unwrap_or_else(|| catalog.api_key_env.to_string());
+        let key_ready = has_key(&keys, &env_name);
+        let selected = match &selected_default {
+            Some((provider, _)) => provider == catalog.id,
+            None => !selected_assigned && key_ready,
+        };
+        if selected {
+            selected_assigned = true;
+        }
+        let models = models_for(catalog.kind);
+        let current_model = selected_default
+            .as_ref()
+            .filter(|(provider, _)| provider == catalog.id)
+            .map(|(_, model)| model.clone())
+            .or_else(|| configured.and_then(|entry| entry.default_model.clone()))
+            .or_else(|| models.first().map(|model| model.id.clone()))
+            .unwrap_or_default();
+        providers.push(ProviderOption {
+            id: catalog.id.to_string(),
+            kind: kind_name(catalog.kind).to_string(),
+            base_url: configured
+                .and_then(|entry| entry.base_url.clone())
+                .unwrap_or_else(|| catalog.base_url.to_string()),
+            api_key_env: env_name,
+            models,
+            has_key: key_ready,
+            selected,
+            current_model,
+        });
+    }
+    for (id, entry) in &cfg.providers {
+        if providers.iter().any(|provider| provider.id == *id) {
+            continue;
+        }
+        let env_name = entry.api_key_env.clone().unwrap_or_else(|| default_env(entry.kind).to_string());
+        let key_ready = has_key(&keys, &env_name);
+        let selected = selected_default.as_ref().is_some_and(|(provider, _)| provider == id);
+        let models = models_for(entry.kind);
+        let current_model = selected_default
+            .as_ref()
+            .filter(|(provider, _)| provider == id)
+            .map(|(_, model)| model.clone())
+            .or_else(|| entry.default_model.clone())
+            .or_else(|| models.first().map(|model| model.id.clone()))
+            .unwrap_or_default();
+        providers.push(ProviderOption {
+            id: id.clone(),
+            kind: kind_name(entry.kind).to_string(),
+            base_url: entry.base_url.clone().unwrap_or_else(|| {
+                match entry.kind {
+                    ProviderKind::Anthropic => anthropic::BASE_URL,
+                    ProviderKind::Deepseek => deepseek::BASE_URL,
+                    ProviderKind::OpenaiCompat => "",
+                }
+                .into()
+            }),
+            api_key_env: env_name,
+            models,
+            has_key: key_ready,
+            selected,
+            current_model,
+        });
+    }
+    Ok(ProviderSettings { default, providers })
+}
+
+fn validate_model(model: &str) -> Result<(), String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("model must not be empty".into());
+    }
+    if model.contains(char::is_whitespace) || model.contains('/') {
+        return Err("model must be a single id without spaces or slashes".into());
+    }
+    Ok(())
+}
+
+/// Save the selected provider/model and an optional API key. Keys go to `api_keys.toml`, never to
+/// `providers.toml` or SQLite.
+pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Result<ProviderSettings> {
+    let mut cfg = load_editable_config(home)?;
+    let catalog = catalog_entry(&request.provider);
+    let existing = cfg.providers.get(&request.provider).cloned();
+    if catalog.is_none() && existing.is_none() {
+        anyhow::bail!("unknown provider: {}", request.provider);
+    }
+    validate_model(&request.model).map_err(anyhow::Error::msg)?;
+    let kind = existing
+        .as_ref()
+        .map(|entry| entry.kind)
+        .or_else(|| catalog.as_ref().map(|entry| entry.kind))
+        .ok_or_else(|| anyhow::anyhow!("unknown provider: {}", request.provider))?;
+    let api_key_env = existing
+        .as_ref()
+        .and_then(|entry| entry.api_key_env.clone())
+        .or_else(|| catalog.as_ref().map(|entry| entry.api_key_env.to_string()))
+        .unwrap_or_else(|| default_env(kind).to_string());
+    let base_url = existing
+        .as_ref()
+        .and_then(|entry| entry.base_url.clone())
+        .or_else(|| catalog.as_ref().map(|entry| entry.base_url.to_string()));
+    let model = request.model.trim().to_string();
+    cfg.providers.insert(
+        request.provider.clone(),
+        ProviderEntryConfig {
+            kind,
+            base_url,
+            api_key_env: Some(api_key_env.clone()),
+            default_model: Some(model.clone()),
+            require_api_key: true,
+        },
+    );
+    cfg.default = Some(format!("{}/{}", request.provider, model));
+    let text = toml::to_string_pretty(&cfg)?;
+    crate::write_private_file(&home.join(PROVIDERS_CONFIG_FILE), &text)?;
+    if let Some(key) = request.api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
+        let mut keys = load_api_keys(home)?;
+        keys.insert(api_key_env, key.to_string());
+        write_api_keys(home, &keys)?;
+    }
+    provider_settings(home)
+}
+
+/// Make one short provider call with the selected key. Used by the settings page button.
+pub async fn test_provider(home: &Path, request: SaveProviderRequest) -> ProviderTestResult {
+    match test_provider_inner(home, request).await {
+        Ok(()) => ProviderTestResult { ok: true, message: "Connected".into() },
+        Err(message) => ProviderTestResult { ok: false, message },
+    }
+}
+
+async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Result<(), String> {
+    let mut cfg = load_editable_config(home).map_err(|err| err.to_string())?;
+    let existing = cfg.providers.get(&request.provider).cloned();
+    let catalog = catalog_entry(&request.provider);
+    let kind = existing
+        .as_ref()
+        .map(|entry| entry.kind)
+        .or_else(|| catalog.as_ref().map(|entry| entry.kind))
+        .ok_or_else(|| format!("unknown provider: {}", request.provider))?;
+    validate_model(&request.model)?;
+    let api_key_env = existing
+        .as_ref()
+        .and_then(|entry| entry.api_key_env.clone())
+        .or_else(|| catalog.as_ref().map(|entry| entry.api_key_env.to_string()))
+        .unwrap_or_else(|| default_env(kind).to_string());
+    let base_url = existing
+        .as_ref()
+        .and_then(|entry| entry.base_url.clone())
+        .or_else(|| catalog.as_ref().map(|entry| entry.base_url.to_string()));
+    cfg.providers.insert(
+        request.provider.clone(),
+        ProviderEntryConfig {
+            kind,
+            base_url,
+            api_key_env: Some(api_key_env.clone()),
+            default_model: Some(request.model.clone()),
+            require_api_key: true,
+        },
+    );
+    cfg.default = Some(format!("{}/{}", request.provider, request.model));
+    let stored = load_api_keys(home).map_err(|err| err.to_string())?;
+    let override_key = request.api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_string);
+    let registry = ProviderRegistry::from_config_with_env(&cfg, move |name| {
+        if name == api_key_env
+            && let Some(key) = &override_key
+        {
+            return Some(key.clone());
+        }
+        std::env::var(name).ok().or_else(|| stored.get(name).cloned())
+    })
+    .map_err(|err| err.to_string())?;
+    let (provider, model, _) =
+        registry.resolve(Some(&format!("{}/{}", request.provider, request.model))).map_err(|err| err.to_string())?;
+    let response = tokio::time::timeout(Duration::from_secs(15), first_event(provider, model)).await;
+    match response {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err("connection test timed out".into()),
+    }
+}
+
+async fn first_event(provider: std::sync::Arc<dyn Provider>, model: String) -> Result<(), ProviderError> {
+    use futures::StreamExt as _;
+    let request = ChatRequest {
+        model,
+        system: "You are a connection test.".into(),
+        messages: vec![Message::user_text("Reply with OK.")],
+        tools: Vec::new(),
+        max_tokens: 8,
+        temperature: None,
+        thinking: ThinkingMode::Off,
+        end_user: None,
+    };
+    let mut stream = provider.stream(request).await?;
+    match stream.next().await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(err)) => Err(err),
+        None => Err(ProviderError::Other("provider returned an empty stream".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_a_provider_keeps_the_key_out_of_providers_toml() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
+        let settings = save_provider(
+            home.path(),
+            SaveProviderRequest {
+                provider: "deepseek".into(),
+                model: "deepseek-flash".into(),
+                api_key: Some("test-secret-key".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(settings.default.as_deref(), Some("deepseek/deepseek-flash"));
+        let selected = settings.providers.iter().find(|provider| provider.selected).unwrap();
+        assert_eq!(selected.id, "deepseek");
+        assert!(selected.has_key);
+        assert_eq!(selected.current_model, "deepseek-flash");
+        let providers = std::fs::read_to_string(home.path().join(PROVIDERS_CONFIG_FILE)).unwrap();
+        assert!(!providers.contains("test-secret-key"));
+        let keys = std::fs::read_to_string(home.path().join(API_KEYS_FILE)).unwrap();
+        assert!(keys.contains("test-secret-key"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(home.path().join(API_KEYS_FILE)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(crate::load_provider_registry(home.path()).is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_providers_and_bad_model_ids() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
+        let unknown = SaveProviderRequest { provider: "nope".into(), model: "m".into(), api_key: None };
+        assert!(save_provider(home.path(), unknown).is_err());
+        let bad_model = SaveProviderRequest { provider: "deepseek".into(), model: "bad model".into(), api_key: None };
+        assert!(save_provider(home.path(), bad_model).is_err());
+    }
+
+    #[test]
+    fn missing_key_falls_back_to_unconfigured_instead_of_failing_startup() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(PROVIDERS_CONFIG_FILE),
+            r#"default = "test/test-model"
+
+[providers.test]
+kind = "openai_compat"
+base_url = "http://127.0.0.1:9"
+api_key_env = "KITH_TEST_MISSING_KEY_31337"
+default_model = "test-model"
+"#,
+        )
+        .unwrap();
+        let registry = crate::load_provider_registry(home.path()).unwrap();
+        assert_eq!(registry.default_spec(), "unconfigured/unconfigured");
+    }
+
+    #[test]
+    fn settings_list_catalog_even_before_any_key_is_saved() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
+        let settings = provider_settings(home.path()).unwrap();
+        assert_eq!(settings.providers.len(), 3);
+        assert!(settings.providers.iter().any(|provider| provider.id == "deepseek"));
+        assert!(settings.providers.iter().any(|provider| provider.id == "anthropic"));
+    }
+}

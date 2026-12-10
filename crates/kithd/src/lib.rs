@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod plugins;
 pub mod project;
+pub mod provider_config;
 pub mod routes;
 pub mod session;
 
@@ -14,6 +15,9 @@ use std::path::{Path, PathBuf};
 
 /// Name of the optional non-secret provider configuration file under `$KITH_HOME`.
 pub const PROVIDERS_CONFIG_FILE: &str = "providers.toml";
+
+/// Name of the private API key file under `$KITH_HOME`.
+pub const API_KEYS_FILE: &str = "api_keys.toml";
 
 /// Name of the daemon PID file under `$KITH_HOME`.
 pub const PID_FILE_NAME: &str = "kithd.pid";
@@ -60,7 +64,18 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
     } else {
         ProvidersConfig::from_env()
     };
-    Ok(ProviderRegistry::from_config(&cfg)?)
+    let keys = provider_config::load_api_keys(home)?;
+    match ProviderRegistry::from_config_with_env(&cfg, move |name| {
+        std::env::var(name).ok().or_else(|| keys.get(name).cloned())
+    }) {
+        Ok(registry) => Ok(registry),
+        // Start so the settings page can store the missing key; turns explain the missing provider.
+        Err(kith_core::provider::ProviderError::Auth(message)) => {
+            tracing::warn!(%message, "provider key missing; starting without a configured provider");
+            Ok(ProviderRegistry::unconfigured())
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// Read the owner settings used when starting a session.
@@ -73,25 +88,31 @@ pub fn load_owner_config(home: &Path) -> anyhow::Result<kith_protocol::owner::Ow
     }
 }
 
-/// Write owner settings to `<home>/config.toml`, replacing the file atomically.
-pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfig) -> anyhow::Result<()> {
-    std::fs::create_dir_all(home)?;
-    let text = toml::to_string_pretty(config)?;
-    let temp = home.join("config.toml.tmp");
+/// Write a 0600 file atomically, replacing an existing target.
+pub fn write_private_file(path: &Path, text: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("tmp");
     std::fs::write(&temp, text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
     }
-    let path = home.join("config.toml");
     // Windows cannot rename over an existing file.
     #[cfg(windows)]
     if path.exists() {
-        std::fs::remove_file(&path)?;
+        std::fs::remove_file(path)?;
     }
     std::fs::rename(temp, path)?;
     Ok(())
+}
+
+/// Write owner settings to `<home>/config.toml`, replacing the file atomically.
+pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfig) -> anyhow::Result<()> {
+    let text = toml::to_string_pretty(config)?;
+    write_private_file(&home.join("config.toml"), &text)
 }
 
 /// Open the SQLite store under `home` and reconcile sessions and tool calls left unfinished by a

@@ -9,10 +9,15 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, Style
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::permission::{PermissionMode, RuleScope};
+use kith_protocol::provider::SaveProviderRequest;
 
 pub(super) struct SettingsPage {
     model: Entity<InputState>,
     mode: PermissionMode,
+    provider: String,
+    provider_model: Entity<InputState>,
+    pub(super) api_key: Entity<InputState>,
+    pub(super) provider_message: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -32,6 +37,75 @@ const MODES: [PermissionMode; 5] = [
     PermissionMode::DontAsk,
 ];
 
+fn provider_request(
+    settings: &kith_protocol::provider::ProviderSettings,
+    provider: &str,
+    model: &str,
+    api_key: &str,
+) -> Result<SaveProviderRequest, String> {
+    let Some(option) = settings.providers.iter().find(|option| option.id == provider) else {
+        return Err(t("settings-provider-invalid").to_string());
+    };
+    if model.is_empty() || model.contains(char::is_whitespace) || model.contains('/') {
+        return Err(t("settings-provider-invalid-model").to_string());
+    }
+    let api_key = api_key.trim();
+    if !option.has_key && api_key.is_empty() {
+        return Err(t("settings-provider-key-required").to_string());
+    }
+    Ok(SaveProviderRequest {
+        provider: provider.to_string(),
+        model: model.to_string(),
+        api_key: (!api_key.is_empty()).then(|| api_key.to_string()),
+    })
+}
+
+impl AppView {
+    fn save_provider_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let model = page.provider_model.read(cx).value().trim().to_owned();
+        let api_key = page.api_key.read(cx).value().trim().to_owned();
+        match provider_request(&self.providers, &page.provider, &model, &api_key) {
+            Ok(request) => {
+                if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err()
+                    && let Some(page) = &mut self.settings
+                {
+                    page.provider_message = Some(t("settings-link-closed").to_string());
+                }
+            }
+            Err(message) => {
+                if let Some(page) = &mut self.settings {
+                    page.provider_message = Some(message);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn test_provider_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let model = page.provider_model.read(cx).value().trim().to_owned();
+        let api_key = page.api_key.read(cx).value().trim().to_owned();
+        match provider_request(&self.providers, &page.provider, &model, &api_key) {
+            Ok(request) => {
+                if self.cmd_tx.unbounded_send(UiCmd::TestProvider(request)).is_err()
+                    && let Some(page) = &mut self.settings
+                {
+                    page.provider_message = Some(t("settings-link-closed").to_string());
+                } else if let Some(page) = &mut self.settings {
+                    page.provider_message = Some(t("settings-provider-testing").to_string());
+                }
+            }
+            Err(message) => {
+                if let Some(page) = &mut self.settings {
+                    page.provider_message = Some(message);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
 impl AppView {
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
@@ -40,7 +114,19 @@ impl AppView {
         let model = self.owner_config.model.default.clone().unwrap_or_default();
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
         let mode = self.owner_config.permissions.mode;
-        self.settings = Some(SettingsPage { model, mode, error: None });
+        let selected = self
+            .providers
+            .providers
+            .iter()
+            .find(|provider| provider.selected)
+            .or_else(|| self.providers.providers.first());
+        let provider = selected.map(|provider| provider.id.clone()).unwrap_or_default();
+        let provider_model = selected.map(|provider| provider.current_model.clone()).unwrap_or_default();
+        let provider_model =
+            cx.new(|cx| InputState::new(window, cx).placeholder("model").default_value(provider_model));
+        let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
+        self.settings =
+            Some(SettingsPage { model, mode, provider, provider_model, api_key, provider_message: None, error: None });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         cx.notify();
     }
@@ -123,6 +209,28 @@ impl AppView {
                     )),
             );
         }
+
+        let mut provider_buttons = h_flex().gap_1().flex_wrap();
+        for (index, option) in self.providers.providers.iter().enumerate() {
+            let id = option.id.clone();
+            let model = option.current_model.clone();
+            let key_status =
+                if option.has_key { t("settings-provider-key-set") } else { t("settings-provider-no-key") };
+            provider_buttons = provider_buttons.child(
+                Button::new(("provider", index))
+                    .small()
+                    .selected(page.provider == option.id)
+                    .label(format!("{} · {key_status}", option.id))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.provider = id.clone();
+                            page.provider_model.update(cx, |state, cx| state.set_value(model.clone(), window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
         let mut body = v_flex()
             .p_5()
             .gap_3()
@@ -135,6 +243,30 @@ impl AppView {
                     .label(name)
                     .on_click(cx.listener(move |this, _, window, cx| this.change_language(locale, window, cx)))
             })))
+            .child(div().font_semibold().child(t("settings-provider")))
+            .child(provider_buttons)
+            .child(t("settings-provider-model"))
+            .child(Input::new(&page.provider_model))
+            .child(t("settings-api-key"))
+            .child(Input::new(&page.api_key))
+            .when_some(page.provider_message.as_ref(), |el, message| el.child(div().text_xs().child(message.clone())))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("test-provider")
+                            .small()
+                            .label(t("settings-provider-test"))
+                            .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
+                    )
+                    .child(
+                        Button::new("save-provider")
+                            .small()
+                            .primary()
+                            .label(t("settings-provider-save"))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_provider_settings(cx))),
+                    ),
+            )
             .child(div().font_semibold().child(t("settings-new")))
             .child(t("settings-model"))
             .child(Input::new(&page.model))

@@ -13,6 +13,7 @@ use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
+use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -111,6 +112,35 @@ impl HttpSseTransport {
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/config")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn provider_settings(&self) -> Result<ProviderSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/providers")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn save_provider(&self, request: &SaveProviderRequest) -> Result<ProviderSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/providers")))
+            .json(request)
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn test_provider(&self, request: &SaveProviderRequest) -> Result<ProviderTestResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/providers/test")))
+            .json(request)
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;

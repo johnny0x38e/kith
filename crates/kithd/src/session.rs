@@ -483,6 +483,10 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    pub fn home(&self) -> Option<std::path::PathBuf> {
+        self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
+    }
+
     pub async fn owner_config(&self) -> Result<OwnerConfig, SessionError> {
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
         tokio::task::spawn_blocking(move || match home {

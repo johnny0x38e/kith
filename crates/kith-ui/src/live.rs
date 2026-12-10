@@ -13,6 +13,7 @@ use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionReply;
 use kith_protocol::permission::PermissionRule;
+use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ pub(super) enum UiCmd {
     SaveConfig(OwnerConfig),
     DeleteRule(RuleId),
     RefreshRules,
+    SaveProvider(SaveProviderRequest),
+    TestProvider(SaveProviderRequest),
 }
 
 #[derive(Debug)]
@@ -38,6 +41,9 @@ pub(super) enum UiUpdate {
     OwnerConfig(OwnerConfig),
     ConfigSaved(Result<OwnerConfig, String>),
     Rules(Vec<PermissionRule>),
+    ProviderSettings(ProviderSettings),
+    ProviderSaved(Result<ProviderSettings, String>),
+    ProviderTest(Result<ProviderTestResult, String>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -125,6 +131,11 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
     }
 }
 
+async fn publish_providers(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::ProviderSettings(client.provider_settings().await?));
+    Ok(())
+}
+
 async fn publish_rules(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Rules(client.list_rules().await?));
     Ok(())
@@ -151,6 +162,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     client.healthz().await?;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     publish_rules(client, out).await?;
+    publish_providers(client, out).await?;
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
@@ -230,6 +242,20 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
         UiCmd::RefreshRules => {
             if let Err(err) = publish_rules(client, out).await {
                 out.send(UiUpdate::Link(err.to_string()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SaveProvider(request) => {
+            match client.save_provider(&request).await {
+                Ok(settings) => out.send(UiUpdate::ProviderSaved(Ok(settings))),
+                Err(err) => out.send(UiUpdate::ProviderSaved(Err(err.to_string()))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::TestProvider(request) => {
+            match client.test_provider(&request).await {
+                Ok(result) => out.send(UiUpdate::ProviderTest(Ok(result))),
+                Err(err) => out.send(UiUpdate::ProviderTest(Err(err.to_string()))),
             }
             CmdEffect::Stay
         }

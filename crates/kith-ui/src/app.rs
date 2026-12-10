@@ -1,7 +1,7 @@
 use super::approval::{ApprovalDiff, ApprovalForm};
 use super::diff;
 use super::file_tree::FileTree;
-use super::i18n::t;
+use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::transcript::{self, Transcript};
 use futures::StreamExt;
@@ -18,6 +18,7 @@ use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionRule;
+use kith_protocol::provider::ProviderSettings;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -44,6 +45,7 @@ pub struct AppView {
     pub(super) projects: Vec<Project>,
     pub(super) owner_config: OwnerConfig,
     pub(super) rules: Vec<PermissionRule>,
+    pub(super) providers: ProviderSettings,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -100,6 +102,7 @@ impl AppView {
             projects: Vec::new(),
             owner_config: OwnerConfig::default(),
             rules: Vec::new(),
+            providers: ProviderSettings { default: None, providers: Vec::new() },
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -299,6 +302,38 @@ impl AppView {
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Projects(projects) => self.projects = projects,
             UiUpdate::Rules(rules) => self.rules = rules,
+            UiUpdate::ProviderSettings(settings) => self.providers = settings,
+            UiUpdate::ProviderSaved(result) => match result {
+                Ok(settings) => {
+                    self.providers = settings;
+                    if let Some(page) = &mut self.settings {
+                        page.provider_message = Some(t("settings-provider-saved").to_string());
+                        page.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.provider_message = Some(message);
+                    }
+                }
+            },
+            UiUpdate::ProviderTest(result) => {
+                if let Some(page) = &mut self.settings {
+                    page.provider_message = Some(match result {
+                        Ok(result) if result.ok => t("settings-provider-connected").to_string(),
+                        Ok(result) => t_args(
+                            "settings-provider-failed",
+                            &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
+                        )
+                        .to_string(),
+                        Err(message) => t_args(
+                            "settings-provider-failed",
+                            &[("message", kith_i18n::FluentValue::from(message.as_str()))],
+                        )
+                        .to_string(),
+                    });
+                }
+            }
             UiUpdate::OwnerConfig(config) => {
                 self.apply_owner_config(config, window, cx);
             }

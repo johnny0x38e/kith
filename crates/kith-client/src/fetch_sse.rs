@@ -22,6 +22,7 @@ use crate::{
     SetModeResult, Transport,
 };
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
+use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 
 /// Browser transport using fetch and a streaming response body.
 #[derive(Clone)]
@@ -65,6 +66,20 @@ impl FetchSse {
 
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         self.json("GET", "/v1/config", None).await
+    }
+
+    pub async fn provider_settings(&self) -> Result<ProviderSettings, ClientError> {
+        self.json("GET", "/v1/providers", None).await
+    }
+
+    pub async fn save_provider(&self, request: &SaveProviderRequest) -> Result<ProviderSettings, ClientError> {
+        let body = serde_json::to_value(request).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("PUT", "/v1/providers", Some(body)).await
+    }
+
+    pub async fn test_provider(&self, request: &SaveProviderRequest) -> Result<ProviderTestResult, ClientError> {
+        let body = serde_json::to_value(request).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("POST", "/v1/providers/test", Some(body)).await
     }
 
     pub async fn list_rules(&self) -> Result<Vec<PermissionRule>, ClientError> {

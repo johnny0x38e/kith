@@ -494,7 +494,7 @@ pub trait Provider: Send + Sync {
     - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
     - 已实现：**Anthropic Messages**（K-046：流式、工具调用、`thinking` 签名与 `redacted_thinking` 回放）。
     - DeepSeek 要点（2026-12-06 对照官方文档核实，<https://api-docs.deepseek.com/>）：Base URL `https://api.deepseek.com`；模型 `deepseek-flash`、`deepseek-v4-pro`（均 1M 上下文）；思考模式默认开，`thinking` 与 `reasoning_effort` 控制；**带 `tools` 的请求必须把此前所有 assistant 轮次的 `reasoning_content` 原样回传**，否则 400——适配器通过 `Quirks.reasoning_replay = WhenToolsPresent` 实现，agent 在历史里保留 `Thinking` 块；`user_id` 字段用于按终端用户隔离缓存；用量含 `prompt_cache_hit/miss_tokens` 与 `reasoning_tokens`。`reasoning_tokens` 已加入 `Usage`（`serde(default)`，向后兼容）。
-- 密钥只从进程环境变量读取，不进 SQLite，也不写进 `providers.toml`。没有该文件时，`kithd` 看到 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY` 就自动选用对应提供商。有文件时只认文件，格式是提供商条目加环境变量名，例如：
+- 密钥从进程环境变量或 `<KITH_HOME>/api_keys.toml`（0600）读取，不进 SQLite，也不写进 `providers.toml`。没有 provider 文件时，`kithd` 看到 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY` 就自动选用对应提供商。有文件时只认文件，格式是提供商条目加环境变量名，例如：
 
     ```toml
     default = "deepseek/deepseek-flash"
@@ -561,12 +561,13 @@ erDiagram
 
 ### 11.4 配置（`config.toml` 与 `providers.toml`）
 
-> 现状：会话创建时读取 owner `config.toml` 并保存会话配置快照；`GET/PUT /v1/config` 与设置页写回已接通。provider 配置 `providers.toml` 已有（K-042），API key 配置见 K-134。
+> 现状：会话创建时读取 owner `config.toml` 并保存会话配置快照；`GET/PUT /v1/config` 与设置页写回已接通。provider 配置与 API key 设置已接通（K-042、K-134）。
 
 | 文件                             | 放什么                                                                                                                                             | 谁读                                              |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | `<KITH_HOME>/config.toml`        | owner 配置：`locale`、`persona`、默认模型与 `compaction_model`、限额（步数、token、费用、墙钟）、记忆偏好（`enabled`、`auto_adopt`）、默认权限模式 | kithd 在创建会话时读取；设置页保存时写回（K-130） |
-| `<KITH_HOME>/providers.toml`     | provider 条目、默认模型、**环境变量名**（不放密钥本身）                                                                                            | kithd 启动时（K-042；密钥存储 K-134）             |
+| `<KITH_HOME>/providers.toml`     | provider 条目、默认模型、**环境变量名**（不放密钥本身）                                                                                            | kithd 启动时（K-042）                             |
+| `<KITH_HOME>/api_keys.toml`      | 按环境变量名保存的 API key，文件权限 0600                                                                                                          | kithd 启动时；设置页保存（K-134）                 |
 | 数据库（`projects`、`sessions`） | 项目默认工作模式、会话工作模式、权限规则、插件开关                                                                                                 | 不是配置文件；通过 API 和界面改                   |
 
 - 密钥只从进程环境变量或系统钥匙串读取，不进 SQLite，也不写进任何配置文件（§10）。
@@ -845,7 +846,7 @@ crates/kith-i18n/
 | 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话已实现                                            | 会话归档与删除                                                                     | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
 | i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面和 Web 文案已接入；owner locale 已生效                           | owner locale 覆盖所有界面                                                          | K-006、K-053、K-112、K-113、K-116、K-129                             |
 | Web 传输与鉴权        | §2.4、§13 | `kith-client::{fetch_sse,sse}`、`kithd/src/auth.rs`                                   | WASM 传输、静态托管、Cookie、CORS                                    | 口令登录、TLS、设备令牌                                                            | K-075–K-077、K-079、K-145                                            |
-| 配置（`config.toml`） | §11.4     | `kithd`（读写 owner 配置）、`kith_core::provider::registry`（`providers.toml`）       | 会话读取、`GET/PUT /v1/config` 与设置页已实现                        | API key 配置                                                                       | K-042、K-130、K-134                                                  |
+| 配置（`config.toml`） | §11.4     | `kithd`（读写 owner 配置与 provider 设置）、`kith_core::provider::registry`           | 会话读取、`GET/PUT /v1/config`、provider 选择与 API key 已实现       | 保持不变                                                                           | K-042、K-130、K-134                                                  |
 | Provider              | §10       | `kith_core::provider`                                                                 | OpenAI-compatible、DeepSeek、Anthropic                               | Gemini、prompt caching、本地模型预设                                               | K-003、K-011、K-029、K-033、K-034、K-042、K-046、K-092、K-146、K-153 |
 | 项目指令              | §4.3      | `kith_core::instructions`                                                             | 已实现                                                               | 不变                                                                               | K-072                                                                |
 | 安全边界              | §19       | 见 §19                                                                                | 网络入口、token、Cookie、文件路径边界已实现                          | SSRF、脱敏、沙箱                                                                   | K-041、K-077、K-132、K-133、K-142、K-143、K-145、K-097–K-099         |

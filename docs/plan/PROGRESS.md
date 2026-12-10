@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 95、todo 42、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 96、todo 41、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -21,7 +21,7 @@
 
 **下一步**
 
-1. 完成 K-134（provider 与 API key 配置）。
+1. 继续 M3 收口剩余任务：K-135（会话标题与归档）、K-136（用量与费用）、K-137（Windows bash）、K-138（Auto 降级标注）和 K-093（待审记忆界面）。
 2. 完成 M3 收口的三个 P0：K-132（权限规则持久化）、K-133（路径边界）、K-134（provider 与 API key 配置）。
 3. 之后 M4：Web 远程访问、编码能力和插件。K-158 的工作模式与插件开关设计仍需详细讨论。
 
@@ -33,6 +33,14 @@
 ---
 
 ## 2026-12-10
+
+### K-134：provider 与 API key 配置
+
+- 新增 `GET/PUT /v1/providers` 与 `POST /v1/providers/test`；设置页可选择 deepseek / anthropic / openai、填写模型和 API key，并测试连接。
+- API key 存在 `<KITH_HOME>/api_keys.toml`（0600）或环境变量，`providers.toml` 只保存非密钥配置；`SaveProviderRequest` 的 Debug 隐藏密钥。
+- 缺 key 时 kithd 以 unconfigured 状态启动，设置页仍可使用；会话报错会提示在设置里配置。测试覆盖密钥文件、权限、provider 列表和鉴权。
+- `just ci` 通过。
+- 下一步：K-135 会话标题与归档。
 
 ### K-133：文件工具路径边界（`99c1c22`）
 
