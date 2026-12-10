@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-145：远程访问：TLS 与设备令牌
+### K-145：远程访问：TLS 与设备令牌（`38a7c66`）
 
 - `kithd` 新增 `tls` 模块（基于 `rustls` + `tokio-rustls` + `hyper-util`），支持 `--tls-cert` / `--tls-key` / `--allow-remote` / `--allowed-hosts` 及对应环境变量；`ListenConfig::validate` 对非 loopback 监听强制要求远程开关、TLS 和有效鉴权，否则启动失败；TLS 模式下会话 Cookie 始终附加 `; Secure`。
 - `kith-protocol::auth` 与 `kithd::auth` 实现 `kith_dev_` 设备令牌（32 字节随机数、库内仅存 SHA-256 摘要，并纳入 `kith_core::redact` 脱敏规则），新增 `GET/POST /v1/auth/devices` 与 `DELETE /v1/auth/devices/{id}`，同时支持 API Bearer 鉴权和换取会话 Cookie。
