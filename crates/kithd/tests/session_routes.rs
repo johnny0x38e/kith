@@ -1128,3 +1128,70 @@ async fn session_title_archive_and_delete_routes() {
     let (status, _) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn pending_memories_can_be_edited_confirmed_and_rejected() {
+    use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
+    use kith_store::owner_memory_repo::OwnerMemoryRepository;
+
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let project = created.project_id.clone();
+    let record = |id: &str, scope: MemoryScope, project_id: Option<kith_protocol::ids::ProjectId>| MemoryRecord {
+        id: id.into(),
+        scope,
+        project_id,
+        content: format!("memory {id}"),
+        tags: vec![],
+        source: MemorySource::Agent,
+        status: MemoryStatus::PendingReview,
+        source_session_id: None,
+        source_entry_id: None,
+        source_note: None,
+        confirmed_at: None,
+        created_at: 1,
+        updated_at: 1,
+    };
+    let other = kith_protocol::ids::ProjectId::new("other-project");
+    let project_for_layer = project.clone();
+    env.sessions
+        .store()
+        .call(move |store| {
+            store.conn.execute(
+                "INSERT INTO projects (id, root_path, name, created_at, last_used_at) VALUES ('other-project', '/tmp/other', 'other', 0, 0)",
+                [],
+            )?;
+            let repo = OwnerMemoryRepository::new(&store.conn);
+            repo.insert(&record("global-1", MemoryScope::Global, None))?;
+            repo.insert(&record("project-1", MemoryScope::Project, Some(project_for_layer)))?;
+            repo.insert(&record("other-1", MemoryScope::Project, Some(other)))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let url = format!("/v1/memory/pending?session_id={}", created.id);
+    let (status, _) = send_json(&app, Method::GET, &url, None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send_json(&app, Method::GET, &url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["memories"].as_array().unwrap().len(), 2);
+
+    let (status, _) =
+        send_json(&app, Method::PATCH, "/v1/memory/global-1", Some(json!({"content":"edited global memory"})), None)
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
+    assert!(body["memories"].as_array().unwrap().iter().any(|memory| memory["content"] == "edited global memory"));
+
+    let (status, _) =
+        send_json(&app, Method::PATCH, "/v1/memory/global-1", Some(json!({"action":"confirm"})), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) =
+        send_json(&app, Method::PATCH, "/v1/memory/project-1", Some(json!({"action":"reject"})), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
+    assert!(body["memories"].as_array().unwrap().is_empty());
+}

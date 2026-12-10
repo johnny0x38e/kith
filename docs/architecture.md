@@ -601,8 +601,8 @@ flowchart BT
 - 检索：FTS5 + 标签；向量检索（sqlite-vec 或外置）为可选升级。每条记忆有来源（user/agent/import）与时间，可审计、可一键清除。
 - 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 是**随代码仓库走**的指令；记忆是**随你和项目走**、存在 `KITH_HOME` 里的事实，不写进代码仓库。
 - 每层各有一份 `MEMORY.md` 写穿镜像，手改自动同步（K-067 的做法，两层都适用）。
-- 待审记忆的确认界面见 K-093。具体设计见 `docs/data-model.md` §5。
-- **现状**：记忆插件使用全局 / 项目两层，支持待审、自动采纳和 Markdown 同步；待审确认界面见 K-093。
+- 待审记忆在活动抽屉列出，可确认、编辑或拒绝。具体设计见 `docs/data-model.md` §5。
+- **现状**：记忆插件使用全局 / 项目两层，支持待审、自动采纳、Markdown 同步和确认界面。
 
 ---
 
@@ -846,7 +846,7 @@ crates/kith-i18n/
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；全局 enable / disable 已有，开关不持久化 | 热插拔、按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149 |
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                  | 未实现                                                               | MCP server 作为 Process 插件，有自己的开关                                         | K-087、K-156                                                         |
 | Skills                | §9.7      | 计划：`kith-core`                                                                     | 未实现                                                               | 全局和项目两处加载、按需加载全文、有自己的开关                                     | K-141、K-158                                                         |
-| 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆插件已实现                                        | 待审确认界面                                                                       | K-067、K-073、K-127、K-093                                           |
+| 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆与待审确认界面已实现                              | 保持不变                                                                           | K-067、K-073、K-127、K-093                                           |
 | 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话已实现                                            | 会话归档与删除                                                                     | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
 | i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面和 Web 文案已接入；owner locale 已生效                           | owner locale 覆盖所有界面                                                          | K-006、K-053、K-112、K-113、K-116、K-129                             |
 | Web 传输与鉴权        | §2.4、§13 | `kith-client::{fetch_sse,sse}`、`kithd/src/auth.rs`                                   | WASM 传输、静态托管、Cookie、CORS                                    | 口令登录、TLS、设备令牌                                                            | K-075–K-077、K-079、K-145                                            |

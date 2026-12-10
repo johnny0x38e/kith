@@ -24,6 +24,12 @@ memory-pending = { $n ->
     [one] 1 memory is waiting for your confirmation
    *[other] { $n } memories are waiting for your confirmation
 }
+memory-pending-empty = No memories waiting for confirmation.
+memory-edit = Edit
+memory-reject = Reject
+memory-save = Save
+memory-cancel = Cancel
+memory-edit-placeholder = Memory content
 memory-confirm = Confirm
 
 
@@ -146,9 +152,7 @@ diff-mode-split = Split
 drawer-approvals-empty = No approvals waiting
 drawer-memory-hint = On conflict, project memory takes precedence over global memory
 memory-scope-project = Project
-memory-project-desc = Used in this project
 memory-scope-global = Global
-memory-global-desc = Used across projects
 
 ## CLI strings (`kith run` / `kith daemon`).
 cli-permission-prompt = [a]llow once / [A]lways (session) / [p]roject / [g]lobal / [d]eny / [d <reason>]:

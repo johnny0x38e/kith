@@ -18,6 +18,12 @@ permission-summary = { $tool } 想要对 { $resource } 执行 { $action }
 items-count = { $n } 项
 
 memory-pending = 有 { $n } 条记忆等待你确认
+memory-pending-empty = 没有待确认的记忆。
+memory-edit = 编辑
+memory-reject = 拒绝
+memory-save = 保存
+memory-cancel = 取消
+memory-edit-placeholder = 记忆内容
 memory-confirm = 确认
 
 
@@ -140,9 +146,7 @@ diff-mode-split = 分栏
 drawer-approvals-empty = 没有待处理的审批
 drawer-memory-hint = 冲突时项目记忆优先于全局记忆
 memory-scope-project = 项目
-memory-project-desc = 在当前项目中使用
 memory-scope-global = 全局
-memory-global-desc = 在所有项目中使用
 
 ## CLI 文案（`kith run` / `kith daemon`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本会话总是允许 / [p] 本项目 / [g] 全局 / [d] 拒绝 / [d 原因]:

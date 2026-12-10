@@ -6,9 +6,11 @@
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, RuleId, SessionId};
+use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionReply;
@@ -32,6 +34,10 @@ pub(super) enum UiCmd {
     RenameSession { id: SessionId, title: String },
     ArchiveSession { id: SessionId, archived: bool },
     DeleteSession(SessionId),
+    RefreshMemory,
+    ConfirmMemory(String),
+    RejectMemory(String),
+    UpdateMemory { id: String, content: String },
 }
 
 #[derive(Debug)]
@@ -49,6 +55,8 @@ pub(super) enum UiUpdate {
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
     SessionDeleted,
+    Memories(Vec<MemoryRecord>),
+    MemoryAction(Result<(), String>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -137,6 +145,11 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
     }
 }
 
+async fn publish_memories(client: &HttpSseTransport, session: &SessionId, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::Memories(client.pending_memories(Some(session)).await?));
+    Ok(())
+}
+
 async fn publish_providers(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::ProviderSettings(client.provider_settings().await?));
     Ok(())
@@ -183,6 +196,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     };
     out.send(UiUpdate::Projects(client.list_projects().await?));
     out.send(UiUpdate::Sessions(sessions));
+    publish_memories(client, &current, out).await?;
     Ok(current)
 }
 
@@ -204,6 +218,19 @@ async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkO
 enum CmdEffect {
     Stay,
     Reopen,
+}
+
+async fn memory_action(client: &HttpSseTransport, out: &LinkOut, current: &SessionId, id: &str, update: MemoryUpdate) {
+    match client.update_memory(id, &update).await {
+        Ok(()) => {
+            if let Err(err) = publish_memories(client, current, out).await {
+                out.send(UiUpdate::MemoryAction(Err(err.to_string())));
+            } else {
+                out.send(UiUpdate::MemoryAction(Ok(())));
+            }
+        }
+        Err(err) => out.send(UiUpdate::MemoryAction(Err(err.to_string()))),
+    }
 }
 
 async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
@@ -273,6 +300,24 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                 }
                 Err(err) => out.send(UiUpdate::SessionAction(Err(err.to_string()))),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshMemory => {
+            if let Err(err) = publish_memories(client, current, out).await {
+                out.send(UiUpdate::Link(err.to_string()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ConfirmMemory(id) => {
+            memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
+            CmdEffect::Stay
+        }
+        UiCmd::RejectMemory(id) => {
+            memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
+            CmdEffect::Stay
+        }
+        UiCmd::UpdateMemory { id, content } => {
+            memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
             CmdEffect::Stay
         }
         UiCmd::DeleteSession(id) => match client.delete_session(&id).await {

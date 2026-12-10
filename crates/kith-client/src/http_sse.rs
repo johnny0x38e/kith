@@ -2,8 +2,8 @@
 
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, PluginSummary,
-    SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, MemoryUpdate,
+    PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -144,6 +144,37 @@ impl HttpSseTransport {
     pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.delete(self.url(&format!("/v1/sessions/{session}"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn pending_memories(
+        &self,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/memory/pending")));
+        if let Some(session) = session {
+            req = req.query(&[("session_id", session.as_str())]);
+        }
+        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body: Value =
+            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        serde_json::from_value(body.get("memories").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
+        let body = match update {
+            MemoryUpdate::Confirm => json!({"action":"confirm"}),
+            MemoryUpdate::Reject => json!({"action":"reject"}),
+            MemoryUpdate::Content(content) => json!({"content": content}),
+        };
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/memory/{id}"))))
+            .json(&body)
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;

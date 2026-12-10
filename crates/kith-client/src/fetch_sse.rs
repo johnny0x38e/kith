@@ -18,8 +18,8 @@ use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCred
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CreateSessionOpts, CreatedSession, Endpoint, SendResult, SessionSnapshot, SessionSummary,
-    SetModeResult, Transport,
+    ClientError, CreateSessionOpts, CreatedSession, Endpoint, MemoryUpdate, SendResult, SessionSnapshot,
+    SessionSummary, SetModeResult, Transport,
 };
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -82,6 +82,35 @@ impl FetchSse {
 
     pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
         self.request("DELETE", &format!("/v1/sessions/{session}"), None, None, None).await?;
+        Ok(())
+    }
+
+    pub async fn pending_memories(
+        &self,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            memories: Vec<kith_protocol::memory::MemoryRecord>,
+        }
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        if let Some(session) = session {
+            params.append("session_id", session.as_str());
+        }
+        let query: String = params.to_string().into();
+        let path =
+            if query.is_empty() { "/v1/memory/pending".to_owned() } else { format!("/v1/memory/pending?{query}") };
+        let body: Body = self.json("GET", &path, None).await?;
+        Ok(body.memories)
+    }
+
+    pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
+        let body = match update {
+            MemoryUpdate::Confirm => json!({"action":"confirm"}),
+            MemoryUpdate::Reject => json!({"action":"reject"}),
+            MemoryUpdate::Content(content) => json!({"content": content}),
+        };
+        self.request("PATCH", &format!("/v1/memory/{id}"), Some(body), None, None).await?;
         Ok(())
     }
 

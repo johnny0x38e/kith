@@ -93,7 +93,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 - 检索顺序：**项目 > 全局**（窄层覆盖宽层）。按需检索（`search_memories`），不整体塞进提示词。FTS5 `trigram` 使中文可检索，查询需 ≥3 个字符，更短的退化为 `LIKE`（决定项 D7，沿用）。
 - 来源 `MemoryProvenance` 保留：`source`（user / agent / import）、来源会话和条目、备注、时间。去掉「提议者 user / profile」「确认人」等多用户字段，确认只记时间。
-- **确认策略（Q10 的修订，2026-12-10 确认）**：agent 提议的记忆默认 `pending_review`，owner 确认后才 `active`；owner 可在配置里打开 `memory.auto_adopt`，让两层都直接生效。原来的「Workspace 层始终要人确认」「按 workspace 配置确认策略」（`SharedMemoryConfirmation`）随 Workspace 一起删除。待审记忆的确认界面见 K-093。
+- **确认策略（Q10 的修订，2026-12-10 确认）**：agent 提议的记忆默认 `pending_review`，owner 确认后才 `active`；owner 可在配置里打开 `memory.auto_adopt`，让两层都直接生效。原来的「Workspace 层始终要人确认」「按 workspace 配置确认策略」（`SharedMemoryConfirmation`）随 Workspace 一起删除。抽屉列出两层待审记忆，可确认、编辑或拒绝。
 - 两份 `MEMORY.md`（全局、每个项目一份）仍是数据库的写穿镜像，手改文件后自动同步（K-067 已有私有层的同步逻辑，改成对两层都适用）。
 - `memory.*` 工具的 `scope` 参数只剩 `global`、`project`。`MemoryContext` 由宿主按当前会话的项目填充，插件无法自选。
 - 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 随代码仓库走（K-072，Q12 已决定不引入 `KITH.md`）；记忆是随你和项目走、存在 `KITH_HOME` 里的事实。

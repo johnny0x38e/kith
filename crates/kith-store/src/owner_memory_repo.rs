@@ -103,6 +103,16 @@ impl<'a> OwnerMemoryRepository<'a> {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Pending memories for the global layer and one project (global only when `project` is None).
+    pub fn list_pending(&self, project: Option<&ProjectId>, limit: usize) -> Result<Vec<MemoryRecord>, StoreError> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM memories m WHERE m.status = 'pending_review' AND (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?1)) ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, m.updated_at DESC, m.id LIMIT ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project.map(ProjectId::as_str), limit.clamp(1, 500) as i64], record_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Search active project and global memories, with project results first.
     pub fn search(&self, project: &ProjectId, query: &str, limit: usize) -> Result<Vec<MemoryRecord>, StoreError> {
         let (pattern, source, matcher, rank) = if query.chars().count() < 3 {

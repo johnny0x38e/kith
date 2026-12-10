@@ -1,7 +1,9 @@
 use super::app::AppView;
 use super::i18n::t;
+use super::live::UiCmd;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -73,6 +75,9 @@ impl AppView {
                             this.drawer_tab = *ix;
                             if *ix == DRAWER_TAB_FILES {
                                 this.sync_file_tree_from_session();
+                            }
+                            if *ix == DRAWER_TAB_MEMORY {
+                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::RefreshMemory);
                             }
                             cx.notify();
                         }))
@@ -392,24 +397,96 @@ impl AppView {
 
     fn drawer_memory(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        v_flex().gap_3().child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint"))).child(
-            h_flex()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .flex_1()
+        let mut column =
+            v_flex().gap_2().child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
+        if let Some(error) = &self.memory_error {
+            column = column.child(div().text_xs().text_color(theme.danger).child(error.clone()));
+        }
+        if self.pending_memories.is_empty() {
+            column = column.child(div().text_sm().child(t("memory-pending-empty")));
+        }
+        for (index, memory) in self.pending_memories.iter().enumerate() {
+            let id = memory.id.clone();
+            let content = memory.content.clone();
+            let editing = self.editing_memory.as_ref() == Some(&id);
+            let scope = match memory.scope {
+                kith_protocol::memory::MemoryScope::Global => t("memory-scope-global"),
+                kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
+            };
+            let mut card = v_flex()
+                .gap_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .p_2()
+                .child(div().text_xs().text_color(theme.muted_foreground).child(scope));
+            if editing {
+                let save_id = id.clone();
+                card = card.child(Input::new(&self.memory_edit)).child(
+                    h_flex()
                         .gap_1()
-                        .child(div().text_sm().font_semibold().child(t("memory-scope-project")))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-project-desc"))),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
+                        .child(Button::new(("memory-save", index)).small().primary().label(t("memory-save")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let content = this.memory_edit.read(cx).value().trim().to_owned();
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
+                                    .is_err()
+                                {
+                                    this.memory_error = Some(t("settings-link-closed").to_string());
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(Button::new(("memory-cancel", index)).small().label(t("memory-cancel")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.editing_memory = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+            } else {
+                let confirm_id = id.clone();
+                let edit_id = id.clone();
+                let edit_content = content.clone();
+                let reject_id = id.clone();
+                card = card.child(div().text_sm().child(content)).child(
+                    h_flex()
                         .gap_1()
-                        .child(div().text_sm().font_semibold().child(t("memory-scope-global")))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("memory-global-desc"))),
-                ),
-        )
+                        .child(
+                            Button::new(("memory-confirm", index))
+                                .small()
+                                .primary()
+                                .label(t("memory-confirm"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
+                                        this.memory_error = Some(t("settings-link-closed").to_string());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(Button::new(("memory-edit", index)).small().label(t("memory-edit")).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.editing_memory = Some(edit_id.clone());
+                                this.memory_edit.update(cx, |state, cx| {
+                                    state.set_value(edit_content.clone(), window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(Button::new(("memory-reject", index)).small().label(t("memory-reject")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
+                                    this.memory_error = Some(t("settings-link-closed").to_string());
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+            column = column.child(card);
+        }
+        column
     }
 }
 

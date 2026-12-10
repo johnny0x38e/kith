@@ -7,7 +7,7 @@ use super::transcript::{self, Transcript};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::diff::{DiffFile, DiffState};
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
@@ -15,6 +15,7 @@ use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
+use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionRule;
@@ -49,6 +50,10 @@ pub struct AppView {
     pub(super) providers: ProviderSettings,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
+    pub(super) pending_memories: Vec<MemoryRecord>,
+    pub(super) memory_edit: Entity<InputState>,
+    pub(super) editing_memory: Option<String>,
+    pub(super) memory_error: Option<String>,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -66,6 +71,7 @@ pub struct AppView {
 impl AppView {
     pub(super) fn new((cmd_tx, mut updates): live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
+        let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.send_message(window, cx);
@@ -109,6 +115,10 @@ impl AppView {
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
+            pending_memories: Vec::new(),
+            memory_edit,
+            editing_memory: None,
+            memory_error: None,
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -338,6 +348,21 @@ impl AppView {
                 self.current = None;
                 self.session_actions = None;
             }
+            UiUpdate::Memories(memories) => {
+                if let Some(id) = &self.editing_memory
+                    && !memories.iter().any(|memory| &memory.id == id)
+                {
+                    self.editing_memory = None;
+                }
+                self.pending_memories = memories;
+            }
+            UiUpdate::MemoryAction(result) => match result {
+                Ok(()) => {
+                    self.editing_memory = None;
+                    self.memory_error = None;
+                }
+                Err(message) => self.memory_error = Some(message),
+            },
             UiUpdate::ProviderTest(result) => {
                 if let Some(page) = &mut self.settings {
                     page.provider_message = Some(match result {
