@@ -12,9 +12,8 @@ use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::locale::{LocaleSources, normalize_locale, resolve_content_locale, resolve_ui_locale};
 use kith_protocol::memory::{MemoryProvenance, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::model::{Principal, Profile, Role, User, Workspace, WorkspaceKind, WorkspaceSettings};
-use kith_protocol::permission::{Effect, PermissionMode, Risk};
+use kith_protocol::permission::{Effect, Risk};
 use kith_protocol::profile::{ProfileConfig, ProfileTemplate};
-use kith_protocol::schedule::{Schedule, ScheduledTask};
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::json;
 
@@ -953,145 +952,6 @@ impl Store {
             )?;
         }
         self.get_memory(&p.workspace_id, id)
-    }
-
-    // ---- scheduled tasks (admin-only writes) ----------------------------------------------------
-
-    fn profile_owner(&self, ws: &WorkspaceId, profile: &ProfileId) -> Result<UserId> {
-        self.conn
-            .query_row(
-                "SELECT user_id FROM profiles WHERE workspace_id = ?1 AND id = ?2 AND archived_at IS NULL",
-                params![ws.as_str(), profile.as_str()],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .map(UserId::new)
-            .ok_or(StoreError::NotFound("profile"))
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    pub fn create_scheduled_task(
-        &self,
-        p: &Principal,
-        id: &str,
-        profile: &ProfileId,
-        name: &str,
-        prompt: &str,
-        schedule: &Schedule,
-        permission_mode: PermissionMode,
-        next_run_at: Option<i64>,
-        now: i64,
-    ) -> Result<ScheduledTask> {
-        let owner = self.profile_owner(&p.workspace_id, profile)?;
-        authorize(p, &Action::WriteScheduledTask { owner: &owner })?;
-        self.conn.execute(
-            "INSERT INTO scheduled_tasks(id, workspace_id, user_id, profile_id, name, prompt, schedule_json, permission_mode, updated_by, next_run_at, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)",
-            params![id, p.workspace_id.as_str(), owner.as_str(), profile.as_str(), name, prompt, serde_json::to_string(schedule).map_err(|e| StoreError::Invalid(e.to_string()))?, json_enum(&permission_mode), p.user_id.as_str(), next_run_at, now],
-        )?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::SCHEDULED_TASK_CREATE,
-            "scheduled_task",
-            id,
-            json!({"profile": profile, "owner": owner, "name": name}),
-            now,
-        )?;
-        self.get_scheduled_task(p, id)
-    }
-
-    const TASK_COLS: &'static str = "id, user_id, profile_id, name, prompt, schedule_json, enabled, permission_mode, updated_by, next_run_at, last_run_at";
-
-    fn task_from_row(ws: &WorkspaceId, r: &Row<'_>) -> Result<ScheduledTask> {
-        Ok(ScheduledTask {
-            id: r.get(0)?,
-            workspace_id: ws.clone(),
-            user_id: UserId::new(r.get::<_, String>(1)?),
-            profile_id: ProfileId::new(r.get::<_, String>(2)?),
-            name: r.get(3)?,
-            prompt: r.get(4)?,
-            schedule: serde_json::from_str(&r.get::<_, String>(5)?).map_err(|e| StoreError::Invalid(e.to_string()))?,
-            enabled: r.get::<_, i64>(6)? != 0,
-            permission_mode: from_json_enum(&r.get::<_, String>(7)?)?,
-            updated_by: UserId::new(r.get::<_, String>(8)?),
-            next_run_at: r.get(9)?,
-            last_run_at: r.get(10)?,
-        })
-    }
-
-    /// Visible to the owning user and to admins.
-    pub fn get_scheduled_task(&self, p: &Principal, id: &str) -> Result<ScheduledTask> {
-        let sql = format!("SELECT {} FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2", Self::TASK_COLS);
-        let t = self
-            .conn
-            .query_row(&sql, params![p.workspace_id.as_str(), id], |r| Ok(Self::task_from_row(&p.workspace_id, r)))
-            .optional()?
-            .ok_or(StoreError::NotFound("scheduled task"))??;
-        if authorize(p, &Action::ReadScheduledTask { owner: &t.user_id }).is_err() {
-            return Err(StoreError::NotFound("scheduled task"));
-        }
-        Ok(t)
-    }
-
-    pub fn list_scheduled_tasks(&self, p: &Principal) -> Result<Vec<ScheduledTask>> {
-        let sql = format!(
-            "SELECT {} FROM scheduled_tasks WHERE workspace_id = ?1 AND (?3 OR user_id = ?2) ORDER BY created_at, id",
-            Self::TASK_COLS
-        );
-        let mut st = self.conn.prepare(&sql)?;
-        let mut rows = st.query(params![p.workspace_id.as_str(), p.user_id.as_str(), p.role.is_admin()])?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
-            out.push(Self::task_from_row(&p.workspace_id, r)?);
-        }
-        Ok(out)
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    pub fn update_scheduled_task(
-        &self,
-        p: &Principal,
-        id: &str,
-        prompt: &str,
-        schedule: &Schedule,
-        enabled: bool,
-        next_run_at: Option<i64>,
-        now: i64,
-    ) -> Result<ScheduledTask> {
-        let cur = self.get_scheduled_task(p, id)?;
-        authorize(p, &Action::WriteScheduledTask { owner: &cur.user_id })?;
-        self.conn.execute(
-            "UPDATE scheduled_tasks SET prompt = ?3, schedule_json = ?4, enabled = ?5, next_run_at = ?6, updated_by = ?7, updated_at = ?8 WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), id, prompt, serde_json::to_string(schedule).map_err(|e| StoreError::Invalid(e.to_string()))?, enabled as i64, next_run_at, p.user_id.as_str(), now],
-        )?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::SCHEDULED_TASK_UPDATE,
-            "scheduled_task",
-            id,
-            json!({"enabled": enabled}),
-            now,
-        )?;
-        self.get_scheduled_task(p, id)
-    }
-
-    pub fn delete_scheduled_task(&self, p: &Principal, id: &str, now: i64) -> Result<()> {
-        let cur = self.get_scheduled_task(p, id)?;
-        authorize(p, &Action::WriteScheduledTask { owner: &cur.user_id })?;
-        self.conn.execute(
-            "DELETE FROM scheduled_tasks WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), id],
-        )?;
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::SCHEDULED_TASK_DELETE,
-            "scheduled_task",
-            id,
-            json!({"owner": cur.user_id, "name": cur.name}),
-            now,
-        )
     }
 
     // ---- tool-call audit ------------------------------------------------------------------------

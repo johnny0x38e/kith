@@ -3,7 +3,7 @@
 //! touch which *data and configuration*.
 //!
 //! Policy in one paragraph: admins manage the workspace (settings, users, plugins, workspace
-//! rules, scheduled tasks) and may edit anyone's profile config, but **user data (sessions, private
+//! rules) and may edit anyone's profile config, but **user data (sessions, private
 //! memory) is only ever readable by its owner** - admins included. Members manage their own profiles
 //! unless an admin locked them.
 
@@ -19,13 +19,6 @@ pub enum Action<'a> {
     ManageUsers,
     /// In-place kind change (currently only personal → household). Admin only; no downgrade.
     UpgradeWorkspaceKind,
-    /// Create/edit/delete scheduled tasks (they belong to a profile of `owner`).
-    WriteScheduledTask {
-        owner: &'a UserId,
-    },
-    ReadScheduledTask {
-        owner: &'a UserId,
-    },
     CreateProfile {
         owner: &'a UserId,
     },
@@ -73,8 +66,6 @@ pub fn authorize(p: &Principal, action: &Action<'_>) -> Result<(), Denied> {
     let me = |owner: &UserId| *owner == p.user_id;
     let ok = match action {
         Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile | Action::UpgradeWorkspaceKind => admin,
-        Action::WriteScheduledTask { .. } => admin,
-        Action::ReadScheduledTask { owner } => admin || me(owner),
         Action::CreateProfile { owner } => admin || me(owner),
         Action::EditProfile { owner, locked } => admin || (me(owner) && !locked),
         Action::EditUserPrefs { owner } => admin || me(owner),
@@ -95,8 +86,6 @@ fn reason(a: &Action<'_>) -> &'static str {
         Action::ManageUsers => "managing users needs an admin",
         Action::UpgradeWorkspaceKind => "upgrading a workspace needs an admin",
         Action::LockProfile => "locking profiles needs an admin",
-        Action::WriteScheduledTask { .. } => "scheduled tasks can only be changed by an admin",
-        Action::ReadScheduledTask { .. } => "not your scheduled task",
         Action::CreateProfile { .. } => "cannot create a profile for another user",
         Action::EditProfile { locked: true, .. } => "this profile is locked by an admin",
         Action::EditProfile { .. } => "not your profile",
@@ -123,21 +112,12 @@ mod tests {
     }
 
     #[test]
-    fn only_admins_change_household_config_and_schedules() {
+    fn only_admins_change_household_config() {
         let (admin, member) = (p("a", Role::Admin), p("m", Role::Member));
-        let owner = UserId::new("m");
-        for act in [
-            Action::ManageWorkspace,
-            Action::ManageUsers,
-            Action::LockProfile,
-            Action::WriteScheduledTask { owner: &owner },
-        ] {
+        for act in [Action::ManageWorkspace, Action::ManageUsers, Action::LockProfile] {
             assert!(authorize(&admin, &act).is_ok(), "{act:?}");
             assert!(authorize(&member, &act).is_err(), "{act:?}");
         }
-        // even the owner of the profile the task belongs to cannot change it
-        assert!(authorize(&member, &Action::WriteScheduledTask { owner: &owner }).is_err());
-        assert!(authorize(&member, &Action::ReadScheduledTask { owner: &owner }).is_ok());
     }
 
     #[test]

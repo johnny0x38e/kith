@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Data-model tests: tenancy isolation, authorization, memory layers, scheduled tasks, tool-call
+//! Data-model tests: tenancy isolation, authorization, memory layers, tool-call
 //! audit, config.toml mirror, locale resolution. See docs/data-model.md.
 
 use kith_core::permission::{PermissionEngine, Rule, Verdict};
@@ -11,7 +11,6 @@ use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::model::{Principal, Role, SharedMemoryConfirmation, WorkspaceKind, WorkspaceSettings};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionRequest, Risk, RuleScope};
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, TEMPLATE_KIDS, template_by_id};
-use kith_protocol::schedule::Schedule;
 use kith_store::layout::{DataLayout, safe_segment};
 use kith_store::{Store, StoreError};
 
@@ -332,7 +331,6 @@ fn workspace_isolation_between_tenants() {
     assert!(is_not_found(h.store.confirm_memory(&boss_p, "m-shared", T)));
     assert!(is_not_found(h.store.get_profile(&boss_p, &pid("mom-daily"))));
     assert!(h.store.list_users(&boss_p).unwrap().iter().all(|u| u.id.as_str() == "boss"));
-    assert!(h.store.list_scheduled_tasks(&boss_p).unwrap().is_empty());
 }
 
 // ---- profiles & templates -----------------------------------------------------------------------
@@ -529,55 +527,6 @@ fn agent_proposals_stay_pending_unless_the_profile_auto_adopts() {
         MemoryStatus::PendingReview,
         "never for the shared layer"
     );
-}
-
-// ---- scheduled tasks ----------------------------------------------------------------------------
-
-#[test]
-fn scheduled_tasks_are_admin_only_and_belong_to_one_profile() {
-    let h = household(WorkspaceKind::Household);
-    let sched = Schedule::Cron { expr: "0 8 * * *".into(), tz: "Asia/Singapore".into() };
-    let mk = |p: &Principal, id: &str| {
-        h.store.create_scheduled_task(
-            p,
-            id,
-            &pid("mom-daily"),
-            "morning brief",
-            "Summarise today",
-            &sched,
-            PermissionMode::DontAsk,
-            Some(T + 10),
-            T,
-        )
-    };
-    assert!(is_forbidden(mk(&h.mom, "t0")), "not even the owner of the profile");
-    assert!(is_forbidden(mk(&h.kid, "t0")));
-    let t = mk(&h.admin, "t1").unwrap();
-    assert_eq!((t.user_id, t.profile_id, t.permission_mode), (uid("mom"), pid("mom-daily"), PermissionMode::DontAsk));
-    assert_eq!(t.updated_by, uid("dad"));
-    assert_eq!(h.store.get_scheduled_task(&h.mom, "t1").unwrap().name, "morning brief");
-    assert!(is_forbidden(h.store.update_scheduled_task(&h.mom, "t1", "x", &sched, false, None, T)));
-    assert!(is_forbidden(h.store.delete_scheduled_task(&h.mom, "t1", T)));
-    assert!(is_not_found(h.store.get_scheduled_task(&h.kid, "t1")));
-    assert!(h.store.list_scheduled_tasks(&h.kid).unwrap().is_empty());
-    assert_eq!(h.store.list_scheduled_tasks(&h.mom).unwrap().len(), 1);
-    h.store.update_scheduled_task(&h.admin, "t1", "Summarise today and tomorrow", &sched, false, None, T + 1).unwrap();
-    h.store.delete_scheduled_task(&h.admin, "t1", T + 2).unwrap();
-    let ev: Vec<String> = h.store.list_audit_events(&h.admin, 50).unwrap().into_iter().map(|e| e.0).collect();
-    for want in ["scheduled_task.create", "scheduled_task.update", "scheduled_task.delete"] {
-        assert!(ev.iter().any(|e| e == want), "{want} in {ev:?}");
-    }
-    assert!(is_not_found(h.store.create_scheduled_task(
-        &h.admin,
-        "t2",
-        &pid("nope"),
-        "n",
-        "p",
-        &sched,
-        PermissionMode::DontAsk,
-        None,
-        T
-    )));
 }
 
 // ---- tool-call audit ----------------------------------------------------------------------------

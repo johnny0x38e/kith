@@ -1,7 +1,7 @@
 //! kith-store: SQLite persistence for kithd.
 //!
 //! Ordered migrations + `open`, the tenancy repositories in [`repo`] (workspaces, users, profiles,
-//! memory, scheduled tasks, tool-call audit, usage), the session entry tree in [`session`], the
+//! memory, tool-call audit, usage), the session entry tree in [`session`], the
 //! dedicated worker handle in [`handle`] (implementing [`kith_core::session::SessionStore`]), and
 //! the on-disk layout in [`layout`] (docs/data-model.md).
 
