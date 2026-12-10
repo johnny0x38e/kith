@@ -1,0 +1,42 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use kith_store::project_repo::ProjectRepository;
+use rusqlite::Connection;
+
+fn database() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
+    conn
+}
+
+#[test]
+fn projects_are_created_looked_up_and_ordered_by_last_use() {
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    repo.create("one", "/projects/one", "One", 10).unwrap();
+    repo.create("two", "/projects/two", "Two", 20).unwrap();
+    let one = repo.get("one").unwrap().unwrap();
+    assert_eq!(one.root_path, "/projects/one");
+    assert_eq!(one.name, "One");
+    assert_eq!(one.default_work_mode, "coding");
+    assert_eq!((one.created_at, one.last_used_at), (10, 10));
+    assert_eq!(repo.get_by_root("/projects/one").unwrap(), Some(one));
+    assert!(repo.get("missing").unwrap().is_none());
+    assert!(repo.get_by_root("/missing").unwrap().is_none());
+    assert_eq!(repo.list().unwrap().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["two", "one"]);
+    assert!(repo.touch("one", 30).unwrap());
+    assert!(!repo.touch("missing", 30).unwrap());
+    assert_eq!(repo.list().unwrap().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+}
+
+#[test]
+fn project_ids_and_roots_cannot_collide_or_escape_layout() {
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    repo.create("one", "/projects/one", "One", 10).unwrap();
+    assert!(repo.create("one", "/projects/two", "Duplicate ID", 20).is_err());
+    assert!(repo.create("two", "/projects/one", "Duplicate root", 20).is_err());
+    assert!(repo.create("../outside", "/outside", "Invalid ID", 20).is_err());
+    assert_eq!(repo.list().unwrap().len(), 1);
+}

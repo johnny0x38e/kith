@@ -1,4 +1,5 @@
 {
+    "file_scan_exclusions": ["**/.DS_Store", "**/.git", "**/.openidea"],
     "format_on_save": "on",
     "formatter": "language_server",
     "prettier": {
@@ -40,6 +41,47 @@
                     }
                 }
             }
+        }
+    },
+    "languages": {
+        "Markdown": {
+            "formatter": [
+                {
+                    "language_server": {
+                        "name": "oxfmt"
+                    }
+                }
+            ]
+        },
+        "JSON": {
+            "formatter": [
+                {
+                    "language_server": {
+                        "name": "oxfmt"
+                    }
+                }
+            ],
+            "tab_size": 4
+        },
+        "JSONC": {
+            "formatter": [
+                {
+                    "language_server": {
+                        "name": "oxfmt"
+                    }
+                }
+            ],
+            "tab_size": 4
+        },
+        "YAML": {
+            "formatter": [
+                {
+                    "language_server": {
+                        "name": "oxfmt"
+                    }
+                }
+            ],
+            "tab_size": 2
         }
     }
 }

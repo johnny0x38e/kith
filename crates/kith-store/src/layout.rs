@@ -52,6 +52,45 @@ impl DataLayout {
     pub fn plugins_dir(&self) -> PathBuf {
         self.home.join("plugins")
     }
+
+    pub fn global_memory_dir(&self) -> PathBuf {
+        self.home.join("memory")
+    }
+
+    pub fn global_memory_markdown_path(&self) -> PathBuf {
+        self.global_memory_dir().join("MEMORY.md")
+    }
+
+    pub fn project_dir(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
+        Ok(self.home.join("projects").join(safe_segment(project_id)?))
+    }
+
+    pub fn project_memory_dir(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
+        Ok(self.project_dir(project_id)?.join("memory"))
+    }
+
+    pub fn project_memory_markdown_path(&self, project_id: &str) -> Result<PathBuf, LayoutError> {
+        Ok(self.project_memory_dir(project_id)?.join("MEMORY.md"))
+    }
+
+    pub fn project_session_dir(&self, project_id: &str, session_id: &SessionId) -> Result<PathBuf, LayoutError> {
+        Ok(self.project_dir(project_id)?.join("sessions").join(safe_segment(session_id.as_str())?))
+    }
+
+    pub fn ensure_global_memory_dir(&self) -> Result<(), LayoutError> {
+        create_private_dir(&self.global_memory_dir())?;
+        Ok(())
+    }
+
+    pub fn ensure_project_dirs(&self, project_id: &str) -> Result<(), LayoutError> {
+        let project_dir = self.project_dir(project_id)?;
+        create_private_dir(&self.home.join("projects"))?;
+        create_private_dir(&project_dir)?;
+        create_private_dir(&project_dir.join("memory"))?;
+        create_private_dir(&project_dir.join("sessions"))?;
+        Ok(())
+    }
+
     pub fn data_root(&self) -> PathBuf {
         self.home.join("data")
     }

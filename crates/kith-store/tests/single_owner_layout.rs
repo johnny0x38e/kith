@@ -1,0 +1,48 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use kith_protocol::ids::SessionId;
+use kith_store::layout::DataLayout;
+
+#[test]
+fn single_owner_paths_use_project_ids_and_reject_unsafe_segments() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let layout = DataLayout::new(home);
+    assert_eq!(layout.global_memory_markdown_path(), home.join("memory").join("MEMORY.md"));
+    assert_eq!(
+        layout.project_memory_markdown_path("project-1").unwrap(),
+        home.join("projects").join("project-1").join("memory").join("MEMORY.md")
+    );
+    assert_eq!(
+        layout.project_session_dir("project-1", &SessionId::new("session-1")).unwrap(),
+        home.join("projects").join("project-1").join("sessions").join("session-1")
+    );
+    for id in ["", ".", "..", "../project", "project/name", "project\\name"] {
+        assert!(layout.project_dir(id).is_err(), "{id:?}");
+        assert!(layout.ensure_project_dirs(id).is_err(), "{id:?}");
+        assert!(layout.project_session_dir("project", &SessionId::new(id)).is_err(), "{id:?}");
+    }
+}
+
+#[test]
+fn single_owner_directories_are_created_and_private() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(temp.path());
+    layout.ensure_global_memory_dir().unwrap();
+    layout.ensure_project_dirs("project-1").unwrap();
+    let dirs = [
+        layout.global_memory_dir(),
+        temp.path().join("projects"),
+        layout.project_dir("project-1").unwrap(),
+        layout.project_memory_dir("project-1").unwrap(),
+        layout.project_dir("project-1").unwrap().join("sessions"),
+    ];
+    for dir in dirs {
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+}
