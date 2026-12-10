@@ -66,12 +66,9 @@ pub struct ToolCallRecord {
 /// Kinds written to `audit_log`.
 pub mod events {
     pub const USER_CREATE: &str = "user.create";
-    pub const USER_ROLE_CHANGE: &str = "user.role_change";
     pub const USER_PREFS_UPDATE: &str = "user.prefs_update";
-    pub const USER_DISABLE: &str = "user.disable";
     pub const PROFILE_CREATE: &str = "profile.create";
     pub const PROFILE_CONFIG_UPDATE: &str = "profile.config_update";
-    pub const PROFILE_LOCK: &str = "profile.lock";
     pub const WORKSPACE_SETTINGS_UPDATE: &str = "workspace.settings_update";
     pub const WORKSPACE_MEMORY_CONFIRM: &str = "workspace_memory.confirm";
     pub const WORKSPACE_MEMORY_UPDATE: &str = "workspace_memory.update";

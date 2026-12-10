@@ -245,30 +245,6 @@ impl Store {
         })
     }
 
-    pub fn set_user_role(&self, p: &Principal, user: &UserId, role: Role, now: i64) -> Result<()> {
-        authorize(p, &Action::ManageUsers)?;
-        let kind = self.get_workspace(p)?.kind;
-        if role == Role::Member && !kind.allows_member_role() {
-            return Err(StoreError::Invalid("a personal workspace user must be an admin".into()));
-        }
-        let n = self.conn.execute(
-            "UPDATE users SET role = ?3 WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), user.as_str(), role_str(role)],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound("user"));
-        }
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::USER_ROLE_CHANGE,
-            "user",
-            user.as_str(),
-            json!({"role": role}),
-            now,
-        )
-    }
-
     /// Set (or clear with `None`) a user's preferred locale. The user themself or an admin.
     pub fn set_user_locale(&self, p: &Principal, user: &UserId, locale: Option<&str>, now: i64) -> Result<()> {
         authorize(p, &Action::EditUserPrefs { owner: user })?;
@@ -308,18 +284,6 @@ impl Store {
             workspace: Some(ws.settings.default_locale.as_str()),
         };
         Ok((resolve_ui_locale(&src), resolve_content_locale(&src)))
-    }
-
-    pub fn disable_user(&self, p: &Principal, user: &UserId, now: i64) -> Result<()> {
-        authorize(p, &Action::ManageUsers)?;
-        let n = self.conn.execute(
-            "UPDATE users SET disabled_at = ?3 WHERE workspace_id = ?1 AND id = ?2 AND disabled_at IS NULL",
-            params![p.workspace_id.as_str(), user.as_str(), now],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound("active user"));
-        }
-        self.audit(Some(p), &p.workspace_id, events::USER_DISABLE, "user", user.as_str(), json!({}), now)
     }
 
     pub fn list_users(&self, p: &Principal) -> Result<Vec<User>> {
@@ -491,26 +455,6 @@ impl Store {
             now,
         )?;
         self.get_profile(p, id)
-    }
-
-    pub fn set_profile_locked(&self, p: &Principal, id: &ProfileId, locked: bool, now: i64) -> Result<()> {
-        authorize(p, &Action::LockProfile)?;
-        let n = self.conn.execute(
-            "UPDATE profiles SET locked = ?3, updated_at = ?4 WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), id.as_str(), locked as i64, now],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound("profile"));
-        }
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::PROFILE_LOCK,
-            "profile",
-            id.as_str(),
-            json!({"locked": locked}),
-            now,
-        )
     }
 
     /// Write the profile's `config.toml` mirror from the database (DB is the source of truth).

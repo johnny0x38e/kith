@@ -27,8 +27,6 @@ pub enum Action<'a> {
     EditUserPrefs {
         owner: &'a UserId,
     },
-    /// Lock/unlock a profile.
-    LockProfile,
     /// Sessions, user-scope and profile-scope memory, usage details of `owner`.
     ReadUserData {
         owner: &'a UserId,
@@ -62,7 +60,7 @@ pub fn authorize(p: &Principal, action: &Action<'_>) -> Result<(), Denied> {
     let admin = p.role == Role::Admin;
     let me = |owner: &UserId| *owner == p.user_id;
     let ok = match action {
-        Action::ManageWorkspace | Action::ManageUsers | Action::LockProfile => admin,
+        Action::ManageWorkspace | Action::ManageUsers => admin,
         Action::CreateProfile { owner } => admin || me(owner),
         Action::EditProfile { owner, locked } => admin || (me(owner) && !locked),
         Action::EditUserPrefs { owner } => admin || me(owner),
@@ -81,7 +79,6 @@ fn reason(a: &Action<'_>) -> &'static str {
     match a {
         Action::ManageWorkspace => "workspace settings, plugins and workspace rules need an admin",
         Action::ManageUsers => "managing users needs an admin",
-        Action::LockProfile => "locking profiles needs an admin",
         Action::CreateProfile { .. } => "cannot create a profile for another user",
         Action::EditProfile { locked: true, .. } => "this profile is locked by an admin",
         Action::EditProfile { .. } => "not your profile",
@@ -110,7 +107,7 @@ mod tests {
     #[test]
     fn only_admins_change_household_config() {
         let (admin, member) = (p("a", Role::Admin), p("m", Role::Member));
-        for act in [Action::ManageWorkspace, Action::ManageUsers, Action::LockProfile] {
+        for act in [Action::ManageWorkspace, Action::ManageUsers] {
             assert!(authorize(&admin, &act).is_ok(), "{act:?}");
             assert!(authorize(&member, &act).is_err(), "{act:?}");
         }

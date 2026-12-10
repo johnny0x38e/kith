@@ -110,27 +110,21 @@ fn personal() -> (Store, Principal) {
 fn only_admins_manage_users_and_workspace_settings() {
     let h = household(WorkspaceKind::Household);
     assert!(is_forbidden(h.store.create_user(&h.mom, &uid("x"), "X", Role::Member, T)));
-    assert!(is_forbidden(h.store.set_user_role(&h.mom, &uid("kid"), Role::Admin, T)));
     assert!(is_forbidden(h.store.update_workspace_settings(
         &h.kid,
         &WorkspaceSettings::defaults_for(WorkspaceKind::Team),
         T
     )));
-    h.store.set_user_role(&h.admin, &uid("mom"), Role::Admin, T).unwrap();
-    assert_eq!(h.store.list_users(&h.admin).unwrap().iter().filter(|u| u.role == Role::Admin).count(), 2);
 }
 
 #[test]
 fn a_workspace_keeps_at_least_one_active_admin() {
     let h = household(WorkspaceKind::Household);
-    assert!(matches!(h.store.set_user_role(&h.admin, &uid("dad"), Role::Member, T), Err(StoreError::Sqlite(_))));
-    assert!(matches!(h.store.disable_user(&h.admin, &uid("dad"), T), Err(StoreError::Sqlite(_))));
-    // with a second admin the first can step down
-    h.store.set_user_role(&h.admin, &uid("mom"), Role::Admin, T).unwrap();
-    h.store.set_user_role(&h.admin, &uid("dad"), Role::Member, T).unwrap();
-    // and a disabled user cannot be resolved into a principal any more
-    let mom_admin = h.store.principal(&h.ws, &uid("mom"), &pid("mom-daily")).unwrap();
-    h.store.disable_user(&mom_admin, &uid("kid"), T).unwrap();
+    assert!(h.store.conn.execute("UPDATE users SET role = 'member' WHERE id = 'dad'", []).is_err());
+    assert!(h.store.conn.execute("UPDATE users SET disabled_at = 1 WHERE id = 'dad'", []).is_err());
+    h.store.conn.execute("UPDATE users SET role = 'admin' WHERE id = 'mom'", []).unwrap();
+    h.store.conn.execute("UPDATE users SET role = 'member' WHERE id = 'dad'", []).unwrap();
+    h.store.conn.execute("UPDATE users SET disabled_at = 1 WHERE id = 'kid'", []).unwrap();
     assert!(is_not_found(h.store.principal(&h.ws, &uid("kid"), &pid("kid-hw"))));
 }
 
@@ -152,7 +146,6 @@ fn personal_workspace_rejects_a_second_user_and_the_member_role() {
     assert_eq!(ws.settings.shared_memory_confirmation, SharedMemoryConfirmation::Author);
     assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Member, T)));
     assert!(is_invalid(store.create_user(&me, &uid("other"), "Other", Role::Admin, T)));
-    assert!(is_invalid(store.set_user_role(&me, &uid("me"), Role::Member, T)));
     // schema-level too: raw SQL cannot sneak a second user or a member role in
     assert!(
         store
@@ -342,9 +335,6 @@ fn members_edit_their_own_unlocked_profiles_admins_edit_any() {
     let kid_prof = h.store.get_profile(&h.kid, &pid("kid-hw")).unwrap();
     assert!(is_forbidden(h.store.update_profile_config(&h.kid, &pid("kid-hw"), &kid_prof.config, 1, T)));
     h.store.update_profile_config(&h.admin, &pid("kid-hw"), &kid_prof.config, 1, T).unwrap();
-    assert!(is_forbidden(h.store.set_profile_locked(&h.kid, &pid("kid-hw"), false, T)));
-    h.store.set_profile_locked(&h.admin, &pid("kid-hw"), false, T).unwrap();
-    h.store.update_profile_config(&h.kid, &pid("kid-hw"), &kid_prof.config, 2, T).unwrap();
 }
 
 #[test]
