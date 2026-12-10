@@ -6,11 +6,12 @@
 
 use crate::plugins::PluginManager;
 use async_trait::async_trait;
+use futures::StreamExt as _;
 use kith_core::agent::{Agent, AgentConfig, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::permission::{Approver, PermissionEngine, Rule};
-use kith_core::provider::{Provider, ProviderRegistry};
+use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
 use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::memory::MemoryContext;
@@ -31,7 +32,7 @@ use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -373,6 +374,9 @@ struct LiveSession {
     approvals: Arc<SessionApprover>,
     questions: Arc<SessionQuestionBroker>,
     agent: Agent,
+    title_provider: Option<Arc<dyn Provider>>,
+    title_model: String,
+    title_started: AtomicBool,
     control: Arc<Mutex<RunControl>>,
     state: tokio::sync::Mutex<SessionState>,
     /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
@@ -693,10 +697,21 @@ impl SessionManager {
         project_id: Option<ProjectId>,
         limit: usize,
     ) -> Result<Vec<SessionMeta>, SessionError> {
+        self.list_sessions_with_archived(project_id, false, limit).await
+    }
+
+    pub async fn list_sessions_with_archived(
+        &self,
+        project_id: Option<ProjectId>,
+        include_archived: bool,
+        limit: usize,
+    ) -> Result<Vec<SessionMeta>, SessionError> {
         let mut metas = self
             .inner
             .store
-            .call(move |s| OwnerSessionRepository::new(&s.conn).list(project_id.as_ref(), limit))
+            .call(move |s| {
+                OwnerSessionRepository::new(&s.conn).list_with_archived(project_id.as_ref(), include_archived, limit)
+            })
             .await?;
         for meta in &mut metas {
             let sid = meta.id.clone();
@@ -765,10 +780,56 @@ impl SessionManager {
         })
     }
 
+    async fn maybe_generate_title(&self, live: &Arc<LiveSession>, prompt: &str) {
+        if live.title_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let sid = live.id.clone();
+        let has_title = self
+            .inner
+            .store
+            .call(move |store| {
+                Ok(OwnerSessionRepository::new(&store.conn).get(&sid)?.and_then(|meta| meta.title).is_some())
+            })
+            .await
+            .unwrap_or(true);
+        if has_title {
+            return;
+        }
+        let provider = live.title_provider.clone();
+        let model = live.title_model.clone();
+        let store = live.store.clone();
+        let hub = live.hub.clone();
+        let session = live.id.clone();
+        let prompt = prompt.to_string();
+        tokio::spawn(async move {
+            let fallback = fallback_title(&prompt);
+            let title = match provider {
+                Some(provider) => generate_title(provider, model, &prompt).await.unwrap_or(fallback),
+                None => fallback,
+            };
+            if title.is_empty() {
+                return;
+            }
+            let now = now_ms();
+            let update_session = session.clone();
+            let update_title = title.clone();
+            if let Ok(true) = store
+                .call(move |store| {
+                    OwnerSessionRepository::new(&store.conn).rename_if_untitled(&update_session, &update_title, now)
+                })
+                .await
+            {
+                hub.emit(AgentEvent::SessionTitleUpdated { title });
+            }
+        });
+    }
+
     /// Submit a user message. Starts a background turn immediately when the session is idle, or
     /// persists it in the follow-up queue when a turn is already running (L4).
     pub async fn send_message(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
+        self.maybe_generate_title(&live, &text).await;
 
         let started_now = {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -883,6 +944,58 @@ impl SessionManager {
             .call(move |store| PermissionRuleRepository::new(&store.conn).list_for_session(&project, &session))
             .await?;
         Ok(rules.into_iter().map(|rule| Rule::new(rule.effect, rule.scope, &rule.action, &rule.resource)).collect())
+    }
+
+    pub async fn rename_session(&self, session_id: &SessionId, title: String) -> Result<(), SessionError> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 200 {
+            return Err(SessionError::Invalid("session title must be 1-200 characters".into()));
+        }
+        let sid = session_id.clone();
+        let title = title.to_string();
+        let now = now_ms();
+        let changed =
+            self.inner.store.call(move |s| OwnerSessionRepository::new(&s.conn).rename(&sid, &title, now)).await?;
+        if !changed {
+            return Err(SessionError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_archived(&self, session_id: &SessionId, archived: bool) -> Result<(), SessionError> {
+        let sid = session_id.clone();
+        let now = now_ms();
+        let archived_at = archived.then_some(now);
+        let changed = self
+            .inner
+            .store
+            .call(move |s| OwnerSessionRepository::new(&s.conn).set_archived(&sid, archived_at, now))
+            .await?;
+        if !changed {
+            return Err(SessionError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session_id: &SessionId) -> Result<(), SessionError> {
+        {
+            let ctrl = {
+                let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.get(session_id)
+                    .map(|live| live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running)
+            };
+            if ctrl == Some(true) {
+                return Err(SessionError::Invalid("interrupt the session before deleting it".into()));
+            }
+        }
+        let sid = session_id.clone();
+        let deleted = self.inner.store.call(move |s| OwnerSessionRepository::new(&s.conn).delete(&sid)).await?;
+        if !deleted {
+            return Err(SessionError::NotFound("session"));
+        }
+        let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(session_id);
+        Ok(())
     }
 
     /// Answer a pending permission prompt for `session_id`.
@@ -1244,6 +1357,13 @@ impl SessionManager {
                 tools.register(tool);
             }
         }
+        let (title_provider, title_model) = config
+            .model
+            .title_model
+            .as_deref()
+            .and_then(|spec| self.inner.config.providers.resolve(Some(spec)).ok())
+            .map(|(provider, model, _)| (Some(provider), model))
+            .unwrap_or((None, String::new()));
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
         agent.question_broker = Some(questions.clone());
         agent.store = Some(store_arc.clone());
@@ -1285,6 +1405,9 @@ impl SessionManager {
             approvals,
             questions,
             agent,
+            title_provider,
+            title_model,
+            title_started: AtomicBool::new(false),
             control,
             state: tokio::sync::Mutex::new(state),
             mode_slot,
@@ -1409,4 +1532,38 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
             }
         }
     });
+}
+
+fn fallback_title(prompt: &str) -> String {
+    let line = prompt.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+    let sentence = line.split(['.', '。', '!', '！', '?', '？']).next().unwrap_or(line).trim();
+    let title: String = sentence.chars().take(80).collect();
+    if title.is_empty() { "New session".into() } else { title }
+}
+
+async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str) -> Option<String> {
+    let prompt: String = prompt.chars().take(500).collect();
+    let request = ChatRequest {
+        model,
+        system: "Write a short title (at most 6 words) for the user's request. Reply with the title only, no quotes."
+            .into(),
+        messages: vec![Message::user_text(prompt)],
+        tools: Vec::new(),
+        max_tokens: 32,
+        temperature: Some(0.2),
+        thinking: ThinkingMode::Off,
+        end_user: None,
+    };
+    let mut stream = provider.stream(request).await.ok()?;
+    let mut title = String::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            Ok(kith_core::provider::ProviderEvent::TextDelta(text)) => title.push_str(&text),
+            Ok(kith_core::provider::ProviderEvent::Done(_)) => break,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    let title = title.trim().trim_matches(['"', '“', '”']).trim();
+    (!title.is_empty()).then(|| title.chars().take(80).collect())
 }

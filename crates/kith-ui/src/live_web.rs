@@ -25,6 +25,9 @@ pub(super) enum UiCmd {
     RefreshRules,
     SaveProvider(SaveProviderRequest),
     TestProvider(SaveProviderRequest),
+    RenameSession { id: SessionId, title: String },
+    ArchiveSession { id: SessionId, archived: bool },
+    DeleteSession(SessionId),
 }
 
 #[derive(Debug)]
@@ -40,6 +43,8 @@ pub(super) enum UiUpdate {
     ProviderSettings(ProviderSettings),
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
+    SessionAction(Result<(), String>),
+    SessionDeleted,
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -91,6 +96,7 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
         id: created.id,
         project_id: created.project_id,
         title: None,
+        archived_at: None,
         cwd: created.cwd,
         model: created.model,
         permission_mode: created.permission_mode,
@@ -225,6 +231,59 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
+        UiCmd::RenameSession { id, title } => {
+            match client.rename_session(&id, &title).await {
+                Ok(()) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    }
+                    out.send(UiUpdate::SessionAction(Ok(())));
+                }
+                Err(err) => out.send(UiUpdate::SessionAction(Err(err.to_string()))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ArchiveSession { id, archived } => {
+            match client.set_session_archived(&id, archived).await {
+                Ok(()) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    }
+                    out.send(UiUpdate::SessionAction(Ok(())));
+                }
+                Err(err) => out.send(UiUpdate::SessionAction(Err(err.to_string()))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::DeleteSession(id) => match client.delete_session(&id).await {
+            Ok(()) => {
+                let sessions = client.list_sessions(None, Some(50)).await;
+                match sessions {
+                    Ok(mut sessions) => {
+                        if sessions.is_empty() {
+                            if let Ok(created) = create_session(client, None).await {
+                                sessions.push(summary_from_created(created));
+                            }
+                        }
+                        if let Some(first) = sessions.first() {
+                            *current = first.id.clone();
+                        }
+                        out.send(UiUpdate::SessionDeleted);
+                        out.send(UiUpdate::Sessions(sessions));
+                        out.send(UiUpdate::Link(String::new()));
+                        CmdEffect::Reopen
+                    }
+                    Err(err) => {
+                        out.send(UiUpdate::SessionAction(Err(err.to_string())));
+                        CmdEffect::Stay
+                    }
+                }
+            }
+            Err(err) => {
+                out.send(UiUpdate::SessionAction(Err(err.to_string())));
+                CmdEffect::Stay
+            }
+        },
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
                 Ok(settings) => out.send(UiUpdate::ProviderSaved(Ok(settings))),

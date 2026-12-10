@@ -101,6 +101,8 @@ GET    /v1/projects                              项目列表，按最近使用�
 POST   /v1/sessions                           **  CreateSession（可指定 expected_project_id 校验目录归属）
 GET    /v1/sessions                               列表（可按 project 过滤）
 GET    /v1/sessions/{id}                      **  快照（active branch 消息 + 状态）
+PATCH  /v1/sessions/{id}                          重命名 / 归档
+DELETE /v1/sessions/{id}                          删除会话
 POST   /v1/sessions/{id}/messages             **  SendMessage → 202，事件走 SSE
 GET    /v1/sessions/{id}/events               **  SSE，Last-Event-ID = seq
 POST   /v1/sessions/{id}/steer                    Steer（下个安全点插入）

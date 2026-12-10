@@ -69,6 +69,22 @@ impl FetchSse {
         self.json("GET", "/v1/config", None).await
     }
 
+    pub async fn rename_session(&self, session: &SessionId, title: &str) -> Result<(), ClientError> {
+        self.request("PATCH", &format!("/v1/sessions/{session}"), Some(json!({ "title": title })), None, None).await?;
+        Ok(())
+    }
+
+    pub async fn set_session_archived(&self, session: &SessionId, archived: bool) -> Result<(), ClientError> {
+        self.request("PATCH", &format!("/v1/sessions/{session}"), Some(json!({ "archived": archived })), None, None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/sessions/{session}"), None, None, None).await?;
+        Ok(())
+    }
+
     pub async fn usage_report(
         &self,
         session_id: Option<&SessionId>,
@@ -132,6 +148,15 @@ impl FetchSse {
         project_id: Option<&ProjectId>,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, ClientError> {
+        self.list_sessions_with_archived(project_id, false, limit).await
+    }
+
+    pub async fn list_sessions_with_archived(
+        &self,
+        project_id: Option<&ProjectId>,
+        include_archived: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Body {
             sessions: Vec<SessionSummary>,
@@ -139,6 +164,9 @@ impl FetchSse {
         let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
         if let Some(project_id) = project_id {
             params.append("project_id", project_id.as_str());
+        }
+        if include_archived {
+            params.append("include_archived", "true");
         }
         if let Some(limit) = limit {
             params.append("limit", &limit.to_string());

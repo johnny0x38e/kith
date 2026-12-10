@@ -430,6 +430,7 @@ mod tests {
             id: SessionId::new(id),
             project_id: ProjectId::new("coding"),
             title: Some(id.into()),
+            archived_at: None,
             cwd: Some(cwd.display().to_string()),
             model: None,
             permission_mode: Default::default(),

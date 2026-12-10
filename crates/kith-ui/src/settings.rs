@@ -133,6 +133,7 @@ impl AppView {
         let provider_model =
             cx.new(|cx| InputState::new(window, cx).placeholder("model").default_value(provider_model));
         let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
+        self.session_actions = None;
         self.settings =
             Some(SettingsPage { model, mode, provider, provider_model, api_key, provider_message: None, error: None });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);

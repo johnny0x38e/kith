@@ -119,6 +119,38 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn rename_session(&self, session: &SessionId, title: &str) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/sessions/{session}"))))
+            .json(&json!({ "title": title }))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn set_session_archived(&self, session: &SessionId, archived: bool) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/sessions/{session}"))))
+            .json(&json!({ "archived": archived }))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session: &SessionId) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/sessions/{session}"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn usage_report(
         &self,
         session_id: Option<&SessionId>,
@@ -218,10 +250,22 @@ impl HttpSseTransport {
         project_id: Option<&ProjectId>,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, ClientError> {
+        self.list_sessions_with_archived(project_id, false, limit).await
+    }
+
+    pub async fn list_sessions_with_archived(
+        &self,
+        project_id: Option<&ProjectId>,
+        include_archived: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<SessionSummary>, ClientError> {
         let mut req = self.with_auth(self.client.get(self.url("/v1/sessions")));
         let mut query: Vec<(&str, String)> = Vec::new();
         if let Some(pid) = project_id {
             query.push(("project_id", pid.as_str().to_string()));
+        }
+        if include_archived {
+            query.push(("include_archived", "true".into()));
         }
         if let Some(n) = limit {
             query.push(("limit", n.to_string()));

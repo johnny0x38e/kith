@@ -55,6 +55,16 @@ impl AppView {
             )
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
             .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
+            .when(self.settings.is_none() && self.current.is_some(), |bar| {
+                bar.child(
+                    Button::new("session-actions")
+                        .ghost()
+                        .small()
+                        .label("…")
+                        .tooltip(t("session-actions"))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_session_actions(window, cx))),
+                )
+            })
             .child(
                 h_flex()
                     .gap_1()

@@ -13,6 +13,7 @@ pub struct OwnerSession {
     pub parent_session_id: Option<SessionId>,
     pub subagent: Option<String>,
     pub title: Option<String>,
+    pub archived_at: Option<i64>,
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
@@ -73,7 +74,7 @@ impl<'a> OwnerSessionRepository<'a> {
     pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -82,13 +83,51 @@ impl<'a> OwnerSessionRepository<'a> {
     }
 
     pub fn list(&self, project_id: Option<&ProjectId>, limit: usize) -> Result<Vec<OwnerSession>, StoreError> {
+        self.list_with_archived(project_id, false, limit)
+    }
+
+    pub fn list_with_archived(
+        &self,
+        project_id: Option<&ProjectId>,
+        include_archived: bool,
+        limit: usize,
+    ) -> Result<Vec<OwnerSession>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
-            .query_map(params![project_id.map(ProjectId::as_str), limit.clamp(1, 500) as i64], session_row)?
+            .query_map(
+                params![project_id.map(ProjectId::as_str), limit.clamp(1, 500) as i64, include_archived],
+                session_row,
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(sessions)
+    }
+
+    pub fn rename(&self, id: &SessionId, title: &str, now: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now, id.as_str()],
+        )? > 0)
+    }
+
+    /// Set the title only when it is still empty (automatic title generation).
+    pub fn rename_if_untitled(&self, id: &SessionId, title: &str, now: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3 AND (title IS NULL OR trim(title) = '')",
+            params![title, now, id.as_str()],
+        )? > 0)
+    }
+
+    pub fn set_archived(&self, id: &SessionId, archived_at: Option<i64>, now: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET archived_at = ?1, updated_at = ?2 WHERE id = ?3",
+            params![archived_at, now, id.as_str()],
+        )? > 0)
+    }
+
+    pub fn delete(&self, id: &SessionId) -> Result<bool, StoreError> {
+        Ok(self.conn.execute("DELETE FROM sessions WHERE id = ?1", [id.as_str()])? > 0)
     }
 }
 
@@ -120,5 +159,6 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         status,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
+        archived_at: row.get(15)?,
     })
 }

@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
@@ -144,7 +144,17 @@ pub struct ListSessionsQuery {
     #[serde(default)]
     pub project_id: Option<ProjectId>,
     #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateSessionRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 /// Summary row returned inside `GET /v1/sessions`.
@@ -153,6 +163,7 @@ pub struct SessionSummary {
     pub id: SessionId,
     pub project_id: ProjectId,
     pub title: Option<String>,
+    pub archived_at: Option<i64>,
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
@@ -282,6 +293,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/usage", get(usage_report))
         .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
+        .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
         .route("/v1/sessions/{id}/events", get(session_events))
@@ -464,18 +476,39 @@ async fn create_session(
     ))
 }
 
+async fn update_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateSessionRequest>,
+) -> Result<StatusCode, ApiError> {
+    let session = SessionId::new(id);
+    if let Some(title) = request.title {
+        state.sessions.rename_session(&session, title).await?;
+    }
+    if let Some(archived) = request.archived {
+        state.sessions.set_session_archived(&session, archived).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.sessions.delete_session(&SessionId::new(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
     let limit = query.limit.unwrap_or(50);
-    let metas = state.sessions.list_sessions(query.project_id, limit).await?;
+    let metas = state.sessions.list_sessions_with_archived(query.project_id, query.include_archived, limit).await?;
     let sessions = metas
         .into_iter()
         .map(|m| SessionSummary {
             id: m.id,
             project_id: m.project_id,
             title: m.title,
+            archived_at: m.archived_at,
             cwd: m.cwd,
             model: m.model,
             permission_mode: m.permission_mode,

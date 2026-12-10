@@ -34,6 +34,10 @@ pub struct ModelPrefs {
     /// `PreCompact` memory extraction. `None` = reuse the session's active model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_model: Option<String>,
+    /// Optional cheap `provider/model` used to title new sessions. Titles fall back to the first
+    /// user sentence when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_model: Option<String>,
     #[serde(default)]
     pub thinking: ThinkingSetting,
 }

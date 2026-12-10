@@ -107,6 +107,8 @@ pub struct SessionSummary {
     pub id: SessionId,
     pub project_id: ProjectId,
     pub title: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,

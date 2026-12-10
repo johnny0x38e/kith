@@ -12,9 +12,10 @@ CREATE TABLE projects (
 CREATE TABLE sessions (
   id                TEXT PRIMARY KEY,
   project_id        TEXT NOT NULL REFERENCES projects(id),
-  parent_session_id TEXT REFERENCES sessions(id),
+  parent_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
   subagent          TEXT,
   title             TEXT,
+  archived_at       INTEGER,
   cwd               TEXT,
   model             TEXT,
   permission_mode   TEXT NOT NULL DEFAULT 'manual',

@@ -438,7 +438,8 @@ where
                     | AgentEvent::PermissionResolved { .. }
                     | AgentEvent::UserQuestionAnswered { .. }
                     | AgentEvent::TodoUpdated { .. }
-                    | AgentEvent::UsageUpdated { .. } => {}
+                    | AgentEvent::UsageUpdated { .. }
+                    | AgentEvent::SessionTitleUpdated { .. } => {}
                 }
             }
             Err(ClientError::ResyncRequired { .. }) => {

@@ -185,6 +185,10 @@ pub enum AgentEvent {
     UsageUpdated {
         usage: Usage,
     },
+    /// The first message produced an automatic session title (K-135).
+    SessionTitleUpdated {
+        title: String,
+    },
     /// The model updated the session's task checklist (K-065).
     TodoUpdated {
         items: Vec<TodoItem>,
@@ -218,6 +222,7 @@ impl AgentEvent {
             | AgentEvent::UserQuestionAsked { .. }
             | AgentEvent::UserQuestionAnswered { .. }
             | AgentEvent::UsageUpdated { .. }
+            | AgentEvent::SessionTitleUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }
             | AgentEvent::TurnFinished { .. }

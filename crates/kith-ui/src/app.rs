@@ -58,6 +58,7 @@ pub struct AppView {
     approval: Option<(DialogId, Entity<ApprovalForm>)>,
     epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
+    pub(super) session_actions: Option<super::session_actions::SessionActionsPage>,
     pub(super) cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
 }
@@ -115,6 +116,7 @@ impl AppView {
             live,
             approval: None,
             settings: None,
+            session_actions: None,
             epoch: 0,
             cmd_tx,
             _subscriptions: vec![enter],
@@ -177,6 +179,7 @@ impl AppView {
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
+        self.session_actions = None;
         cx.notify();
         if self.current.as_ref() == Some(&id) {
             return;
@@ -199,6 +202,7 @@ impl AppView {
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
+        self.session_actions = None;
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
@@ -322,6 +326,18 @@ impl AppView {
                     }
                 }
             },
+            UiUpdate::SessionAction(result) => match result {
+                Ok(()) => self.session_actions = None,
+                Err(message) => {
+                    if let Some(page) = &mut self.session_actions {
+                        page.error = Some(message);
+                    }
+                }
+            },
+            UiUpdate::SessionDeleted => {
+                self.current = None;
+                self.session_actions = None;
+            }
             UiUpdate::ProviderTest(result) => {
                 if let Some(page) = &mut self.settings {
                     page.provider_message = Some(match result {
@@ -384,6 +400,11 @@ impl AppView {
                 if self.current.as_ref() != Some(&env.session_id) {
                     return;
                 }
+                if let kith_protocol::event::AgentEvent::SessionTitleUpdated { title } = &env.event
+                    && let Some(row) = self.sessions.iter_mut().find(|row| row.id == env.session_id)
+                {
+                    row.title = Some(title.clone());
+                }
                 if let kith_protocol::event::AgentEvent::ItemCompleted {
                     item: kith_protocol::event::ItemDone::Message { message, .. },
                     ..
@@ -421,7 +442,10 @@ impl Render for AppView {
         let drawer_open = self.drawer_open && self.settings.is_none();
         let center = match &self.settings {
             Some(page) => self.render_settings(page, cx),
-            None => self.render_main(window, cx).into_any_element(),
+            None => match &self.session_actions {
+                Some(page) => self.render_session_actions(page, cx),
+                None => self.render_main(window, cx).into_any_element(),
+            },
         };
         v_flex()
             .size_full()

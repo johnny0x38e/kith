@@ -1073,3 +1073,58 @@ async fn usage_totals_are_persisted_and_exposed() {
     assert_eq!(body["project"]["usage"]["input_tokens"], 100);
     assert_eq!(body["overall"]["usage"]["input_tokens"], 100);
 }
+
+#[tokio::test]
+async fn session_title_archive_and_delete_routes() {
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done")]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app();
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({"text":"Fix the parser bug. Then add tests."})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+    let title = loop {
+        let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+        let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+        if let Some(title) = snap.title {
+            break title;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(title, "Fix the parser bug");
+
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/sessions/{}", created.id),
+        Some(json!({"title":"Renamed session"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(serde_json::from_value::<SessionSnapshot>(body).unwrap().title.as_deref(), Some("Renamed session"));
+
+    let (status, _) =
+        send_json(&app, Method::PATCH, &format!("/v1/sessions/{}", created.id), Some(json!({"archived":true})), None)
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, "/v1/sessions", None, None).await;
+    assert!(serde_json::from_value::<ListSessionsResponse>(body).unwrap().sessions.is_empty());
+    let (_, body) = send_json(&app, Method::GET, "/v1/sessions?include_archived=true", None, None).await;
+    assert_eq!(serde_json::from_value::<ListSessionsResponse>(body).unwrap().sessions.len(), 1);
+
+    let (status, _) = send_json(&app, Method::DELETE, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

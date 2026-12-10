@@ -87,6 +87,11 @@ enum Cmd {
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
     },
+    /// List or manage sessions.
+    Session {
+        #[command(subcommand)]
+        action: SessionCmd,
+    },
     /// Show token and cost totals.
     Usage {
         /// Restrict the session total to this session.
@@ -138,6 +143,35 @@ enum PluginCmd {
     Enable { id: String },
     Disable { id: String },
     Reload { id: String },
+}
+
+#[derive(Subcommand)]
+enum SessionCmd {
+    /// List top-level sessions.
+    List {
+        /// Include archived sessions.
+        #[arg(long)]
+        archived: bool,
+        /// Filter by project id.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Rename {
+        id: String,
+        title: String,
+    },
+    Archive {
+        id: String,
+    },
+    Unarchive {
+        id: String,
+    },
+    Delete {
+        id: String,
+        /// Confirm permanent deletion.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -209,6 +243,70 @@ async fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Session { action } => {
+            let client = HttpSseTransport::new(ep);
+            let i18n = kith_i18n::I18n::global();
+            let result = match action {
+                SessionCmd::List { archived, project } => {
+                    let project = project.map(ProjectId::new);
+                    match client.list_sessions_with_archived(project.as_ref(), archived, Some(200)).await {
+                        Ok(sessions) => {
+                            for session in sessions {
+                                let title = session.title.unwrap_or_else(|| i18n.t(locale, "session-untitled"));
+                                let suffix = if session.archived_at.is_some() {
+                                    format!(" {}", i18n.t(locale, "cli-session-archived"))
+                                } else {
+                                    String::new()
+                                };
+                                println!("{}\t{title}{suffix}", session.id);
+                            }
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                SessionCmd::Rename { id, title } => {
+                    let id = SessionId::new(id);
+                    client.rename_session(&id, &title).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-renamed"));
+                    })
+                }
+                SessionCmd::Archive { id } => {
+                    let id = SessionId::new(id);
+                    client.set_session_archived(&id, true).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-archived-done"));
+                    })
+                }
+                SessionCmd::Unarchive { id } => {
+                    let id = SessionId::new(id);
+                    client.set_session_archived(&id, false).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-unarchived"));
+                    })
+                }
+                SessionCmd::Delete { id, yes } => {
+                    if !yes {
+                        eprintln!("{}", i18n.t(locale, "cli-session-delete-confirm"));
+                        return ExitCode::from(1);
+                    }
+                    let id = SessionId::new(id);
+                    client.delete_session(&id).await.map(|()| {
+                        println!("{}", i18n.t(locale, "cli-session-deleted"));
+                    })
+                }
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let msg = i18n.t_args(
                         locale,
                         "cli-error",
                         &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],

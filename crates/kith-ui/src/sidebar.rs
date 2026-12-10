@@ -138,6 +138,7 @@ mod tests {
                     id: SessionId::new("session-a"),
                     project_id: project.id.clone(),
                     title: None,
+                    archived_at: None,
                     cwd: Some(project.root_path.clone()),
                     model: None,
                     permission_mode: Default::default(),

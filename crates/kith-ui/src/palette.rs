@@ -117,6 +117,7 @@ mod tests {
                         id: SessionId::new(id),
                         project_id: ProjectId::new("project"),
                         title: Some("Review".into()),
+                        archived_at: None,
                         cwd: None,
                         model: None,
                         permission_mode: Default::default(),
