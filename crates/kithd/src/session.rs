@@ -69,6 +69,23 @@ pub enum SendDisposition {
     Queued,
 }
 
+/// Brief summary of one entry in a session's active branch (for fork point selection).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntrySummary {
+    pub id: EntryId,
+    pub kind: String,
+    pub preview: String,
+}
+
+/// Outcome of a manual compaction request (`POST /v1/sessions/{id}/compact`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactOutcome {
+    pub session_id: SessionId,
+    pub compacted: bool,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+}
+
 /// Point-in-time view of a session returned to clients (`GET /v1/sessions/{id}`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -82,6 +99,8 @@ pub struct SessionSnapshot {
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub entries: Vec<EntrySummary>,
     #[serde(default)]
     pub usage: UsageSummary,
     #[serde(default)]
@@ -733,19 +752,24 @@ impl SessionManager {
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
-        let (meta, messages, usage, project_usage) = self
+        let (meta, messages, entries, usage, project_usage) = self
             .inner
             .store
             .call(move |s| {
                 let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
-                let messages = match &meta.leaf_entry_id {
-                    Some(leaf) => s.load_branch(&sid, leaf)?,
-                    None => Vec::new(),
+                let (messages, entries) = match &meta.leaf_entry_id {
+                    Some(leaf) => {
+                        let raw = s.load_branch_entries(&sid, leaf)?;
+                        let messages = kith_core::session::rebuild_branch(&raw).map_err(StoreError::Invalid)?;
+                        let entries = raw.iter().map(summarize_entry).collect();
+                        (messages, entries)
+                    }
+                    None => (Vec::new(), Vec::new()),
                 };
                 let usage = kith_store::usage_repo::UsageRepository::new(&s.conn).session_summary(&sid, 0)?;
                 let project_usage =
                     kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(&meta.project_id, 0)?;
-                Ok((meta, messages, usage, project_usage))
+                Ok((meta, messages, entries, usage, project_usage))
             })
             .await?;
 
@@ -774,6 +798,7 @@ impl SessionManager {
             leaf_entry_id: meta.leaf_entry_id,
             last_event_seq: meta.last_event_seq,
             messages,
+            entries,
             usage,
             project_usage,
             pending_permissions,
@@ -1072,6 +1097,62 @@ impl SessionManager {
             return Err(SessionError::NotFound("question"));
         };
         live.questions.answer(question_id, answer)
+    }
+
+    /// Manually compact `session_id`'s active history into a summary entry (K-139).
+    ///
+    /// Rejects compaction while a turn is actively running on the session.
+    pub async fn compact_session(&self, session_id: &SessionId) -> Result<CompactOutcome, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        {
+            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ctrl.running {
+                return Err(SessionError::Invalid("cannot compact while a turn is running".into()));
+            }
+            ctrl.running = true;
+            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
+        }
+
+        struct CompactGuard<'a>(&'a LiveSession);
+        impl Drop for CompactGuard<'_> {
+            fn drop(&mut self) {
+                let mut ctrl = self.0.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                ctrl.running = false;
+                ctrl.set_status(&self.0.store, &self.0.id, SessionStatus::Idle);
+                drop(ctrl);
+                self.0.idle_notify.notify_waiters();
+            }
+        }
+        let _guard = CompactGuard(&live);
+
+        let mut state = live.state.lock().await;
+        match live.agent.compact_now(&mut state).await {
+            Ok(Some((tokens_before, tokens_after))) => {
+                Ok(CompactOutcome { session_id: session_id.clone(), compacted: true, tokens_before, tokens_after })
+            }
+            Ok(None) => Ok(CompactOutcome {
+                session_id: session_id.clone(),
+                compacted: false,
+                tokens_before: 0,
+                tokens_after: 0,
+            }),
+            Err(err) => Err(SessionError::Invalid(err.to_string())),
+        }
+    }
+
+    /// Fork `session_id` at `from_entry` (or its current leaf when `None`), returning the new
+    /// independent session's metadata (K-139).
+    pub async fn fork_session(
+        &self,
+        session_id: &SessionId,
+        from_entry: Option<EntryId>,
+    ) -> Result<SessionMeta, SessionError> {
+        let source_id = session_id.clone();
+        let new_id = Self::next_session_id()?;
+        let now = now_ms();
+        let meta =
+            self.inner.store.call(move |s| s.fork_session(&source_id, from_entry.as_ref(), &new_id, now)).await?;
+        Ok(meta)
     }
 
     /// Switch the session's permission mode. A child session cannot become looser than its parent.
@@ -1422,6 +1503,37 @@ impl SessionManager {
             idle_notify: Notify::new(),
         })
     }
+}
+
+fn summarize_entry(entry: &Entry) -> EntrySummary {
+    let (kind, raw) = match &entry.kind {
+        EntryKind::Message(msg) => {
+            let role = match msg.role {
+                kith_protocol::message::Role::User => "user",
+                kith_protocol::message::Role::Assistant => "assistant",
+            };
+            let text = msg.text();
+            let preview = if text.is_empty() {
+                msg.content
+                    .first()
+                    .map(|block| match block {
+                        kith_protocol::message::ContentBlock::ToolUse { name, .. } => format!("[tool: {name}]"),
+                        kith_protocol::message::ContentBlock::ToolResult { .. } => "[tool result]".into(),
+                        kith_protocol::message::ContentBlock::Thinking { .. } => "[thinking]".into(),
+                        kith_protocol::message::ContentBlock::Text { text } => text.clone(),
+                    })
+                    .unwrap_or_default()
+            } else {
+                text
+            };
+            (role.to_owned(), preview)
+        }
+        EntryKind::Compaction { summary, .. } => ("compaction".to_owned(), summary.clone()),
+        EntryKind::ModeChange(mode) => ("mode".to_owned(), format!("{mode:?}")),
+    };
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let preview: String = collapsed.chars().take(80).collect();
+    EntrySummary { id: entry.id.clone(), kind, preview }
 }
 
 fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLimits) {

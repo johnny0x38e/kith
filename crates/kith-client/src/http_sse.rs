@@ -2,15 +2,15 @@
 
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult, MemoryUpdate,
-    PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult,
+    MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -347,6 +347,31 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn compact_session(&self, session: &SessionId) -> Result<CompactResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/compact"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn fork_session(
+        &self,
+        session: &SessionId,
+        from_entry: Option<&EntryId>,
+    ) -> Result<CreatedSession, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/fork"))))
+            .json(&json!({ "from_entry": from_entry }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn set_mode(&self, session: &SessionId, mode: PermissionMode) -> Result<SetModeResult, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url(&format!("/v1/sessions/{session}/mode"))))
@@ -526,8 +551,13 @@ impl Transport for HttpSseTransport {
                 self.set_mode(&session_id, mode).await?;
                 Ok(())
             }
-            ClientCommand::Compact { .. } | ClientCommand::Fork { .. } => {
-                Err(ClientError::Server("command not yet supported by HTTP transport".into()))
+            ClientCommand::Compact { session_id } => {
+                self.compact_session(&session_id).await?;
+                Ok(())
+            }
+            ClientCommand::Fork { session_id, from_entry } => {
+                self.fork_session(&session_id, Some(&from_entry)).await?;
+                Ok(())
             }
         }
     }

@@ -9,7 +9,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
@@ -36,6 +36,8 @@ pub(super) enum UiCmd {
     RenameSession { id: SessionId, title: String },
     ArchiveSession { id: SessionId, archived: bool },
     DeleteSession(SessionId),
+    CompactSession(SessionId),
+    ForkSession { id: SessionId, from_entry: Option<EntryId> },
     RefreshMemory,
     ConfirmMemory(String),
     RejectMemory(String),
@@ -326,6 +328,30 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             }
             CmdEffect::Stay
         }
+        UiCmd::CompactSession(id) => match client.compact_session(&id).await {
+            Ok(_) => {
+                out.send(UiUpdate::SessionAction(Ok(())));
+                CmdEffect::Reopen
+            }
+            Err(err) => {
+                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                CmdEffect::Stay
+            }
+        },
+        UiCmd::ForkSession { id, from_entry } => match client.fork_session(&id, from_entry.as_ref()).await {
+            Ok(forked) => {
+                if let Err(err) = publish_sessions(client, out).await {
+                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                }
+                *current = forked.id;
+                out.send(UiUpdate::SessionAction(Ok(())));
+                CmdEffect::Reopen
+            }
+            Err(err) => {
+                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                CmdEffect::Stay
+            }
+        },
         UiCmd::RefreshMemory => {
             if let Err(err) = publish_memories(client, current, out).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));

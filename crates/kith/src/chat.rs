@@ -2,12 +2,12 @@
 //!
 //! Supports creating or resuming a session, multi-turn streaming replies, interactive tool
 //! approvals and `ask_user` prompts, `Ctrl+C` turn interruption without leaving the session, and
-//! local slash commands (`/mode`, `/session`, `/help`, `/exit`).
+//! local slash commands (`/mode`, `/compact`, `/entries`, `/fork`, `/session`, `/help`, `/exit`).
 
 use crate::run::{AsyncLines, drive_turn, wait_for_interrupt};
 use kith_client::{CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
-use kith_protocol::ids::{ProjectId, SessionId};
+use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::io::Write;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
@@ -30,6 +30,9 @@ pub enum SlashCommand {
     Exit,
     Help,
     Session,
+    Compact,
+    Entries,
+    Fork(Option<EntryId>),
     ShowMode,
     SetMode(Result<PermissionMode, String>),
 }
@@ -69,6 +72,9 @@ pub fn parse_slash_command(line: &str) -> Option<SlashCommand> {
         "/exit" | "/quit" => Some(SlashCommand::Exit),
         "/help" => Some(SlashCommand::Help),
         "/session" => Some(SlashCommand::Session),
+        "/compact" => Some(SlashCommand::Compact),
+        "/entries" => Some(SlashCommand::Entries),
+        "/fork" => Some(SlashCommand::Fork(parts.next().map(EntryId::new))),
         "/mode" => match parts.next() {
             None => Some(SlashCommand::ShowMode),
             Some(arg) => match parse_mode_name(arg) {
@@ -115,7 +121,7 @@ where
 {
     let i18n = I18n::global();
     let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
-    let (session_id, mut last_seq) = match opts.session {
+    let (mut session_id, mut last_seq) = match opts.session {
         Some(id) => {
             let snap = client.get_session(&id).await?;
             let count = snap.messages.len() as u64;
@@ -203,6 +209,59 @@ where
                     )?;
                     err.flush()?;
                 }
+                SlashCommand::Compact => {
+                    let outcome = client.compact_session(&session_id).await?;
+                    if outcome.compacted {
+                        writeln!(
+                            err,
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-chat-compacted",
+                                &[
+                                    ("before", FluentValue::from(outcome.tokens_before)),
+                                    ("after", FluentValue::from(outcome.tokens_after)),
+                                ],
+                            )
+                        )?;
+                    } else {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-compact-empty"))?;
+                    }
+                    err.flush()?;
+                }
+                SlashCommand::Entries => {
+                    let snap = client.get_session(&session_id).await?;
+                    if snap.entries.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-entries-empty"))?;
+                    } else {
+                        for entry in &snap.entries {
+                            writeln!(err, "{}  [{}] {}", entry.id, entry.kind, entry.preview)?;
+                        }
+                    }
+                    err.flush()?;
+                }
+                SlashCommand::Fork(from_entry) => {
+                    let forked = client.fork_session(&session_id, from_entry.as_ref()).await?;
+                    let snap = client.get_session(&forked.id).await?;
+                    session_id = forked.id;
+                    last_seq = snap.last_event_seq;
+                    let after = (last_seq > 0).then_some(last_seq);
+                    stream = client.subscribe_events(&session_id, after).await?;
+                    let count = snap.messages.len() as u64;
+                    writeln!(
+                        err,
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-chat-forked",
+                            &[
+                                ("session", FluentValue::from(session_id.as_str())),
+                                ("messages", FluentValue::from(count))
+                            ],
+                        )
+                    )?;
+                    err.flush()?;
+                }
                 SlashCommand::ShowMode => {
                     let snap = client.get_session(&session_id).await?;
                     writeln!(
@@ -268,6 +327,10 @@ mod tests {
         assert_eq!(parse_slash_command(" /quit \n"), Some(SlashCommand::Exit));
         assert_eq!(parse_slash_command("/help"), Some(SlashCommand::Help));
         assert_eq!(parse_slash_command("/session"), Some(SlashCommand::Session));
+        assert_eq!(parse_slash_command("/compact"), Some(SlashCommand::Compact));
+        assert_eq!(parse_slash_command("/entries"), Some(SlashCommand::Entries));
+        assert_eq!(parse_slash_command("/fork"), Some(SlashCommand::Fork(None)));
+        assert_eq!(parse_slash_command("/fork e-s1-2"), Some(SlashCommand::Fork(Some(EntryId::new("e-s1-2")))));
         assert_eq!(parse_slash_command("/mode"), Some(SlashCommand::ShowMode));
         assert_eq!(
             parse_slash_command("/mode accept-edits"),

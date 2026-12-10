@@ -239,3 +239,41 @@ async fn kith_chat_can_resume_existing_session() {
     assert!(err2_text.contains("Resumed chat session"));
     assert!(err2_text.contains("(2 messages)"));
 }
+
+#[tokio::test]
+async fn kith_chat_supports_compact_entries_and_fork_commands() {
+    let daemon = TestDaemon::start(vec![
+        FakeOutcome::text("Reply one."),
+        FakeOutcome::text("[]"),
+        FakeOutcome::text("Compacted summary."),
+        FakeOutcome::text("Reply on forked session."),
+    ])
+    .await;
+
+    let script = concat!("hello first\n", "/entries\n", "/compact\n", "/fork\n", "hello forked\n", "/exit\n",);
+    let mut input = BufReader::new(Cursor::new(script.as_bytes().to_vec()));
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+
+    execute_chat(
+        &daemon.client,
+        ChatOptions { cwd: Some(daemon.work_dir.to_string_lossy().into_owned()), ..ChatOptions::default() },
+        "en",
+        &mut input,
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
+
+    let stdout_text = String::from_utf8(out).unwrap();
+    let stderr_text = String::from_utf8(err).unwrap();
+    assert!(stdout_text.contains("Reply one."));
+    assert!(stdout_text.contains("Reply on forked session."));
+    assert!(stderr_text.contains("[user] hello first"));
+    assert!(stderr_text.contains("Compacted history ("));
+    assert!(stderr_text.contains("Forked to session "));
+
+    let sessions = daemon.client.list_sessions(None, Some(10)).await.unwrap();
+    assert_eq!(sessions.len(), 2);
+}

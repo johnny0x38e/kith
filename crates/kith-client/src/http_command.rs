@@ -24,8 +24,9 @@ pub(crate) fn command_request(command: ClientCommand) -> Result<(&'static str, S
         ClientCommand::SetMode { session_id, mode } => {
             ("PUT", format!("/v1/sessions/{session_id}/mode"), Some(json!({"mode": mode})))
         }
-        ClientCommand::Compact { .. } | ClientCommand::Fork { .. } => {
-            return Err(ClientError::Server("command not yet supported by HTTP transport".into()));
+        ClientCommand::Compact { session_id } => ("POST", format!("/v1/sessions/{session_id}/compact"), None),
+        ClientCommand::Fork { session_id, from_entry } => {
+            ("POST", format!("/v1/sessions/{session_id}/fork"), Some(json!({"from_entry": from_entry})))
         }
     };
     Ok(request)
@@ -34,7 +35,7 @@ pub(crate) fn command_request(command: ClientCommand) -> Result<(&'static str, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::ids::SessionId;
+    use kith_protocol::ids::{EntryId, SessionId};
     use kith_protocol::permission::PermissionMode;
 
     #[test]
@@ -72,11 +73,17 @@ mod tests {
                 "/v1/sessions/s1/mode",
                 Some(json!({"mode":"plan"})),
             ),
+            (ClientCommand::Compact { session_id: session_id.clone() }, "POST", "/v1/sessions/s1/compact", None),
+            (
+                ClientCommand::Fork { session_id: session_id.clone(), from_entry: EntryId::new("e1") },
+                "POST",
+                "/v1/sessions/s1/fork",
+                Some(json!({"from_entry":"e1"})),
+            ),
         ];
         for (command, method, path, body) in cases {
             let actual = command_request(command).unwrap();
             assert_eq!((actual.0, actual.1.as_str(), actual.2), (method, path, body));
         }
-        assert!(matches!(command_request(ClientCommand::Compact { session_id }), Err(ClientError::Server(_))));
     }
 }

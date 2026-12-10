@@ -159,6 +159,23 @@ pub struct SessionSummary {
     pub updated_at: i64,
 }
 
+/// Brief summary of one entry in a session's active branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntrySummary {
+    pub id: EntryId,
+    pub kind: String,
+    pub preview: String,
+}
+
+/// Response from `POST /v1/sessions/{id}/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactResult {
+    pub session_id: SessionId,
+    pub compacted: bool,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+}
+
 /// Session snapshot returned by `GET /v1/sessions/{id}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -172,6 +189,8 @@ pub struct SessionSnapshot {
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub entries: Vec<EntrySummary>,
     #[serde(default)]
     pub usage: kith_protocol::usage::UsageSummary,
     #[serde(default)]

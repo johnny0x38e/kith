@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 106、todo 31、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 107、todo 30、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,12 +19,12 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-119、K-142、K-143、K-144、K-146 已完成**：提问界面、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
+- **K-119、K-139、K-142、K-143、K-144、K-146 已完成**：提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-139 手动压缩与分叉、K-079 owner 口令登录（前置 K-145）、K-084 插件热插拔、K-140 检查点撤销、K-141 Skills / 自定义 subagent。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-079 owner 口令登录（前置 K-145）、K-084 插件热插拔、K-140 检查点撤销、K-141 Skills / 自定义 subagent。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
@@ -35,6 +35,13 @@
 ---
 
 ## 2026-12-10
+
+### K-139：手动压缩与会话分叉
+
+- `kith-core` 新增 `compaction::compact_at` 和 `Agent::compact_now`，手动触发 microcompact、`PreCompact` hooks 与摘要落盘并广播 `Compaction` 事件；`kith-store` 新增 `Store::fork_session`，可从当前叶节点或任意 `entry_id` 克隆分支生成独立会话。
+- `kithd` 新增 `POST /v1/sessions/{id}/compact` 与 `POST /v1/sessions/{id}/fork`，并在 `SessionSnapshot` 中返回当前分支的 `entries` 摘要；`kith-client`（原生 `HttpSseTransport` 与浏览器 `FetchSse`）接入 `ClientCommand::Compact` / `Fork` 及对应方法。
+- `kith chat` 新增 `/compact`、`/entries`、`/fork [entry_id]` 命令；`kith-ui`（桌面与 Web 共用）在会话操作页提供手动压缩、当前分叉和按历史节点分叉入口，补齐中英文文案与集成测试；`just ci` 通过。
+- 下一步：与 Johnny 确认下一批 M4 P1 任务（K-079/K-145 远程访问、K-084 插件热插拔、K-140 检查点撤销或 K-141 Skills / 自定义 subagent）。
 
 ### K-144：日志、诊断与稳定错误码（`ec5aee0`）
 

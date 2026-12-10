@@ -6,7 +6,8 @@ use crate::auth::{
 };
 use crate::plugins::PluginSummary;
 use crate::session::{
-    CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot, SubscriptionError,
+    CompactOutcome, CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot,
+    SubscriptionError,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -17,7 +18,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
-use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -91,6 +92,13 @@ pub struct SteerRequest {
     pub text: String,
     #[serde(default)]
     pub now: bool,
+}
+
+/// Request body for `POST /v1/sessions/{id}/fork`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct ForkSessionRequest {
+    #[serde(default)]
+    pub from_entry: Option<EntryId>,
 }
 
 /// Response body for `POST /v1/sessions/{id}/interrupt`.
@@ -316,6 +324,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/events", get(session_events))
         .route("/v1/sessions/{id}/steer", post(steer_session))
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
+        .route("/v1/sessions/{id}/compact", post(compact_session))
+        .route("/v1/sessions/{id}/fork", post(fork_session))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
@@ -665,6 +675,35 @@ async fn interrupt_session(
     let session_id = SessionId::new(id);
     let interrupted = state.sessions.interrupt(&session_id).await?;
     Ok(Json(InterruptResponse { session_id, interrupted }))
+}
+
+async fn compact_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<CompactOutcome>, ApiError> {
+    let outcome = state.sessions.compact_session(&SessionId::new(id)).await?;
+    Ok(Json(outcome))
+}
+
+async fn fork_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ForkSessionRequest>>,
+) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
+    let from_entry = body.and_then(|Json(req)| req.from_entry);
+    let meta = state.sessions.fork_session(&SessionId::new(id), from_entry).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateSessionResponse {
+            id: meta.id,
+            project_id: meta.project_id,
+            cwd: meta.cwd,
+            model: meta.model,
+            permission_mode: meta.permission_mode,
+            status: meta.status,
+            created_at: meta.created_at,
+        }),
+    ))
 }
 
 async fn set_session_mode(

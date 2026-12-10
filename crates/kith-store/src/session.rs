@@ -241,6 +241,94 @@ impl Store {
         rebuild_branch(&entries).map_err(StoreError::Invalid)
     }
 
+    /// Fork `source_session` at `from_entry` (or its current leaf when `None`), creating a new
+    /// independent session with a cloned root-to-target entry branch (K-139).
+    pub fn fork_session(
+        &self,
+        source_session: &SessionId,
+        from_entry: Option<&EntryId>,
+        new_session_id: &SessionId,
+        now: i64,
+    ) -> Result<crate::owner_session_repo::OwnerSession> {
+        use std::collections::HashMap;
+
+        let source = crate::owner_session_repo::OwnerSessionRepository::new(&self.conn)
+            .get(source_session)?
+            .ok_or(StoreError::NotFound("session"))?;
+        let target_leaf = from_entry.cloned().or_else(|| source.leaf_entry_id.clone());
+        let branch = match &target_leaf {
+            Some(leaf) => self.load_branch_entries(source_session, leaf)?,
+            None => Vec::new(),
+        };
+
+        let tx = self.conn.unchecked_transaction()?;
+        let forked_title = source.title.as_ref().map(|t| format!("{t} (fork)"));
+        let owner_config = serde_json::to_string(&source.owner_config)
+            .map_err(|e| StoreError::Invalid(format!("encode owner_config: {e}")))?;
+        tx.execute(
+            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at)
+             VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL, 0, 'idle', ?9, ?9)",
+            params![
+                new_session_id.as_str(),
+                source.project_id.as_str(),
+                forked_title.as_deref(),
+                source.cwd.as_deref(),
+                source.model.as_deref(),
+                json_enum(&source.permission_mode),
+                source.work_mode.as_str(),
+                owner_config,
+                now,
+            ],
+        )?;
+
+        let mut id_map: HashMap<String, EntryId> = HashMap::with_capacity(branch.len());
+        let mut new_leaf: Option<EntryId> = None;
+        for (idx, entry) in branch.iter().enumerate() {
+            let new_id = EntryId::new(format!("fork-{}-{}", new_session_id.as_str(), idx + 1));
+            id_map.insert(entry.id.as_str().to_owned(), new_id.clone());
+        }
+        for (idx, entry) in branch.iter().enumerate() {
+            let new_id = id_map
+                .get(entry.id.as_str())
+                .cloned()
+                .ok_or_else(|| StoreError::Invalid("missing mapped entry id".into()))?;
+            let new_parent = entry.parent.as_ref().and_then(|p| id_map.get(p.as_str()).cloned());
+            let mapped_kind = match &entry.kind {
+                EntryKind::Compaction { summary, first_kept } => EntryKind::Compaction {
+                    summary: summary.clone(),
+                    first_kept: id_map.get(first_kept.as_str()).cloned().unwrap_or_else(|| new_id.clone()),
+                },
+                other => other.clone(),
+            };
+            let (kind_str, payload) = encode_entry_kind(&mapped_kind)?;
+            let seq = (idx + 1) as i64;
+            tx.execute(
+                "INSERT INTO entries(id, session_id, parent_id, seq, kind, payload, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new_id.as_str(),
+                    new_session_id.as_str(),
+                    new_parent.as_ref().map(|p| p.as_str()),
+                    seq,
+                    kind_str,
+                    payload,
+                    now,
+                ],
+            )?;
+            new_leaf = Some(new_id);
+        }
+        if let Some(leaf) = &new_leaf {
+            tx.execute(
+                "UPDATE sessions SET leaf_entry_id = ?2, updated_at = ?3 WHERE id = ?1",
+                params![new_session_id.as_str(), leaf.as_str(), now],
+            )?;
+        }
+        tx.commit()?;
+        crate::owner_session_repo::OwnerSessionRepository::new(&self.conn)
+            .get(new_session_id)?
+            .ok_or(StoreError::NotFound("session"))
+    }
+
     /// Return the highest event `seq` recorded for `session` (0 if none yet).
     pub fn last_event_seq(&self, session: &SessionId) -> Result<u64> {
         let seq: Option<i64> = self

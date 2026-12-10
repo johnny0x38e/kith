@@ -8,7 +8,7 @@
 
 use crate::audit::{ToolAudit, now_ms};
 use crate::compaction::{
-    CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact, strip_thinking,
+    CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact, compact_at, strip_thinking,
 };
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
@@ -923,6 +923,50 @@ impl Agent {
             }
         }
         Ok(sample)
+    }
+
+    /// Manually compact the active session history into a summary entry (K-139).
+    ///
+    /// Returns `Ok(Some((tokens_before, tokens_after)))` when compaction ran, or `Ok(None)` when
+    /// the session has no messages or no summarizer is configured.
+    pub async fn compact_now(&self, session: &mut SessionState) -> Result<Option<(u64, u64)>, AgentError> {
+        if session.messages.is_empty() {
+            return Ok(None);
+        }
+        self.compaction.microcompact_measured(&mut session.messages);
+        let Some(summarizer) = &self.summarizer else {
+            return Ok(None);
+        };
+        let split = session.messages.len();
+        let _ = self
+            .run_hooks(&HookEvent::PreCompact {
+                session: session.id.clone(),
+                messages: strip_thinking(&session.messages[..split]),
+            })
+            .await;
+        let item_id = ItemId::new(session.fresh_id("item"));
+        self.sink.emit(AgentEvent::ItemStarted { item_id: item_id.clone(), item: ItemStart::Compaction });
+        let Some((summary, msgs, before, after)) = compact_at(&session.messages, split, summarizer.as_ref()).await?
+        else {
+            return Ok(None);
+        };
+        if let Some(store) = &self.store {
+            let entry_id = EntryId::new(session.fresh_id("entry"));
+            let entry = Entry {
+                id: entry_id.clone(),
+                parent: session.leaf.clone(),
+                kind: EntryKind::Compaction { summary, first_kept: entry_id.clone() },
+            };
+            store.append(&session.id, entry).await.map_err(AgentError::Store)?;
+            session.leaf = Some(entry_id);
+        }
+        session.messages = msgs;
+        session.last_input_tokens = None;
+        self.sink.emit(AgentEvent::ItemCompleted {
+            item_id,
+            item: ItemDone::Compaction { tokens_before: before, tokens_after: after },
+        });
+        Ok(Some((before, after)))
     }
 
     async fn maybe_compact(&self, session: &mut SessionState, force: bool) -> Result<(), AgentError> {

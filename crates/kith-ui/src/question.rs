@@ -165,6 +165,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 1,
             messages: vec![],
+            entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],

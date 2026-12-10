@@ -470,20 +470,19 @@ pub fn parse_candidate_memories(raw: &str) -> Result<Vec<CandidateMemory>, Strin
     Ok(out)
 }
 
-/// Stage 2. Replaces `messages[..split]` with one summary user message. Returns the new list and
-/// `(tokens_before, tokens_after)`.
+/// Stage 2. Replaces `messages[..split]` with one summary user message. Returns
+/// `(summary_text, new_messages, tokens_before, tokens_after)`.
 ///
 /// Thinking blocks are stripped before summarization so summaries never retain model-specific
 /// chains of thought (L11). If the summarization request itself returns
 /// [`SummarizeError::ContextOverflow`], drops the oldest entries from `head` (without stranding a
 /// `ToolResult`) and retries (L8).
-pub async fn compact(
-    policy: &CompactionPolicy,
+pub async fn compact_at(
     messages: &[Message],
+    split: usize,
     summarizer: &dyn Summarizer,
-) -> Result<Option<(Vec<Message>, u64, u64)>, SummarizeError> {
-    let split = policy.split_point(messages);
-    if split == 0 {
+) -> Result<Option<(String, Vec<Message>, u64, u64)>, SummarizeError> {
+    if split == 0 || split > messages.len() {
         return Ok(None);
     }
     let before = estimate_tokens(messages);
@@ -507,7 +506,17 @@ pub async fn compact(
     out.push(Message::user_text(format!("{SUMMARY_PREFIX}{summary}")));
     out.extend_from_slice(tail);
     let after = estimate_tokens(&out);
-    Ok(Some((out, before, after)))
+    Ok(Some((summary, out, before, after)))
+}
+
+/// Stage 2 using `policy.split_point(messages)`. Returns `(new_messages, tokens_before, tokens_after)`.
+pub async fn compact(
+    policy: &CompactionPolicy,
+    messages: &[Message],
+    summarizer: &dyn Summarizer,
+) -> Result<Option<(Vec<Message>, u64, u64)>, SummarizeError> {
+    let split = policy.split_point(messages);
+    Ok(compact_at(messages, split, summarizer).await?.map(|(_, out, before, after)| (out, before, after)))
 }
 
 #[cfg(test)]

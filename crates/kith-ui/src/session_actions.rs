@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::ids::SessionId;
+use kith_protocol::ids::{EntryId, SessionId};
 
 pub(super) struct SessionActionsPage {
     pub(super) session: SessionId,
@@ -69,7 +69,28 @@ impl AppView {
         cx.notify();
     }
 
+    fn compact_session(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.session_actions else { return };
+        if self.cmd_tx.unbounded_send(UiCmd::CompactSession(page.session.clone())).is_err()
+            && let Some(page) = &mut self.session_actions
+        {
+            page.error = Some(t("settings-link-closed").to_string());
+        }
+        cx.notify();
+    }
+
+    fn fork_session(&mut self, from_entry: Option<EntryId>, cx: &mut Context<Self>) {
+        let Some(page) = &self.session_actions else { return };
+        if self.cmd_tx.unbounded_send(UiCmd::ForkSession { id: page.session.clone(), from_entry }).is_err()
+            && let Some(page) = &mut self.session_actions
+        {
+            page.error = Some(t("settings-link-closed").to_string());
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_session_actions(&self, page: &SessionActionsPage, cx: &mut Context<Self>) -> AnyElement {
+        let entries = self.transcript.entries.clone();
         let body = v_flex()
             .p_5()
             .gap_3()
@@ -91,6 +112,18 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_session_title(cx))),
                     )
                     .child(
+                        Button::new("compact-session")
+                            .small()
+                            .label(t("session-compact"))
+                            .on_click(cx.listener(|this, _, _, cx| this.compact_session(cx))),
+                    )
+                    .child(
+                        Button::new("fork-session")
+                            .small()
+                            .label(t("session-fork"))
+                            .on_click(cx.listener(|this, _, _, cx| this.fork_session(None, cx))),
+                    )
+                    .child(
                         Button::new("archive-session")
                             .small()
                             .label(t(if page.archived { "session-unarchive" } else { "session-archive" }))
@@ -109,7 +142,28 @@ impl AppView {
                         }),
                     )),
             )
-            .when(page.confirm_delete, |el| el.child(div().text_xs().child(t("session-delete-hint"))));
+            .when(page.confirm_delete, |el| el.child(div().text_xs().child(t("session-delete-hint"))))
+            .when(!entries.is_empty(), |el| {
+                el.child(div().font_semibold().pt_2().child(t("session-fork-from"))).children(
+                    entries.into_iter().enumerate().map(|(idx, entry)| {
+                        let entry_id = entry.id.clone();
+                        let label = if entry.preview.is_empty() {
+                            format!("[{}] {}", entry.kind, entry.id)
+                        } else {
+                            format!("[{}] {}", entry.kind, entry.preview)
+                        };
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Button::new(("fork-entry", idx)).small().label(t("session-fork")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.fork_session(Some(entry_id.clone()), cx);
+                                }),
+                            ))
+                            .child(div().text_xs().child(label))
+                    }),
+                )
+            });
         body.into_any_element()
     }
 }

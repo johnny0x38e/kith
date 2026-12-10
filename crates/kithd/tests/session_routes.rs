@@ -1201,3 +1201,170 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
     let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
     assert!(body["memories"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn compact_session_summarizes_history_and_persists_compaction() {
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("first reply"),
+        FakeOutcome::text("second reply"),
+        // BuiltinMemoryPlugin pre-compact extractor runs before ProviderSummarizer.
+        FakeOutcome::text("[]"),
+        FakeOutcome::text("Summary of turns 1 and 2."),
+        FakeOutcome::text("third reply after compact"),
+    ]));
+    let env = RouteTestEnv::new(provider.clone());
+    let app = env.app();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // Compacting an empty session is a clean no-op.
+    let (status, body) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{}/compact", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["compacted"], false);
+
+    for prompt in ["turn one", "turn two"] {
+        let (status, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/v1/sessions/{}/messages", created.id),
+            Some(json!({ "text": prompt })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        env.sessions.wait_idle(&created.id).await;
+    }
+
+    let (status, body) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{}/compact", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["compacted"], true);
+    assert!(body["tokens_before"].as_u64().unwrap() > 0);
+    assert!(body["tokens_after"].as_u64().unwrap() > 0);
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.messages.len(), 1);
+    assert!(snap.messages[0].text().contains("Summary of turns 1 and 2."));
+    assert!(snap.entries.iter().any(|entry| entry.kind == "compaction"));
+
+    // Next turn sends the compacted summary plus the new prompt rather than the old turns.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "turn three" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+
+    let last_req = provider.requests().pop().unwrap();
+    assert_eq!(last_req.messages.len(), 2);
+    assert!(last_req.messages[0].text().contains("Summary of turns 1 and 2."));
+    assert_eq!(last_req.messages[1].text(), "turn three");
+}
+
+#[tokio::test]
+async fn fork_session_from_any_entry_clones_prefix_independently() {
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("reply one"),
+        FakeOutcome::text("reply two"),
+        FakeOutcome::text("forked branch reply"),
+    ]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let original: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    for prompt in ["prompt one", "prompt two"] {
+        let (status, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/v1/sessions/{}/messages", original.id),
+            Some(json!({ "text": prompt })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        env.sessions.wait_idle(&original.id).await;
+    }
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", original.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.entries.len(), 4);
+    let turn1_leaf = snap.entries[1].id.clone();
+
+    // Fork from turn 1's assistant entry: only the first 2 messages are cloned.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/fork", original.id),
+        Some(json!({ "from_entry": turn1_leaf })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let forked: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_ne!(forked.id, original.id);
+    assert_eq!(forked.project_id, original.project_id);
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", forked.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let forked_snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(forked_snap.messages.len(), 2);
+    assert_eq!(forked_snap.messages[0].text(), "prompt one");
+    assert_eq!(forked_snap.messages[1].text(), "reply one");
+
+    // Continue on the forked session without modifying the original.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", forked.id),
+        Some(json!({ "text": "alternate prompt two" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&forked.id).await;
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", forked.id), None, None).await;
+    let forked_after: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(forked_after.messages.len(), 4);
+    assert_eq!(forked_after.messages[2].text(), "alternate prompt two");
+    assert_eq!(forked_after.messages[3].text(), "forked branch reply");
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", original.id), None, None).await;
+    let orig_after: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(orig_after.messages.len(), 4);
+    assert_eq!(orig_after.messages[2].text(), "prompt two");
+    assert_eq!(orig_after.messages[3].text(), "reply two");
+
+    // Forking without `from_entry` clones the full current leaf.
+    let (status, body) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{}/fork", original.id), Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let full_fork: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", full_fork.id), None, None).await;
+    let full_snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(full_snap.messages.len(), 4);
+
+    // Forking from a missing entry returns 404.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/fork", original.id),
+        Some(json!({ "from_entry": "missing-entry" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

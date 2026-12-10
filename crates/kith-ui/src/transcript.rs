@@ -4,7 +4,7 @@
 //! in the default build so `just test` covers reconnect behavior.
 #![cfg_attr(not(feature = "gpui"), allow(dead_code))]
 
-use kith_client::SessionSnapshot;
+use kith_client::{EntrySummary, SessionSnapshot};
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, TodoItem, UserQuestion};
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Message, Role};
@@ -26,6 +26,7 @@ pub(super) struct ToolLine {
 #[derive(Debug, Default)]
 pub(super) struct Transcript {
     pub messages: Vec<Message>,
+    pub entries: Vec<EntrySummary>,
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
     pub pending_questions: Vec<UserQuestion>,
@@ -38,6 +39,7 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
+        self.entries = snap.entries.clone();
         self.pending = snap.pending_permissions.clone();
         self.pending_questions = snap.pending_questions.clone();
         self.last_seq = snap.last_event_seq;
@@ -67,7 +69,18 @@ impl Transcript {
                     self.start_tool(tool_call_id, name, input);
                 }
             }
-            AgentEvent::ItemCompleted { item: ItemDone::Message { message, .. }, .. } => self.push_message(message),
+            AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. } => {
+                self.push_message(message);
+                if !self.entries.iter().any(|existing| &existing.id == entry) {
+                    let kind = match message.role {
+                        Role::User => "user",
+                        Role::Assistant => "assistant",
+                    };
+                    let preview: String =
+                        message.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                    self.entries.push(EntrySummary { id: entry.clone(), kind: kind.to_owned(), preview });
+                }
+            }
             AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
                 if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_call_id) {
                     line.error = *is_error;
@@ -256,6 +269,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             messages: vec![call, result],
+            entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],
@@ -341,6 +355,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 9,
             messages: vec![Message::user_text("hi"), assistant("there")],
+            entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],
@@ -386,6 +401,7 @@ mod tests {
                     ]
                 }),
             }])],
+            entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],
@@ -436,6 +452,7 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 4,
             messages: vec![],
+            entries: vec![],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],
@@ -447,5 +464,50 @@ mod tests {
         let cleared = SessionSnapshot { pending_questions: vec![], ..snap };
         transcript.apply_snapshot(&cleared);
         assert!(transcript.pending_questions.is_empty());
+    }
+
+    #[test]
+    fn entries_sync_from_snapshot_and_live_messages() {
+        let mut transcript = Transcript::default();
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: ProjectId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            status: "idle".into(),
+            leaf_entry_id: Some(EntryId::new("e1")),
+            last_event_seq: 1,
+            messages: vec![Message::user_text("hi")],
+            entries: vec![EntrySummary { id: EntryId::new("e1"), kind: "user".into(), preview: "hi".into() }],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+        };
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.entries.len(), 1);
+        assert_eq!(transcript.entries[0].id, EntryId::new("e1"));
+
+        // Duplicate entry id is ignored; new entry appends.
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::ItemCompleted {
+                item_id: ItemId::new("i1"),
+                item: ItemDone::Message { entry: EntryId::new("e1"), message: Message::user_text("hi") },
+            },
+        ));
+        transcript.apply_event(&env(
+            3,
+            AgentEvent::ItemCompleted {
+                item_id: ItemId::new("i2"),
+                item: ItemDone::Message { entry: EntryId::new("e2"), message: assistant("hello back") },
+            },
+        ));
+        assert_eq!(transcript.entries.len(), 2);
+        assert_eq!(transcript.entries[1].id, EntryId::new("e2"));
+        assert_eq!(transcript.entries[1].kind, "assistant");
+        assert_eq!(transcript.entries[1].preview, "hello back");
     }
 }

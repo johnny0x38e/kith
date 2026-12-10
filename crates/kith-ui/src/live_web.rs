@@ -8,7 +8,7 @@ use kith_client::{
     ClientError, CreatedSession, Endpoint, FetchSse, MemoryUpdate, SessionSnapshot, SessionSummary, Transport,
 };
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
@@ -33,6 +33,8 @@ pub(super) enum UiCmd {
     RenameSession { id: SessionId, title: String },
     ArchiveSession { id: SessionId, archived: bool },
     DeleteSession(SessionId),
+    CompactSession(SessionId),
+    ForkSession { id: SessionId, from_entry: Option<EntryId> },
     RefreshMemory,
     ConfirmMemory(String),
     RejectMemory(String),
@@ -313,6 +315,36 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
+        UiCmd::CompactSession(id) => match client.compact_session(&id).await {
+            Ok(_) => {
+                out.send(UiUpdate::SessionAction(Ok(())));
+                CmdEffect::Reopen
+            }
+            Err(err) => {
+                if matches!(err, ClientError::Unauthorized) {
+                    reload_login();
+                }
+                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                CmdEffect::Stay
+            }
+        },
+        UiCmd::ForkSession { id, from_entry } => match client.fork_session(&id, from_entry.as_ref()).await {
+            Ok(forked) => {
+                if let Err(err) = publish_sessions(client, out).await {
+                    report_error(out, err);
+                }
+                *current = forked.id;
+                out.send(UiUpdate::SessionAction(Ok(())));
+                CmdEffect::Reopen
+            }
+            Err(err) => {
+                if matches!(err, ClientError::Unauthorized) {
+                    reload_login();
+                }
+                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                CmdEffect::Stay
+            }
+        },
         UiCmd::RefreshMemory => {
             if let Err(err) = publish_memories(client, current, out).await {
                 report_error(out, err);
