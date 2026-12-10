@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use async_trait::async_trait;
 use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
+use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
@@ -234,6 +235,30 @@ impl FetchSse {
 
     pub async fn clear_owner_password(&self) -> Result<(), ClientError> {
         self.request("DELETE", "/v1/auth/password", None, None, None).await?;
+        Ok(())
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<DeviceTokenSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            devices: Vec<DeviceTokenSummary>,
+        }
+        let body: Body = self.json("GET", "/v1/auth/devices", None).await?;
+        Ok(body.devices)
+    }
+
+    pub async fn create_device(
+        &self,
+        label: impl Into<String>,
+        expires_in_days: Option<u64>,
+    ) -> Result<IssuedDeviceToken, ClientError> {
+        let body = serde_json::to_value(IssueDeviceTokenRequest { label: label.into(), expires_in_days })
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("POST", "/v1/auth/devices", Some(body)).await
+    }
+
+    pub async fn revoke_device(&self, id: &str) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/auth/devices/{id}"), None, None, None).await?;
         Ok(())
     }
 

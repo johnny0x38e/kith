@@ -329,3 +329,97 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["password_enabled"], false);
 }
+
+#[tokio::test]
+async fn device_token_lifecycle_issue_use_for_api_and_cookie_then_revoke() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let manager = SessionManager::new(store.clone(), SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let mut auth = AuthConfig::with_store("local-token", store.clone());
+    auth.set_tls_enabled(true);
+    let app = api_router_with_auth(AppState::new(manager), auth);
+    let origin = "http://127.0.0.1:7433";
+
+    // Issue a named device token.
+    let issue_req = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/auth/devices")
+        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::AUTHORIZATION, "Bearer local-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"label":"MacBook Air","expires_in_days":30}"#))
+        .unwrap();
+    let resp = app.clone().oneshot(issue_req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let issued: kith_protocol::auth::IssuedDeviceToken =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(issued.device.label, "MacBook Air");
+    assert!(issued.token.starts_with("kith_dev_"));
+    assert!(issued.device.expires_at.is_some());
+    assert!(issued.device.revoked_at.is_none());
+
+    // Database stores only the SHA-256 digest, never the raw token.
+    let stored = store
+        .call({
+            let id = issued.device.id.clone();
+            move |s| kith_store::credential_repo::CredentialRepository::new(&s.conn).get(&id)
+        })
+        .await
+        .unwrap()
+        .expect("device row exists");
+    assert_ne!(stored.secret_hash, issued.token);
+    assert_eq!(stored.secret_hash.len(), 64);
+
+    // Listing devices exposes metadata only.
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/auth/devices", None, None, Some("local-token"))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body_text = String::from_utf8(body_bytes.to_vec()).unwrap();
+    assert!(body_text.contains("MacBook Air"));
+    assert!(!body_text.contains(&issued.token));
+
+    // Device token authenticates API requests directly.
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some(&issued.token))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Device token can also exchange for a Secure browser cookie when TLS is enabled.
+    let resp = app
+        .clone()
+        .oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some(&issued.token)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let set_cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.contains("; Secure"), "TLS-enabled kithd must always set Secure cookie: {set_cookie}");
+
+    // Revoke the device token.
+    let revoke_path = format!("/v1/auth/devices/{}", issued.device.id);
+    let resp =
+        app.clone().oneshot(request(Method::DELETE, &revoke_path, None, None, Some("local-token"))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // Revoked token is immediately rejected, while local token still works.
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some(&issued.token))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = app
+        .clone()
+        .oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some(&issued.token)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some("local-token"))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Revoking an unknown device returns 404.
+    let resp = app
+        .oneshot(request(Method::DELETE, "/v1/auth/devices/dev-missing", None, None, Some("local-token")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

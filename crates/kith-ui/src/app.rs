@@ -15,6 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
 use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
+use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
@@ -48,6 +49,7 @@ pub struct AppView {
     pub(super) projects: Vec<Project>,
     pub(super) owner_config: OwnerConfig,
     pub(super) rules: Vec<PermissionRule>,
+    pub(super) devices: Vec<DeviceTokenSummary>,
     pub(super) providers: ProviderSettings,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
@@ -114,6 +116,7 @@ impl AppView {
             projects: Vec::new(),
             owner_config: OwnerConfig::default(),
             rules: Vec::new(),
+            devices: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
@@ -365,6 +368,24 @@ impl AppView {
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Projects(projects) => self.projects = projects,
             UiUpdate::Rules(rules) => self.rules = rules,
+            UiUpdate::Devices(devices) => self.devices = devices,
+            UiUpdate::DeviceIssued(result) => {
+                if let Some(page) = &mut self.settings {
+                    match result {
+                        Ok(issued) => {
+                            page.device_label.update(cx, |state, cx| state.set_value("", window, cx));
+                            page.device_message = Some(
+                                t_args(
+                                    "settings-device-created",
+                                    &[("token", kith_i18n::FluentValue::from(issued.token.as_str()))],
+                                )
+                                .to_string(),
+                            );
+                        }
+                        Err(message) => page.device_message = Some(message),
+                    }
+                }
+            }
             UiUpdate::ProviderSettings(settings) => self.providers = settings,
             UiUpdate::ProviderSaved(result) => match result {
                 Ok(settings) => {

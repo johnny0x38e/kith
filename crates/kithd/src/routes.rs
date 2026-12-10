@@ -2,7 +2,8 @@
 
 use crate::auth::{
     AuthConfig, BrowserSession, auth_methods, clear_owner_password, create_web_session, delete_web_session,
-    security_and_auth_middleware, set_owner_password, web_security_middleware,
+    issue_device, list_devices, revoke_device, security_and_auth_middleware, set_owner_password,
+    web_security_middleware,
 };
 use crate::plugins::PluginSummary;
 use crate::session::{
@@ -353,6 +354,8 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
     let sessions = Router::new()
         .route("/v1/auth/methods", get(auth_methods))
         .route("/v1/auth/password", put(set_owner_password).delete(clear_owner_password))
+        .route("/v1/auth/devices", get(list_devices).post(issue_device))
+        .route("/v1/auth/devices/{id}", delete(revoke_device))
         .route("/v1/auth/session", get(web_session_status).post(create_web_session).delete(delete_web_session))
         .with_state(auth.clone());
     api_router(state)

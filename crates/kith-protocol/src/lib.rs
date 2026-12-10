@@ -3,6 +3,7 @@
 //! Rules: pure data + serde, no tokio/IO, `wasm32-unknown-unknown` friendly.
 
 pub mod audit;
+pub mod auth;
 pub mod command;
 pub mod error;
 pub mod event;

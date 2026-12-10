@@ -30,9 +30,9 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | `<KITH_HOME>/token`（0600） | 本机 CLI、桌面端的 Bearer token        | 已实现（K-041） |
 | 会话 Cookie                 | 浏览器用 token 换取，12 小时，重启失效 | 已实现（K-077） |
 | owner 口令（argon2id）      | Web 远程登录                           | 已实现（K-079） |
-| 设备令牌                    | 手机、笔记本等远程设备，可单独撤销     | 计划 K-145      |
+| 设备令牌                    | 手机、笔记本等远程设备，可单独撤销     | 已实现（K-145） |
 
-- 口令哈希和设备令牌哈希放在瘦身后的 `credentials` 表（去掉 `user_id`，`kind` 只剩 `password`、`device`）。**建议，待确认**：0001 迁移里先保留这张表的瘦身版，K-079 / K-145 再用。
+- 口令哈希（Argon2id）和设备令牌哈希（SHA-256）放在瘦身后的 `credentials` 表（`kind` 为 `password` 或 `device`），K-079 与 K-145 已接入。
 - 授权不再分角色：能通过鉴权就是 owner，可做一切管理操作。**agent 能做什么**仍由权限规则和权限模式管（见 architecture §7），两者独立。
 
 ## 3. 语言（locale）

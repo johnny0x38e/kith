@@ -19,6 +19,8 @@ pub(super) struct SettingsPage {
     provider_model: Entity<InputState>,
     pub(super) api_key: Entity<InputState>,
     pub(super) provider_message: Option<String>,
+    pub(super) device_label: Entity<InputState>,
+    pub(super) device_message: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -133,10 +135,36 @@ impl AppView {
         let provider_model =
             cx.new(|cx| InputState::new(window, cx).placeholder("model").default_value(provider_model));
         let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
+        let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
-        self.settings =
-            Some(SettingsPage { model, mode, provider, provider_model, api_key, provider_message: None, error: None });
+        self.settings = Some(SettingsPage {
+            model,
+            mode,
+            provider,
+            provider_model,
+            api_key,
+            provider_message: None,
+            device_label,
+            device_message: None,
+            error: None,
+        });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+        cx.notify();
+    }
+
+    fn create_device_token(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let label = page.device_label.read(cx).value().trim().to_owned();
+        if label.is_empty() {
+            if let Some(page) = &mut self.settings {
+                page.device_message = Some(t("settings-device-label-required").to_string());
+            }
+        } else if self.cmd_tx.unbounded_send(UiCmd::CreateDevice { label }).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.device_message = Some(t("settings-link-closed").to_string());
+        }
         cx.notify();
     }
 
@@ -219,6 +247,33 @@ impl AppView {
             );
         }
 
+        let mut device_list = v_flex().gap_1();
+        if self.devices.is_empty() {
+            device_list = device_list.child(div().text_xs().child(t("settings-devices-empty")));
+        }
+        for (index, dev) in self.devices.iter().enumerate() {
+            let id = dev.id.clone();
+            let revoked = dev.revoked_at.is_some();
+            let suffix = if revoked { format!(" · {}", t("settings-device-revoked")) } else { String::new() };
+            let mut row = h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().text_xs().child(format!("{} · {}{suffix}", dev.label, dev.id)));
+            if !revoked {
+                row = row.child(
+                    Button::new(("revoke-device", index)).small().label(t("settings-device-revoke")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::RevokeDevice(id.clone())).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                );
+            }
+            device_list = device_list.child(row);
+        }
+
         let mut provider_buttons = h_flex().gap_1().flex_wrap();
         for (index, option) in self.providers.providers.iter().enumerate() {
             let id = option.id.clone();
@@ -283,6 +338,17 @@ impl AppView {
             .child(modes)
             .child(div().font_semibold().child(t("settings-rules")))
             .child(saved_rules)
+            .child(div().font_semibold().child(t("settings-devices")))
+            .child(
+                h_flex().gap_2().items_center().child(div().flex_1().child(Input::new(&page.device_label))).child(
+                    Button::new("create-device")
+                        .small()
+                        .label(t("settings-device-create"))
+                        .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
+                ),
+            )
+            .when_some(page.device_message.as_ref(), |el, message| el.child(div().text_xs().child(message.clone())))
+            .child(device_list)
             .child(div().font_semibold().child(t("settings-usage")))
             .child(div().text_xs().child(usage_line(t("cli-usage-session").as_str(), &self.current_usage)))
             .child(div().text_xs().child(usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)))

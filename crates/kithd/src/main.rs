@@ -8,9 +8,10 @@
 //!   POST /v1/sessions/{id}/interrupt
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
-use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, load_or_create_token};
+use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, TlsConfigPaths, load_or_create_token};
 use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
+use kithd::tls::{load_tls_acceptor, serve_tls};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -39,6 +40,10 @@ struct CliOverrides {
     home: Option<PathBuf>,
     listen: Option<String>,
     web_dir: Option<PathBuf>,
+    allow_remote: bool,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    allowed_hosts: Vec<String>,
 }
 
 fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<CliOverrides> {
@@ -58,6 +63,21 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--listen requires a host:port address"))?;
                 out.listen = Some(val);
             }
+            "--allow-remote" => {
+                out.allow_remote = true;
+            }
+            "--tls-cert" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--tls-cert requires a PEM file path"))?;
+                out.tls_cert = Some(PathBuf::from(val));
+            }
+            "--tls-key" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--tls-key requires a PEM file path"))?;
+                out.tls_key = Some(PathBuf::from(val));
+            }
+            "--allowed-hosts" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--allowed-hosts requires hostnames"))?;
+                out.allowed_hosts.extend(val.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+            }
             other => {
                 if let Some(val) = other.strip_prefix("--home=") {
                     out.home = Some(PathBuf::from(val));
@@ -65,6 +85,13 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
                     out.web_dir = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--listen=") {
                     out.listen = Some(val.to_owned());
+                } else if let Some(val) = other.strip_prefix("--tls-cert=") {
+                    out.tls_cert = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--tls-key=") {
+                    out.tls_key = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--allowed-hosts=") {
+                    out.allowed_hosts
+                        .extend(val.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
                 } else {
                     return Err(anyhow::anyhow!("unknown argument `{other}`"));
                 }
@@ -95,14 +122,27 @@ async fn main() -> anyhow::Result<()> {
         "loaded provider registry"
     );
 
-    // Loopback only by default; remote exposure requires explicit opt-in + TLS/reverse proxy + auth.
+    // Loopback only by default; remote exposure requires explicit opt-in + TLS + authentication (K-145).
     let addr: SocketAddr = cli
         .listen
         .or_else(|| std::env::var("KITHD_LISTEN").ok())
         .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.into())
         .parse()?;
-    let allow_remote = matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
-    ListenConfig { addr, allow_remote }.validate().map_err(anyhow::Error::msg)?;
+    let allow_remote =
+        cli.allow_remote || matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
+    let tls_cert = cli.tls_cert.or_else(|| std::env::var_os("KITHD_TLS_CERT").map(PathBuf::from));
+    let tls_key = cli.tls_key.or_else(|| std::env::var_os("KITHD_TLS_KEY").map(PathBuf::from));
+    let tls = match (tls_cert, tls_key) {
+        (Some(cert_path), Some(key_path)) => Some(TlsConfigPaths { cert_path, key_path }),
+        (None, None) => None,
+        _ => return Err(anyhow::anyhow!("both --tls-cert and --tls-key must be set together")),
+    };
+    let has_auth = !token.trim().is_empty();
+    ListenConfig { addr, allow_remote, tls: tls.clone(), has_auth }.validate().map_err(anyhow::Error::msg)?;
+    let tls_acceptor = match &tls {
+        Some(paths) => Some(load_tls_acceptor(&paths.cert_path, &paths.key_path).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
 
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
@@ -110,6 +150,12 @@ async fn main() -> anyhow::Result<()> {
     let web_dir =
         cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
     let mut auth = AuthConfig::with_store(token, store);
+    auth.set_tls_enabled(tls_acceptor.is_some());
+    let mut allowed_hosts = cli.allowed_hosts;
+    if let Ok(env_hosts) = std::env::var("KITHD_ALLOWED_HOSTS") {
+        allowed_hosts.extend(env_hosts.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+    }
+    auth.allowed_hosts = allowed_hosts;
     let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
     let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
@@ -117,10 +163,15 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
-    tracing::info!(%addr, pid = std::process::id(), "kithd listening");
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    if let Some(acceptor) = tls_acceptor {
+        tracing::info!(%addr, pid = std::process::id(), tls = true, "kithd listening");
+        serve_tls(listener, acceptor, app, shutdown()).await?;
+    } else {
+        tracing::info!(%addr, pid = std::process::id(), tls = false, "kithd listening");
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown())
+            .await?;
+    }
     Ok(())
 }
 
@@ -159,11 +210,20 @@ mod tests {
             "--listen=127.0.0.1:7999".into(),
             "--web-dir".into(),
             "/tmp/kith-web".into(),
+            "--allow-remote".into(),
+            "--tls-cert=/tmp/cert.pem".into(),
+            "--tls-key".into(),
+            "/tmp/key.pem".into(),
+            "--allowed-hosts=kith.example.com,dev.example.com".into(),
         ])
         .unwrap();
         assert_eq!(parsed.home, Some(PathBuf::from("/tmp/kith-home")));
         assert_eq!(parsed.listen.as_deref(), Some("127.0.0.1:7999"));
         assert_eq!(parsed.web_dir, Some(PathBuf::from("/tmp/kith-web")));
+        assert!(parsed.allow_remote);
+        assert_eq!(parsed.tls_cert, Some(PathBuf::from("/tmp/cert.pem")));
+        assert_eq!(parsed.tls_key, Some(PathBuf::from("/tmp/key.pem")));
+        assert_eq!(parsed.allowed_hosts, vec!["kith.example.com", "dev.example.com"]);
 
         assert!(parse_cli_args(["kithd".into(), "--bogus".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--home".into()]).is_err());

@@ -8,6 +8,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
+use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
@@ -31,6 +32,9 @@ pub(super) enum UiCmd {
     SaveConfig(OwnerConfig),
     DeleteRule(RuleId),
     RefreshRules,
+    RefreshDevices,
+    CreateDevice { label: String },
+    RevokeDevice(String),
     SaveProvider(SaveProviderRequest),
     TestProvider(SaveProviderRequest),
     RenameSession { id: SessionId, title: String },
@@ -55,6 +59,8 @@ pub(super) enum UiUpdate {
     OwnerConfig(OwnerConfig),
     ConfigSaved(Result<OwnerConfig, String>),
     Rules(Vec<PermissionRule>),
+    Devices(Vec<DeviceTokenSummary>),
+    DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
@@ -162,6 +168,11 @@ async fn publish_providers(client: &HttpSseTransport, out: &LinkOut) -> Result<(
 
 async fn publish_rules(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Rules(client.list_rules().await?));
+    Ok(())
+}
+
+async fn publish_devices(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::Devices(client.list_devices().await?));
     Ok(())
 }
 
@@ -301,6 +312,33 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
         UiCmd::RefreshRules => {
             if let Err(err) = publish_rules(client, out).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshDevices => {
+            if let Err(err) = publish_devices(client, out).await {
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::CreateDevice { label } => {
+            match client.create_device(label, None).await {
+                Ok(issued) => {
+                    let _ = publish_devices(client, out).await;
+                    out.send(UiUpdate::DeviceIssued(Ok(issued)));
+                }
+                Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RevokeDevice(id) => {
+            match client.revoke_device(&id).await {
+                Ok(()) => {
+                    if let Err(err) = publish_devices(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }

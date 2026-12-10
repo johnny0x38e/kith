@@ -10,16 +10,18 @@ use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, Extension, State};
+use axum::extract::{ConnectInfo, Extension, Path as AxumPath, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use kith_core::audit::now_ms;
+use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::error::{ErrorCode, ErrorEnvelope, ErrorPayload};
 use kith_store::StoreHandle;
-use kith_store::credential_repo::{CredentialRepository, OWNER_PASSWORD_ID};
+use kith_store::credential_repo::{CredentialRecord, CredentialRepository, OWNER_PASSWORD_ID};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -118,6 +120,51 @@ pub fn verify_password(password: &str, phc_hash: &str) -> bool {
     Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
 }
 
+/// Prefix for all issued device tokens (also matched by log/output redaction).
+pub const DEVICE_TOKEN_PREFIX: &str = "kith_dev_";
+
+/// Hash a high-entropy device token using SHA-256 hex for SQLite storage and lookup.
+pub fn hash_device_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn generate_device_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|err| format!("OS RNG failed: {err}"))?;
+    let mut token = String::with_capacity(DEVICE_TOKEN_PREFIX.len() + 64);
+    token.push_str(DEVICE_TOKEN_PREFIX);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(token, "{byte:02x}");
+    }
+    Ok(token)
+}
+
+fn generate_device_id() -> Result<String, String> {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).map_err(|err| format!("OS RNG failed: {err}"))?;
+    let mut id = String::with_capacity(28);
+    id.push_str("dev-");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(id, "{byte:02x}");
+    }
+    Ok(id)
+}
+
+/// TLS certificate and private key paths for HTTPS serving (K-145).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsConfigPaths {
+    pub cert_path: PathBuf,
+    pub key_path: PathBuf,
+}
+
 /// Default loopback listen address for `kithd`.
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:7433";
 
@@ -130,20 +177,38 @@ pub struct ListenConfig {
     pub addr: SocketAddr,
     /// When `false` (default), binding any non-loopback address fails immediately.
     pub allow_remote: bool,
+    /// Optional TLS certificate/key pair. Required when binding any non-loopback address (K-145).
+    pub tls: Option<TlsConfigPaths>,
+    /// Whether owner authentication is configured (required for non-loopback binds).
+    pub has_auth: bool,
 }
 
 impl ListenConfig {
     pub fn loopback(addr: SocketAddr) -> Self {
-        Self { addr, allow_remote: false }
+        Self { addr, allow_remote: false, tls: None, has_auth: true }
     }
 
-    /// Reject non-loopback addresses unless `allow_remote` was explicitly enabled.
+    /// Reject non-loopback addresses unless `allow_remote`, TLS, and authentication are all configured.
     pub fn validate(&self) -> Result<(), String> {
-        if !self.allow_remote && !self.addr.ip().is_loopback() {
-            return Err(format!(
-                "refusing to bind non-loopback address {} without explicit remote exposure",
-                self.addr
-            ));
+        if !self.addr.ip().is_loopback() {
+            if !self.allow_remote {
+                return Err(format!(
+                    "refusing to bind non-loopback address {} without explicit remote exposure (`--allow-remote` or `KITHD_ALLOW_REMOTE=1`)",
+                    self.addr
+                ));
+            }
+            if self.tls.is_none() {
+                return Err(format!(
+                    "refusing to bind non-loopback address {} without TLS (`--tls-cert` and `--tls-key`, or `KITHD_TLS_CERT` and `KITHD_TLS_KEY`)",
+                    self.addr
+                ));
+            }
+            if !self.has_auth {
+                return Err(format!(
+                    "refusing to bind non-loopback address {} without configured authentication",
+                    self.addr
+                ));
+            }
         }
         Ok(())
     }
@@ -158,6 +223,8 @@ pub struct AuthConfig {
     pub allowed_hosts: Vec<String>,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
     allowed_origins: Vec<String>,
+    /// When `true`, `kithd` is serving over TLS and all session cookies include `; Secure`.
+    tls_enabled: bool,
     /// Optional SQLite store backing owner password and device credentials.
     store: Option<StoreHandle>,
     rate_limiter: Arc<LoginRateLimiter>,
@@ -170,6 +237,7 @@ impl AuthConfig {
             local_token: token.into(),
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            tls_enabled: false,
             store: None,
             rate_limiter: Arc::new(LoginRateLimiter::new(DEFAULT_MAX_LOGIN_FAILURES, DEFAULT_LOGIN_WINDOW)),
             web_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -182,9 +250,41 @@ impl AuthConfig {
         cfg
     }
 
+    pub fn set_tls_enabled(&mut self, enabled: bool) {
+        self.tls_enabled = enabled;
+    }
+
     pub fn with_rate_limit(mut self, max_failures: u32, window: Duration) -> Self {
         self.rate_limiter = Arc::new(LoginRateLimiter::new(max_failures, window));
         self
+    }
+
+    pub async fn verify_bearer(&self, token: &str) -> bool {
+        if !self.local_token.is_empty() && constant_time_eq(token.as_bytes(), self.local_token.as_bytes()) {
+            return true;
+        }
+        if !token.starts_with(DEVICE_TOKEN_PREFIX) {
+            return false;
+        }
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let hash = hash_device_token(token);
+        let now = now_ms();
+        let found = store
+            .call(move |s| CredentialRepository::new(&s.conn).find_active_device_by_hash(&hash, now))
+            .await
+            .ok()
+            .flatten();
+        if let Some(record) = found {
+            let id = record.id;
+            let _ = store.send(move |s| {
+                let _ = CredentialRepository::new(&s.conn).touch_last_used(&id, now);
+            });
+            true
+        } else {
+            false
+        }
     }
 
     pub async fn has_owner_password(&self) -> bool {
@@ -363,8 +463,10 @@ pub async fn security_and_auth_middleware(
     let is_public = (*req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version" | "/v1/auth/methods"))
         || (*req.method() == Method::POST && path == "/v1/auth/session");
     if !is_public {
-        let valid_bearer = extract_bearer(req.headers())
-            .is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()));
+        let valid_bearer = match extract_bearer(req.headers()) {
+            Some(token) => cfg.verify_bearer(token).await,
+            None => false,
+        };
         if !valid_bearer {
             if !req.headers().contains_key(header::AUTHORIZATION)
                 && let Some(session) =
@@ -549,6 +651,119 @@ pub async fn set_owner_password(State(cfg): State<AuthConfig>, Json(req): Json<S
     }
 }
 
+fn record_to_device_summary(record: CredentialRecord) -> DeviceTokenSummary {
+    DeviceTokenSummary {
+        id: record.id,
+        label: record.label.unwrap_or_default(),
+        created_at: record.created_at,
+        last_used_at: record.last_used_at,
+        expires_at: record.expires_at,
+        revoked_at: record.revoked_at,
+    }
+}
+
+/// Response body for `GET /v1/auth/devices`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListDevicesResponse {
+    pub devices: Vec<DeviceTokenSummary>,
+}
+
+/// List all issued device tokens (`GET /v1/auth/devices`).
+pub async fn list_devices(State(cfg): State<AuthConfig>) -> Response {
+    let Some(store) = cfg.store.clone() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
+    };
+    match store.call(|s| CredentialRepository::new(&s.conn).list_devices()).await {
+        Ok(records) => {
+            let devices = records.into_iter().map(record_to_device_summary).collect();
+            let mut resp = Json(ListDevicesResponse { devices }).into_response();
+            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => {
+            tracing::error!(%err, "failed to list device tokens");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "failed to list device tokens")
+        }
+    }
+}
+
+/// Issue a new named device token (`POST /v1/auth/devices`). The raw token is returned once.
+pub async fn issue_device(State(cfg): State<AuthConfig>, Json(req): Json<IssueDeviceTokenRequest>) -> Response {
+    let Some(store) = cfg.store.clone() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
+    };
+    let label = req.label.trim().to_owned();
+    if label.is_empty() || label.chars().count() > 120 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorEnvelope {
+                error: ErrorPayload::new(ErrorCode::InvalidRequest, "device label must be 1 to 120 characters"),
+            }),
+        )
+            .into_response();
+    }
+    let now = now_ms();
+    let expires_at = match req.expires_in_days {
+        Some(0) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorEnvelope {
+                    error: ErrorPayload::new(ErrorCode::InvalidRequest, "expires_in_days must be at least 1"),
+                }),
+            )
+                .into_response();
+        }
+        Some(days) => {
+            let ms = i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(86_400_000);
+            Some(now.saturating_add(ms))
+        }
+        None => None,
+    };
+    let Ok(token) = generate_device_token() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "random number generator failed");
+    };
+    let Ok(id) = generate_device_id() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "random number generator failed");
+    };
+    let hash = hash_device_token(&token);
+    match store
+        .call(move |s| CredentialRepository::new(&s.conn).insert_device(&id, &hash, &label, expires_at, now))
+        .await
+    {
+        Ok(record) => {
+            let mut resp =
+                (StatusCode::CREATED, Json(IssuedDeviceToken { device: record_to_device_summary(record), token }))
+                    .into_response();
+            resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => {
+            tracing::error!(%err, "failed to issue device token");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "failed to issue device token")
+        }
+    }
+}
+
+/// Revoke a device token by ID (`DELETE /v1/auth/devices/{id}`).
+pub async fn revoke_device(State(cfg): State<AuthConfig>, AxumPath(id): AxumPath<String>) -> Response {
+    let Some(store) = cfg.store.clone() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
+    };
+    let now = now_ms();
+    match store.call(move |s| CredentialRepository::new(&s.conn).revoke_device(&id, now)).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorEnvelope { error: ErrorPayload::new(ErrorCode::NotFound, "device token not found") }),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::error!(%err, "failed to revoke device token");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "failed to revoke device token")
+        }
+    }
+}
+
 /// Remove the owner password so only token login remains (`DELETE /v1/auth/password`).
 pub async fn clear_owner_password(State(cfg): State<AuthConfig>) -> Response {
     let Some(store) = cfg.store.clone() else {
@@ -582,7 +797,10 @@ pub async fn create_web_session(
     }
 
     let authenticated = if headers.contains_key(header::AUTHORIZATION) {
-        extract_bearer(&headers).is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()))
+        match extract_bearer(&headers) {
+            Some(token) => cfg.verify_bearer(token).await,
+            None => false,
+        }
     } else if !body.is_empty() {
         let Ok(parsed) = serde_json::from_slice::<CreateWebSessionRequest>(&body) else {
             return (
@@ -632,11 +850,12 @@ pub async fn create_web_session(
         Ok(token) => token,
         Err(response) => return response,
     };
-    let secure = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_origin)
-        .is_some_and(|origin| origin.scheme_str() == Some("https"));
+    let secure = cfg.tls_enabled
+        || headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_origin)
+            .is_some_and(|origin| origin.scheme_str() == Some("https"));
     let cookie = format!(
         "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}{}",
         if secure { "; Secure" } else { "" }
@@ -655,11 +874,12 @@ pub async fn delete_web_session(State(cfg): State<AuthConfig>, headers: HeaderMa
     if let Some(token) = extract_session_cookie(&headers) {
         cfg.remove_web_session(token);
     }
-    let secure = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .and_then(parse_origin)
-        .is_some_and(|origin| origin.scheme_str() == Some("https"));
+    let secure = cfg.tls_enabled
+        || headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_origin)
+            .is_some_and(|origin| origin.scheme_str() == Some("https"));
     let cookie = format!(
         "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
         if secure { "; Secure" } else { "" }
@@ -778,11 +998,17 @@ mod tests {
         let v4_lo = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7433);
         let v6_lo = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 7433);
         let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7433);
+        let tls = Some(TlsConfigPaths { cert_path: PathBuf::from("cert.pem"), key_path: PathBuf::from("key.pem") });
 
         assert!(ListenConfig::loopback(v4_lo).validate().is_ok());
         assert!(ListenConfig::loopback(v6_lo).validate().is_ok());
         assert!(ListenConfig::loopback(any).validate().is_err());
-        assert!(ListenConfig { addr: any, allow_remote: true }.validate().is_ok());
+        // Remote without TLS must fail.
+        assert!(ListenConfig { addr: any, allow_remote: true, tls: None, has_auth: true }.validate().is_err());
+        // Remote without authentication must fail.
+        assert!(ListenConfig { addr: any, allow_remote: true, tls: tls.clone(), has_auth: false }.validate().is_err());
+        // Remote with explicit opt-in, TLS, and authentication succeeds.
+        assert!(ListenConfig { addr: any, allow_remote: true, tls, has_auth: true }.validate().is_ok());
     }
 
     #[test]

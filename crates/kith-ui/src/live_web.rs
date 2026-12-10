@@ -7,6 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 use kith_client::{
     ClientError, CreatedSession, Endpoint, FetchSse, MemoryUpdate, SessionSnapshot, SessionSummary, Transport,
 };
+use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
@@ -28,6 +29,9 @@ pub(super) enum UiCmd {
     SaveConfig(OwnerConfig),
     DeleteRule(RuleId),
     RefreshRules,
+    RefreshDevices,
+    CreateDevice { label: String },
+    RevokeDevice(String),
     SaveProvider(SaveProviderRequest),
     TestProvider(SaveProviderRequest),
     RenameSession { id: SessionId, title: String },
@@ -52,6 +56,8 @@ pub(super) enum UiUpdate {
     OwnerConfig(OwnerConfig),
     ConfigSaved(Result<OwnerConfig, String>),
     Rules(Vec<PermissionRule>),
+    Devices(Vec<DeviceTokenSummary>),
+    DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
@@ -133,6 +139,11 @@ async fn publish_providers(client: &FetchSse, out: &LinkOut) -> Result<(), Clien
 
 async fn publish_rules(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Rules(client.list_rules().await?));
+    Ok(())
+}
+
+async fn publish_devices(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
+    out.send(UiUpdate::Devices(client.list_devices().await?));
     Ok(())
 }
 
@@ -288,6 +299,38 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         UiCmd::RefreshRules => {
             if let Err(err) = publish_rules(client, out).await {
                 report_error(out, err);
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshDevices => {
+            if let Err(err) = publish_devices(client, out).await {
+                report_error(out, err);
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::CreateDevice { label } => {
+            match client.create_device(label, None).await {
+                Ok(issued) => {
+                    let _ = publish_devices(client, out).await;
+                    out.send(UiUpdate::DeviceIssued(Ok(issued)));
+                }
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err))));
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RevokeDevice(id) => {
+            match client.revoke_device(&id).await {
+                Ok(()) => {
+                    if let Err(err) = publish_devices(client, out).await {
+                        report_error(out, err);
+                    }
+                }
+                Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }

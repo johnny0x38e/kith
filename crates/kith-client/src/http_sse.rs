@@ -9,6 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
+use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
@@ -280,6 +281,46 @@ impl HttpSseTransport {
     pub async fn clear_owner_password(&self) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.delete(self.url("/v1/auth/password")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<DeviceTokenSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            devices: Vec<DeviceTokenSummary>,
+        }
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/auth/devices")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let body: Body =
+            Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.devices)
+    }
+
+    pub async fn create_device(
+        &self,
+        label: impl Into<String>,
+        expires_in_days: Option<u64>,
+    ) -> Result<IssuedDeviceToken, ClientError> {
+        let req = IssueDeviceTokenRequest { label: label.into(), expires_in_days };
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/auth/devices")))
+            .json(&req)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn revoke_device(&self, id: &str) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/auth/devices/{id}"))))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

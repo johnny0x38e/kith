@@ -116,7 +116,7 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
-    /// Manage authentication credentials (owner password).
+    /// Manage authentication credentials (owner password and device tokens).
     Auth {
         #[command(subcommand)]
         action: AuthCmd,
@@ -195,6 +195,27 @@ enum AuthCmd {
     },
     /// Remove the owner login password (token login remains active).
     ClearPassword,
+    /// Manage named remote device tokens.
+    Device {
+        #[command(subcommand)]
+        action: DeviceCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum DeviceCmd {
+    /// Issue a new named device token (printed once).
+    Create {
+        /// Human-readable device name (e.g. "MacBook" or "iPhone").
+        label: String,
+        /// Optional lifetime in days.
+        #[arg(long)]
+        expires_days: Option<u64>,
+    },
+    /// List issued device tokens.
+    List,
+    /// Revoke a device token by ID.
+    Revoke { id: String },
 }
 
 #[derive(Subcommand)]
@@ -490,6 +511,93 @@ async fn main() -> ExitCode {
                         );
                         ExitCode::from(1)
                     }
+                },
+                AuthCmd::Device { action } => match action {
+                    DeviceCmd::Create { label, expires_days } => {
+                        match client.create_device(label, expires_days).await {
+                            Ok(issued) => {
+                                println!(
+                                    "{}",
+                                    i18n.t_args(
+                                        locale,
+                                        "cli-auth-device-created",
+                                        &[
+                                            ("id", kith_i18n::FluentValue::from(issued.device.id.as_str())),
+                                            ("label", kith_i18n::FluentValue::from(issued.device.label.as_str())),
+                                        ],
+                                    )
+                                );
+                                println!("{}", issued.token);
+                                ExitCode::SUCCESS
+                            }
+                            Err(err) => {
+                                let rendered = kith::localize_client_error(locale, &err);
+                                eprintln!(
+                                    "{}",
+                                    i18n.t_args(
+                                        locale,
+                                        "cli-error",
+                                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                                    )
+                                );
+                                ExitCode::from(1)
+                            }
+                        }
+                    }
+                    DeviceCmd::List => match client.list_devices().await {
+                        Ok(devices) if devices.is_empty() => {
+                            println!("{}", i18n.t(locale, "cli-auth-device-empty"));
+                            ExitCode::SUCCESS
+                        }
+                        Ok(devices) => {
+                            for dev in devices {
+                                let status = if dev.revoked_at.is_some() {
+                                    i18n.t(locale, "cli-auth-device-status-revoked")
+                                } else {
+                                    i18n.t(locale, "cli-auth-device-active")
+                                };
+                                println!("{}\t{}\t{status}", dev.id, dev.label);
+                            }
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            let rendered = kith::localize_client_error(locale, &err);
+                            eprintln!(
+                                "{}",
+                                i18n.t_args(
+                                    locale,
+                                    "cli-error",
+                                    &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                                )
+                            );
+                            ExitCode::from(1)
+                        }
+                    },
+                    DeviceCmd::Revoke { id } => match client.revoke_device(&id).await {
+                        Ok(()) => {
+                            println!(
+                                "{}",
+                                i18n.t_args(
+                                    locale,
+                                    "cli-auth-device-revoked",
+                                    &[("id", kith_i18n::FluentValue::from(id.as_str()))],
+                                )
+                            );
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            let rendered = kith::localize_client_error(locale, &err);
+                            eprintln!(
+                                "{}",
+                                i18n.t_args(
+                                    locale,
+                                    "cli-error",
+                                    &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                                )
+                            );
+                            ExitCode::from(1)
+                        }
+                    },
                 },
             }
         }
