@@ -34,7 +34,7 @@
 
 ## 2026-12-10
 
-### K-138：Auto 模式降级
+### K-138：Auto 模式降级（`5c3dd64`）
 
 - kithd 把创建会话或切换模式时的 Auto 请求降级为 Manual；核心 `AutoApprover` 保留给 K-088。
 - 桌面设置页不再列出 Auto；已有 Auto 会话显示「自动（尚未启用，按手动处理）」。CLI `--mode auto` 打印降级提示，`/mode auto` 不再接受。
