@@ -1,4 +1,4 @@
-//! Locale tags and the resolution order (docs/architecture.md §18, docs/data-model.md §3).
+//! Locale tags and normalization (docs/architecture.md §18, docs/data-model.md §3).
 //!
 //! Stored as plain strings (`"zh-CN"`, `"en"`) so the wire format and TOML stay human-readable. Only
 //! tags in [`SUPPORTED_LOCALES`] are ever stored or resolved to; unknown/regional input is normalised
@@ -23,35 +23,6 @@ pub fn normalize_locale(tag: &str) -> Option<&'static str> {
         },
         _ => None,
     }
-}
-
-/// Everything that can say which language to use, narrowest first.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LocaleSources<'a> {
-    /// Explicit per-request choice: `--lang`, `Accept-Language`, a UI language switcher.
-    pub requested: Option<&'a str>,
-    /// `profile config.toml: locale` (a profile can override, e.g. a "English tutor" profile).
-    pub profile: Option<&'a str>,
-    /// `users.locale`: the person's preference.
-    pub user: Option<&'a str>,
-    /// `workspace settings: default_locale`.
-    pub workspace: Option<&'a str>,
-}
-
-fn first_supported<'a>(cands: impl IntoIterator<Item = Option<&'a str>>) -> &'static str {
-    cands.into_iter().flatten().find_map(normalize_locale).unwrap_or(DEFAULT_LOCALE)
-}
-
-/// Locale for **content** the profile produces or owns: the agent's reply-language hint, localized
-/// templates, scheduled-task text. Order: requested > profile > user > workspace > `en`.
-pub fn resolve_content_locale(s: &LocaleSources<'_>) -> &'static str {
-    first_supported([s.requested, s.profile, s.user, s.workspace])
-}
-
-/// Locale for **interface chrome** (CLI/desktop/web labels, kithd error messages). A profile's
-/// persona language does not change the app UI. Order: requested > user > workspace > `en`.
-pub fn resolve_ui_locale(s: &LocaleSources<'_>) -> &'static str {
-    first_supported([s.requested, s.user, s.workspace])
 }
 
 /// Pick the best supported locale from an `Accept-Language` header value (q-values honoured).
@@ -84,33 +55,6 @@ mod tests {
         assert_eq!(normalize_locale("zh-TW"), None);
         assert_eq!(normalize_locale("fr"), None);
         assert_eq!(normalize_locale(""), None);
-    }
-
-    #[test]
-    fn priority_profile_over_user_over_workspace() {
-        let s = LocaleSources { requested: None, profile: Some("en"), user: Some("zh-CN"), workspace: Some("zh-CN") };
-        assert_eq!(resolve_content_locale(&s), "en");
-        let s = LocaleSources { profile: None, user: Some("zh-CN"), workspace: Some("en"), ..Default::default() };
-        assert_eq!(resolve_content_locale(&s), "zh-CN");
-        let s = LocaleSources { workspace: Some("zh-CN"), ..Default::default() };
-        assert_eq!(resolve_content_locale(&s), "zh-CN");
-        assert_eq!(resolve_content_locale(&LocaleSources::default()), "en");
-    }
-
-    #[test]
-    fn requested_wins_and_unsupported_values_are_skipped() {
-        let s = LocaleSources { requested: Some("zh"), profile: Some("en"), ..Default::default() };
-        assert_eq!(resolve_content_locale(&s), "zh-CN");
-        // an unsupported profile value does not block the next candidate
-        let s = LocaleSources { profile: Some("fr"), user: Some("zh-CN"), ..Default::default() };
-        assert_eq!(resolve_content_locale(&s), "zh-CN");
-    }
-
-    #[test]
-    fn ui_locale_ignores_the_profile() {
-        let s = LocaleSources { profile: Some("en"), user: Some("zh-CN"), ..Default::default() };
-        assert_eq!(resolve_ui_locale(&s), "zh-CN");
-        assert_eq!(resolve_content_locale(&s), "en");
     }
 
     #[test]

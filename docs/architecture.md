@@ -764,7 +764,7 @@ flowchart LR
 
 ### 18.3 locale 字段与解析
 
-见 `docs/data-model.md` §3：只剩 owner 配置里的 `locale`。**内容语言**：请求显式 > owner 配置 > `en`；**界面语言**：请求显式 > owner 配置 > `Accept-Language` / 环境变量 > `en`（原 Profile > User > Workspace 多级解析作废，K-129）。HTTP 请求可用 `Accept-Language` 作为「请求显式」的来源（`from_accept_language`）。支持集合 `SUPPORTED_LOCALES = [en, zh-CN]`，输入统一归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` → 受支持的标签）。
+见 `docs/data-model.md` §3：只剩 owner 配置里的 `locale`。**内容语言**：请求显式 > owner 配置 > `en`；**界面语言**：请求显式 > owner 配置 > `Accept-Language` / 环境变量 > `en`（原 Profile > User > Workspace 多级解析函数已删除；owner 优先级待 K-129 接入）。HTTP 请求可用 `Accept-Language` 作为「请求显式」的来源（`from_accept_language`）。支持集合 `SUPPORTED_LOCALES = [en, zh-CN]`，输入统一归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` → 受支持的标签）。
 
 ### 18.4 各表面的策略
 

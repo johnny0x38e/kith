@@ -9,7 +9,7 @@ use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus, events
 use kith_protocol::authz::{Action, authorize};
 use kith_protocol::event::{ResolvedBy, Usage};
 use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
-use kith_protocol::locale::{LocaleSources, normalize_locale, resolve_content_locale, resolve_ui_locale};
+use kith_protocol::locale::normalize_locale;
 use kith_protocol::memory::{MemoryProvenance, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::model::{Principal, Profile, Role, User, Workspace, WorkspaceKind, WorkspaceSettings};
 use kith_protocol::permission::{Effect, Risk};
@@ -243,47 +243,6 @@ impl Store {
             locale: None,
             disabled_at: None,
         })
-    }
-
-    /// Set (or clear with `None`) a user's preferred locale. The user themself or an admin.
-    pub fn set_user_locale(&self, p: &Principal, user: &UserId, locale: Option<&str>, now: i64) -> Result<()> {
-        authorize(p, &Action::EditUserPrefs { owner: user })?;
-        let loc = locale.map(checked_locale).transpose()?;
-        let n = self.conn.execute(
-            "UPDATE users SET locale = ?3 WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), user.as_str(), loc],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound("user"));
-        }
-        self.audit(
-            Some(p),
-            &p.workspace_id,
-            events::USER_PREFS_UPDATE,
-            "user",
-            user.as_str(),
-            json!({"locale": loc}),
-            now,
-        )
-    }
-
-    /// Resolve the (UI, content) locales for a request made by `p`. `requested` is an explicit
-    /// per-request choice (`--lang`, `Accept-Language`). See `kith_protocol::locale`.
-    pub fn resolve_locales(&self, p: &Principal, requested: Option<&str>) -> Result<(&'static str, &'static str)> {
-        let ws = self.get_workspace(p)?;
-        let user_locale: Option<String> = self.conn.query_row(
-            "SELECT locale FROM users WHERE workspace_id = ?1 AND id = ?2",
-            params![p.workspace_id.as_str(), p.user_id.as_str()],
-            |r| r.get(0),
-        )?;
-        let profile = self.get_profile(p, &p.profile_id)?;
-        let src = LocaleSources {
-            requested,
-            profile: profile.config.locale.as_deref(),
-            user: user_locale.as_deref(),
-            workspace: Some(ws.settings.default_locale.as_str()),
-        };
-        Ok((resolve_ui_locale(&src), resolve_content_locale(&src)))
     }
 
     pub fn list_users(&self, p: &Principal) -> Result<Vec<User>> {

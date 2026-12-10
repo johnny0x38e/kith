@@ -23,10 +23,6 @@ pub enum Action<'a> {
         owner: &'a UserId,
         locked: bool,
     },
-    /// Change a user's own preferences (display name, locale).
-    EditUserPrefs {
-        owner: &'a UserId,
-    },
     /// Sessions, user-scope and profile-scope memory, usage details of `owner`.
     ReadUserData {
         owner: &'a UserId,
@@ -63,7 +59,6 @@ pub fn authorize(p: &Principal, action: &Action<'_>) -> Result<(), Denied> {
         Action::ManageWorkspace | Action::ManageUsers => admin,
         Action::CreateProfile { owner } => admin || me(owner),
         Action::EditProfile { owner, locked } => admin || (me(owner) && !locked),
-        Action::EditUserPrefs { owner } => admin || me(owner),
         Action::ReadUserData { owner } => me(owner),
         Action::ProposeWorkspaceMemory => true,
         Action::ConfirmWorkspaceMemory { proposer, policy } => match policy {
@@ -82,7 +77,6 @@ fn reason(a: &Action<'_>) -> &'static str {
         Action::CreateProfile { .. } => "cannot create a profile for another user",
         Action::EditProfile { locked: true, .. } => "this profile is locked by an admin",
         Action::EditProfile { .. } => "not your profile",
-        Action::EditUserPrefs { .. } => "not your preferences",
         Action::ReadUserData { .. } => "user data is private to its owner",
         Action::ProposeWorkspaceMemory => "not allowed",
         Action::ConfirmWorkspaceMemory { .. } => "you may not confirm this shared-memory entry",

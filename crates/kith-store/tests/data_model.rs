@@ -603,29 +603,12 @@ fn usage_is_counted_per_person() {
 // ---- locale -------------------------------------------------------------------------------------
 
 #[test]
-fn locale_resolution_profile_over_user_over_workspace() {
-    let h = household(WorkspaceKind::Household); // workspace default zh-CN
-    assert_eq!(h.store.resolve_locales(&h.mom, None).unwrap(), ("zh-CN", "zh-CN"));
-    h.store.set_user_locale(&h.mom, &uid("mom"), Some("en"), T).unwrap();
-    assert!(is_forbidden(h.store.set_user_locale(&h.mom, &uid("kid"), Some("en"), T)));
-    assert_eq!(h.store.resolve_locales(&h.mom, None).unwrap(), ("en", "en"));
-    assert_eq!(h.store.resolve_locales(&h.kid, None).unwrap(), ("zh-CN", "zh-CN"));
-    // a profile override only changes content, not the UI language
-    let mut prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
-    prof.config.locale = Some("zh-CN".into());
-    h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
-    assert_eq!(h.store.resolve_locales(&h.mom, None).unwrap(), ("en", "zh-CN"));
-    assert_eq!(h.store.resolve_locales(&h.mom, Some("en-US")).unwrap(), ("en", "en"), "explicit request wins");
-    h.store.set_user_locale(&h.mom, &uid("mom"), None, T).unwrap();
-    assert_eq!(h.store.resolve_locales(&h.mom, None).unwrap().0, "zh-CN");
-    assert!(matches!(h.store.set_user_locale(&h.mom, &uid("mom"), Some("fr"), T), Err(StoreError::Invalid(_))));
-    let mut s = h.store.get_workspace(&h.admin).unwrap().settings;
-    s.default_locale = "klingon".into();
-    assert!(matches!(h.store.update_workspace_settings(&h.admin, &s, T), Err(StoreError::Invalid(_))));
-    s.default_locale = "en".into();
-    h.store.update_workspace_settings(&h.admin, &s, T).unwrap();
-    assert_eq!(h.store.resolve_locales(&h.kid, None).unwrap().0, "en");
-    assert!(h.store.conn.execute("UPDATE users SET locale = 'fr' WHERE id = 'mom'", []).is_err(), "schema-level guard");
+fn workspace_rejects_unsupported_locale() {
+    let h = household(WorkspaceKind::Household);
+    let mut settings = h.store.get_workspace(&h.admin).unwrap().settings;
+    settings.default_locale = "klingon".into();
+    assert!(matches!(h.store.update_workspace_settings(&h.admin, &settings, T), Err(StoreError::Invalid(_))));
+    assert!(h.store.conn.execute("UPDATE users SET locale = 'fr' WHERE id = 'mom'", []).is_err());
 }
 
 // ---- disk layout & file-tool isolation ----------------------------------------------------------

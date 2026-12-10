@@ -148,7 +148,7 @@ impl I18n {
     }
 
     /// Agent system prompt: core prompt + "reply in <language>" directive + the profile persona.
-    /// `content_locale` comes from `kith_protocol::locale::resolve_content_locale`.
+    /// `content_locale` selects the reply language and is normalized to a supported locale.
     pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
         let loc = normalize_locale(content_locale).unwrap_or(DEFAULT_LOCALE);
         let language = self.t(loc, &format!("language-name-{loc}"));
