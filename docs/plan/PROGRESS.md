@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-143：工具输出与日志的密钥脱敏
+### K-143：工具输出与日志的密钥脱敏（`638ba50`）
 
 - 新增 `kith_core::redact`（`redact_secrets`、`redact_event`、`RedactingWriter`），对 PEM 私钥块、常见服务商 API key / token、JWT、`Authorization` / `Bearer` 凭据和敏感键值赋值打码，保留占位符与普通代码。
 - `Agent` 在工具结果、`ItemCompleted::ToolCall` 摘要、`Error` 事件和 `tool_calls.output_summary` 统一脱敏；`kithd` 的 `EventHub::emit` 复检事件，并通过 `RedactingMakeWriter` 对 `tracing` 日志脱敏。
