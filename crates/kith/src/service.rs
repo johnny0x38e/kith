@@ -9,7 +9,9 @@
 use crate::daemon::{LOG_FILE_NAME, find_kithd_binary, listen_addr_from_url};
 use kith_client::Endpoint;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 
 pub const LAUNCHD_LABEL: &str = "io.kith.kithd";
 pub const SYSTEMD_UNIT_NAME: &str = "kithd.service";
@@ -368,6 +370,7 @@ pub fn uninstall_user_service(home: &Path) -> anyhow::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn sample_spec() -> ServiceSpec {
         ServiceSpec {
             kithd_bin: PathBuf::from("/opt/Kith App/bin/kithd"),
