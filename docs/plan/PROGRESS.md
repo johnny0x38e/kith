@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-144：日志、诊断与稳定错误码
+### K-144：日志、诊断与稳定错误码（`ec5aee0`）
 
 - `kith-protocol` 新增 `error::{ErrorCode, ErrorPayload, ErrorEnvelope}`，`kithd` 路由返回带稳定错误码与 `params` 的错误响应（含 `invalid_locale` 参数）；`kith-client` 解析为结构化 `ClientError::Api`，`kith-i18n::localize_error`、CLI 与桌面/Web 界面均按当前语言渲染错误。
 - `kithd` 新增 `logging` 模块，支持 `KITHD_LOG` / `RUST_LOG` 级别过滤、`<KITH_HOME>/logs/kithd.log` 按大小滚动与旧备份清理（默认 10 MiB / 保留 5 份），并与 `RedactingMakeWriter` 联动脱敏。
