@@ -270,13 +270,56 @@ fn is_protected(path: &Path) -> bool {
     })
 }
 
-/// Reads and writes inside the project are R0/R1; outside reads and writes are R2; protected
-/// writes are R3 so they still require the owner under the permissive modes.
+/// Returns `true` when `path` looks like an environment or credential/key file whose contents may
+/// hold secrets (K-143). Template files such as `.env.example` are excluded.
+pub(crate) fn is_sensitive_secret_file(path: &Path) -> bool {
+    if let Some(home) = home_dir()
+        && (path.starts_with(home.join(".ssh")) || path.starts_with(home.join(".kith")))
+    {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == ".env" || lower.starts_with(".env.") {
+        return !matches!(lower.as_str(), ".env.example" | ".env.sample" | ".env.template" | ".env.dist");
+    }
+    if matches!(
+        lower.as_str(),
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "api_keys.toml"
+            | ".netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".pgpass"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.toml"
+            | "secrets.yaml"
+            | "secrets.yml"
+    ) {
+        return true;
+    }
+    if lower.starts_with("service-account") && lower.ends_with(".json") {
+        return true;
+    }
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        matches!(ext.to_ascii_lowercase().as_str(), "pem" | "key" | "p12" | "pfx" | "jks" | "keystore")
+    })
+}
+
+/// Reads and writes inside the project are R0/R1; sensitive secret-file reads and outside reads
+/// or writes are R2; protected writes are R3 so they still require the owner under the permissive
+/// modes.
 pub(crate) fn fs_risk(ctx: &ToolContext, path: &Path, write: bool) -> Risk {
     let path = canonicalize_nearest(path);
     if write && is_protected(&path) {
         Risk::Critical
-    } else if !path.starts_with(&ctx.project_root) {
+    } else if !path.starts_with(&ctx.project_root) || (!write && is_sensitive_secret_file(&path)) {
         Risk::Exec
     } else if write {
         Risk::LocalWrite
@@ -393,5 +436,32 @@ mod path_tests {
         let escaped = resolve_canonical(&ctx, "link/new.txt");
         assert_eq!(escaped, outside.canonicalize().unwrap().join("new.txt"));
         assert_eq!(fs_risk(&ctx, &escaped, true), Risk::Exec);
+    }
+
+    #[test]
+    fn reading_env_and_key_files_prompts_while_templates_stay_read_only() {
+        use crate::builtin::ReadTool;
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let ctx = ctx(&root);
+
+        for sensitive in [".env", ".env.local", "server.key", "cert.pem", "id_rsa", "secrets.toml", "credentials.json"]
+        {
+            let assessment = ReadTool.assess(&json!({"path": sensitive}), &ctx).unwrap();
+            assert_eq!(assessment.risk, Risk::Exec, "{sensitive} should require approval");
+            assert!(
+                assessment.summary.contains("sensitive file"),
+                "expected sensitive warning for {sensitive}, got: {}",
+                assessment.summary
+            );
+        }
+
+        for safe in [".env.example", ".env.sample", ".env.template", "src/main.rs"] {
+            let assessment = ReadTool.assess(&json!({"path": safe}), &ctx).unwrap();
+            assert_eq!(assessment.risk, Risk::ReadOnly, "{safe} should remain read-only");
+        }
     }
 }

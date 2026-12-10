@@ -182,7 +182,8 @@ impl EventHub {
 }
 
 impl EventSink for EventHub {
-    fn emit(&self, event: AgentEvent) {
+    fn emit(&self, mut event: AgentEvent) {
+        kith_core::redact::redact_event(&mut event);
         let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let envelope = guard.sequencer.wrap(event, now_ms());
         if envelope.event.is_durable() {

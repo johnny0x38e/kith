@@ -30,11 +30,17 @@ impl Tool for ReadTool {
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let p = resolve_canonical(ctx, str_field(input, "path")?);
+        let sensitive = is_sensitive_secret_file(&p);
+        let summary = if sensitive {
+            format!("Read sensitive file {} (may contain secrets)", p.display())
+        } else {
+            format!("Read {}", p.display())
+        };
         Ok(ActionAssessment {
             action: "fs.read".into(),
             resource: p.display().to_string(),
             risk: fs_risk(ctx, &p, false),
-            summary: format!("Read {}", p.display()),
+            summary,
         })
     }
 

@@ -76,7 +76,10 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(kithd::RedactingMakeWriter::new(std::io::stderr))
+        .init();
     let cli = parse_cli_args(std::env::args())?;
     let home = cli.home.unwrap_or_else(default_home);
     let store = open_and_reconcile_store(&home)?;

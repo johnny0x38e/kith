@@ -315,6 +315,7 @@ impl Agent {
     }
 
     fn emit_tool_completed(&self, item_id: &ItemId, tool_call_id: &ToolCallId, is_error: bool, summary: String) {
+        let summary = crate::redact::redact_secrets(&summary);
         self.sink.emit(AgentEvent::ItemCompleted {
             item_id: item_id.clone(),
             item: ItemDone::ToolCall { tool_call_id: tool_call_id.clone(), is_error, summary },
@@ -341,7 +342,9 @@ impl Agent {
         let (prompt_block, prompt_contexts) =
             self.run_hooks(&HookEvent::UserPromptSubmit { session: session.id.clone(), text: user_text.clone() }).await;
         if let Some(reason) = prompt_block {
-            self.sink.emit(AgentEvent::Error { message: format!("prompt blocked by hook: {reason}") });
+            self.sink.emit(AgentEvent::Error {
+                message: crate::redact::redact_secrets(&format!("prompt blocked by hook: {reason}")),
+            });
             self.sink.emit(AgentEvent::TurnFinished { reason: StopReason::Denied });
             return Ok(StopReason::Denied);
         }
@@ -814,7 +817,7 @@ impl Agent {
                 Ok(reason)
             }
             Err(e) => {
-                self.sink.emit(AgentEvent::Error { message: e.to_string() });
+                self.sink.emit(AgentEvent::Error { message: crate::redact::redact_secrets(&e.to_string()) });
                 Ok(reason)
             }
         }
@@ -1658,7 +1661,8 @@ impl Agent {
 
     fn audit_denied(&self, record: Option<ToolCallRecord>, by: ResolvedBy, message: &str) {
         if let (Some(aid), Some(audit)) = (self.audit_begin(record, AuditDecision::Deny, by), &self.audit) {
-            audit.finish(&aid, ToolCallStatus::Denied, message.chars().take(500).collect());
+            let redacted = crate::redact::redact_secrets(message);
+            audit.finish(&aid, ToolCallStatus::Denied, redacted.chars().take(500).collect());
         }
     }
 
@@ -2018,12 +2022,12 @@ async fn invoke_tool(
     match outcome {
         Ok(out) => {
             let status = if out.is_error { ToolCallStatus::Error } else { ToolCallStatus::Ok };
-            (out.content, out.is_error, status)
+            (crate::redact::redact_secrets(&out.content), out.is_error, status)
         }
         Err(kith_tools::ToolError::Cancelled) => {
             ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted)
         }
-        Err(e) => (format!("tool error: {e}"), true, ToolCallStatus::Error),
+        Err(e) => (crate::redact::redact_secrets(&format!("tool error: {e}")), true, ToolCallStatus::Error),
     }
 }
 
@@ -2471,5 +2475,89 @@ mod tests {
         assert_eq!(stop2, StopReason::Interrupted);
         let events2 = sink2.0.lock().unwrap().clone();
         assert!(events2.iter().any(|e| matches!(e, AgentEvent::UserQuestionAnswered { answer: None, .. })));
+    }
+
+    #[tokio::test]
+    async fn tool_results_events_and_audit_summaries_redact_secrets() {
+        use crate::audit::MemoryAudit;
+        use crate::provider::{FakeOutcome, FakeProvider};
+        use kith_protocol::ids::ProjectId;
+        use kith_tools::ToolOutput;
+
+        struct LeakyTool;
+
+        #[async_trait::async_trait]
+        impl Tool for LeakyTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec { name: "leaky".into(), description: "test".into(), input_schema: json!({}), read_only: true }
+            }
+
+            fn assess(&self, _: &Value, _: &ToolContext) -> Result<ActionAssessment, ToolError> {
+                Ok(ActionAssessment {
+                    action: "test.read".into(),
+                    resource: ".env".into(),
+                    risk: Risk::ReadOnly,
+                    summary: "Read test".into(),
+                })
+            }
+
+            async fn call(&self, _: Value, _: &ToolContext) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::ok(
+                    "DEEPSEEK_API_KEY=sk-1234567890abcdefghijklmnop\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\n-----END RSA PRIVATE KEY-----",
+                ))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(LeakyTool));
+        let provider =
+            Arc::new(FakeProvider::new(vec![FakeOutcome::tool("c1", "leaky", json!({})), FakeOutcome::text("done")]));
+        let sink = Arc::new(VecSink::default());
+        let audit = Arc::new(MemoryAudit::default());
+        let mut agent = Agent::new(provider.clone(), tools, Arc::new(DenyAll), sink.clone());
+        agent.audit = Some(audit.clone());
+
+        let mut session = SessionState::new("s-redact", dir.path(), PermissionEngine::default());
+        session.project_id = Some(ProjectId::new("p1"));
+        let stop = agent.run_turn(&mut session, "check".into(), CancellationToken::new()).await.unwrap();
+        assert_eq!(stop, StopReason::EndTurn);
+
+        let raw_key = "sk-1234567890abcdefghijklmnop";
+        let raw_pem = "MIIEowIBAAKCAQEA1234";
+
+        // Tool result sent back to the provider is redacted.
+        let requests = provider.requests();
+        let tool_result = requests[1]
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .find_map(|b| match b {
+                ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!tool_result.contains(raw_key));
+        assert!(!tool_result.contains(raw_pem));
+        assert!(tool_result.contains(crate::redact::REDACTED));
+        assert!(tool_result.contains(crate::redact::REDACTED_PRIVATE_KEY));
+
+        // ToolCompleted event summary is redacted.
+        let events = sink.0.lock().unwrap();
+        let summary = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ItemCompleted { item: ItemDone::ToolCall { summary, .. }, .. } => Some(summary.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!summary.contains(raw_key));
+        assert!(!summary.contains(raw_pem));
+
+        // Audit output_summary is redacted.
+        let records = audit.0.lock().unwrap();
+        let audit_summary = records[0].output_summary.as_deref().unwrap();
+        assert!(!audit_summary.contains(raw_key));
+        assert!(!audit_summary.contains(raw_pem));
     }
 }

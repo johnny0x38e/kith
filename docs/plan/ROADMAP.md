@@ -353,7 +353,7 @@
 | 客户端：Web（§14、web.md）    | K-074、K-075、K-076、K-119                                                  | K-078 PWA、K-117 无障碍、K-118 输入法（M4）、K-148 包体积（暂缓）                                                  | 已覆盖   |
 | 客户端：CLI                   | K-044、K-045、K-069                                                         | 项目选择已实现（K-125）                                                                                            | 已覆盖   |
 | i18n（§18）                   | K-006、K-053、K-112、K-113、K-116                                           | 模板已删除（K-129）、K-144 稳定错误码（M4，P2）                                                                    | 已覆盖   |
-| 安全边界（§19）               | K-041、K-063、K-077、K-142                                                  | K-143、K-145（M4）、K-097–K-099 沙箱（M5，P1）、K-105 加密评估（M5，P2）                                           | 已覆盖   |
+| 安全边界（§19）               | K-041、K-063、K-077、K-142、K-143                                           | K-145（M4）、K-097–K-099 沙箱（M5，P1）、K-105 加密评估（M5，P2）                                                  | 已覆盖   |
 | 办公插件（§9.5、拓扑图）      | —                                                                           | K-085 文档（M4，P1）、K-086 定时任务、K-094 浏览器控制、K-095 桌面控制（M4，P2），都依赖 K-158                     | 已覆盖   |
 
 **结果**：上表每个组件都至少对应一个任务，**没有需要新增的任务**。
@@ -373,7 +373,7 @@
 | `kith-tools`      | `tool`、`registry`、`builtin` 及 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                                                        | §8                | K-030–K-032、K-063–K-066                        | 保留                            |
 | `kith-plugin-api` | `manifest`、`hooks`、`host`、`rpc`、`lib`                                                                                                                      | §9                | K-024、K-068、K-084                             | 保留                            |
 | `kith-plugin-api` | `memory`                                                                                                                                                       | §12               | K-067、K-127                                    | M3.5 改两层                     |
-| `kith-core`       | `agent`、`session`、`compaction`、`subagent`、`instructions`、`permission`                                                                                     | §4–§7             | K-011–K-028、K-062、K-072                       | 保留（身份字段由 K-123 去掉）   |
+| `kith-core`       | `agent`、`session`、`compaction`、`subagent`、`instructions`、`permission`、`redact`                                                                           | §4–§7、§19        | K-011–K-028、K-062、K-072、K-143                | 保留（身份字段由 K-123 去掉）   |
 | `kith-core`       | `audit`                                                                                                                                                        | data-model §9     | K-005、K-123                                    | M3.5 改造                       |
 | `kith-core`       | `provider` 及 openai_compat / deepseek / anthropic / fake / cassette / registry / retry / sse                                                                  | §10               | K-003、K-011、K-013、K-033、K-034、K-042、K-046 | 保留                            |
 | `kith-store`      | `session`、`handle`、`audit`、`lib`                                                                                                                            | §11               | K-015–K-018                                     | 保留（身份参数由 K-121 去掉）   |

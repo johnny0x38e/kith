@@ -13,6 +13,29 @@ use kith_store::layout::DataLayout;
 use kith_store::{Store, StoreHandle};
 use std::path::{Path, PathBuf};
 
+/// `MakeWriter` wrapper that masks secret tokens and private keys in `tracing` logs (K-143).
+#[derive(Clone)]
+pub struct RedactingMakeWriter<M> {
+    inner: M,
+}
+
+impl<M> RedactingMakeWriter<M> {
+    pub fn new(inner: M) -> Self {
+        Self { inner }
+    }
+}
+
+impl<'a, M> tracing_subscriber::fmt::MakeWriter<'a> for RedactingMakeWriter<M>
+where
+    M: tracing_subscriber::fmt::MakeWriter<'a>,
+{
+    type Writer = kith_core::redact::RedactingWriter<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        kith_core::redact::RedactingWriter::new(self.inner.make_writer())
+    }
+}
+
 /// Name of the optional non-secret provider configuration file under `$KITH_HOME`.
 pub const PROVIDERS_CONFIG_FILE: &str = "providers.toml";
 
@@ -147,5 +170,43 @@ mod owner_config_tests {
         assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Plan);
         std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"invalid\"\n").unwrap();
         assert!(load_owner_config(home).is_err());
+    }
+
+    #[test]
+    fn redacting_make_writer_masks_secrets_in_tracing_logs() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+            type Writer = Self;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let buf = BufWriter::default();
+        let subscriber =
+            tracing_subscriber::fmt().with_ansi(false).with_writer(RedactingMakeWriter::new(buf.clone())).finish();
+        let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwx";
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(api_key = secret, "calling provider");
+        });
+        let output = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(!output.contains(secret), "secret leaked in log: {output}");
+        assert!(output.contains(kith_core::redact::REDACTED), "expected redaction marker in log: {output}");
     }
 }

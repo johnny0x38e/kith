@@ -4331,6 +4331,7 @@ dependencies = [
  "kith-plugin-api",
  "kith-protocol",
  "kith-tools",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

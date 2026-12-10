@@ -8,6 +8,7 @@ pub mod compaction;
 pub mod instructions;
 pub mod permission;
 pub mod provider;
+pub mod redact;
 pub mod session;
 pub mod subagent;
 

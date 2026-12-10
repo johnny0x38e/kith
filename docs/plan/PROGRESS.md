@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 104、todo 33、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 105、todo 32、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,12 +19,12 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-119、K-142、K-146 已完成**：桌面与 Web 共享 `ask_user` 提问弹窗、`web_fetch` SSRF 防护与域名白名单、Anthropic prompt caching 与读写缓存用量统计均已接入。
+- **K-119、K-142、K-143、K-146 已完成**：桌面与 Web 共享 `ask_user` 提问弹窗、`web_fetch` SSRF 防护与域名白名单、Anthropic prompt caching 与读写缓存用量统计、工具输出与日志密钥脱敏及敏感文件读取审批均已接入。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-143 工具输出与日志密钥脱敏、K-079 owner 口令登录（前置 K-145）、K-139 手动压缩与分叉、K-144 日志与诊断、K-084 插件热插拔等。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-079 owner 口令登录（前置 K-145）、K-139 手动压缩与分叉、K-140 文件改动检查点与撤销、K-141 Skills / 自定义 subagent / 斜杠命令、K-144 日志与诊断、K-084 插件热插拔等。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
@@ -35,6 +35,14 @@
 ---
 
 ## 2026-12-10
+
+### K-143：工具输出与日志的密钥脱敏
+
+- 新增 `kith_core::redact`（`redact_secrets`、`redact_event`、`RedactingWriter`），对 PEM 私钥块、常见服务商 API key / token、JWT、`Authorization` / `Bearer` 凭据和敏感键值赋值打码，保留占位符与普通代码。
+- `Agent` 在工具结果、`ItemCompleted::ToolCall` 摘要、`Error` 事件和 `tool_calls.output_summary` 统一脱敏；`kithd` 的 `EventHub::emit` 复检事件，并通过 `RedactingMakeWriter` 对 `tracing` 日志脱敏。
+- `kith-tools` 识别 `.env`（排除 `.env.example` 等模板）、私钥文件与常见凭据文件，读取时风险升为 R2（要求审批）并在摘要中提示可能包含密钥。
+- 测试覆盖脱敏规则、Agent 工具结果与审计摘要、日志脱敏和敏感文件读取风险；`just ci` 通过。
+- 下一步：推进 K-079（owner 口令登录）、K-139（手动压缩与分叉）或 K-144（日志、诊断与稳定错误码）。
 
 ### K-146：Anthropic prompt caching（`d3cdef7`）
 
