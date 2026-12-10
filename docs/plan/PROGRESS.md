@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-079：owner 口令登录（Web 远程）
+### K-079：owner 口令登录（Web 远程）（`a4a6cc6`）
 
 - `kith-store` 新增 `credential_repo`，读写单用户 `credentials` 表（同时支持 `password` 与 K-145 预留的 `device`）。
 - `kithd` 接入 `argon2`（Argon2id + 16 字节随机盐）在 `spawn_blocking` 中校验和哈希口令，新增 `GET /v1/auth/methods`、`PUT /v1/auth/password`、`DELETE /v1/auth/password`，`POST /v1/auth/session` 同时支持 Bearer token 和口令登录并按客户端 IP 实施失败限速（超限返回 `429` + `Retry-After` + `rate_limited` 错误码）。
