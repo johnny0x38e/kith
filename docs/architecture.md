@@ -97,6 +97,7 @@ flowchart LR
 ```
 GET    /healthz                               **
 GET    /v1/version                            **  { protocol, plugin_api, version }
+GET    /v1/projects                              项目列表，按最近使用排序
 POST   /v1/sessions                           **  CreateSession
 GET    /v1/sessions                               列表（可按 project 过滤）
 GET    /v1/sessions/{id}                      **  快照（active branch 消息 + 状态）
@@ -108,7 +109,7 @@ POST   /v1/sessions/{id}/permissions/{pid}    **  ResolvePermission
 PUT    /v1/sessions/{id}/mode                     SetMode
 POST   /v1/sessions/{id}/compact                  手动压缩
 POST   /v1/sessions/{id}/fork                     从某 entry 分叉
-GET/PUT /v1/config, /v1/projects, /v1/rules, /v1/memory/*, /v1/plugins/*
+GET/PUT /v1/config, /v1/rules, /v1/memory/*, /v1/plugins/*
 ```
 
 ### 2.4 WASM 客户端可用的传输
@@ -842,7 +843,7 @@ crates/kith-i18n/
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                  | 未实现                                                               | MCP server 作为 Process 插件，有自己的开关                                         | K-087、K-156                                                         |
 | Skills                | §9.7      | 计划：`kith-core`                                                                     | 未实现                                                               | 全局和项目两处加载、按需加载全文、有自己的开关                                     | K-141、K-158                                                         |
 | 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆插件已实现                                        | 待审确认界面                                                                       | K-067、K-073、K-127、K-093                                           |
-| 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话已实现                                            | 项目列表、会话归档与删除                                                           | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
+| 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话已实现                                            | 会话归档与删除                                                                     | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
 | i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面文案已接入；模板文案还在                                         | 删除模板；locale 只看 owner 配置                                                   | K-006、K-053、K-112、K-113、K-116、K-129                             |
 | Web 传输与鉴权        | §2.4、§13 | `kith-client::{fetch_sse,sse}`、`kithd/src/auth.rs`                                   | WASM 传输、静态托管、Cookie、CORS                                    | 口令登录、TLS、设备令牌                                                            | K-075–K-077、K-079、K-145                                            |
 | 配置（`config.toml`） | §11.4     | `kithd`（读取 owner 配置）、`kith_core::provider::registry`（`providers.toml`）       | 会话创建读取 owner 配置；provider 配置已实现                         | 配置读取与写回接口、设置界面                                                       | K-042、K-130、K-134                                                  |

@@ -18,6 +18,7 @@ use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
 use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, SessionId};
+use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,12 @@ pub struct ListSessionsResponse {
     pub sessions: Vec<SessionSummary>,
 }
 
+/// Projects registered by sessions, ordered by most recent use.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListProjectsResponse {
+    pub projects: Vec<Project>,
+}
+
 /// Optional query parameters for `GET /v1/sessions/{id}/events`.
 #[derive(Debug, Default, Deserialize)]
 pub struct EventsQuery {
@@ -256,6 +263,7 @@ fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
+        .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
@@ -319,6 +327,12 @@ async fn version() -> Json<Value> {
         "protocol": kith_protocol::PROTOCOL_VERSION,
         "plugin_api": kith_plugin_api::manifest::PLUGIN_API_VERSION,
     }))
+}
+
+async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProjectsResponse>, ApiError> {
+    let projects =
+        state.sessions.store().call(|s| kith_store::project_repo::ProjectRepository::new(&s.conn).list()).await?;
+    Ok(Json(ListProjectsResponse { projects }))
 }
 
 async fn create_session(

@@ -12,8 +12,8 @@ use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, Store, StoreHandle};
 use kithd::auth::AuthConfig;
 use kithd::routes::{
-    AppState, CreateSessionResponse, InterruptResponse, ListSessionsResponse, ResolvePermissionResponse,
-    SendMessageResponse, SetModeResponse, api_router_with_auth,
+    AppState, CreateSessionResponse, InterruptResponse, ListProjectsResponse, ListSessionsResponse,
+    ResolvePermissionResponse, SendMessageResponse, SetModeResponse, api_router_with_auth,
 };
 use kithd::session::{SendDisposition, SessionManager, SessionManagerConfig, SessionSnapshot};
 use serde_json::{Value, json};
@@ -457,6 +457,78 @@ async fn list_sessions_filters_by_project() {
     let list: ListSessionsResponse = serde_json::from_value(body).unwrap();
     assert_eq!(list.sessions.len(), 1);
     assert_eq!(list.sessions[0].id, first.id);
+}
+
+#[tokio::test]
+async fn project_listing_groups_git_worktrees_and_tracks_recent_use() {
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let repo = env.work.join("repository");
+    let worktree = env.work.join("linked worktree");
+    let plain = env.work.join("plain");
+    std::fs::create_dir_all(repo.join("nested")).unwrap();
+    std::fs::create_dir(&plain).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "init",
+        ],
+    );
+    git(&repo, &["worktree", "add", "-q", "-b", "other", worktree.to_str().unwrap()]);
+
+    let create = |path: &std::path::Path| json!({"cwd": path.to_str().unwrap()});
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(create(&repo.join("nested"))), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let first: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(create(&plain)), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let second: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_ne!(first.project_id, second.project_id);
+    let first_project = first.project_id.clone();
+    env.sessions
+        .store()
+        .call(move |store| {
+            store.conn.execute("UPDATE projects SET last_used_at = 1", [])?;
+            store.conn.execute("UPDATE projects SET last_used_at = 0 WHERE id = ?1", [first_project.as_str()])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(create(&worktree)), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let linked: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(linked.project_id, first.project_id);
+    assert_eq!(linked.cwd.as_deref(), worktree.canonicalize().unwrap().to_str());
+
+    let (status, _) = send_json(&app, Method::GET, "/v1/projects", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: ListProjectsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(list.projects.len(), 2);
+    assert_eq!(list.projects[0].id, first.project_id);
+    assert_eq!(list.projects[0].root_path, repo.canonicalize().unwrap().to_str().unwrap());
+    assert!(list.projects[0].last_used_at > 0);
+    let (_, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions?project_id={}", first.project_id), None, None).await;
+    let sessions: ListSessionsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(sessions.sessions.len(), 2);
+    assert!(sessions.sessions.iter().any(|session| session.id == first.id));
+    assert!(sessions.sessions.iter().any(|session| session.id == linked.id));
 }
 
 #[tokio::test]

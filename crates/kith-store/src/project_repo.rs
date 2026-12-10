@@ -1,4 +1,4 @@
-//! Project persistence against the staged single-owner schema.
+//! Project persistence for the single-owner schema.
 
 use crate::{StoreError, layout::safe_segment};
 use kith_protocol::{ids::ProjectId, model::Project};
