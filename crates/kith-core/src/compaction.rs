@@ -241,7 +241,7 @@ If a prior summary is provided, update it in place into a single rolling summary
 /// Default output token limit for compaction summaries.
 pub const DEFAULT_SUMMARY_MAX_TOKENS: u32 = 2048;
 
-/// [`Summarizer`] backed by a configured [`Provider`] and model (typically `profile.config.model.compaction_model`).
+/// [`Summarizer`] backed by a configured [`Provider`] and model (typically the owner compaction model).
 ///
 /// Calls [`Provider::stream`] directly with no tools and thinking disabled so summary requests never
 /// invoke tools or recursively trigger compaction.
@@ -327,13 +327,12 @@ const MEMORY_EXTRACTION_SYSTEM_PROMPT: &str = "\
 You extract durable facts, preferences, and decisions worth remembering from a conversation that is \
 about to be compacted.\n\
 Return ONLY valid JSON matching this schema:\n\
-{\"memories\":[{\"scope\":\"profile\"|\"user\"|\"workspace\",\"content\":\"...\",\"tags\":[\"...\"]}]}\n\n\
+{\"memories\":[{\"scope\":\"project\"|\"global\",\"content\":\"...\",\"tags\":[\"...\"]}]}\n\n\
 Rules:\n\
 - Include only durable, reusable facts (preferences, environment details, team conventions, decisions). \
 Skip transient debugging noise or one-off task output.\n\
 - Do not repeat anything already present in <existing_memories>.\n\
-- Use \"profile\" for persona/project work notes, \"user\" for cross-profile personal facts, and \
-\"workspace\" only for facts meant to be shared with the whole household or team.\n\
+- Use \"project\" for project-specific facts and \"global\" for facts across projects.\n\
 - Return {\"memories\":[]} when nothing is worth saving.\n\
 - At most 5 items.";
 
@@ -453,9 +452,8 @@ pub fn parse_candidate_memories(raw: &str) -> Result<Vec<CandidateMemory>, Strin
             continue;
         }
         let scope = match item.scope.as_deref().map(str::trim) {
-            Some("user") => MemoryScope::User,
-            Some("workspace") => MemoryScope::Workspace,
-            _ => MemoryScope::Profile,
+            Some("global") => MemoryScope::Global,
+            _ => MemoryScope::Project,
         };
         let mut tags = Vec::new();
         for tag in item.tags {
@@ -619,24 +617,24 @@ mod tests {
         let raw = r#"```json
 {
   "memories": [
-    {"scope": "profile", "content": "  Use just ci before commit  ", "tags": ["dev", "DEV", "  "]},
-    {"scope": "user", "content": "Prefers concise Chinese answers", "tags": ["style"]},
-    {"scope": "workspace", "content": "Wi-Fi is Home5G", "tags": []},
-    {"scope": "unknown", "content": "Fallback to profile scope", "tags": ["misc"]},
-    {"scope": "profile", "content": "   ", "tags": []},
-    {"scope": "profile", "content": "Fifth item", "tags": []},
-    {"scope": "profile", "content": "Sixth item gets dropped", "tags": []}
+    {"scope": "project", "content": "  Use just ci before commit  ", "tags": ["dev", "DEV", "  "]},
+    {"scope": "global", "content": "Prefers concise Chinese answers", "tags": ["style"]},
+    {"scope": "global", "content": "Wi-Fi is Home5G", "tags": []},
+    {"scope": "unknown", "content": "Fallback to project scope", "tags": ["misc"]},
+    {"scope": "project", "content": "   ", "tags": []},
+    {"scope": "project", "content": "Fifth item", "tags": []},
+    {"scope": "project", "content": "Sixth item gets dropped", "tags": []}
   ]
 }
 ```"#;
         let items = parse_candidate_memories(raw).unwrap();
         assert_eq!(items.len(), MAX_PRECOMPACT_CANDIDATES);
-        assert_eq!(items[0].scope, MemoryScope::Profile);
+        assert_eq!(items[0].scope, MemoryScope::Project);
         assert_eq!(items[0].content, "Use just ci before commit");
         assert_eq!(items[0].tags, vec!["dev"]);
-        assert_eq!(items[1].scope, MemoryScope::User);
-        assert_eq!(items[2].scope, MemoryScope::Workspace);
-        assert_eq!(items[3].scope, MemoryScope::Profile);
+        assert_eq!(items[1].scope, MemoryScope::Global);
+        assert_eq!(items[2].scope, MemoryScope::Global);
+        assert_eq!(items[3].scope, MemoryScope::Project);
         assert_eq!(items[4].content, "Fifth item");
     }
 
@@ -647,7 +645,7 @@ mod tests {
 
         let fake = Arc::new(FakeProvider::new(vec![
             FakeOutcome::Fail(ProviderError::ContextOverflow),
-            FakeOutcome::text(r#"{"memories":[{"scope":"user","content":"Drinks black coffee","tags":["pref"]}]}"#),
+            FakeOutcome::text(r#"{"memories":[{"scope":"global","content":"Drinks black coffee","tags":["pref"]}]}"#),
         ]));
         let extractor = ProviderMemoryExtractor::new(fake.clone(), "cheap-mini");
         let msgs = vec![
@@ -665,7 +663,7 @@ mod tests {
 
         let items = extractor.extract(&msgs, &[]).await.unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].scope, MemoryScope::User);
+        assert_eq!(items[0].scope, MemoryScope::Global);
         assert_eq!(items[0].content, "Drinks black coffee");
 
         let reqs = fake.requests();

@@ -22,6 +22,16 @@ impl<'a> ProjectRepository<'a> {
         Ok(())
     }
 
+    /// Register a root or update the existing project's last-use time.
+    pub fn register(&self, id: &ProjectId, root_path: &str, name: &str, now: i64) -> Result<Project, StoreError> {
+        safe_segment(id.as_str())?;
+        self.conn.execute(
+            "INSERT INTO projects (id, root_path, name, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT(root_path) DO UPDATE SET last_used_at = excluded.last_used_at",
+            params![id.as_str(), root_path, name, now],
+        )?;
+        self.get_by_root(root_path)?.ok_or(StoreError::NotFound("project"))
+    }
+
     pub fn get(&self, id: &ProjectId) -> Result<Option<Project>, StoreError> {
         self.conn
             .query_row(

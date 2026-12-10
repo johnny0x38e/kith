@@ -1,20 +1,18 @@
 use crate::PluginError;
 use async_trait::async_trait;
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
+use kith_protocol::ids::ProjectId;
 use kith_protocol::memory::{MemoryItem, MemoryScope};
 
-/// Identifies whose memory is being read/written. The host fills it from the authenticated principal;
-/// plugins never choose it.
+/// The project and owner preference used for memory operations.
 #[derive(Debug, Clone)]
 pub struct MemoryContext {
-    pub workspace: WorkspaceId,
-    pub user: UserId,
-    pub profile: ProfileId,
+    pub project: ProjectId,
+    pub auto_adopt: bool,
 }
 
 #[async_trait]
 pub trait MemoryProvider: Send + Sync {
-    /// Items to inject into the system prompt at session start (already merged Profile > User > Workspace).
+    /// Items to inject into the system prompt at session start (project before global).
     async fn recall(
         &self,
         ctx: &MemoryContext,
@@ -22,7 +20,7 @@ pub trait MemoryProvider: Send + Sync {
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError>;
 
-    /// Persist a memory. Workspace-scope writes may be queued for approval by policy.
+    /// Persist a memory using the owner preference for approval.
     async fn remember(
         &self,
         ctx: &MemoryContext,

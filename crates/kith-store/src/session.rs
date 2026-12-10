@@ -2,12 +2,10 @@
 
 use crate::{Store, StoreError};
 use kith_core::session::{Entry, EntryKind, QueuedMessage, rebuild_branch};
-use kith_protocol::authz::{Action, authorize};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
-use kith_protocol::ids::{EntryId, ProfileId, SessionId, UserId, WorkspaceId};
+use kith_protocol::ids::{EntryId, SessionId};
 use kith_protocol::message::Message;
-use kith_protocol::model::Principal;
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -23,25 +21,6 @@ pub enum SessionStatus {
     WaitingPermission,
     Interrupted,
     Error,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionMeta {
-    pub id: SessionId,
-    pub workspace_id: WorkspaceId,
-    pub user_id: UserId,
-    pub profile_id: ProfileId,
-    pub parent_session_id: Option<SessionId>,
-    pub subagent: Option<String>,
-    pub title: Option<String>,
-    pub cwd: Option<String>,
-    pub model: Option<String>,
-    pub permission_mode: PermissionMode,
-    pub leaf_entry_id: Option<EntryId>,
-    pub last_event_seq: u64,
-    pub status: SessionStatus,
-    pub created_at: i64,
-    pub updated_at: i64,
 }
 
 /// Per-session monotonic event sequence generator (SSE `Last-Event-ID`, separate from `entries.seq`).
@@ -128,178 +107,6 @@ fn decode_entry_kind(kind: &str, payload: &str) -> Result<Option<EntryKind>> {
 }
 
 impl Store {
-    /// Create a session owned by `p`. When `parent_session_id` is set (subagent child), it must
-    /// belong to the same `(workspace, user, profile)`.
-    #[expect(clippy::too_many_arguments)]
-    pub fn create_session(
-        &self,
-        p: &Principal,
-        id: &SessionId,
-        cwd: Option<&str>,
-        model: Option<&str>,
-        permission_mode: PermissionMode,
-        parent_session_id: Option<&SessionId>,
-        subagent: Option<&str>,
-        now: i64,
-    ) -> Result<SessionMeta> {
-        if let Some(parent) = parent_session_id {
-            let exists: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_id = ?1 AND user_id = ?2 AND profile_id = ?3 AND id = ?4)",
-                params![p.workspace_id.as_str(), p.user_id.as_str(), p.profile_id.as_str(), parent.as_str()],
-                |r| r.get(0),
-            )?;
-            if !exists {
-                return Err(StoreError::NotFound("parent session"));
-            }
-        }
-        self.conn.execute(
-            "INSERT INTO sessions(id, workspace_id, user_id, profile_id, parent_session_id, subagent, cwd, model, permission_mode, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
-            params![
-                id.as_str(),
-                p.workspace_id.as_str(),
-                p.user_id.as_str(),
-                p.profile_id.as_str(),
-                parent_session_id.map(|s| s.as_str()),
-                subagent,
-                cwd,
-                model,
-                json_enum(&permission_mode),
-                now
-            ],
-        )?;
-        self.get_session(p, id)
-    }
-
-    /// Fetch session metadata. Sessions are private to their owner (even admins get `NotFound`).
-    pub fn get_session(&self, p: &Principal, id: &SessionId) -> Result<SessionMeta> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
-                 FROM sessions WHERE workspace_id = ?1 AND id = ?2",
-                params![p.workspace_id.as_str(), id.as_str()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, Option<String>>(8)?,
-                        r.get::<_, String>(9)?,
-                        r.get::<_, Option<String>>(10)?,
-                        r.get::<_, i64>(11)?,
-                        r.get::<_, String>(12)?,
-                        r.get::<_, i64>(13)?,
-                        r.get::<_, i64>(14)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or(StoreError::NotFound("session"))?;
-
-        let owner = UserId::new(row.2);
-        if authorize(p, &Action::ReadUserData { owner: &owner }).is_err() {
-            return Err(StoreError::NotFound("session"));
-        }
-
-        Ok(SessionMeta {
-            id: SessionId::new(row.0),
-            workspace_id: WorkspaceId::new(row.1),
-            user_id: owner,
-            profile_id: ProfileId::new(row.3),
-            parent_session_id: row.4.map(SessionId::new),
-            subagent: row.5,
-            title: row.6,
-            cwd: row.7,
-            model: row.8,
-            permission_mode: from_json_enum(&row.9)?,
-            leaf_entry_id: row.10.map(EntryId::new),
-            last_event_seq: row.11 as u64,
-            status: from_json_enum(&row.12)?,
-            created_at: row.13,
-            updated_at: row.14,
-        })
-    }
-
-    /// List top-level sessions owned by `p.user_id` in `p.workspace_id`, optionally filtered by
-    /// `profile_id`, ordered most recently updated first. Sessions are always private to their
-    /// owner (even admins only see their own sessions).
-    pub fn list_sessions(
-        &self,
-        p: &Principal,
-        profile_filter: Option<&ProfileId>,
-        limit: usize,
-    ) -> Result<Vec<SessionMeta>> {
-        let cap = limit.clamp(1, 500) as i64;
-        let sql = if profile_filter.is_some() {
-            "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
-             FROM sessions
-             WHERE workspace_id = ?1 AND user_id = ?2 AND parent_session_id IS NULL AND profile_id = ?3
-             ORDER BY updated_at DESC, created_at DESC, id DESC
-             LIMIT ?4"
-        } else {
-            "SELECT id, workspace_id, user_id, profile_id, parent_session_id, subagent, title, cwd, model, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at
-             FROM sessions
-             WHERE workspace_id = ?1 AND user_id = ?2 AND parent_session_id IS NULL
-             ORDER BY updated_at DESC, created_at DESC, id DESC
-             LIMIT ?3"
-        };
-        let mut st = self.conn.prepare(sql)?;
-        let map_row = |r: &rusqlite::Row<'_>| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, Option<String>>(10)?,
-                r.get::<_, i64>(11)?,
-                r.get::<_, String>(12)?,
-                r.get::<_, i64>(13)?,
-                r.get::<_, i64>(14)?,
-            ))
-        };
-        let rows = if let Some(pid) = profile_filter {
-            st.query_map(params![p.workspace_id.as_str(), p.user_id.as_str(), pid.as_str(), cap], map_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            st.query_map(params![p.workspace_id.as_str(), p.user_id.as_str(), cap], map_row)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            out.push(SessionMeta {
-                id: SessionId::new(row.0),
-                workspace_id: WorkspaceId::new(row.1),
-                user_id: UserId::new(row.2),
-                profile_id: ProfileId::new(row.3),
-                parent_session_id: row.4.map(SessionId::new),
-                subagent: row.5,
-                title: row.6,
-                cwd: row.7,
-                model: row.8,
-                permission_mode: from_json_enum(&row.9)?,
-                leaf_entry_id: row.10.map(EntryId::new),
-                last_event_seq: row.11 as u64,
-                status: from_json_enum(&row.12)?,
-                created_at: row.13,
-                updated_at: row.14,
-            });
-        }
-        Ok(out)
-    }
-
     /// Replace the stored `provider/model` spec. Used when a session still says `unconfigured`
     /// after a real provider has been configured.
     pub fn set_session_model(&self, id: &SessionId, model: &str, now: i64) -> Result<()> {

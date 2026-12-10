@@ -9,7 +9,9 @@
 use kith_core::provider::{FakeOutcome, FakeProvider, ProviderEvent, ProviderStop};
 use kith_protocol::audit::ToolCallStatus;
 use kith_protocol::event::ResolvedBy;
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kith_store::owner_audit_repo::OwnerAuditRepository;
+use kith_store::owner_session_repo::OwnerSessionRepository;
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -30,7 +32,6 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
     std::fs::write(&readme, "# Kith\n\nWelcom to Kith — your persnal assistant.\n").unwrap();
 
     let store = open_and_reconcile_store(&home).unwrap();
-    let principal = store.call(ensure_personal_principal).await.unwrap();
     let token = load_or_create_token(&home).unwrap();
 
     let provider = Arc::new(FakeProvider::new(vec![
@@ -54,7 +55,7 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
     let mut cfg = SessionManagerConfig::new(provider);
     cfg.default_cwd = work_dir.clone();
     let sessions = SessionManager::new(store.clone(), cfg);
-    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token, principal.clone()));
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -116,11 +117,13 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
     assert_eq!(updated, "# Kith\n\nWelcome to Kith — your personal assistant.\n");
 
     // Verify SQLite recorded both tool calls with expected decisions and persisted the session.
-    let p_check = principal.clone();
     let (calls, sessions_list) = store
         .call(move |s| {
-            let calls = s.list_tool_calls(&p_check, None, 10)?;
-            let sessions = s.list_sessions(&p_check, None, 10)?;
+            let sessions = OwnerSessionRepository::new(&s.conn).list(None, 10)?;
+            let calls = match sessions.first() {
+                Some(session) => OwnerAuditRepository::new(&s.conn).list_session(&session.id, 10)?,
+                None => Vec::new(),
+            };
             Ok((calls, sessions))
         })
         .await

@@ -14,10 +14,10 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::{MessageQueue, SessionState};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::StopReason;
-use kith_protocol::ids::{ProfileId, SessionId, UserId, WorkspaceId};
-use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
+use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
+use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
+use kith_store::project_repo::ProjectRepository;
 use kith_store::{Store, StoreHandle};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -29,34 +29,35 @@ use tokio_util::sync::CancellationToken;
 
 const T: i64 = 1_000;
 
-fn seed_store(store: &Store) -> (Principal, SessionId) {
-    let ws = WorkspaceId::new("ws1");
-    let uid = UserId::new("u1");
-    let pid = ProfileId::new("p1");
-    store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Me", "en", &uid, "Me", T).unwrap();
-    let boot = Principal {
-        workspace_id: ws.clone(),
-        user_id: uid.clone(),
-        profile_id: ProfileId::new("boot"),
-        role: UserRole::Admin,
-    };
-    store.create_profile(&boot, &uid, &pid, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
-    let p = store.principal(&ws, &uid, &pid).unwrap();
+fn seed_store(store: &Store) -> SessionId {
+    let project = ProjectId::new("p1");
+    ProjectRepository::new(&store.conn).create(&project, "/tmp", "work", T).unwrap();
     let sid = SessionId::new("s1");
-    store.create_session(&p, &sid, Some("/tmp"), Some("mock-1"), PermissionMode::Manual, None, None, T).unwrap();
-    (p, sid)
+    OwnerSessionRepository::new(&store.conn)
+        .create(NewOwnerSession {
+            id: &sid,
+            project_id: &project,
+            parent_session_id: None,
+            subagent: None,
+            cwd: Some("/tmp"),
+            model: Some("mock-1"),
+            permission_mode: PermissionMode::Manual,
+            owner_config: Default::default(),
+            created_at: T,
+        })
+        .unwrap();
+    sid
 }
 
 fn setup_memory() -> (StoreHandle, SessionId) {
     let store = Store::open_in_memory().unwrap();
-    let (_p, sid) = seed_store(&store);
+    let sid = seed_store(&store);
     (StoreHandle::spawn(store).unwrap(), sid)
 }
 
 fn setup_file(db_path: &Path) -> SessionId {
     let store = Store::open(db_path).unwrap();
-    let (_p, sid) = seed_store(&store);
-    sid
+    seed_store(&store)
 }
 
 /// Read-only tool that pauses until released (or cancelled), notifying the test once entered.

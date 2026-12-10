@@ -1,12 +1,14 @@
-//! Builtin three-layer memory plugin (`builtin.memory`) backed by [`StoreHandle`].
+//! Builtin global and project memory plugin (`builtin.memory`) backed by [`StoreHandle`].
 //!
 //! Implements [`Plugin`], [`MemoryProvider`], and the `memory.*` tools (`memory.search`,
 //! `memory.list`, `memory.remember`, `memory.update`, `memory.forget`). Each tool binds the
-//! authenticated session's [`MemoryContext`] so the model can never forge another user's identity.
+//! session's [`MemoryContext`] to determine the project and owner preferences.
 
 use crate::handle::StoreHandle;
 use crate::layout::DataLayout;
-use crate::memory_markdown::{fnv1a_64, memory_markdown_path, sync_private_memory_markdown, write_scope_markdown};
+use crate::memory_markdown::fnv1a_64;
+use crate::owner_memory_markdown;
+use crate::owner_memory_repo::OwnerMemoryRepository;
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
 use kith_core::compaction::{MAX_PRECOMPACT_CANDIDATES, MemoryExtractor};
@@ -15,7 +17,7 @@ use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, 
 use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Contributions, Plugin, PluginContext, PluginError};
 use kith_protocol::ids::{PluginId, SessionId};
-use kith_protocol::memory::{MemoryItem, MemoryScope, MemorySource};
+use kith_protocol::memory::{MemoryItem, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::permission::Risk;
 use kith_protocol::plugins;
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
@@ -44,64 +46,55 @@ impl StoreMemoryProvider {
         Self { store, layout: Some(layout), mirrored_hashes: Arc::new(Mutex::new(HashMap::new())) }
     }
 
-    async fn sync_private_files_if_changed(&self, ctx: &MemoryContext) -> Result<(), PluginError> {
+    async fn sync_files_if_changed(&self, ctx: &MemoryContext) -> Result<(), PluginError> {
         let Some(layout) = self.layout.clone() else {
             return Ok(());
         };
-        let store = self.store.clone();
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        let project = ctx.project.clone();
         let hashes = Arc::clone(&self.mirrored_hashes);
-
-        store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                let now = now_ms();
-                for scope in [MemoryScope::Profile, MemoryScope::User] {
-                    let path = memory_markdown_path(&layout, &principal, scope)?;
-                    let Ok(bytes) = std::fs::read(&path) else {
-                        continue;
+        self.store
+            .call(move |store| {
+                for scope in [MemoryScope::Global, MemoryScope::Project] {
+                    let path = owner_memory_markdown::path(&layout, &project, scope)?;
+                    let bytes = match std::fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(err.into()),
                     };
-                    let disk_hash = fnv1a_64(&bytes);
-                    let cached = hashes.lock().ok().and_then(|g| g.get(&path).copied());
-                    if cached == Some(disk_hash) {
+                    let hash = fnv1a_64(&bytes);
+                    if hashes.lock().ok().and_then(|guard| guard.get(&path).copied()) == Some(hash) {
                         continue;
                     }
-                    let (_, updated_hash) = sync_private_memory_markdown(s, &layout, &principal, scope, now)?;
-                    if let Some(h) = updated_hash
-                        && let Ok(mut g) = hashes.lock()
+                    if let Some(updated) = owner_memory_markdown::sync(store, &layout, &project, scope, now_ms())?
+                        && let Ok(mut guard) = hashes.lock()
                     {
-                        g.insert(path, h);
+                        guard.insert(path, updated);
                     }
                 }
                 Ok(())
             })
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))
+            .map_err(|err| PluginError::Other(err.to_string()))
     }
 
-    async fn mirror_scope(&self, ctx: &MemoryContext, scope: MemoryScope) {
+    async fn mirror_scope(&self, ctx: &MemoryContext, scope: MemoryScope) -> Result<(), PluginError> {
         let Some(layout) = self.layout.clone() else {
-            return;
+            return Ok(());
         };
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        let project = ctx.project.clone();
         let hashes = Arc::clone(&self.mirrored_hashes);
-        let _ = self
-            .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                let (path, hash) = write_scope_markdown(s, &layout, &principal, scope)?;
-                if let Ok(mut g) = hashes.lock() {
-                    g.insert(path, hash);
+        self.store
+            .call(move |store| {
+                let (path, hash) = owner_memory_markdown::write(store, &layout, &project, scope)?;
+                if let Ok(mut guard) = hashes.lock() {
+                    guard.insert(path, hash);
                 }
                 Ok(())
             })
-            .await;
+            .await
+            .map_err(|err| PluginError::Other(err.to_string()))
     }
-    /// Persist a memory with optional session provenance and source note, mirroring to `MEMORY.md`.
+
     pub async fn remember_with_provenance(
         &self,
         ctx: &MemoryContext,
@@ -111,41 +104,47 @@ impl StoreMemoryProvider {
         session: Option<&SessionId>,
         note: Option<&str>,
     ) -> Result<MemoryItem, PluginError> {
-        let trimmed = content.trim().to_owned();
-        if trimmed.is_empty() {
+        let content = content.trim().to_owned();
+        if content.is_empty() {
             return Err(PluginError::Other("memory content must not be empty".into()));
         }
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
-        let session = session.cloned();
-        let note = note.map(str::to_owned);
+        self.sync_files_if_changed(ctx).await?;
         let now = now_ms();
-        let seq = MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-        let id = format!("mem-{now}-{seq}");
-
-        let rec = self
-            .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                s.add_memory(
-                    &principal,
-                    &id,
-                    scope,
-                    &trimmed,
-                    &tags,
-                    MemorySource::Agent,
-                    session.as_ref(),
-                    None,
-                    note.as_deref(),
-                    now,
-                )
-            })
+        let record = MemoryRecord {
+            id: format!("mem-{now}-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
+            scope,
+            project_id: (scope == MemoryScope::Project).then(|| ctx.project.clone()),
+            content,
+            tags,
+            source: MemorySource::Agent,
+            status: if ctx.auto_adopt { MemoryStatus::Active } else { MemoryStatus::PendingReview },
+            source_session_id: session.cloned(),
+            source_entry_id: None,
+            source_note: note.map(str::to_owned),
+            confirmed_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let to_insert = record.clone();
+        self.store
+            .call(move |store| OwnerMemoryRepository::new(&store.conn).insert(&to_insert))
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
-        self.mirror_scope(ctx, scope).await;
-        Ok(MemoryItem::from(&rec))
+            .map_err(|err| PluginError::Other(err.to_string()))?;
+        self.mirror_scope(ctx, scope).await?;
+        Ok(MemoryItem::from(&record))
     }
+}
+
+fn visible_record(
+    store: &crate::Store,
+    project: &kith_protocol::ids::ProjectId,
+    id: &str,
+) -> Result<MemoryRecord, crate::StoreError> {
+    let record = OwnerMemoryRepository::new(&store.conn).get(id)?.ok_or(crate::StoreError::NotFound("memory"))?;
+    if record.scope == MemoryScope::Project && record.project_id.as_ref() != Some(project) {
+        return Err(crate::StoreError::NotFound("memory"));
+    }
+    Ok(record)
 }
 
 #[async_trait]
@@ -156,22 +155,20 @@ impl MemoryProvider for StoreMemoryProvider {
         query: Option<&str>,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError> {
-        self.sync_private_files_if_changed(ctx).await?;
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        self.sync_files_if_changed(ctx).await?;
+        let project = ctx.project.clone();
         let query = query.map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned);
         let records = self
             .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
+            .call(move |store| {
+                let repo = OwnerMemoryRepository::new(&store.conn);
                 match query {
-                    Some(q) => s.search_memories(&principal, &q, Some(limit)),
-                    None => s.list_memories(&principal, None, false, limit),
+                    Some(query) => repo.search(&project, &query, limit),
+                    None => repo.list_visible(&project, None, false, limit),
                 }
             })
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
+            .map_err(|err| PluginError::Other(err.to_string()))?;
         Ok(records.iter().map(MemoryItem::from).collect())
     }
 
@@ -192,45 +189,41 @@ impl MemoryProvider for StoreMemoryProvider {
         content: String,
         tags: Option<Vec<String>>,
     ) -> Result<MemoryItem, PluginError> {
-        let trimmed = content.trim().to_owned();
-        if trimmed.is_empty() {
+        let content = content.trim().to_owned();
+        if content.is_empty() {
             return Err(PluginError::Other("memory content must not be empty".into()));
         }
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        self.sync_files_if_changed(ctx).await?;
+        let project = ctx.project.clone();
         let id = id.to_owned();
-        let now = now_ms();
-
-        let rec = self
+        let record = self
             .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                s.update_memory(&principal, &id, &trimmed, tags.as_deref(), now)
+            .call(move |store| {
+                let old = visible_record(store, &project, &id)?;
+                let repo = OwnerMemoryRepository::new(&store.conn);
+                repo.update(&id, &content, tags.as_deref().unwrap_or(&old.tags), now_ms())?;
+                repo.get(&id)?.ok_or(crate::StoreError::NotFound("memory"))
             })
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
-        self.mirror_scope(ctx, rec.scope).await;
-        Ok(MemoryItem::from(&rec))
+            .map_err(|err| PluginError::Other(err.to_string()))?;
+        self.mirror_scope(ctx, record.scope).await?;
+        Ok(MemoryItem::from(&record))
     }
 
     async fn forget(&self, ctx: &MemoryContext, id: &str) -> Result<(), PluginError> {
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        self.sync_files_if_changed(ctx).await?;
+        let project = ctx.project.clone();
         let id = id.to_owned();
-        let now = now_ms();
-
-        let rec = self
+        let scope = self
             .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                s.archive_memory(&principal, &id, now)
+            .call(move |store| {
+                let old = visible_record(store, &project, &id)?;
+                OwnerMemoryRepository::new(&store.conn).archive(&id, now_ms())?;
+                Ok(old.scope)
             })
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
-        self.mirror_scope(ctx, rec.scope).await;
-        Ok(())
+            .map_err(|err| PluginError::Other(err.to_string()))?;
+        self.mirror_scope(ctx, scope).await
     }
 
     async fn list(
@@ -240,18 +233,15 @@ impl MemoryProvider for StoreMemoryProvider {
         include_pending: bool,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError> {
-        self.sync_private_files_if_changed(ctx).await?;
-        let ws = ctx.workspace.clone();
-        let uid = ctx.user.clone();
-        let pid = ctx.profile.clone();
+        self.sync_files_if_changed(ctx).await?;
+        let project = ctx.project.clone();
         let records = self
             .store
-            .call(move |s| {
-                let principal = s.principal(&ws, &uid, &pid)?;
-                s.list_memories(&principal, scope, include_pending, limit)
+            .call(move |store| {
+                OwnerMemoryRepository::new(&store.conn).list_visible(&project, scope, include_pending, limit)
             })
             .await
-            .map_err(|e| PluginError::Other(e.to_string()))?;
+            .map_err(|err| PluginError::Other(err.to_string()))?;
         Ok(records.iter().map(MemoryItem::from).collect())
     }
 }
@@ -273,7 +263,7 @@ impl BuiltinMemoryPlugin {
             name: "Memory".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             api_version: PLUGIN_API_VERSION,
-            description: "Three-layer memory (Profile / User / Workspace) with FTS5 search and Markdown mirror.".into(),
+            description: "Global and project memory with FTS5 search and Markdown mirrors.".into(),
             runtime: PluginRuntime::Builtin,
             capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools, Capability::Hooks],
         };
@@ -284,7 +274,7 @@ impl BuiltinMemoryPlugin {
         Arc::clone(&self.provider)
     }
 
-    /// Build session-scoped `memory.*` tools bound to the authenticated principal's [`MemoryContext`].
+    /// Build session-scoped `memory.*` tools bound to the session's [`MemoryContext`].
     pub fn tools_for(&self, ctx: MemoryContext) -> Vec<Arc<dyn Tool>> {
         memory_tools(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>, ctx)
     }
@@ -297,8 +287,7 @@ impl BuiltinMemoryPlugin {
 }
 
 /// `PreCompact` hook that extracts durable candidate memories from messages about to be compacted
-/// and writes them via [`StoreMemoryProvider`] (default `pending_review`; `Workspace` always waits
-/// for confirmation).
+/// and writes them via [`StoreMemoryProvider`] (default `pending_review`, unless the owner enables automatic adoption).
 pub struct PreCompactMemoryHook {
     provider: Arc<StoreMemoryProvider>,
     ctx: MemoryContext,
@@ -382,7 +371,7 @@ impl Plugin for BuiltinMemoryPlugin {
     }
 }
 
-/// Construct the five `memory.*` tools bound to one session's authenticated [`MemoryContext`].
+/// Construct the five `memory.*` tools bound to one session's [`MemoryContext`].
 pub fn memory_tools(provider: Arc<dyn MemoryProvider>, ctx: MemoryContext) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(MemorySearchTool { provider: Arc::clone(&provider), ctx: ctx.clone() }),
@@ -394,11 +383,10 @@ pub fn memory_tools(provider: Arc<dyn MemoryProvider>, ctx: MemoryContext) -> Ve
 }
 
 fn parse_scope(raw: Option<&str>) -> Result<MemoryScope, ToolError> {
-    match raw.unwrap_or("profile") {
-        "profile" => Ok(MemoryScope::Profile),
-        "user" => Ok(MemoryScope::User),
-        "workspace" => Ok(MemoryScope::Workspace),
-        other => Err(ToolError::InvalidInput(format!("invalid scope `{other}`; expected profile, user, or workspace"))),
+    match raw.unwrap_or("project") {
+        "project" => Ok(MemoryScope::Project),
+        "global" => Ok(MemoryScope::Global),
+        other => Err(ToolError::InvalidInput(format!("invalid scope `{other}`; expected project or global"))),
     }
 }
 
@@ -420,9 +408,8 @@ fn format_items(items: &[MemoryItem]) -> String {
         .iter()
         .map(|item| {
             let scope = match item.scope {
-                MemoryScope::Profile => "profile",
-                MemoryScope::User => "user",
-                MemoryScope::Workspace => "workspace",
+                MemoryScope::Project => "project",
+                MemoryScope::Global => "global",
             };
             let tags = if item.tags.is_empty() { String::new() } else { format!(" [{}]", item.tags.join(", ")) };
             let status = if item.status == kith_protocol::memory::MemoryStatus::PendingReview {
@@ -446,8 +433,7 @@ impl Tool for MemorySearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory.search".into(),
-            description:
-                "Search active memories across Profile, User, and Workspace layers (Profile > User > Workspace).".into(),
+            description: "Search active project and global memories, with project memories first.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -500,7 +486,7 @@ impl Tool for MemoryListTool {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "enum": ["profile", "user", "workspace"] },
+                    "scope": { "type": "string", "enum": ["project", "global"] },
                     "include_pending": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                 }
@@ -543,12 +529,14 @@ impl Tool for MemoryRememberTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory.remember".into(),
-            description: "Save a durable memory. Writes default to pending_review (or active if the profile enables auto_adopt); workspace memories always require confirmation.".into(),
+            description:
+                "Save a durable memory. Proposals are pending review unless the owner enables automatic adoption."
+                    .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "content": { "type": "string" },
-                    "scope": { "type": "string", "enum": ["profile", "user", "workspace"] },
+                    "scope": { "type": "string", "enum": ["project", "global"] },
                     "tags": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["content"]
@@ -559,14 +547,10 @@ impl Tool for MemoryRememberTool {
 
     fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let scope = parse_scope(input.get("scope").and_then(Value::as_str))?;
-        let risk = match scope {
-            MemoryScope::Workspace => Risk::Exec,
-            MemoryScope::User | MemoryScope::Profile => Risk::LocalWrite,
-        };
+        let risk = Risk::Exec;
         let scope_name = match scope {
-            MemoryScope::Profile => "profile",
-            MemoryScope::User => "user",
-            MemoryScope::Workspace => "workspace",
+            MemoryScope::Project => "project",
+            MemoryScope::Global => "global",
         };
         Ok(ActionAssessment {
             action: "memory.write".into(),

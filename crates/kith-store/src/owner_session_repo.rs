@@ -2,10 +2,11 @@
 
 use crate::{StoreError, layout::safe_segment, session::SessionStatus};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
+use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OwnerSession {
     pub id: SessionId,
     pub project_id: ProjectId,
@@ -16,6 +17,7 @@ pub struct OwnerSession {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub work_mode: String,
+    pub owner_config: OwnerConfig,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub status: SessionStatus,
@@ -31,6 +33,7 @@ pub struct NewOwnerSession<'a> {
     pub cwd: Option<&'a str>,
     pub model: Option<&'a str>,
     pub permission_mode: PermissionMode,
+    pub owner_config: OwnerConfig,
     pub created_at: i64,
 }
 
@@ -58,9 +61,11 @@ impl<'a> OwnerSessionRepository<'a> {
         }
         let mode = serde_json::to_value(session.permission_mode).map_err(|err| StoreError::Invalid(err.to_string()))?;
         let mode = mode.as_str().ok_or_else(|| StoreError::Invalid("invalid permission mode".into()))?;
+        let config =
+            serde_json::to_string(&session.owner_config).map_err(|err| StoreError::Invalid(err.to_string()))?;
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8)",
-            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, session.created_at],
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, owner_config, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
+            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at],
         )?;
         Ok(())
     }
@@ -68,7 +73,7 @@ impl<'a> OwnerSessionRepository<'a> {
     pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -78,7 +83,7 @@ impl<'a> OwnerSessionRepository<'a> {
 
     pub fn list(&self, project_id: Option<&ProjectId>, limit: usize) -> Result<Vec<OwnerSession>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
             .query_map(params![project_id.map(ProjectId::as_str), limit.clamp(1, 500) as i64], session_row)?
@@ -104,6 +109,12 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         model: row.get(6)?,
         permission_mode: mode,
         work_mode: row.get(8)?,
+        owner_config: {
+            let text: String = row.get(14)?;
+            serde_json::from_str(&text).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(err))
+            })?
+        },
         leaf_entry_id: row.get::<_, Option<String>>(9)?.map(EntryId::new),
         last_event_seq: row.get(10)?,
         status,

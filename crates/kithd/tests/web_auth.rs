@@ -8,18 +8,21 @@ use axum::http::{Method, Request, StatusCode, header};
 use futures::StreamExt;
 use http_body_util::BodyExt;
 use kith_core::provider::FakeProvider;
-use kithd::auth::{AuthConfig, ensure_personal_principal};
-use kithd::open_and_reconcile_store;
+use kith_store::{Store, StoreHandle};
+use kithd::auth::AuthConfig;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
+use rusqlite::Connection;
 use tower::ServiceExt;
 
 async fn app(origins: &[&str]) -> (Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let store = open_and_reconcile_store(dir.path()).unwrap();
-    let principal = store.call(ensure_personal_principal).await.unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
     let manager = SessionManager::new(store, SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
-    let mut auth = AuthConfig::local("local-token", principal);
+    let mut auth = AuthConfig::local("local-token");
     auth.set_allowed_origins(origins.iter().map(|value| (*value).to_owned()).collect()).unwrap();
     (api_router_with_auth(AppState::new(manager), auth), dir)
 }

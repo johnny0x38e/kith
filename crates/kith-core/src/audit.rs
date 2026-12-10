@@ -1,6 +1,5 @@
 //! Tool-call audit hook. The agent loop reports every tool call (allowed *and* denied) to a
-//! [`ToolAudit`] sink together with the identity of the session (`SessionState::identity`); kithd
-//! implements it on top of `kith_store::Store::{begin,finish}_tool_call` (docs/data-model.md §7).
+//! [`ToolAudit`] sink together with the project and session; kithd persists the records.
 
 use kith_protocol::audit::{ToolCallRecord, ToolCallStatus};
 use std::sync::Mutex;

@@ -103,7 +103,7 @@ pub(super) fn kith_home() -> PathBuf {
 fn summary_from_created(created: CreatedSession) -> SessionSummary {
     SessionSummary {
         id: created.id,
-        profile_id: created.profile_id,
+        project_id: created.project_id,
         title: None,
         cwd: created.cwd,
         model: created.model,

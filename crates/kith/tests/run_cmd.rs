@@ -4,7 +4,7 @@ use kith::run::{RunOptions, execute_run};
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::permission::PermissionMode;
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -33,13 +33,12 @@ impl TestDaemon {
         std::fs::create_dir_all(&work_dir).unwrap();
 
         let store = open_and_reconcile_store(tmp.path()).unwrap();
-        let principal = store.call(ensure_personal_principal).await.unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
         cfg.default_cwd = work_dir.clone();
         let sessions = SessionManager::new(store, cfg);
-        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
+        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -68,7 +67,6 @@ async fn kith_run_streams_answer_and_handles_localized_approval() {
         RunOptions {
             prompt: "create hello.txt".into(),
             session: None,
-            profile: None,
             model: None,
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
             mode: Some(PermissionMode::Manual),
@@ -105,7 +103,6 @@ async fn kith_run_returns_exit_code_2_when_user_denies_approval() {
         RunOptions {
             prompt: "write nope.txt".into(),
             session: None,
-            profile: None,
             model: None,
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
             mode: Some(PermissionMode::Manual),

@@ -92,7 +92,7 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Focusable as _, KeyBinding, TestAppContext};
     use kith_client::SessionSummary;
-    use kith_protocol::ids::{ProfileId, SessionId};
+    use kith_protocol::ids::{ProjectId, SessionId};
 
     #[gpui::test]
     fn keyboard_search_executes_commands_and_opens_the_selected_session(cx: &mut TestAppContext) {
@@ -115,7 +115,7 @@ mod tests {
                 for id in ["one", "two"] {
                     view.sessions.push(SessionSummary {
                         id: SessionId::new(id),
-                        profile_id: ProfileId::new("profile"),
+                        project_id: ProjectId::new("profile"),
                         title: Some("Review".into()),
                         cwd: None,
                         model: None,

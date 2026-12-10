@@ -64,7 +64,7 @@ pub struct PermissionRequest {
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum PermissionReply {
     AllowOnce,
-    /// Allow and persist a rule (scope chosen by client: session/profile/user/workspace).
+    /// Allow and persist a rule (scope chosen by client: session/project/global).
     AllowAlways {
         rule_scope: RuleScope,
         pattern: String,
@@ -78,8 +78,6 @@ pub enum PermissionReply {
 #[serde(rename_all = "snake_case")]
 pub enum RuleScope {
     Session,
-    Profile,
-    User,
-    /// Only Admin/Owner may write workspace rules.
-    Workspace,
+    Project,
+    Global,
 }

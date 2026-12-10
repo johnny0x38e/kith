@@ -7,7 +7,7 @@ use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProjectId, SessionId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -60,7 +60,7 @@ impl FetchSse {
 
     pub async fn list_sessions(
         &self,
-        profile_id: Option<&ProfileId>,
+        project_id: Option<&ProjectId>,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, ClientError> {
         #[derive(serde::Deserialize)]
@@ -68,8 +68,8 @@ impl FetchSse {
             sessions: Vec<SessionSummary>,
         }
         let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
-        if let Some(profile_id) = profile_id {
-            params.append("profile_id", profile_id.as_str());
+        if let Some(project_id) = project_id {
+            params.append("project_id", project_id.as_str());
         }
         if let Some(limit) = limit {
             params.append("limit", &limit.to_string());

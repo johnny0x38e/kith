@@ -4,7 +4,7 @@ use kith::chat::{ChatOptions, execute_chat, execute_chat_with_interrupt};
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::permission::PermissionMode;
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -36,14 +36,13 @@ impl TestDaemon {
         std::fs::create_dir_all(&work_dir).unwrap();
 
         let store = open_and_reconcile_store(tmp.path()).unwrap();
-        let principal = store.call(ensure_personal_principal).await.unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
         let provider = Arc::new(FakeProvider::new(outcomes));
         let mut cfg = SessionManagerConfig::new(provider.clone());
         cfg.default_cwd = work_dir.clone();
         let sessions = SessionManager::new(store, cfg);
-        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
+        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use kith::{default_home, resolve_cli_locale, resolve_token};
 use kith_client::{Endpoint, HttpSseTransport};
-use kith_protocol::ids::{ProfileId, SessionId};
+use kith_protocol::ids::SessionId;
 use kith_protocol::permission::PermissionMode;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,9 +56,6 @@ enum Cmd {
         /// Continue an existing session id instead of creating a new one.
         #[arg(long)]
         session: Option<String>,
-        /// Profile id to use when creating a new session.
-        #[arg(long)]
-        profile: Option<String>,
         /// Model spec (`provider/model` or bare model id).
         #[arg(long)]
         model: Option<String>,
@@ -74,9 +71,6 @@ enum Cmd {
         /// Continue an existing session id instead of creating a new one.
         #[arg(long)]
         session: Option<String>,
-        /// Profile id to use when creating a new session.
-        #[arg(long)]
-        profile: Option<String>,
         /// Model spec (`provider/model` or bare model id).
         #[arg(long)]
         model: Option<String>,
@@ -135,12 +129,11 @@ async fn main() -> ExitCode {
     let ep = Endpoint { base_url: cli.url, token };
 
     match cli.cmd {
-        Cmd::Run { prompt, session, profile, model, cwd, mode } => {
+        Cmd::Run { prompt, session, model, cwd, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::run::RunOptions {
                 prompt,
                 session: session.map(SessionId::new),
-                profile: profile.map(ProfileId::new),
                 model,
                 cwd,
                 mode: mode.map(Into::into),
@@ -162,11 +155,10 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat { session, profile, model, cwd, mode } => {
+        Cmd::Chat { session, model, cwd, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
-                profile: profile.map(ProfileId::new),
                 model,
                 cwd,
                 mode: mode.map(Into::into),

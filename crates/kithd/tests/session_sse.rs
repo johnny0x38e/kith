@@ -11,11 +11,9 @@ use kith_core::provider::{
     ProviderStream,
 };
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, StopReason};
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
-use kith_protocol::model::{Principal, Role, WorkspaceKind};
-use kith_protocol::profile::{TEMPLATE_CODING, template_by_id};
 use kith_store::{Store, StoreHandle};
-use kithd::routes::{AppState, CreateSessionResponse, api_router};
+use kithd::auth::AuthConfig;
+use kithd::routes::{AppState, CreateSessionResponse, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -141,8 +139,6 @@ impl Provider for GatedProvider {
 
 struct SseTestEnv {
     sessions: SessionManager,
-    admin: Principal,
-    member: Principal,
     app: Router,
     _tmp: tempfile::TempDir,
 }
@@ -151,45 +147,21 @@ impl SseTestEnv {
     fn new(provider: Arc<dyn Provider>, capacity: usize) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open_in_memory().unwrap();
-        let ws = WorkspaceId::new("w1");
-        let admin_uid = UserId::new("u-admin");
-        let member_uid = UserId::new("u-member");
-        let admin_pid = ProfileId::new("p-admin");
-        let member_pid = ProfileId::new("p-member");
-
-        store
-            .create_workspace_with_admin(&ws, WorkspaceKind::Household, "Home", "en", &admin_uid, "Admin", 100)
-            .unwrap();
-        let boot = Principal {
-            workspace_id: ws.clone(),
-            user_id: admin_uid.clone(),
-            profile_id: ProfileId::new("boot"),
-            role: Role::Admin,
-        };
-        store
-            .create_profile(&boot, &admin_uid, &admin_pid, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), 100)
-            .unwrap();
-        store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, 'Member', 'member', 100)", [member_uid.as_str(), ws.as_str()]).unwrap();
-        store
-            .create_profile(&boot, &member_uid, &member_pid, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), 100)
-            .unwrap();
-
-        let admin = store.principal(&ws, &admin_uid, &admin_pid).unwrap();
-        let member = store.principal(&ws, &member_uid, &member_pid).unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
 
         let mut cfg = SessionManagerConfig::new(provider);
         cfg.default_cwd = tmp.path().to_path_buf();
         cfg.event_channel_capacity = capacity;
         let sessions = SessionManager::new(handle, cfg);
-        let app = api_router(AppState::new(sessions.clone()).with_default_principal(admin.clone()));
-        Self { sessions, admin, member, app, _tmp: tmp }
+        let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+        Self { sessions, app, _tmp: tmp }
     }
 
     async fn create_session(&self) -> String {
         let req = Request::builder()
             .method(Method::POST)
             .uri("/v1/sessions")
+            .header(header::AUTHORIZATION, "Bearer test-token")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("{}"))
             .unwrap();
@@ -204,6 +176,7 @@ impl SseTestEnv {
         let req = Request::builder()
             .method(Method::POST)
             .uri(format!("/v1/sessions/{sid}/messages"))
+            .header(header::AUTHORIZATION, "Bearer test-token")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(&json!({ "text": text })).unwrap()))
             .unwrap();
@@ -211,20 +184,15 @@ impl SseTestEnv {
         assert_eq!(resp.status(), StatusCode::ACCEPTED);
     }
 
-    async fn open_sse(
-        &self,
-        uri: &str,
-        last_event_id: Option<&str>,
-        principal: Option<Principal>,
-    ) -> axum::response::Response {
+    async fn open_sse(&self, uri: &str, last_event_id: Option<&str>, authorized: bool) -> axum::response::Response {
         let mut builder = Request::builder().method(Method::GET).uri(uri);
         if let Some(id) = last_event_id {
             builder = builder.header("last-event-id", id);
         }
-        let mut req = builder.body(Body::empty()).unwrap();
-        if let Some(p) = principal {
-            req.extensions_mut().insert(p);
+        if authorized {
+            builder = builder.header(header::AUTHORIZATION, "Bearer test-token");
         }
+        let req = builder.body(Body::empty()).unwrap();
         self.app.clone().oneshot(req).await.unwrap()
     }
 }
@@ -241,7 +209,7 @@ async fn sse_streams_live_events_with_matching_ids() {
     );
     let sid = env.create_session().await;
 
-    let resp = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, None).await;
+    let resp = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, true).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let content_type = resp.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap();
     assert!(content_type.starts_with("text/event-stream"));
@@ -284,7 +252,7 @@ async fn sse_last_event_id_replays_durable_events_then_follows_live_stream() {
     let sid = env.create_session().await;
 
     // Client 1 subscribes, sees the first delta, then disconnects mid-turn.
-    let resp1 = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, None).await;
+    let resp1 = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, true).await;
     assert_eq!(resp1.status(), StatusCode::OK);
     let mut reader1 = SseReader::new(resp1.into_body());
 
@@ -305,7 +273,7 @@ async fn sse_last_event_id_replays_durable_events_then_follows_live_stream() {
     env.sessions.wait_idle(&kith_protocol::ids::SessionId::new(&sid)).await;
 
     // Client 2 reconnects using Last-Event-ID.
-    let resp2 = env.open_sse(&format!("/v1/sessions/{sid}/events"), Some(&last_seen_id.to_string()), None).await;
+    let resp2 = env.open_sse(&format!("/v1/sessions/{sid}/events"), Some(&last_seen_id.to_string()), true).await;
     assert_eq!(resp2.status(), StatusCode::OK);
     let mut reader2 = SseReader::new(resp2.into_body());
 
@@ -351,7 +319,7 @@ async fn sse_slow_subscriber_receives_resync_event_and_closes() {
     let env = SseTestEnv::new(Arc::new(FakeProvider::new(vec![FakeOutcome::Stream(stream_events)])), 2);
     let sid = env.create_session().await;
 
-    let resp = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, None).await;
+    let resp = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, true).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let mut reader = SseReader::new(resp.into_body());
 
@@ -374,16 +342,16 @@ async fn sse_slow_subscriber_receives_resync_event_and_closes() {
 }
 
 #[tokio::test]
-async fn sse_rejects_invalid_last_event_id_and_foreign_session() {
+async fn sse_rejects_invalid_last_event_id_and_unauthorized_requests() {
     let env = SseTestEnv::new(Arc::new(FakeProvider::new(vec![])), 16);
     let sid = env.create_session().await;
 
-    let bad = env.open_sse(&format!("/v1/sessions/{sid}/events"), Some("not-a-number"), None).await;
+    let bad = env.open_sse(&format!("/v1/sessions/{sid}/events"), Some("not-a-number"), true).await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
-    let foreign = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, Some(env.member.clone())).await;
-    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    let unauthorized = env.open_sse(&format!("/v1/sessions/{sid}/events"), None, false).await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
-    let missing = env.open_sse("/v1/sessions/unknown/events", None, Some(env.admin.clone())).await;
+    let missing = env.open_sse("/v1/sessions/unknown/events", None, true).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }

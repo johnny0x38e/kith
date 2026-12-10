@@ -199,7 +199,7 @@ pub struct Agent {
     pub memory: Option<Arc<dyn MemoryProvider>>,
     /// Maximum number of active memories injected into the system prompt at turn start.
     pub memory_recall_limit: usize,
-    /// Receives one record per tool call when the session has an `identity`.
+    /// Receives one record per tool call when the session has a project.
     pub audit: Option<Arc<dyn ToolAudit>>,
     pub compaction: CompactionPolicy,
     pub config: AgentConfig,
@@ -620,15 +620,11 @@ impl Agent {
     }
 
     async fn refresh_memory_block(&self, session: &mut SessionState) {
-        let (Some(provider), Some(identity)) = (&self.memory, &session.identity) else {
+        let (Some(provider), Some(project)) = (&self.memory, &session.project_id) else {
             session.memory_block.clear();
             return;
         };
-        let ctx = MemoryContext {
-            workspace: identity.workspace_id.clone(),
-            user: identity.user_id.clone(),
-            profile: identity.profile_id.clone(),
-        };
+        let ctx = MemoryContext { project: project.clone(), auto_adopt: session.owner_config.memory.auto_adopt };
         let limit = self.memory_recall_limit.max(1);
         match provider.recall(&ctx, None, limit).await {
             Ok(items) => session.memory_block = render_memory_block(&items),
@@ -1586,12 +1582,10 @@ impl Agent {
     }
 
     fn audit_record(&self, session: &SessionState, req: &PermissionRequest) -> Option<ToolCallRecord> {
-        let (_, who) = (self.audit.as_ref()?, session.identity.as_ref()?);
+        let (_, project) = (self.audit.as_ref()?, session.project_id.as_ref()?);
         Some(ToolCallRecord {
             id: format!("tc-{}-{}", session.id, req.id),
-            workspace_id: who.workspace_id.clone(),
-            user_id: who.user_id.clone(),
-            profile_id: who.profile_id.clone(),
+            project_id: project.clone(),
             session_id: session.id.clone(),
             subagent: session.subagent.clone(),
             tool_call_id: req.tool_call_id.clone(),
@@ -1679,7 +1673,7 @@ impl Agent {
         let (allowed, result) = match reply {
             PermissionReply::AllowOnce => (true, Ok(ResolvedBy::Human)),
             PermissionReply::AllowAlways { rule_scope, pattern } => {
-                // kithd must authorise `rule_scope` (e.g. Workspace needs Admin) before forwarding the reply.
+                // Apply the selected rule after the owner approves the request.
                 session.permissions.add_rule(Rule::new(Effect::Allow, rule_scope, &req.action, &pattern));
                 (true, Ok(ResolvedBy::Human))
             }
@@ -1751,7 +1745,8 @@ impl Agent {
         cs.parent = Some(parent.id.clone());
         cs.depth = parent.depth + 1;
         cs.subagent = Some(spec.name.clone());
-        cs.identity = parent.identity.clone();
+        cs.project_id = parent.project_id.clone();
+        cs.owner_config = parent.owner_config.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));
         Ok(PreparedSubagent {
@@ -1853,12 +1848,11 @@ fn render_memory_block(items: &[MemoryItem]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let mut out = String::from("# Memory\n(Precedence on conflict: profile > user > workspace)\n");
+    let mut out = String::from("# Memory\n(Precedence on conflict: project > global)\n");
     for item in items {
         let scope = match item.scope {
-            MemoryScope::Profile => "profile",
-            MemoryScope::User => "user",
-            MemoryScope::Workspace => "workspace",
+            MemoryScope::Project => "project",
+            MemoryScope::Global => "global",
         };
         let tags = if item.tags.is_empty() { String::new() } else { format!(" [{}]", item.tags.join(", ")) };
         let line = format!("- ({scope}) {}{tags}\n", item.content.trim());
@@ -2076,10 +2070,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_tool_call_is_audited_with_identity_decision_and_outcome() {
+    async fn every_tool_call_is_audited_with_project_decision_and_outcome() {
         use crate::audit::MemoryAudit;
-        use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
-        use kith_protocol::model::Role as UserRole;
+        use kith_protocol::ids::ProjectId;
         let dir = std::env::temp_dir().join("kith-core-test-audit");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "hi").unwrap();
@@ -2098,20 +2091,15 @@ mod tests {
         let audit = Arc::new(MemoryAudit::default());
         a.audit = Some(audit.clone());
         let mut s = SessionState::new("s-audit", &dir, PermissionEngine::new(PermissionMode::Manual, vec![]));
-        s.identity = Some(kith_protocol::model::Principal {
-            workspace_id: WorkspaceId::new("w1"),
-            user_id: UserId::new("mom"),
-            profile_id: ProfileId::new("mom-daily"),
-            role: UserRole::Member,
-        });
+        s.project_id = Some(ProjectId::new("project"));
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
 
         let recs = audit.0.lock().unwrap().clone();
         assert_eq!(recs.len(), 2);
         let read = &recs[0];
         assert_eq!(
-            (read.user_id.as_str(), read.profile_id.as_str(), read.tool.as_str(), read.session_id.as_str()),
-            ("mom", "mom-daily", "read", "s-audit")
+            (read.project_id.as_str(), read.tool.as_str(), read.session_id.as_str()),
+            ("project", "read", "s-audit")
         );
         assert_eq!(
             (read.decision, read.decided_by, read.status),
@@ -2128,7 +2116,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_identity_means_no_audit_records() {
+    async fn no_project_means_no_audit_records() {
         use crate::audit::MemoryAudit;
         let dir = std::env::temp_dir().join("kith-core-test-audit2");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2139,6 +2127,33 @@ mod tests {
         let mut s = SessionState::new("s", &dir, PermissionEngine::default());
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
         assert!(audit.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn subagent_audit_keeps_parent_project() {
+        use crate::audit::MemoryAudit;
+        use kith_protocol::ids::ProjectId;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("child.txt"), "child contents").unwrap();
+        let (mut a, _) = agent(vec![
+            tool_call("task", TASK_TOOL, json!({"agent": "explore", "prompt": "look"})),
+            tool_call("child-read", "read", json!({"path": "child.txt"})),
+            text("found it"),
+            text("final"),
+        ]);
+        let audit = Arc::new(MemoryAudit::default());
+        a.audit = Some(audit.clone());
+        let mut session = SessionState::new("parent", dir.path(), PermissionEngine::default());
+        session.project_id = Some(ProjectId::new("project"));
+        a.run_turn(&mut session, "go".into(), CancellationToken::new()).await.unwrap();
+
+        let records = audit.0.lock().unwrap();
+        let read = records.iter().find(|record| record.tool_call_id.as_str() == "child-read").unwrap();
+        assert_eq!(read.project_id.as_str(), "project");
+        assert_eq!(read.subagent.as_deref(), Some("explore"));
+        assert!(read.session_id.as_str().starts_with("sub-"));
+        assert_eq!(read.status, ToolCallStatus::Ok);
     }
 
     #[tokio::test]

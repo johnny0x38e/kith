@@ -1,7 +1,7 @@
 //! Tool-call records against the staged single-owner schema.
 
 use crate::StoreError;
-use kith_protocol::audit::{OwnerToolCallRecord, ToolCallStatus};
+use kith_protocol::audit::{ToolCallRecord, ToolCallStatus};
 use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -15,7 +15,7 @@ impl<'a> OwnerAuditRepository<'a> {
         Self { conn }
     }
 
-    pub fn begin(&self, record: &OwnerToolCallRecord) -> Result<(), StoreError> {
+    pub fn begin(&self, record: &ToolCallRecord) -> Result<(), StoreError> {
         if record.status != ToolCallStatus::Started || record.finished_at.is_some() || record.output_summary.is_some() {
             return Err(StoreError::Invalid("new tool-call record must be started and unfinished".into()));
         }
@@ -54,7 +54,7 @@ impl<'a> OwnerAuditRepository<'a> {
             .execute("UPDATE tool_calls SET status = 'abandoned', finished_at = ?1 WHERE status = 'started'", [now])?)
     }
 
-    pub fn list_session(&self, session: &SessionId, limit: usize) -> Result<Vec<OwnerToolCallRecord>, StoreError> {
+    pub fn list_session(&self, session: &SessionId, limit: usize) -> Result<Vec<ToolCallRecord>, StoreError> {
         let mut stmt = self.conn.prepare("SELECT id, project_id, session_id, subagent, tool_call_id, tool, action, resource, risk, summary, decision, decided_by, started_at, status, finished_at, output_summary FROM tool_calls WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
         let rows = stmt.query_map(params![session.as_str(), limit.clamp(1, 500) as i64], record_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -75,8 +75,8 @@ fn enum_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Re
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(err)))
 }
 
-fn record_row(row: &Row<'_>) -> rusqlite::Result<OwnerToolCallRecord> {
-    Ok(OwnerToolCallRecord {
+fn record_row(row: &Row<'_>) -> rusqlite::Result<ToolCallRecord> {
+    Ok(ToolCallRecord {
         id: row.get(0)?,
         project_id: ProjectId::new(row.get::<_, String>(1)?),
         session_id: SessionId::new(row.get::<_, String>(2)?),

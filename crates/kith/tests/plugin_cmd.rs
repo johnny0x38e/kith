@@ -3,7 +3,7 @@
 use kith::plugin::{PluginAction, execute_plugin};
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -14,12 +14,11 @@ use tokio::net::TcpListener;
 async fn kith_plugin_cli_lists_disables_enables_and_reloads() {
     let tmp = tempfile::tempdir().unwrap();
     let store = open_and_reconcile_store(tmp.path()).unwrap();
-    let principal = store.call(ensure_personal_principal).await.unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
 
     let cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![FakeOutcome::text("ok")])));
     let sessions = SessionManager::new(store, cfg);
-    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

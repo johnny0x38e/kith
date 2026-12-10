@@ -6,7 +6,7 @@ use futures::stream::BoxStream;
 use kith_client::{ClientError, CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, StopReason, UserQuestion};
-use kith_protocol::ids::{ItemId, ProfileId, SessionId};
+use kith_protocol::ids::{ItemId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -40,7 +40,6 @@ impl<R: AsyncBufRead + Unpin> LineInput for AsyncLines<'_, R> {
 pub struct RunOptions {
     pub prompt: String,
     pub session: Option<SessionId>,
-    pub profile: Option<ProfileId>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<PermissionMode>,
@@ -461,14 +460,8 @@ where
         Some(id) => id,
         None => {
             let cwd = opts.cwd.or_else(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()));
-            let created = client
-                .create_session(CreateSessionOpts {
-                    profile_id: opts.profile,
-                    cwd,
-                    model: opts.model,
-                    permission_mode: opts.mode,
-                })
-                .await?;
+            let created =
+                client.create_session(CreateSessionOpts { cwd, model: opts.model, permission_mode: opts.mode }).await?;
             created.id
         }
     };

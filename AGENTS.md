@@ -14,24 +14,24 @@ Kith 是一个**以编程为核心**的 agent，单用户：只服务 kithd 的 
 - **插件热插拔**：core 只含主循环、上下文压缩、subagent、自动权限和常用编码工具；记忆是内置插件，机制（进程插件、RPC、hooks）保留。文档、浏览器/桌面控制、定时任务是可选的办公插件，不是核心，不是内置插件，可开启和关闭（K-158）。
 - **数据模型**：单一 owner → 项目 → 会话，没有 Workspace / User / Profile。详见 `docs/data-model.md`。
 - **记忆两层**：全局 / 项目，窄层覆盖宽层。
-- **转向进行中**：代码里还留着旧的 Workspace → User → Profile 模型（`Principal`、`profile_id`、三层记忆、模板），移除任务是 TASKS 的 M3.5（K-120–K-131）。动这些代码前先看那几个任务，新代码不要再依赖旧模型。
+- **转向进行中**：协议、仓库、core 和服务端已改为单 owner；UI 原型仍有 profile 概念，由 K-126 清理。后续任务见 TASKS 的 M3.5。
 
 ## 2. Crate 地图
 
-| crate             | 作用                                                                                                                                                           |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型。**必须保持 wasm 可编**。现状还含 Workspace/User/Profile、`authz`（K-122 删除） |
-| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                                                  |
-| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                              |
-| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计                       |
-| `kith-store`      | SQLite 迁移、仓库层、数据目录布局。现状仍按 `Principal` 作用域（K-120、K-121 改为单用户）                                                                      |
-| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编。模板文案随 K-129 删除                                                               |
-| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                          |
-| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。依赖 `kith-client`、`kith-protocol`、`kith-i18n`；`gpui` feature 默认关闭，打开后连 kithd                                        |
-| `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                                                   |
-| `kith`            | CLI：`run`、`chat`、`daemon`、`plugin`                                                                                                                         |
-| `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                                           |
-| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                                         |
+| crate             | 作用                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型。**必须保持 wasm 可编**                                   |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                            |
+| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                        |
+| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
+| `kith-store`      | SQLite 迁移、单用户仓库层、数据目录布局                                                                                                  |
+| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编。模板文案随 K-129 删除                                         |
+| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                    |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。依赖 `kith-client`、`kith-protocol`、`kith-i18n`；`gpui` feature 默认关闭，打开后连 kithd                  |
+| `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                             |
+| `kith`            | CLI：`run`、`chat`、`daemon`、`plugin`                                                                                                   |
+| `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                     |
+| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                   |
 
 依赖方向：`kith-protocol` 在最底层；`kith-core` 依赖 protocol、tools、plugin-api；`kithd` 依赖 core、store、plugin-api、i18n。新增 crate 前先看 `docs/architecture.md` §3。
 
@@ -72,7 +72,7 @@ Kith 是一个**以编程为核心**的 agent，单用户：只服务 kithd 的 
 | `docs/plan/TASKS.md`          | 任务清单：编号、状态、依赖、涉及的 crate、验收标准                                                                                                                                          |
 | `docs/plan/ROADMAP.md`        | §0 产品目标、里程碑、已决定事项、实施顺序、待定事项、§7 架构组件与任务的对照                                                                                                                |
 | `docs/architecture.md`        | 目标架构：crate、进程与客户端、主循环、压缩、subagent、权限、工具、插件、工作模式、MCP、skills、provider、存储、记忆、鉴权、客户端、i18n、§19 安全边界、§20 组件一览；§16 是开放问题 Q1–Q17 |
-| `docs/data-model.md`          | 单用户数据模型（owner、项目、会话、两层记忆）、存储布局、决定记录、待移除的旧模型清单                                                                                                       |
+| `docs/data-model.md`          | 单用户数据模型（owner、项目、会话、两层记忆）、存储布局、决定记录和剩余任务                                                                                                                 |
 | `docs/research/agent-loop.md` | 主循环调研（Pi、Claude Code、Codex、OpenCode、Goose）和决策点                                                                                                                               |
 
 ## 5. 怎么接手一项工作

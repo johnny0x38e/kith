@@ -15,18 +15,16 @@ use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
-use kith_protocol::authz::{Action, Denied, authorize};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProfileId, QuestionId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, SessionId};
 use kith_protocol::message::Message;
-use kith_protocol::model::{Principal, Profile};
-use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, RuleScope};
-use kith_protocol::plugins;
+use kith_protocol::owner::OwnerConfig;
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest};
 use kith_store::layout::DataLayout;
-use kith_store::{
-    BuiltinMemoryPlugin, EventSequencer, SessionMeta, SessionStatus, StoreError, StoreHandle, StoreToolAudit,
-};
+use kith_store::owner_session_repo::{NewOwnerSession, OwnerSession as SessionMeta, OwnerSessionRepository};
+use kith_store::project_repo::ProjectRepository;
+use kith_store::{BuiltinMemoryPlugin, EventSequencer, SessionStatus, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -45,8 +43,6 @@ pub enum SessionError {
     Store(#[from] StoreError),
     #[error("{0} not found")]
     NotFound(&'static str),
-    #[error(transparent)]
-    Forbidden(#[from] Denied),
     #[error("invalid: {0}")]
     Invalid(String),
 }
@@ -72,7 +68,7 @@ pub enum SendDisposition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
@@ -466,7 +462,6 @@ struct ManagerInner {
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
-    id_counter: AtomicU64,
 }
 
 /// Manages session creation, background turn execution, event persistence/fan-out, and interactive
@@ -492,7 +487,6 @@ impl SessionManager {
                 memory_plugin,
                 plugins,
                 sessions: Mutex::new(HashMap::new()),
-                id_counter: AtomicU64::new(0),
             }),
         }
     }
@@ -505,71 +499,93 @@ impl SessionManager {
         &self.inner.plugins
     }
 
-    fn next_session_id(&self) -> SessionId {
-        let n = self.inner.id_counter.fetch_add(1, Ordering::Relaxed) + 1;
-        SessionId::new(format!("s-{}-{n:x}", now_ms()))
+    fn next_session_id() -> Result<SessionId, SessionError> {
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random)
+            .map_err(|err| StoreError::Io(std::io::Error::other(format!("OS RNG failed: {err}"))))?;
+        let mut suffix = String::with_capacity(24);
+        for byte in random {
+            use std::fmt::Write as _;
+            let _ = write!(suffix, "{byte:02x}");
+        }
+        Ok(SessionId::new(format!("s-{}-{suffix}", now_ms())))
     }
 
-    /// Create a new session owned by `principal`, persist it to SQLite, and register its live
-    /// runtime state.
-    pub async fn create_session(
-        &self,
-        principal: &Principal,
-        params: CreateSessionParams,
-    ) -> Result<SessionMeta, SessionError> {
-        let p = principal.clone();
-        let profile = self.inner.store.call(move |s| s.get_profile(&p, &p.profile_id)).await?;
-
-        let session_id = self.next_session_id();
-        let permission_mode = params.permission_mode.unwrap_or(profile.config.permissions.mode);
-        let requested_model = params.model.or_else(|| profile.config.model.default.clone());
+    /// Create and persist a session, then register its live runtime state.
+    pub async fn create_session(&self, params: CreateSessionParams) -> Result<SessionMeta, SessionError> {
+        let session_id = Self::next_session_id()?;
+        let cwd = params.cwd.unwrap_or_else(|| self.inner.config.default_cwd.clone());
+        let cwd_for_root = cwd.clone();
+        let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
+        let (root, cwd, config) = tokio::task::spawn_blocking(move || {
+            let cwd = cwd_for_root.canonicalize().map_err(|err| SessionError::Invalid(err.to_string()))?;
+            let root = crate::project::project_root(&cwd).map_err(|err| SessionError::Invalid(err.to_string()))?;
+            let config = match home {
+                Some(home) => crate::load_owner_config(&home).map_err(|err| SessionError::Invalid(err.to_string()))?,
+                None => OwnerConfig::default(),
+            };
+            Ok::<_, SessionError>((root, cwd, config))
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))??;
+        let permission_mode = params.permission_mode.unwrap_or(config.permissions.mode);
+        let requested_model = params.model.or_else(|| config.model.default.clone());
         let (provider, bare_model, canonical_model) = self
             .inner
             .config
             .providers
             .resolve(requested_model.as_deref())
-            .map_err(|e| SessionError::Invalid(e.to_string()))?;
-        let cwd = params.cwd.unwrap_or_else(|| self.inner.config.default_cwd.clone());
-        let cwd_str = cwd.to_string_lossy().into_owned();
-
-        let p_create = principal.clone();
+            .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        let root_str =
+            root.to_str().ok_or_else(|| SessionError::Invalid("project path is not UTF-8".into()))?.to_owned();
+        let project_name = root.file_name().and_then(|name| name.to_str()).unwrap_or(&root_str).to_owned();
+        let cwd_str =
+            cwd.to_str().ok_or_else(|| SessionError::Invalid("working directory is not UTF-8".into()))?.to_owned();
+        let project_id = kith_protocol::ids::ProjectId::new(format!("p-{}", session_id.as_str()));
         let sid_create = session_id.clone();
-        let model_create = canonical_model;
-        let cwd_create = cwd_str.clone();
+        let session_config = config.clone();
         let now = now_ms();
         let meta = self
             .inner
             .store
             .call(move |s| {
-                s.create_session(
-                    &p_create,
-                    &sid_create,
-                    Some(&cwd_create),
-                    Some(&model_create),
+                let tx = s.conn.unchecked_transaction()?;
+                let project = ProjectRepository::new(&tx).register(&project_id, &root_str, &project_name, now)?;
+                let repo = OwnerSessionRepository::new(&tx);
+                repo.create(NewOwnerSession {
+                    id: &sid_create,
+                    project_id: &project.id,
+                    parent_session_id: None,
+                    subagent: None,
+                    cwd: Some(&cwd_str),
+                    model: Some(&canonical_model),
                     permission_mode,
-                    None,
-                    None,
-                    now,
-                )
+                    owner_config: session_config,
+                    created_at: now,
+                })?;
+                let meta = repo.get(&sid_create)?.ok_or(StoreError::NotFound("session"))?;
+                tx.commit()?;
+                Ok(meta)
             })
             .await?;
 
-        let live = self.build_live_session(principal, &profile, &meta, provider, bare_model, Vec::new(), false);
+        let live = self.build_live_session(&config, &meta, provider, bare_model, Vec::new(), false);
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(session_id, live);
         Ok(meta)
     }
 
-    /// List top-level sessions owned by `principal`, optionally filtered by `profile_id`,
-    /// overlaying live status for in-memory sessions.
+    /// List top-level sessions, optionally filtered by project, overlaying live status.
     pub async fn list_sessions(
         &self,
-        principal: &Principal,
-        profile_id: Option<ProfileId>,
+        project_id: Option<ProjectId>,
         limit: usize,
     ) -> Result<Vec<SessionMeta>, SessionError> {
-        let p = principal.clone();
-        let mut metas = self.inner.store.call(move |s| s.list_sessions(&p, profile_id.as_ref(), limit)).await?;
+        let mut metas = self
+            .inner
+            .store
+            .call(move |s| OwnerSessionRepository::new(&s.conn).list(project_id.as_ref(), limit))
+            .await?;
         for meta in &mut metas {
             let sid = meta.id.clone();
             self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
@@ -587,18 +603,13 @@ impl SessionManager {
 
     /// Return the canonical session snapshot (metadata, committed active-branch messages, and any
     /// currently pending permission prompts). Does not block on an in-progress turn.
-    pub async fn snapshot(
-        &self,
-        principal: &Principal,
-        session_id: &SessionId,
-    ) -> Result<SessionSnapshot, SessionError> {
-        let p = principal.clone();
+    pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
         let (meta, messages) = self
             .inner
             .store
             .call(move |s| {
-                let meta = s.get_session(&p, &sid)?;
+                let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let messages = match &meta.leaf_entry_id {
                     Some(leaf) => s.load_branch(&sid, leaf)?,
                     None => Vec::new(),
@@ -623,7 +634,7 @@ impl SessionManager {
 
         Ok(SessionSnapshot {
             id: meta.id,
-            profile_id: meta.profile_id,
+            project_id: meta.project_id,
             title: meta.title,
             cwd: meta.cwd,
             model: meta.model,
@@ -639,13 +650,8 @@ impl SessionManager {
 
     /// Submit a user message. Starts a background turn immediately when the session is idle, or
     /// persists it in the follow-up queue when a turn is already running (L4).
-    pub async fn send_message(
-        &self,
-        principal: &Principal,
-        session_id: &SessionId,
-        text: String,
-    ) -> Result<SendDisposition, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
+    pub async fn send_message(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
+        let live = self.get_or_load(session_id).await?;
 
         let started_now = {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -688,13 +694,8 @@ impl SessionManager {
     /// Enqueue a `steer` message to be delivered at the next step boundary of a running turn (L4).
     /// If the session is idle when this arrives, starts a background turn so the message is not
     /// stranded.
-    pub async fn steer(
-        &self,
-        principal: &Principal,
-        session_id: &SessionId,
-        text: String,
-    ) -> Result<SendDisposition, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
+    pub async fn steer(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
+        let live = self.get_or_load(session_id).await?;
         let sid = session_id.clone();
         let now = now_ms();
         self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
@@ -718,13 +719,8 @@ impl SessionManager {
 
     /// Interrupt the running turn and deliver `text` ahead of any queued follow-ups ("send now",
     /// L4). If idle, starts a turn immediately.
-    pub async fn send_now(
-        &self,
-        principal: &Principal,
-        session_id: &SessionId,
-        text: String,
-    ) -> Result<SendDisposition, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
+    pub async fn send_now(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
+        let live = self.get_or_load(session_id).await?;
         let sid = session_id.clone();
         let now = now_ms();
         self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
@@ -751,8 +747,8 @@ impl SessionManager {
 
     /// Cancel the active turn for `session_id`, including any in-flight permission prompt. Returns
     /// `true` if a running turn was signalled.
-    pub async fn interrupt(&self, principal: &Principal, session_id: &SessionId) -> Result<bool, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
+    pub async fn interrupt(&self, session_id: &SessionId) -> Result<bool, SessionError> {
+        let live = self.get_or_load(session_id).await?;
         let ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cancel) = &ctrl.active_cancel {
             cancel.cancel();
@@ -761,28 +757,14 @@ impl SessionManager {
         Ok(false)
     }
 
-    /// Answer a pending permission prompt for `session_id`, enforcing role authorization for
-    /// persistent rule scopes before forwarding the reply to the loop.
+    /// Answer a pending permission prompt for `session_id`.
     pub async fn resolve_permission(
         &self,
-        principal: &Principal,
         session_id: &SessionId,
         request_id: &PermissionRequestId,
         reply: PermissionReply,
     ) -> Result<(), SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
-
-        if let PermissionReply::AllowAlways { rule_scope, .. } = &reply {
-            match rule_scope {
-                RuleScope::Workspace => authorize(principal, &Action::ManageWorkspace)?,
-                RuleScope::Profile => {
-                    let p = principal.clone();
-                    let profile = self.inner.store.call(move |s| s.get_profile(&p, &p.profile_id)).await?;
-                    authorize(principal, &Action::EditProfile { owner: &profile.user_id, locked: profile.locked })?;
-                }
-                RuleScope::User | RuleScope::Session => {}
-            }
-        }
+        let live = self.get_or_load(session_id).await?;
 
         live.approvals.resolve(request_id, reply)
     }
@@ -790,14 +772,15 @@ impl SessionManager {
     /// Answer an active `ask_user` question waiting on `session_id`.
     pub async fn answer_question(
         &self,
-        principal: &Principal,
         session_id: &SessionId,
         question_id: &QuestionId,
         answer: String,
     ) -> Result<(), SessionError> {
-        let p = principal.clone();
         let sid = session_id.clone();
-        self.inner.store.call(move |s| s.get_session(&p, &sid)).await?;
+        self.inner
+            .store
+            .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
+            .await?;
 
         let live = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -813,12 +796,11 @@ impl SessionManager {
     /// The new mode applies to the next permission check, including a turn that is already running.
     pub async fn set_permission_mode(
         &self,
-        principal: &Principal,
         session_id: &SessionId,
         requested: PermissionMode,
     ) -> Result<PermissionMode, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
-        let effective = self.effective_mode(principal, session_id, requested).await?;
+        let live = self.get_or_load(session_id).await?;
+        let effective = self.effective_mode(session_id, requested).await?;
         let current = current_mode(&live);
         if effective == current {
             if let Ok(mut state) = live.state.try_lock() {
@@ -853,13 +835,20 @@ impl SessionManager {
     /// Child sessions take the stricter of the parent's current mode and the requested mode.
     async fn effective_mode(
         &self,
-        principal: &Principal,
         session_id: &SessionId,
         requested: PermissionMode,
     ) -> Result<PermissionMode, SessionError> {
-        let p = principal.clone();
         let sid = session_id.clone();
-        let parent_id = self.inner.store.call(move |s| s.get_session(&p, &sid).map(|m| m.parent_session_id)).await?;
+        let parent_id = self
+            .inner
+            .store
+            .call(move |s| {
+                OwnerSessionRepository::new(&s.conn)
+                    .get(&sid)?
+                    .map(|m| m.parent_session_id)
+                    .ok_or(StoreError::NotFound("session"))
+            })
+            .await?;
         let Some(parent_id) = parent_id else {
             return Ok(requested);
         };
@@ -870,8 +859,15 @@ impl SessionManager {
         let parent_mode = match parent_mode {
             Some(mode) => mode,
             None => {
-                let p = principal.clone();
-                self.inner.store.call(move |s| s.get_session(&p, &parent_id).map(|m| m.permission_mode)).await?
+                self.inner
+                    .store
+                    .call(move |s| {
+                        OwnerSessionRepository::new(&s.conn)
+                            .get(&parent_id)?
+                            .map(|m| m.permission_mode)
+                            .ok_or(StoreError::NotFound("session"))
+                    })
+                    .await?
             }
         };
         Ok(tighten(parent_mode, Some(requested)))
@@ -881,11 +877,10 @@ impl SessionManager {
     /// `seq > n` are replayed from SQLite before switching to live broadcast events.
     pub async fn subscribe(
         &self,
-        principal: &Principal,
         session_id: &SessionId,
         after_seq: Option<u64>,
     ) -> Result<EventSubscription, SessionError> {
-        let live = self.get_or_load(principal, session_id).await?;
+        let live = self.get_or_load(session_id).await?;
         match after_seq {
             Some(seq) => Ok(live.hub.subscribe_after(seq).await?),
             None => Ok(live.hub.subscribe_live()),
@@ -937,14 +932,13 @@ impl SessionManager {
 
     /// Verify ownership via SQLite and return the in-memory [`LiveSession`], loading it from
     /// SQLite if it is not yet resident (e.g. after a daemon restart).
-    async fn get_or_load(
-        &self,
-        principal: &Principal,
-        session_id: &SessionId,
-    ) -> Result<Arc<LiveSession>, SessionError> {
-        let p = principal.clone();
+    async fn get_or_load(&self, session_id: &SessionId) -> Result<Arc<LiveSession>, SessionError> {
         let sid = session_id.clone();
-        let mut meta = self.inner.store.call(move |s| s.get_session(&p, &sid)).await?;
+        let mut meta = self
+            .inner
+            .store
+            .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
+            .await?;
         self.rewrite_unconfigured_model(session_id, &mut meta.model).await?;
 
         {
@@ -954,22 +948,17 @@ impl SessionManager {
             }
         }
 
-        let p_prof = principal.clone();
-        let prof_id = meta.profile_id.clone();
         let sid_branch = session_id.clone();
         let leaf = meta.leaf_entry_id.clone();
-        let (profile, messages) = self
+        let messages = self
             .inner
             .store
-            .call(move |s| {
-                let profile = s.get_profile(&p_prof, &prof_id)?;
-                let messages = match &leaf {
-                    Some(entry_id) => s.load_branch(&sid_branch, entry_id)?,
-                    None => Vec::new(),
-                };
-                Ok((profile, messages))
+            .call(move |s| match &leaf {
+                Some(entry_id) => s.load_branch(&sid_branch, entry_id),
+                None => Ok(Vec::new()),
             })
             .await?;
+        let config = meta.owner_config.clone();
 
         let (provider, bare_model, _) = self
             .inner
@@ -978,19 +967,18 @@ impl SessionManager {
             .resolve(meta.model.as_deref())
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
-        let candidate = self.build_live_session(principal, &profile, &meta, provider, bare_model, messages, resumed);
+        let candidate = self.build_live_session(&config, &meta, provider, bare_model, messages, resumed);
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
     }
 
     fn resolve_compaction_model(
         &self,
-        profile: &Profile,
+        config: &OwnerConfig,
         fallback_provider: Arc<dyn Provider>,
         fallback_model: &str,
     ) -> (Arc<dyn Provider>, String) {
-        let Some(spec) = profile.config.model.compaction_model.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        else {
+        let Some(spec) = config.model.compaction_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             return (fallback_provider, fallback_model.to_owned());
         };
         match self.inner.config.providers.resolve(Some(spec)) {
@@ -999,18 +987,16 @@ impl SessionManager {
                 tracing::warn!(
                     compaction_model = spec,
                     error = %err,
-                    "failed to resolve profile compaction_model; falling back to active session model"
+                    "failed to resolve owner compaction_model; falling back to active session model"
                 );
                 (fallback_provider, fallback_model.to_owned())
             }
         }
     }
 
-    #[expect(clippy::too_many_arguments)]
     fn build_live_session(
         &self,
-        principal: &Principal,
-        profile: &Profile,
+        config: &OwnerConfig,
         meta: &SessionMeta,
         provider: Arc<dyn Provider>,
         bare_model: String,
@@ -1029,31 +1015,27 @@ impl SessionManager {
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
-        if !profile.config.persona.system_prompt.is_empty() {
+        if !config.persona.system_prompt.is_empty() {
             if agent_cfg.system_prompt.is_empty() {
-                agent_cfg.system_prompt = profile.config.persona.system_prompt.clone();
+                agent_cfg.system_prompt = config.persona.system_prompt.clone();
             } else {
-                agent_cfg.system_prompt =
-                    format!("{}\n\n{}", agent_cfg.system_prompt, profile.config.persona.system_prompt);
+                agent_cfg.system_prompt = format!("{}\n\n{}", agent_cfg.system_prompt, config.persona.system_prompt);
             }
         }
-        apply_run_limits(&mut agent_cfg, &profile.config.limits);
+        apply_run_limits(&mut agent_cfg, &config.limits);
 
         let mut compaction = self.inner.config.compaction_policy.clone();
-        if let Some(cap) = profile.config.limits.compact_cap_tokens {
+        if let Some(cap) = config.limits.compact_cap_tokens {
             compaction.compact_cap_tokens = Some(cap);
         }
 
         let (compaction_provider, compaction_model) =
-            self.resolve_compaction_model(profile, Arc::clone(&provider), &agent_cfg.model);
+            self.resolve_compaction_model(config, Arc::clone(&provider), &agent_cfg.model);
 
         let store_arc = Arc::new(self.inner.store.clone());
-        let memory_enabled = profile.config.plugins.get(plugins::MEMORY).is_some_and(|s| s.enabled);
-        let mem_ctx = memory_enabled.then(|| MemoryContext {
-            workspace: principal.workspace_id.clone(),
-            user: principal.user_id.clone(),
-            profile: principal.profile_id.clone(),
-        });
+        let memory_enabled = config.memory.enabled;
+        let mem_ctx = memory_enabled
+            .then(|| MemoryContext { project: meta.project_id.clone(), auto_adopt: config.memory.auto_adopt });
         let plugin_snap = self.inner.plugins.active_snapshot();
         let mut tools = self.inner.config.tools.clone();
         for tool in plugin_snap.tools {
@@ -1074,11 +1056,11 @@ impl SessionManager {
             Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
         if let Some(ctx) = mem_ctx {
             agent.memory = Some(self.inner.memory_plugin.provider());
-            agent.memory_recall_limit = (profile.config.memory.recall_limit as usize).max(1);
+            agent.memory_recall_limit = (config.memory.recall_limit as usize).max(1);
             let extractor = Arc::new(ProviderMemoryExtractor::new(compaction_provider, compaction_model));
             agent.hooks.push(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));
         }
-        agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone(), principal.clone())));
+        agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone())));
         agent.compaction = compaction;
         agent.config = agent_cfg;
 
@@ -1086,7 +1068,8 @@ impl SessionManager {
         let engine = PermissionEngine::new(meta.permission_mode, vec![]);
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
-        state.identity = Some(principal.clone());
+        state.project_id = Some(meta.project_id.clone());
+        state.owner_config = config.clone();
         state.messages = messages;
         state.leaf = meta.leaf_entry_id.clone();
         if resumed {
@@ -1113,7 +1096,7 @@ impl SessionManager {
     }
 }
 
-fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::profile::RunLimits) {
+fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLimits) {
     if let Some(v) = limits.max_steps {
         cfg.max_steps = v;
     }

@@ -6,7 +6,7 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemStart, StopReason};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -40,14 +40,13 @@ impl LiveDaemon {
         std::fs::create_dir_all(&work_dir).unwrap();
 
         let store = open_and_reconcile_store(tmp.path()).unwrap();
-        let principal = store.call(ensure_personal_principal).await.unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
         cfg.default_cwd = work_dir.clone();
         cfg.event_channel_capacity = event_channel_capacity;
         let sessions = SessionManager::new(store, cfg);
-        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
+        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

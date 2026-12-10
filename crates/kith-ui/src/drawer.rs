@@ -414,13 +414,13 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use kith_client::SessionSummary;
-    use kith_protocol::ids::{ProfileId, SessionId};
+    use kith_protocol::ids::{ProjectId, SessionId};
     use std::fs;
 
     fn session_summary(id: &str, cwd: &std::path::Path) -> SessionSummary {
         SessionSummary {
             id: SessionId::new(id),
-            profile_id: ProfileId::new("coding"),
+            project_id: ProjectId::new("coding"),
             title: Some(id.into()),
             cwd: Some(cwd.display().to_string()),
             model: None,

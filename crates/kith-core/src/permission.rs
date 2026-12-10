@@ -3,7 +3,7 @@
 //! Evaluation order (docs §7.2):
 //!  1. any matching **deny** rule (any layer)            -> Deny
 //!  2. `Plan` mode and risk > ReadOnly                    -> Deny
-//!  3. last matching allow/ask rule (layer order: workspace < user < profile < session) -> that effect
+//!  3. last matching allow/ask rule (layer order: global < project < session) -> that effect
 //!  4. mode default by risk tier                          -> Allow | Ask | Classify | Deny
 
 use async_trait::async_trait;
@@ -75,7 +75,7 @@ pub struct PermissionEngine {
     /// Shared so a session host can switch mode while a turn holds the session state.
     /// [`Clone`] and [`Self::child`] snapshot the current mode into a new slot.
     mode: Arc<Mutex<PermissionMode>>,
-    /// Ordered lowest -> highest priority; callers load layers in workspace, user, profile order and
+    /// Ordered lowest -> highest priority; callers load layers in global, project order and
     /// `add_session_rule` appends session rules last.
     rules: Vec<Rule>,
 }
@@ -101,10 +101,9 @@ impl PermissionEngine {
 
     fn sort_layers(&mut self) {
         let rank = |s: RuleScope| match s {
-            RuleScope::Workspace => 0,
-            RuleScope::User => 1,
-            RuleScope::Profile => 2,
-            RuleScope::Session => 3,
+            RuleScope::Global => 0,
+            RuleScope::Project => 1,
+            RuleScope::Session => 2,
         };
         self.rules.sort_by_key(|r| rank(r.scope)); // stable: order within a layer preserved
     }
@@ -224,7 +223,7 @@ mod tests {
         let e = PermissionEngine::new(
             PermissionMode::Auto,
             vec![
-                Rule::new(Effect::Deny, RuleScope::Workspace, "bash.exec", "rm *"),
+                Rule::new(Effect::Deny, RuleScope::Global, "bash.exec", "rm *"),
                 Rule::new(Effect::Allow, RuleScope::Session, "bash.exec", "*"),
             ],
         );
@@ -237,8 +236,8 @@ mod tests {
         let e = PermissionEngine::new(
             PermissionMode::Manual,
             vec![
-                Rule::new(Effect::Allow, RuleScope::Workspace, "fs.write", "*"),
-                Rule::new(Effect::Ask, RuleScope::Profile, "fs.write", "/etc/*"),
+                Rule::new(Effect::Allow, RuleScope::Global, "fs.write", "*"),
+                Rule::new(Effect::Ask, RuleScope::Project, "fs.write", "/etc/*"),
             ],
         );
         assert_eq!(e.evaluate(&req("fs.write", "/etc/hosts", Risk::LocalWrite)), Verdict::Ask);

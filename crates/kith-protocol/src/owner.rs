@@ -1,8 +1,72 @@
 //! Owner configuration shared by the service and its clients.
 
 use crate::permission::PermissionMode;
-use crate::profile::{ModelPrefs, Persona, RunLimits};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Persona {
+    /// Name the assistant goes by.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Appended to the core system prompt.
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+/// Thinking/reasoning preference, mapped onto the provider's own knob by the adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingSetting {
+    #[default]
+    Default,
+    Off,
+    Low,
+    High,
+    Max,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPrefs {
+    /// `provider/model`, e.g. `deepseek/deepseek-flash`. `None` leaves the model unspecified.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// Optional `provider/model` (or bare model id) used for compaction summaries and
+    /// `PreCompact` memory extraction. `None` = reuse the session's active model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_model: Option<String>,
+    #[serde(default)]
+    pub thinking: ThinkingSetting,
+}
+
+/// Optional caps applied when a session is created.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunLimits {
+    /// Main-session step cap. `None` = core default (200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+    /// Upper bound for subagent specs (`min(spec, this)`). `None` = each spec keeps its own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_max_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turn_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turn_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_cost_usd: Option<f64>,
+    /// USD per million prompt tokens (cache hits billed at `cache_read_cost_per_million_usd` if set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_cost_per_million_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_cost_per_million_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_cost_per_million_usd: Option<f64>,
+    /// Optional absolute token cap at which compaction triggers regardless of a larger model window
+    /// (L8). `None` = follow the model window reserve rule only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_cap_tokens: Option<u64>,
+}
 
 /// Settings read when creating a session. The file is the source of truth.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

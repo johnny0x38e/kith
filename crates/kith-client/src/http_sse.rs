@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{PermissionRequestId, ProfileId, QuestionId, SessionId};
+use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -99,13 +99,13 @@ impl HttpSseTransport {
 
     pub async fn list_sessions(
         &self,
-        profile_id: Option<&ProfileId>,
+        project_id: Option<&ProjectId>,
         limit: Option<usize>,
     ) -> Result<Vec<SessionSummary>, ClientError> {
         let mut req = self.with_auth(self.client.get(self.url("/v1/sessions")));
         let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(pid) = profile_id {
-            query.push(("profile_id", pid.as_str().to_string()));
+        if let Some(pid) = project_id {
+            query.push(("project_id", pid.as_str().to_string()));
         }
         if let Some(n) = limit {
             query.push(("limit", n.to_string()));
@@ -311,14 +311,8 @@ impl HttpSseTransport {
 impl Transport for HttpSseTransport {
     async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
         match command {
-            ClientCommand::CreateSession { profile_id, cwd, model } => {
-                self.create_session(CreateSessionOpts {
-                    profile_id: Some(profile_id),
-                    cwd,
-                    model,
-                    permission_mode: None,
-                })
-                .await?;
+            ClientCommand::CreateSession { cwd, model } => {
+                self.create_session(CreateSessionOpts { cwd, model, permission_mode: None }).await?;
                 Ok(())
             }
             ClientCommand::SendMessage { session_id, text } => {

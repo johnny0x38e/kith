@@ -1,7 +1,7 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
 use crate::auth::{
-    AuthConfig, BrowserSession, RequestPrincipal, create_web_session, delete_web_session, security_and_auth_middleware,
+    AuthConfig, BrowserSession, create_web_session, delete_web_session, security_and_auth_middleware,
     web_security_middleware,
 };
 use crate::plugins::PluginSummary;
@@ -17,9 +17,7 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
-use kith_protocol::authz::{Action, authorize};
-use kith_protocol::ids::{PermissionRequestId, PluginId, ProfileId, QuestionId, SessionId};
-use kith_protocol::model::Principal;
+use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, SessionId};
 use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
@@ -34,27 +32,17 @@ use tower_http::services::{ServeDir, ServeFile};
 #[derive(Clone)]
 pub struct AppState {
     pub sessions: SessionManager,
-    /// Optional fallback principal when no auth middleware inserts a [`Principal`] into request
-    /// extensions (used by local single-user setups and integration tests).
-    pub default_principal: Option<Principal>,
 }
 
 impl AppState {
     pub fn new(sessions: SessionManager) -> Self {
-        Self { sessions, default_principal: None }
-    }
-
-    pub fn with_default_principal(mut self, principal: Principal) -> Self {
-        self.default_principal = Some(principal);
-        self
+        Self { sessions }
     }
 }
 
 /// Request body for `POST /v1/sessions`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct CreateSessionRequest {
-    #[serde(default)]
-    pub profile_id: Option<ProfileId>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -67,7 +55,7 @@ pub struct CreateSessionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateSessionResponse {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
@@ -147,7 +135,7 @@ pub struct SetModeResponse {
 #[derive(Debug, Default, Deserialize)]
 pub struct ListSessionsQuery {
     #[serde(default)]
-    pub profile_id: Option<ProfileId>,
+    pub project_id: Option<ProjectId>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -156,7 +144,7 @@ pub struct ListSessionsQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
@@ -238,9 +226,6 @@ impl IntoResponse for ApiError {
                 SessionError::NotFound(_) | SessionError::Store(StoreError::NotFound(_)) => {
                     (StatusCode::NOT_FOUND, "not_found", err.to_string())
                 }
-                SessionError::Forbidden(_) | SessionError::Store(StoreError::Forbidden(_)) => {
-                    (StatusCode::FORBIDDEN, "forbidden", err.to_string())
-                }
                 SessionError::Invalid(_) | SessionError::Store(StoreError::Invalid(_)) => {
                     (StatusCode::BAD_REQUEST, "invalid_request", err.to_string())
                 }
@@ -267,7 +252,7 @@ pub fn router() -> Router {
 }
 
 /// Full HTTP API router with health, version, and session endpoints.
-pub fn api_router(state: AppState) -> Router {
+fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
@@ -338,35 +323,22 @@ async fn version() -> Json<Value> {
 
 async fn create_session(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
-    let effective = match req.profile_id {
-        Some(profile_id) if profile_id != principal.profile_id => {
-            let ws = principal.workspace_id.clone();
-            let uid = principal.user_id.clone();
-            state.sessions.store().call(move |s| s.principal(&ws, &uid, &profile_id)).await?
-        }
-        _ => principal,
-    };
-
     let meta = state
         .sessions
-        .create_session(
-            &effective,
-            CreateSessionParams {
-                cwd: req.cwd.map(PathBuf::from),
-                model: req.model,
-                permission_mode: req.permission_mode,
-            },
-        )
+        .create_session(CreateSessionParams {
+            cwd: req.cwd.map(PathBuf::from),
+            model: req.model,
+            permission_mode: req.permission_mode,
+        })
         .await?;
 
     Ok((
         StatusCode::CREATED,
         Json(CreateSessionResponse {
             id: meta.id,
-            profile_id: meta.profile_id,
+            project_id: meta.project_id,
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: meta.permission_mode,
@@ -378,16 +350,15 @@ async fn create_session(
 
 async fn list_sessions(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
     let limit = query.limit.unwrap_or(50);
-    let metas = state.sessions.list_sessions(&principal, query.profile_id, limit).await?;
+    let metas = state.sessions.list_sessions(query.project_id, limit).await?;
     let sessions = metas
         .into_iter()
         .map(|m| SessionSummary {
             id: m.id,
-            profile_id: m.profile_id,
+            project_id: m.project_id,
             title: m.title,
             cwd: m.cwd,
             model: m.model,
@@ -401,18 +372,13 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse { sessions }))
 }
 
-async fn get_session(
-    State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
-    Path(id): Path<String>,
-) -> Result<Json<SessionSnapshot>, ApiError> {
-    let snap = state.sessions.snapshot(&principal, &SessionId::new(id)).await?;
+async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<SessionSnapshot>, ApiError> {
+    let snap = state.sessions.snapshot(&SessionId::new(id)).await?;
     Ok(Json(snap))
 }
 
 async fn send_message(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
     Json(req): Json<SendMessageRequest>,
 ) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
@@ -420,13 +386,12 @@ async fn send_message(
         return Err(ApiError::BadRequest("message text must not be empty".into()));
     }
     let session_id = SessionId::new(id);
-    let status = state.sessions.send_message(&principal, &session_id, req.text).await?;
+    let status = state.sessions.send_message(&session_id, req.text).await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
 }
 
 async fn steer_session(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
     Json(req): Json<SteerRequest>,
 ) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
@@ -435,55 +400,51 @@ async fn steer_session(
     }
     let session_id = SessionId::new(id);
     let status = if req.now {
-        state.sessions.send_now(&principal, &session_id, req.text).await?
+        state.sessions.send_now(&session_id, req.text).await?
     } else {
-        state.sessions.steer(&principal, &session_id, req.text).await?
+        state.sessions.steer(&session_id, req.text).await?
     };
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
 }
 
 async fn interrupt_session(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
 ) -> Result<Json<InterruptResponse>, ApiError> {
     let session_id = SessionId::new(id);
-    let interrupted = state.sessions.interrupt(&principal, &session_id).await?;
+    let interrupted = state.sessions.interrupt(&session_id).await?;
     Ok(Json(InterruptResponse { session_id, interrupted }))
 }
 
 async fn set_session_mode(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
     Json(req): Json<SetModeRequest>,
 ) -> Result<Json<SetModeResponse>, ApiError> {
     let session_id = SessionId::new(id);
-    let permission_mode = state.sessions.set_permission_mode(&principal, &session_id, req.mode).await?;
+    let permission_mode = state.sessions.set_permission_mode(&session_id, req.mode).await?;
     Ok(Json(SetModeResponse { session_id, permission_mode }))
 }
 
 async fn resolve_permission(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path((id, pid)): Path<(String, String)>,
     Json(reply): Json<PermissionReply>,
 ) -> Result<Json<ResolvePermissionResponse>, ApiError> {
     let session_id = SessionId::new(id);
     let request_id = PermissionRequestId::new(pid);
-    state.sessions.resolve_permission(&principal, &session_id, &request_id, reply).await?;
+    state.sessions.resolve_permission(&session_id, &request_id, reply).await?;
     Ok(Json(ResolvePermissionResponse { session_id, request_id, resolved: true }))
 }
 
 async fn answer_question(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path((id, qid)): Path<(String, String)>,
     Json(req): Json<AnswerQuestionRequest>,
 ) -> Result<Json<AnswerQuestionResponse>, ApiError> {
     let session_id = SessionId::new(id);
     let question_id = QuestionId::new(qid);
-    state.sessions.answer_question(&principal, &session_id, &question_id, req.answer).await?;
+    state.sessions.answer_question(&session_id, &question_id, req.answer).await?;
     Ok(Json(AnswerQuestionResponse { session_id, question_id, answered: true }))
 }
 
@@ -503,7 +464,6 @@ fn parse_last_event_id(headers: &HeaderMap, query: &EventsQuery) -> Result<Optio
 
 async fn session_events(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
     Query(query): Query<EventsQuery>,
     browser_session: Option<Extension<BrowserSession>>,
@@ -511,7 +471,7 @@ async fn session_events(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let after_seq = parse_last_event_id(&headers, &query)?;
     let session_id = SessionId::new(id);
-    let sub = state.sessions.subscribe(&principal, &session_id, after_seq).await?;
+    let sub = state.sessions.subscribe(&session_id, after_seq).await?;
 
     let stream = stream::unfold(
         (sub, session_id, false, browser_session.map(|Extension(session)| session)),
@@ -557,20 +517,12 @@ async fn session_events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
 }
 
-async fn list_plugins(
-    State(state): State<AppState>,
-    RequestPrincipal(_principal): RequestPrincipal,
-) -> Result<Json<ListPluginsResponse>, ApiError> {
+async fn list_plugins(State(state): State<AppState>) -> Result<Json<ListPluginsResponse>, ApiError> {
     let plugins = state.sessions.plugins().list_summaries().await;
     Ok(Json(ListPluginsResponse { plugins }))
 }
 
-async fn enable_plugin(
-    State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
-    Path(id): Path<String>,
-) -> Result<Json<PluginSummary>, ApiError> {
-    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
+async fn enable_plugin(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<PluginSummary>, ApiError> {
     let pid = PluginId::new(id);
     state.sessions.plugins().enable(&pid).await?;
     let summary = state
@@ -584,10 +536,8 @@ async fn enable_plugin(
 
 async fn disable_plugin(
     State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
     Path(id): Path<String>,
 ) -> Result<Json<PluginSummary>, ApiError> {
-    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
     let pid = PluginId::new(id);
     state.sessions.plugins().disable(&pid).await?;
     let summary = state
@@ -599,12 +549,7 @@ async fn disable_plugin(
     Ok(Json(summary))
 }
 
-async fn reload_plugin(
-    State(state): State<AppState>,
-    RequestPrincipal(principal): RequestPrincipal,
-    Path(id): Path<String>,
-) -> Result<Json<PluginSummary>, ApiError> {
-    authorize(&principal, &Action::ManageWorkspace).map_err(|d| ApiError::Forbidden(d.to_string()))?;
+async fn reload_plugin(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<PluginSummary>, ApiError> {
     let pid = PluginId::new(id);
     state.sessions.plugins().reload(&pid).await?;
     let summary = state

@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod plugins;
+pub mod project;
 pub mod routes;
 pub mod session;
 
@@ -62,6 +63,16 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
     Ok(ProviderRegistry::from_config(&cfg)?)
 }
 
+/// Read the owner settings used when starting a session.
+pub fn load_owner_config(home: &Path) -> anyhow::Result<kith_protocol::owner::OwnerConfig> {
+    let path = home.join("config.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(toml::from_str(&text)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// Open the SQLite store under `home` and reconcile sessions and tool calls left unfinished by a
 /// prior crash (L9, data-model §8).
 pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
@@ -73,9 +84,26 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     if interrupted > 0 {
         tracing::info!(interrupted, "marked interrupted sessions from previous run");
     }
-    let abandoned = store.reconcile_abandoned_tool_calls(now)?;
+    let abandoned = kith_store::owner_audit_repo::OwnerAuditRepository::new(&store.conn).reconcile_abandoned(now)?;
     if abandoned > 0 {
         tracing::info!(abandoned, "marked abandoned tool calls from previous run");
     }
     Ok(StoreHandle::spawn(store)?)
+}
+
+#[cfg(test)]
+mod owner_config_tests {
+    use super::*;
+    use kith_protocol::permission::PermissionMode;
+
+    #[test]
+    fn reads_current_settings_each_time_and_rejects_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Manual);
+        std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"plan\"\n").unwrap();
+        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Plan);
+        std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"invalid\"\n").unwrap();
+        assert!(load_owner_config(home).is_err());
+    }
 }

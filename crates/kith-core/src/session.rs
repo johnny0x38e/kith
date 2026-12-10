@@ -4,9 +4,9 @@ use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::Usage;
-use kith_protocol::ids::{EntryId, SessionId, ToolCallId};
+use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
-use kith_protocol::model::Principal;
+use kith_protocol::owner::OwnerConfig;
 use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -16,6 +16,10 @@ use std::sync::Mutex;
 /// [`SessionStore`]; the in-memory `messages` is the *active branch*, post-compaction.
 pub struct SessionState {
     pub id: SessionId,
+    /// Project associated with this session, when persisted by the owner service.
+    pub project_id: Option<ProjectId>,
+    /// Owner settings captured when the session was created.
+    pub owner_config: OwnerConfig,
     pub parent: Option<SessionId>,
     /// 0 = top-level session; >0 = subagent.
     pub depth: u8,
@@ -34,8 +38,6 @@ pub struct SessionState {
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
     pub permissions: PermissionEngine,
-    /// Who this session runs as (set by kithd). Needed for tool-call auditing; inherited by subagents.
-    pub identity: Option<Principal>,
     pub turn: u32,
     /// Number of model steps completed during the most recent turn.
     pub last_turn_steps: u32,
@@ -54,6 +56,8 @@ impl SessionState {
     pub fn new(id: impl Into<String>, cwd: impl Into<PathBuf>, permissions: PermissionEngine) -> Self {
         Self {
             id: SessionId::new(id),
+            project_id: None,
+            owner_config: OwnerConfig::default(),
             parent: None,
             depth: 0,
             subagent: None,
@@ -65,7 +69,6 @@ impl SessionState {
             messages: Vec::new(),
             leaf: None,
             permissions,
-            identity: None,
             turn: 0,
             last_turn_steps: 0,
             turn_usage: Usage::default(),

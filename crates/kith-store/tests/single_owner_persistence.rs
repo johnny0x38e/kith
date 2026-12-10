@@ -26,7 +26,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
     let session = SessionId::new("session-1");
     {
         let store = open(&path);
-        store.conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
+        store.conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
         store.conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES ('0001_init', 0)", []).unwrap();
         ProjectRepository::new(&store.conn).create(&ProjectId::new("project-1"), "/repo", "repo", 10).unwrap();
         OwnerSessionRepository::new(&store.conn)
@@ -38,6 +38,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
                 cwd: Some("/repo"),
                 model: None,
                 permission_mode: PermissionMode::Manual,
+                owner_config: kith_protocol::owner::OwnerConfig::default(),
                 created_at: 10,
             })
             .unwrap();

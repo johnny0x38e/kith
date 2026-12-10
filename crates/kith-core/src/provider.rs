@@ -66,8 +66,7 @@ pub struct ChatRequest {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub thinking: ThinkingMode,
-    /// Opaque, privacy-free id of the end user (use the Kith `UserId`, never a name or email).
-    /// Adapters that support it forward it for per-user cache/scheduling isolation (DeepSeek `user_id`).
+    /// Optional opaque identifier forwarded to providers that support it; never use a name or email.
     pub end_user: Option<String>,
 }
 

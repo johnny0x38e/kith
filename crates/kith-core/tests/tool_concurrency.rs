@@ -15,9 +15,7 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::SessionState;
 use kith_protocol::audit::ToolCallStatus;
 use kith_protocol::event::StopReason;
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
 use kith_protocol::message::ContentBlock;
-use kith_protocol::model::{Principal, Role as UserRole};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -457,12 +455,7 @@ async fn cancellation_aborts_all_concurrent_tools_and_audits_interrupted() {
     agent.audit = Some(audit.clone());
 
     let mut s = SessionState::new("s-cancel", std::env::temp_dir(), PermissionEngine::default());
-    s.identity = Some(Principal {
-        workspace_id: WorkspaceId::new("w1"),
-        user_id: UserId::new("u1"),
-        profile_id: ProfileId::new("p1"),
-        role: UserRole::Admin,
-    });
+    s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 
     let cancel = CancellationToken::new();
     let cancel_driver = cancel.clone();

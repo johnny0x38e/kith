@@ -20,7 +20,7 @@ use kith_protocol::ids::PluginId;
 use kith_protocol::message::ContentBlock;
 use kith_protocol::permission::{PermissionMode, Risk};
 use kith_store::layout::DataLayout;
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
@@ -150,7 +150,6 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
     write_plugin_manifest(&layout.plugins_dir(), "acme", "0.1.0", &exe, &["--kith-test-plugin-server", "v1"]);
 
     let store = open_and_reconcile_store(tmp.path()).unwrap();
-    let principal = store.call(ensure_personal_principal).await.unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
 
     let provider = Arc::new(FakeProvider::new(vec![
@@ -169,7 +168,7 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
     let mut cfg = SessionManagerConfig::new(provider.clone());
     cfg.data_layout = Some(layout.clone());
     let sessions = SessionManager::new(store, cfg);
-    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone(), principal));
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

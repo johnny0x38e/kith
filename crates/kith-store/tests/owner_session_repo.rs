@@ -10,7 +10,7 @@ use rusqlite::Connection;
 fn database() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
     conn
 }
 
@@ -23,6 +23,7 @@ fn create(repo: &OwnerSessionRepository<'_>, id: &SessionId, project: &str, pare
         cwd: Some("/work"),
         model: Some("example/model"),
         permission_mode: PermissionMode::Manual,
+        owner_config: kith_protocol::owner::OwnerConfig::default(),
         created_at: now,
     })
     .unwrap();
@@ -41,6 +42,7 @@ fn new_session<'a>(
         cwd: None,
         model: None,
         permission_mode: PermissionMode::Manual,
+        owner_config: kith_protocol::owner::OwnerConfig::default(),
         created_at: 0,
     }
 }

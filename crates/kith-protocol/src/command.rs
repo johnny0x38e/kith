@@ -1,7 +1,7 @@
 //! Client -> server commands. Over HTTP each variant maps to a REST call (see docs §2); the enum
 //! exists so a WebSocket transport / in-process transport can carry the same payloads.
 
-use crate::ids::{PermissionRequestId, ProfileId, SessionId};
+use crate::ids::{PermissionRequestId, SessionId};
 use crate::permission::{PermissionMode, PermissionReply};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,6 @@ pub enum QueuedKind {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientCommand {
     CreateSession {
-        profile_id: ProfileId,
         cwd: Option<String>,
         model: Option<String>,
     },

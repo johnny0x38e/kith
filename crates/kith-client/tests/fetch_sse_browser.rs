@@ -4,7 +4,7 @@ use futures::StreamExt;
 use kith_client::{ClientError, CreateSessionOpts, Endpoint, FetchSse, Transport};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta};
-use kith_protocol::ids::{ItemId, ProfileId, SessionId};
+use kith_protocol::ids::{ItemId, ProjectId, SessionId};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -30,7 +30,7 @@ export function setup(payload) {
             return new Response('{"error":{"message":"missing"}}', {status: 404});
         }
 const path = new URL(request.url).pathname;
-        const session = {id:'s1', profile_id:'p1', cwd:null, model:null,
+        const session = {id:'s1', project_id:'p1', cwd:null, model:null,
             permission_mode:'manual', status:'idle', created_at:1};
         if (path === '/v1/sessions' && request.method === 'POST')
             return new Response(JSON.stringify(session));
@@ -99,12 +99,12 @@ async fn sends_commands_and_streams_browser_events() {
     assert_eq!(requests[1]["accept"], "text/event-stream");
     let created = transport.create_session(CreateSessionOpts::default()).await.unwrap();
     assert_eq!(created.id, session);
-    let sessions = transport.list_sessions(Some(&ProfileId::new("p 1&")), Some(50)).await.unwrap();
+    let sessions = transport.list_sessions(Some(&ProjectId::new("p 1&")), Some(50)).await.unwrap();
     assert_eq!(sessions[0].id, session);
     let snapshot = transport.get_session(&session).await.unwrap();
     assert_eq!(snapshot.last_event_seq, 2);
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();
-    assert!(requests[4]["url"].as_str().unwrap().ends_with("?profile_id=p+1%26&limit=50"));
+    assert!(requests[4]["url"].as_str().unwrap().ends_with("?project_id=p+1%26&limit=50"));
     let cookie_client = FetchSse::new(Endpoint { base_url: transport.endpoint().base_url.clone(), token: None });
     cookie_client.logout().await.unwrap();
     let requests: serde_json::Value = serde_json::from_str(&request_data()).unwrap();

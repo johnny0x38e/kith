@@ -234,18 +234,18 @@ pub fn memories(profile: ProfileKind) -> Vec<MemoryEntry> {
     let m = |scope, text, pending| MemoryEntry { scope, text, pending };
     match profile {
         ProfileKind::Coding => vec![
-            m(MemoryScope::Profile, "项目使用 Rust 2024，提交信息用英文", false),
-            m(MemoryScope::Profile, "不要运行 git push，除非我明确说了", false),
-            m(MemoryScope::Profile, "测试命令是 cargo test --workspace", true),
-            m(MemoryScope::User, "Johnny，喜欢简洁直接的中文回答", false),
-            m(MemoryScope::Workspace, "所有改动合并前必须通过 clippy 与 fmt", false),
+            m(MemoryScope::Project, "项目使用 Rust 2024，提交信息用英文", false),
+            m(MemoryScope::Project, "不要运行 git push，除非我明确说了", false),
+            m(MemoryScope::Project, "测试命令是 cargo test --workspace", true),
+            m(MemoryScope::Global, "Johnny，喜欢简洁直接的中文回答", false),
+            m(MemoryScope::Global, "所有改动合并前必须通过 clippy 与 fmt", false),
         ],
         ProfileKind::Daily => vec![
-            m(MemoryScope::Profile, "晚餐偏清淡，少油少盐", false),
-            m(MemoryScope::Profile, "周六家庭聚餐固定在 18:30", true),
-            m(MemoryScope::User, "时区 Asia/Singapore，早上 8 点前不要提醒我", false),
-            m(MemoryScope::Workspace, "妈妈对芒果过敏", false),
-            m(MemoryScope::Workspace, "家里 Wi-Fi 密码贴在路由器背面", false),
+            m(MemoryScope::Project, "晚餐偏清淡，少油少盐", false),
+            m(MemoryScope::Project, "周六家庭聚餐固定在 18:30", true),
+            m(MemoryScope::Global, "时区 Asia/Singapore，早上 8 点前不要提醒我", false),
+            m(MemoryScope::Global, "妈妈对芒果过敏", false),
+            m(MemoryScope::Global, "家里 Wi-Fi 密码贴在路由器背面", false),
         ],
     }
 }

@@ -160,7 +160,7 @@ fn brief_input(input: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::ids::{EntryId, ItemId, ProfileId, SessionId};
+    use kith_protocol::ids::{EntryId, ItemId, ProjectId, SessionId};
     use kith_protocol::message::ContentBlock;
     use kith_protocol::permission::PermissionMode;
 
@@ -237,7 +237,7 @@ mod tests {
         ));
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            profile_id: ProfileId::new("p"),
+            project_id: ProjectId::new("p"),
             title: None,
             cwd: None,
             model: None,
@@ -320,7 +320,7 @@ mod tests {
         };
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            profile_id: ProfileId::new("p"),
+            project_id: ProjectId::new("p"),
             title: None,
             cwd: None,
             model: None,
@@ -353,7 +353,7 @@ mod tests {
 
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            profile_id: ProfileId::new("p"),
+            project_id: ProjectId::new("p"),
             title: None,
             cwd: None,
             model: None,

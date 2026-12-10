@@ -4,23 +4,14 @@
 //! Request pipeline:
 //! 1. Validate `Host` (anti-DNS-rebinding) and `Origin` (anti-CSRF) against loopback + allow-lists.
 //! 2. Reject non-JSON `Content-Type` on mutating methods (`POST`/`PUT`/`PATCH`/`DELETE`).
-//! 3. Authenticate non-public routes with a Bearer token or browser session cookie and insert
-//!    the resolved [`Principal`] into request extensions.
-//! 4. Handlers extract [`RequestPrincipal`] and pass it to every repository and
-//!    [`crate::session::SessionManager`] call.
+//! 3. Authenticate non-public routes with a Bearer token or browser session cookie.
 
-use crate::routes::{ApiError, AppState};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{FromRef, FromRequestParts, State};
-use axum::http::request::Parts;
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use kith_core::audit::now_ms;
-use kith_protocol::authz::{Action, Denied, authorize};
-use kith_protocol::model::Principal;
-use kith_store::{Store, StoreError};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
@@ -66,8 +57,6 @@ impl ListenConfig {
 pub struct AuthConfig {
     /// Expected Bearer token for local single-user authentication.
     pub local_token: String,
-    /// Principal resolved when `local_token` matches.
-    pub local_principal: Principal,
     /// Extra allowed `Host` names (lowercase, without port) in addition to loopback hosts.
     pub allowed_hosts: Vec<String>,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
@@ -76,10 +65,9 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
-    pub fn local(token: impl Into<String>, principal: Principal) -> Self {
+    pub fn local(token: impl Into<String>) -> Self {
         Self {
             local_token: token.into(),
-            local_principal: principal,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
             web_sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -163,30 +151,6 @@ impl BrowserSession {
     }
 }
 
-/// Authenticated caller extracted from request extensions (populated by auth middleware) or from
-/// [`AppState::default_principal`] in tests that bypass HTTP middleware.
-#[derive(Debug, Clone)]
-pub struct RequestPrincipal(pub Principal);
-
-impl<S> FromRequestParts<S> for RequestPrincipal
-where
-    S: Send + Sync,
-    AppState: FromRef<S>,
-{
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(principal) = parts.extensions.get::<Principal>() {
-            return Ok(Self(principal.clone()));
-        }
-        let app_state = AppState::from_ref(state);
-        if let Some(principal) = app_state.default_principal {
-            return Ok(Self(principal));
-        }
-        Err(ApiError::Unauthorized)
-    }
-}
-
 /// Return the path to the local Bearer token file under `home` (`<home>/token`).
 pub fn token_path(home: &Path) -> PathBuf {
     home.join(TOKEN_FILE_NAME)
@@ -247,12 +211,6 @@ fn enforce_owner_only_file(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Ensure a local `personal` workspace, admin user, and default profile exist in `store`, and
-/// return the corresponding [`Principal`].
-pub fn ensure_personal_principal(store: &Store) -> Result<Principal, StoreError> {
-    store.ensure_personal_principal(now_ms())
-}
-
 /// Validate the origin and host of requests for public web assets.
 pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request<Body>, next: Next) -> Response {
     if let Err(resp) = validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts) {
@@ -286,19 +244,19 @@ pub async fn security_and_auth_middleware(
     if !is_public {
         let valid_bearer = extract_bearer(req.headers())
             .is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()));
-        if valid_bearer {
-            req.extensions_mut().insert(cfg.local_principal.clone());
-        } else if !req.headers().contains_key(header::AUTHORIZATION)
-            && let Some(session) = extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
-        {
-            if let Err(resp) = validate_cookie_origin(req.headers(), req.method(), &cfg.allowed_origins) {
-                return resp;
+        if !valid_bearer {
+            if !req.headers().contains_key(header::AUTHORIZATION)
+                && let Some(session) =
+                    extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
+            {
+                if let Err(resp) = validate_cookie_origin(req.headers(), req.method(), &cfg.allowed_origins) {
+                    return resp;
+                }
+                req.extensions_mut().insert(session);
+                cookie_authenticated = true;
+            } else {
+                return unauthorized_response("missing or invalid credentials");
             }
-            req.extensions_mut().insert(cfg.local_principal.clone());
-            req.extensions_mut().insert(session);
-            cookie_authenticated = true;
-        } else {
-            return unauthorized_response("missing or invalid credentials");
         }
     }
 
@@ -548,29 +506,10 @@ fn unauthorized_response(message: &str) -> Response {
     resp
 }
 
-/// Workspace-wide rules/settings are admin-only.
-pub fn can_manage_workspace_rules(p: &Principal) -> Result<(), Denied> {
-    authorize(p, &Action::ManageWorkspace)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
-    use kith_protocol::model::Role;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-    #[test]
-    fn only_admins_manage_workspace_rules() {
-        let p = |role| Principal {
-            workspace_id: WorkspaceId::new("w"),
-            user_id: UserId::new("u"),
-            profile_id: ProfileId::new("p"),
-            role,
-        };
-        assert!(can_manage_workspace_rules(&p(Role::Admin)).is_ok());
-        assert!(can_manage_workspace_rules(&p(Role::Member)).is_err());
-    }
 
     #[test]
     fn listen_config_allows_loopback_and_rejects_remote_by_default() {
@@ -602,23 +541,9 @@ mod tests {
         assert_eq!(t1, t2);
     }
 
-    #[test]
-    fn ensure_personal_principal_bootstraps_and_is_idempotent() {
-        let store = Store::open_in_memory().unwrap();
-        let p1 = ensure_personal_principal(&store).unwrap();
-        assert_eq!(p1.role, Role::Admin);
-        assert_eq!(p1.workspace_id, WorkspaceId::new("default"));
-        assert_eq!(p1.profile_id, ProfileId::new("default"));
-
-        let p2 = ensure_personal_principal(&store).unwrap();
-        assert_eq!(p1, p2);
-    }
-
     #[tokio::test]
     async fn expired_browser_session_is_rejected_and_stream_lifetime_ends() {
-        let store = Store::open_in_memory().unwrap();
-        let principal = ensure_personal_principal(&store).unwrap();
-        let auth = AuthConfig::local("token", principal);
+        let auth = AuthConfig::local("token");
         let token = auth.create_web_session().unwrap();
         let mut session = auth.get_web_session(&token).unwrap();
         session.expires_at = Instant::now() - Duration::from_millis(1);
@@ -630,9 +555,7 @@ mod tests {
 
     #[test]
     fn cors_origins_must_be_explicit_http_origins() {
-        let store = Store::open_in_memory().unwrap();
-        let principal = ensure_personal_principal(&store).unwrap();
-        let mut auth = AuthConfig::local("token", principal);
+        let mut auth = AuthConfig::local("token");
         for origin in [
             "*",
             "null",

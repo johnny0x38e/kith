@@ -16,9 +16,7 @@ use kith_core::session::SessionState;
 use kith_plugin_api::{Hook, HookDecision, HookEvent};
 use kith_protocol::audit::{AuditDecision, ToolCallStatus};
 use kith_protocol::event::StopReason;
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message, Role};
-use kith_protocol::model::{Principal, Role as UserRole};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -167,15 +165,10 @@ async fn pre_tool_use_can_tighten_but_never_loosen_permissions() {
 
     let perms = PermissionEngine::new(
         PermissionMode::AcceptEdits,
-        vec![Rule::new(Effect::Deny, RuleScope::Workspace, "fs.write", "*")],
+        vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*")],
     );
     let mut s = SessionState::new("s-tighten", dir.path(), perms);
-    s.identity = Some(Principal {
-        workspace_id: WorkspaceId::new("w1"),
-        user_id: UserId::new("u1"),
-        profile_id: ProfileId::new("p1"),
-        role: UserRole::Member,
-    });
+    s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 
     let reason = agent.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::EndTurn);
@@ -192,7 +185,7 @@ async fn pre_tool_use_can_tighten_but_never_loosen_permissions() {
     }
     match &blocks[1] {
         ContentBlock::ToolResult { content, is_error, .. } => {
-            assert!(*is_error && content.contains("denied by Workspace-level rule"), "{content}");
+            assert!(*is_error && content.contains("denied by Global-level rule"), "{content}");
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -324,12 +317,7 @@ async fn pre_tool_use_updated_input_executes_and_audits_rewritten_resource() {
     agent.audit = Some(audit.clone());
 
     let mut s = SessionState::new("s-rewrite", dir.path(), PermissionEngine::default());
-    s.identity = Some(Principal {
-        workspace_id: WorkspaceId::new("w1"),
-        user_id: UserId::new("u1"),
-        profile_id: ProfileId::new("p1"),
-        role: UserRole::Admin,
-    });
+    s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 
     agent.run_turn(&mut s, "read a".into(), CancellationToken::new()).await.unwrap();
     match &s.messages[2].content[0] {
@@ -358,7 +346,7 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
         .push(Arc::new(RewriteInputHook { tool: "write", new_input: json!({"path": "secret.txt", "content": "hi"}) }));
     let perms = PermissionEngine::new(
         PermissionMode::AcceptEdits,
-        vec![Rule::new(Effect::Deny, RuleScope::Workspace, "fs.write", "*secret*")],
+        vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*secret*")],
     );
     let mut s = SessionState::new("s-rewrite-deny", dir.path(), perms);
     agent.run_turn(&mut s, "write safe".into(), CancellationToken::new()).await.unwrap();
@@ -366,7 +354,7 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
     assert!(!dir.path().join("safe.txt").exists());
     match &s.messages[2].content[0] {
         ContentBlock::ToolResult { content, is_error, .. } => {
-            assert!(*is_error && content.contains("denied by Workspace-level rule"), "{content}");
+            assert!(*is_error && content.contains("denied by Global-level rule"), "{content}");
         }
         other => panic!("unexpected {other:?}"),
     }

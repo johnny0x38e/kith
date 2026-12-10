@@ -1,7 +1,7 @@
 # Kith 数据模型（单用户；编程为核心，办公通过可开关的插件兼顾）
 
 > 状态：2026-12-09 Johnny 决定 Kith 转向**以编程为核心、办公通过可开关的插件兼顾**，本文按新方向重写，描述**目标模型**。
-> 代码仍是旧的 Workspace → User → Profile 模型，移除工作见 [TASKS.md](plan/TASKS.md) 的 K-120–K-131、K-159（M3.5）。各节末尾和 §9 列出哪些现有代码和表会被删掉。
+> 协议、存储、core、服务端和记忆插件已切换到单 owner。界面、项目列表和配置设置等剩余工作见 [TASKS.md](plan/TASKS.md) 的 M3.5。
 > 与 `docs/architecture.md` §11–§13 保持一致；冲突时以本文为准。
 > 标注「**建议，待确认**」的条目是我根据新方向补出来的具体设计，Johnny 没有逐项拍板，动手前要先问他。
 
@@ -128,49 +128,37 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | `memory`      | `enabled`、`auto_adopt`                                                               |
 | `permissions` | 默认权限模式                                                                          |
 
-- **文件为准**：手写、可进版本管理；kithd 在创建会话时读取，改动对新会话生效。设置页保存时写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
+- **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页保存时写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
 - 原来的模板（`daily_assistant`、`coding_assistant`、`office_assistant`、`kids_homework`）、`profiles.locked`、按 profile 的工具 allow-list（`ProfileConfig::allows_tool`）和 `plugin_for_builtin_tool` 映射全部删除。内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不再靠「插件开关」隐藏。
 
 ## 8. 表结构（目标）
 
-单用户 schema 草案在 `crates/kith-store/migrations/0001_single_owner.sql`，独立测试通过；运行时仍使用旧的 `0001_init.sql`。K-120 只交付草案和测试；K-121–K-124 完成后，K-159 在同一提交中删除旧迁移、将草案改名为 `0001_init.sql` 并更新 `MIGRATIONS`。首个发布版前可原地改。工作模式和项目插件开关的具体存储仍须在 K-158 讨论。
+单用户 schema 在 `crates/kith-store/migrations/0001_init.sql`，运行时和测试均使用它。开发阶段不处理旧库迁移；首个发布版前可以原地修改。工作模式和项目插件开关的具体存储仍须在 K-158 讨论。
 
-| 表                          | 关键列                                                                                                                                           | 说明                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `projects`                  | `id, root_path (UNIQUE), name, default_work_mode, created_at, last_used_at`                                                                      | 一个代码目录；子目录和 worktree 的会话归到同一个项目（规则见 K-128） |
-| `sessions`                  | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 由 K-135 加入                                 |
-| `entries`                   | `id, session_id, parent_id, seq, kind, payload`                                                                                                  | 不变                                                                 |
-| `session_events`            | `session_id, seq, ts, payload`                                                                                                                   | 不变                                                                 |
-| `session_queue`             | steering 与排队消息                                                                                                                              | 不变（去掉身份列）                                                   |
-| `permission_rules`          | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                    | 见 §6                                                                |
-| `tool_calls`                | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                             | 去掉 `workspace_id / user_id / profile_id`；仍追加式                 |
-| `usage_records`             | `session_id, project_id, model, input / output / cache_read / reasoning_tokens, cost`                                                            | `cost` 由 K-136 加入                                                 |
-| `memories` + `memories_fts` | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                 | `CHECK`：global 层 `project_id` 为空，project 层不为空               |
-| `plugins`                   | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                 | 合并原 `plugin_enablement`                                           |
-| `plugin_kv`                 | `plugin_id, key, value`                                                                                                                          | 去掉 `workspace_id`                                                  |
-| `credentials`               | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                          | 瘦身版，见 §2                                                        |
-| `schema_migrations`         | `version`                                                                                                                                        | 不变                                                                 |
+| 表                          | 关键列                                                                                                                                                         | 说明                                                                 |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `projects`                  | `id, root_path (UNIQUE), name, default_work_mode, created_at, last_used_at`                                                                                    | 一个代码目录；子目录和 worktree 的会话归到同一个项目（规则见 K-128） |
+| `sessions`                  | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 由 K-135 加入                                 |
+| `entries`                   | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | 不变                                                                 |
+| `session_events`            | `session_id, seq, ts, payload`                                                                                                                                 | 不变                                                                 |
+| `session_queue`             | steering 与排队消息                                                                                                                                            | 不变（去掉身份列）                                                   |
+| `permission_rules`          | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                                  | 见 §6                                                                |
+| `tool_calls`                | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | 去掉 `workspace_id / user_id / profile_id`；仍追加式                 |
+| `usage_records`             | `session_id, project_id, model, input / output / cache_read / reasoning_tokens, cost`                                                                          | `cost` 由 K-136 加入                                                 |
+| `memories` + `memories_fts` | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                               | `CHECK`：global 层 `project_id` 为空，project 层不为空               |
+| `plugins`                   | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                               | 合并原 `plugin_enablement`                                           |
+| `plugin_kv`                 | `plugin_id, key, value`                                                                                                                                        | 去掉 `workspace_id`                                                  |
+| `credentials`               | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，见 §2                                                        |
+| `schema_migrations`         | `version`                                                                                                                                                      | 不变                                                                 |
 
-约定：时间戳 unix 毫秒；ID 为 UUIDv7 字符串；会话文本以 JSON 存 `payload`。
+约定：时间戳 unix 毫秒；ID 为字符串；会话 ID 包含时间戳和随机数；会话文本以 JSON 存 `payload`。
 
-## 9. 现状：哪些代码和表会被删除
+## 9. 现状与剩余任务
 
-现有运行时代码仍是多用户模型，下表是移除范围，各任务详见 [TASKS.md](plan/TASKS.md) M3.5。K-122 已删除旧的 `schedule.rs`、定时任务仓库接口、workspace 类型升级接口和未使用的 `plugin_effective`；未被运行时调用的多用户目录隔离规则以及管理事件的 `audit_log` 写入和查询接口也已删除，工具调用仍记录到 `tool_calls`；旧数据库中的对应表及升级触发器在 K-159 切换迁移时删除。
+存储、协议、core、kithd 和记忆插件已使用单 owner 模型；旧身份表、接口和类型已移除。两层记忆的检索、待审和 Markdown 镜像已实现。会话创建时按 Git 根或工作目录登记项目并保存 owner 配置快照。
 
-| 位置                                  | 删除或改造的内容                                                                                                                                                                                                                                                       | 任务         |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-| `kith-store` 迁移 `0001_init.sql`     | 表 `workspaces`、`users`、`profiles`、`audit_log`、`scheduled_tasks`、`plugin_enablement`；触发器 `users_keep_one_admin_*`、`users_personal_*`、`workspaces_kind_upgrade_only`；所有表的 `workspace_id / user_id / profile_id` 列和复合外键；`memories` 的三层 `CHECK` | K-120、K-159 |
-| `kith-store` 仓库层、目录布局         | `&Principal` 参数、`ensure_personal_principal`、用户和 profile 的增删改、角色与 kind 校验、`data/users/…` 布局                                                                                                                                                         | K-121        |
-| `kith-protocol`                       | `model.rs`（`Workspace`、`WorkspaceKind`、`WorkspaceSettings`、`SharedMemoryConfirmation`、`Role`、`User`、`Profile`、`Principal`）、`authz.rs`、`profile.rs` 里的模板与 profile 权限、`WorkspaceId / UserId / ProfileId`                                              | K-122        |
-| `kith-core`                           | `SessionState.identity`、`ToolAudit` 的身份参数、记忆上下文里的 workspace / user / profile、会话创建对 profile 的依赖                                                                                                                                                  | K-123        |
-| `kithd`                               | `RequestPrincipal`、启动时创建 personal 工作区、会话请求和快照里的 `profile_id`、`/v1/profiles`、插件路由里的 `ManageWorkspace` 等授权检查                                                                                                                             | K-124        |
-| `kith` CLI、`kith-client`             | `--profile` 等参数和对应请求字段                                                                                                                                                                                                                                       | K-125        |
-| `kith-ui`、`kith-desktop`、`kith-web` | 界面里的 profile 概念（设置页「恢复 profile 默认」、记忆抽屉的 profile 层、会话和事件里的 `profile_id`）                                                                                                                                                               | K-126        |
-| 记忆（store、plugin-api、协议、工具） | 三层改两层；`MemoryScope`、`MemoryContext`、`MEMORY.md` 的三套路径、确认策略                                                                                                                                                                                           | K-127        |
-| `kith-i18n`                           | `templates.ftl` 和模板本地化函数、profile 与 workspace 相关文案                                                                                                                                                                                                        | K-129        |
-
-仍有价值、保留的部分：复合外键之外的完整性约束（追加式 `tool_calls` 触发器、`usage_records` 不可改）、`StoreHandle` 写线程、事件序号与 `session_events`、FTS5 记忆检索、Cookie 会话与 CORS 白名单。
+仍需完成的工作见 [TASKS.md](plan/TASKS.md)：CLI 项目选择（K-125）、移除 UI 的 profile 原型并增加项目切换（K-126）、项目列表接口（K-128）、文案与 locale 清理（K-129）、配置设置接口（K-130）以及回归（K-131）。权限规则持久化和路径边界分别由 K-132、K-133 处理。
 
 ## 10. 决定记录
 

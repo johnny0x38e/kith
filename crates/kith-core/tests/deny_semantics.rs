@@ -15,9 +15,7 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::SessionState;
 use kith_protocol::audit::{AuditDecision, ToolCallStatus};
 use kith_protocol::event::{AgentEvent, StopReason};
-use kith_protocol::ids::{ProfileId, UserId, WorkspaceId};
 use kith_protocol::message::{ContentBlock, Message};
-use kith_protocol::model::{Principal, Role as UserRole};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -152,7 +150,7 @@ async fn rule_deny_and_classifier_block_still_continue_turn() {
         Agent::new(provider.clone(), ToolRegistry::with_builtin(), Arc::new(DenyAll), Arc::new(VecSink::default()));
     let perms = PermissionEngine::new(
         PermissionMode::AcceptEdits,
-        vec![Rule::new(Effect::Deny, RuleScope::Workspace, "fs.write", "*secret*")],
+        vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*secret*")],
     );
     let mut s = SessionState::new("s-rule", dir.path(), perms);
     let reason = agent.run_turn(&mut s, "write secret".into(), CancellationToken::new()).await.unwrap();
@@ -205,12 +203,7 @@ async fn plain_deny_in_concurrent_batch_cancels_previously_authorized_calls_befo
         vec![Rule::new(Effect::Ask, RuleScope::Session, "test.read", "*")],
     );
     let mut s = SessionState::new("s-batch-deny", std::env::temp_dir(), perms);
-    s.identity = Some(Principal {
-        workspace_id: WorkspaceId::new("w1"),
-        user_id: UserId::new("u1"),
-        profile_id: ProfileId::new("p1"),
-        role: UserRole::Admin,
-    });
+    s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 
     let reason = agent.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::Denied);

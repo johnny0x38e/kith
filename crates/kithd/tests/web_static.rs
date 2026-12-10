@@ -6,10 +6,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kith_core::provider::FakeProvider;
-use kithd::auth::{AuthConfig, ensure_personal_principal};
-use kithd::open_and_reconcile_store;
+use kith_store::{Store, StoreHandle};
+use kithd::auth::AuthConfig;
 use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
+use rusqlite::Connection;
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -20,10 +21,12 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     std::fs::write(web.join("index.html"), "<title>Kith</title>").unwrap();
     std::fs::write(web.join("pkg/app.wasm"), b"wasm").unwrap();
     std::fs::write(dir.path().join("secret"), "private").unwrap();
-    let store = open_and_reconcile_store(dir.path()).unwrap();
-    let principal = store.call(ensure_personal_principal).await.unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
     let sessions = SessionManager::new(store, SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
-    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local("token", principal), web);
+    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local("token"), web);
 
     for (path, expected, expected_type) in [
         ("/", StatusCode::OK, Some("text/html")),

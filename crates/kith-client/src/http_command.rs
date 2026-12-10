@@ -5,8 +5,8 @@ use crate::ClientError;
 
 pub(crate) fn command_request(command: ClientCommand) -> Result<(&'static str, String, Option<Value>), ClientError> {
     let request = match command {
-        ClientCommand::CreateSession { profile_id, cwd, model } => {
-            ("POST", "/v1/sessions".to_string(), Some(json!({"profile_id": profile_id, "cwd": cwd, "model": model})))
+        ClientCommand::CreateSession { cwd, model } => {
+            ("POST", "/v1/sessions".to_string(), Some(json!({"cwd": cwd, "model": model})))
         }
         ClientCommand::SendMessage { session_id, text } => {
             ("POST", format!("/v1/sessions/{session_id}/messages"), Some(json!({"text": text})))
@@ -34,7 +34,7 @@ pub(crate) fn command_request(command: ClientCommand) -> Result<(&'static str, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::ids::{ProfileId, SessionId};
+    use kith_protocol::ids::SessionId;
     use kith_protocol::permission::PermissionMode;
 
     #[test]
@@ -42,10 +42,10 @@ mod tests {
         let session_id = SessionId::new("s1");
         let cases = [
             (
-                ClientCommand::CreateSession { profile_id: ProfileId::new("p1"), cwd: None, model: None },
+                ClientCommand::CreateSession { cwd: None, model: None },
                 "POST",
                 "/v1/sessions",
-                Some(json!({"profile_id":"p1", "cwd":null, "model":null})),
+                Some(json!({"cwd":null, "model":null})),
             ),
             (
                 ClientCommand::SendMessage { session_id: session_id.clone(), text: "hello".into() },

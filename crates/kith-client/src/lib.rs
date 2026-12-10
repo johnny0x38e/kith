@@ -26,7 +26,7 @@ use futures::stream::BoxStream;
 use futures::stream::LocalBoxStream as BoxStream;
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::{EventEnvelope, UserQuestion};
-use kith_protocol::ids::{EntryId, ProfileId, SessionId};
+use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::{PermissionMode, PermissionRequest};
 use serde::{Deserialize, Serialize};
@@ -78,8 +78,6 @@ impl Default for Endpoint {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct CreateSessionOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_id: Option<ProfileId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -91,7 +89,7 @@ pub struct CreateSessionOpts {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatedSession {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
@@ -103,7 +101,7 @@ pub struct CreatedSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
@@ -118,7 +116,7 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub id: SessionId,
-    pub profile_id: ProfileId,
+    pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,

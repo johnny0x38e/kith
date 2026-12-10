@@ -11,11 +11,11 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::{Entry, EntryKind, INTERRUPTED_TOOL_RESULT, SessionState, SessionStore};
 use kith_protocol::audit::{AuditDecision, ToolCallStatus};
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy};
-use kith_protocol::ids::{EntryId, ItemId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
+use kith_protocol::ids::{EntryId, ItemId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
-use kith_protocol::model::{Principal, Role as UserRole, WorkspaceKind};
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
+use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
+use kith_store::project_repo::ProjectRepository;
 use kith_store::{EventSequencer, SessionStatus, Store, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -26,31 +26,25 @@ use tokio_util::sync::CancellationToken;
 
 const T: i64 = 1_000;
 
-fn setup() -> (StoreHandle, Principal, Principal, SessionId) {
+fn setup() -> (StoreHandle, SessionId) {
     let store = Store::open_in_memory().unwrap();
-    let ws = WorkspaceId::new("ws1");
-    let dad_id = UserId::new("dad");
-    let mom_id = UserId::new("mom");
-    let dad_prof = ProfileId::new("dad-coding");
-    let mom_prof = ProfileId::new("mom-daily");
-
-    store.create_workspace_with_admin(&ws, WorkspaceKind::Household, "Home", "en", &dad_id, "Dad", T).unwrap();
-    let boot = Principal {
-        workspace_id: ws.clone(),
-        user_id: dad_id.clone(),
-        profile_id: ProfileId::new("boot"),
-        role: UserRole::Admin,
-    };
-    store.create_profile(&boot, &dad_id, &dad_prof, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), T).unwrap();
-    let dad = store.principal(&ws, &dad_id, &dad_prof).unwrap();
-    store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, 'Mom', 'member', 1000)", [mom_id.as_str(), ws.as_str()]).unwrap();
-    store.create_profile(&dad, &mom_id, &mom_prof, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), T).unwrap();
-    let mom = store.principal(&ws, &mom_id, &mom_prof).unwrap();
-
+    let project = ProjectId::new("project");
+    ProjectRepository::new(&store.conn).create(&project, "/tmp", "work", T).unwrap();
     let sid = SessionId::new("s1");
-    store.create_session(&mom, &sid, Some("/tmp"), Some("mock-1"), PermissionMode::Manual, None, None, T).unwrap();
-
-    (StoreHandle::spawn(store).unwrap(), dad, mom, sid)
+    OwnerSessionRepository::new(&store.conn)
+        .create(NewOwnerSession {
+            id: &sid,
+            project_id: &project,
+            parent_session_id: None,
+            subagent: None,
+            cwd: Some("/tmp"),
+            model: Some("mock-1"),
+            permission_mode: PermissionMode::Manual,
+            owner_config: Default::default(),
+            created_at: T,
+        })
+        .unwrap();
+    (StoreHandle::spawn(store).unwrap(), sid)
 }
 
 fn msg_entry(id: &str, parent: Option<&str>, role: Role, text: &str) -> Entry {
@@ -67,7 +61,7 @@ fn texts(msgs: &[Message]) -> Vec<String> {
 
 #[tokio::test]
 async fn append_and_load_linear_branch_and_track_leaf() {
-    let (handle, _dad, mom, sid) = setup();
+    let (handle, sid) = setup();
     let ss: Arc<dyn SessionStore> = Arc::new(handle.clone());
 
     ss.append(&sid, msg_entry("e1", None, Role::User, "hello")).await.unwrap();
@@ -89,13 +83,16 @@ async fn append_and_load_linear_branch_and_track_leaf() {
     assert_eq!(msgs[1].role, Role::Assistant);
 
     let sid_c = sid.clone();
-    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let meta = handle
+        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .await
+        .unwrap();
     assert_eq!(meta.leaf_entry_id, Some(EntryId::new("e3")));
 }
 
 #[tokio::test]
 async fn branching_loads_only_the_active_path() {
-    let (handle, _dad, _mom, sid) = setup();
+    let (handle, sid) = setup();
     let ss: Arc<dyn SessionStore> = Arc::new(handle);
 
     ss.append(&sid, msg_entry("e1", None, Role::User, "root")).await.unwrap();
@@ -121,7 +118,7 @@ async fn branching_loads_only_the_active_path() {
 
 #[tokio::test]
 async fn compaction_replaces_head_while_preserving_originals_and_sibling_branches() {
-    let (handle, _dad, _mom, sid) = setup();
+    let (handle, sid) = setup();
     let ss: Arc<dyn SessionStore> = Arc::new(handle);
 
     ss.append(&sid, msg_entry("e1", None, Role::User, "old user")).await.unwrap();
@@ -197,32 +194,24 @@ async fn compaction_replaces_head_while_preserving_originals_and_sibling_branche
 }
 
 #[tokio::test]
-async fn rejects_cross_session_parent_and_enforces_session_privacy() {
-    let (handle, dad, mom, sid1) = setup();
+async fn rejects_cross_session_parent_entries() {
+    let (handle, sid1) = setup();
     let sid2 = SessionId::new("s2");
-
-    // Admin (dad) cannot read mom's private session.
-    let sid1_c = sid1.clone();
-    let dad_c = dad.clone();
-    let res = handle.call(move |s| s.get_session(&dad_c, &sid1_c)).await;
-    assert!(matches!(res, Err(StoreError::NotFound("session"))));
-
-    // Dad cannot attach a subagent child session to mom's session.
-    let sid1_c = sid1.clone();
     let sid2_c = sid2.clone();
-    let dad_c = dad.clone();
-    let res = handle
-        .call(move |s| {
-            s.create_session(&dad_c, &sid2_c, None, None, PermissionMode::Plan, Some(&sid1_c), Some("explore"), T)
-        })
-        .await;
-    assert!(matches!(res, Err(StoreError::NotFound("parent session"))));
-
-    // Create a second session for mom and verify cross-session parent entry is rejected.
-    let sid2_c = sid2.clone();
-    let mom_c = mom.clone();
     handle
-        .call(move |s| s.create_session(&mom_c, &sid2_c, None, None, PermissionMode::Manual, None, None, T))
+        .call(move |s| {
+            OwnerSessionRepository::new(&s.conn).create(NewOwnerSession {
+                id: &sid2_c,
+                project_id: &ProjectId::new("project"),
+                parent_session_id: None,
+                subagent: None,
+                cwd: None,
+                model: None,
+                permission_mode: PermissionMode::Manual,
+                owner_config: Default::default(),
+                created_at: T,
+            })
+        })
         .await
         .unwrap();
 
@@ -237,7 +226,7 @@ async fn rejects_cross_session_parent_and_enforces_session_privacy() {
 
 #[tokio::test]
 async fn cloned_handles_serialize_concurrent_appends() {
-    let (handle, _dad, _mom, sid) = setup();
+    let (handle, sid) = setup();
     let mut tasks = Vec::new();
     for i in 0..10 {
         let h = handle.clone();
@@ -323,7 +312,7 @@ impl EventSink for CommitNotifySink {
 
 #[tokio::test]
 async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
-    let (handle, _dad, mom, sid) = setup();
+    let (handle, sid) = setup();
     let fast_done = Arc::new(Notify::new());
     let release_slow = Arc::new(Notify::new());
     let mut tools = ToolRegistry::new();
@@ -357,7 +346,10 @@ async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
 
     // Raw entries in SQLite: user, assistant(c1,c2), tool_result(c2), tool_result(c1), assistant("all done").
     let sid_c = sid.clone();
-    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let meta = handle
+        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .await
+        .unwrap();
     let leaf = meta.leaf_entry_id.clone().expect("leaf set");
     let sid_c = sid.clone();
     let leaf_c = leaf.clone();
@@ -401,7 +393,7 @@ async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
 
 #[tokio::test]
 async fn mid_batch_kill_preserves_already_completed_tool_results() {
-    let (handle, _dad, mom, sid) = setup();
+    let (handle, sid) = setup();
     let fast_done = Arc::new(Notify::new());
     let release_slow = Arc::new(Notify::new());
     let mut tools = ToolRegistry::new();
@@ -432,7 +424,10 @@ async fn mid_batch_kill_preserves_already_completed_tool_results() {
     // Reload from SQLite: raw entries only contain c2, while load_branch preserves c2 and
     // repairs dangling c1 with an "interrupted" error result in model tool_use order (L9).
     let sid_c = sid.clone();
-    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let meta = handle
+        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .await
+        .unwrap();
     let leaf = meta.leaf_entry_id.expect("leaf persisted");
     let sid_c = sid.clone();
     let leaf_c = leaf.clone();
@@ -462,7 +457,7 @@ async fn mid_batch_kill_preserves_already_completed_tool_results() {
 
 #[tokio::test]
 async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interrupted_status() {
-    let (handle, _dad, mom, sid) = setup();
+    let (handle, sid) = setup();
     // Simulate a crash immediately after the assistant requested two tools, before any result persisted.
     handle.append(&sid, msg_entry("e1", None, Role::User, "run tools")).await.unwrap();
     handle
@@ -494,7 +489,10 @@ async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interru
     let n = handle.call(|s| s.reconcile_interrupted_sessions(T + 2)).await.unwrap();
     assert_eq!(n, 1);
     let sid_c = sid.clone();
-    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let meta = handle
+        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .await
+        .unwrap();
     assert_eq!(meta.status, SessionStatus::Interrupted);
 
     // Reloading repairs both dangling tool_uses so a follow-up turn produces valid provider history.
@@ -541,7 +539,13 @@ async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interru
 
 #[tokio::test]
 async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
-    let (handle, dad, mom, sid) = setup();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
+    conn.execute_batch("INSERT INTO projects(id, root_path, name, created_at, last_used_at) VALUES ('project', '/repo', 'repo', 0, 0); INSERT INTO sessions(id, project_id, created_at, updated_at) VALUES ('session', 'project', 0, 0);").unwrap();
+    let handle = StoreHandle::spawn(kith_store::Store { conn }).unwrap();
+    let sid = SessionId::new("session");
+    let project = kith_protocol::ids::ProjectId::new("project");
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("notes.txt"), "hello audit").unwrap();
 
@@ -559,23 +563,26 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
         Arc::new(kith_core::agent::VecSink::default()),
     );
     agent.store = Some(Arc::new(handle.clone()));
-    agent.audit = Some(Arc::new(StoreToolAudit::new(handle.clone(), mom.clone())));
+    agent.audit = Some(Arc::new(StoreToolAudit::new(handle.clone())));
 
     let mut state = SessionState::new(sid.as_str(), dir.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
-    state.identity = Some(mom.clone());
+    state.project_id = Some(project.clone());
 
     agent.run_turn(&mut state, "read and write".into(), CancellationToken::new()).await.unwrap();
 
-    // Admin queries workspace audit stream (newest first). FIFO channel guarantees all queued audit writes completed.
-    let dad_c = dad.clone();
-    let recs = handle.call(move |s| s.list_tool_calls(&dad_c, None, 10)).await.unwrap();
+    let session_for_query = sid.clone();
+    let recs = handle
+        .call(move |s| {
+            kith_store::owner_audit_repo::OwnerAuditRepository::new(&s.conn).list_session(&session_for_query, 10)
+        })
+        .await
+        .unwrap();
     assert_eq!(recs.len(), 2);
 
     // Newest first: c2 (write, denied), then c1 (read, allowed).
     let write_rec = &recs[0];
     assert_eq!(write_rec.tool, "write");
-    assert_eq!(write_rec.user_id, mom.user_id);
-    assert_eq!(write_rec.profile_id, mom.profile_id);
+    assert_eq!(write_rec.project_id, project);
     assert_eq!(write_rec.decision, AuditDecision::Deny);
     assert_eq!(write_rec.decided_by, ResolvedBy::Human);
     assert_eq!(write_rec.status, ToolCallStatus::Denied);
@@ -593,7 +600,7 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
 
 #[tokio::test]
 async fn event_seq_is_separate_from_entries_seq_and_skips_ephemeral_deltas() {
-    let (handle, _dad, mom, sid) = setup();
+    let (handle, sid) = setup();
 
     // Write two entries so entries.seq = 1, 2.
     let sid_c = sid.clone();
@@ -664,7 +671,10 @@ async fn event_seq_is_separate_from_entries_seq_and_skips_ephemeral_deltas() {
 
     // Restarting the sequencer from stored last_event_seq continues monotonically at seq 6.
     let sid_c = sid.clone();
-    let meta = handle.call(move |s| s.get_session(&mom, &sid_c)).await.unwrap();
+    let meta = handle
+        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .await
+        .unwrap();
     assert_eq!(meta.last_event_seq, 5);
     let seqr_restarted = EventSequencer::new(sid.clone(), meta.last_event_seq);
     let next =

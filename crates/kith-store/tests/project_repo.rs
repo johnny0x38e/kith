@@ -7,7 +7,7 @@ use rusqlite::Connection;
 fn database() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
     conn
 }
 
@@ -40,4 +40,18 @@ fn project_ids_and_roots_cannot_collide_or_escape_layout() {
     assert!(repo.create(&ProjectId::new("two"), "/projects/one", "Duplicate root", 20).is_err());
     assert!(repo.create(&ProjectId::new("../outside"), "/outside", "Invalid ID", 20).is_err());
     assert_eq!(repo.list().unwrap().len(), 1);
+}
+
+#[test]
+fn registering_existing_root_keeps_identity_and_refreshes_last_use() {
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    let first = repo.register(&ProjectId::new("one"), "/repo", "Repo", 10).unwrap();
+    let again = repo.register(&ProjectId::new("two"), "/repo", "Renamed", 20).unwrap();
+    assert_eq!(again.id, first.id);
+    assert_eq!(again.created_at, 10);
+    assert_eq!(again.last_used_at, 20);
+    assert_eq!(again.name, "Repo");
+    assert_eq!(repo.list().unwrap().len(), 1);
+    assert!(repo.register(&ProjectId::new("one"), "/different", "Other", 30).is_err());
 }

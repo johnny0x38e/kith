@@ -20,12 +20,6 @@ macro_rules! id_type {
 }
 
 id_type!(
-    /// Top of the tenancy tree (personal / household / team).
-    WorkspaceId,
-    /// A person inside a workspace.
-    UserId,
-    /// A persona/config bundle owned by a user ("work", "coding", "kids-homework").
-    ProfileId,
     /// A registered project.
     ProjectId,
     SessionId,

@@ -29,6 +29,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 http-body-util = "0.1"
 kith-client = { workspace = true, features = ["native"] }
 tempfile.workspace = true

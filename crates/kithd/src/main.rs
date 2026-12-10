@@ -8,7 +8,7 @@
 //!   POST /v1/sessions/{id}/interrupt
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
-use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, ensure_personal_principal, load_or_create_token};
+use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, load_or_create_token};
 use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
@@ -80,7 +80,6 @@ async fn main() -> anyhow::Result<()> {
     let cli = parse_cli_args(std::env::args())?;
     let home = cli.home.unwrap_or_else(default_home);
     let store = open_and_reconcile_store(&home)?;
-    let principal = store.call(ensure_personal_principal).await?;
     let token = load_or_create_token(&home)?;
     let providers = load_provider_registry(&home)?;
 
@@ -104,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
     let sessions = SessionManager::new(store, session_cfg);
     let web_dir =
         cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
-    let mut auth = AuthConfig::local(token, principal);
+    let mut auth = AuthConfig::local(token);
     let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
     let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
@@ -137,10 +136,10 @@ mod tests {
     use super::*;
     use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
     use kith_protocol::event::ResolvedBy;
-    use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
-    use kith_protocol::model::{Principal, Role, WorkspaceKind};
-    use kith_protocol::permission::{PermissionMode, Risk};
-    use kith_protocol::profile::{TEMPLATE_DAILY, template_by_id};
+    use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
+    use kith_protocol::permission::Risk;
+    use kith_store::owner_audit_repo::OwnerAuditRepository;
+    use kith_store::owner_session_repo::OwnerSessionRepository;
     use kith_store::{SessionStatus, Store, layout::DataLayout};
 
     #[test]
@@ -167,71 +166,39 @@ mod tests {
     async fn startup_reconciles_interrupted_sessions_and_abandoned_tool_calls() {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path());
-        let ws = WorkspaceId::new("w1");
-        let uid = UserId::new("u1");
-        let pid = ProfileId::new("p1");
-
-        // Seed a DB with sessions and an unfinished tool call before kithd starts.
-        let p = {
-            let store = Store::open(layout.db_path()).unwrap();
-            store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Me", "en", &uid, "Me", 100).unwrap();
-            let boot = Principal {
-                workspace_id: ws.clone(),
-                user_id: uid.clone(),
-                profile_id: ProfileId::new("boot"),
-                role: Role::Admin,
-            };
-            store.create_profile(&boot, &uid, &pid, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), 100).unwrap();
-            let p = store.principal(&ws, &uid, &pid).unwrap();
-            for (sid, status) in [
-                ("s-idle", SessionStatus::Idle),
-                ("s-run", SessionStatus::Running),
-                ("s-wait", SessionStatus::WaitingPermission),
-                ("s-err", SessionStatus::Error),
-            ] {
-                let id = SessionId::new(sid);
-                store.create_session(&p, &id, None, None, PermissionMode::Manual, None, None, 100).unwrap();
-                store.set_session_status(&id, status, 100).unwrap();
-            }
-            store
-                .begin_tool_call(
-                    &p,
-                    &ToolCallRecord {
-                        id: "tc-orphan".into(),
-                        workspace_id: ws.clone(),
-                        user_id: uid.clone(),
-                        profile_id: pid.clone(),
-                        session_id: SessionId::new("s-run"),
-                        subagent: None,
-                        tool_call_id: ToolCallId::new("c1"),
-                        tool: "bash".into(),
-                        action: "bash.exec".into(),
-                        resource: "sleep 60".into(),
-                        risk: Risk::Exec,
-                        summary: "Run: sleep 60".into(),
-                        decision: AuditDecision::Allow,
-                        decided_by: ResolvedBy::Human,
-                        started_at: 100,
-                        status: ToolCallStatus::Started,
-                        finished_at: None,
-                        output_summary: None,
-                    },
-                )
-                .unwrap();
-            p
-        };
-
+        let conn = rusqlite::Connection::open(layout.db_path()).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+        conn.execute_batch("INSERT INTO schema_migrations(version,applied_at) VALUES ('0001_init',0); INSERT INTO projects(id,root_path,name,created_at,last_used_at) VALUES ('p','/repo','repo',0,0); INSERT INTO sessions(id,project_id,status,created_at,updated_at) VALUES ('s-idle','p','idle',0,0),('s-run','p','running',0,0),('s-wait','p','waiting_permission',0,0),('s-err','p','error',0,0);").unwrap();
+        let store = Store { conn };
+        OwnerAuditRepository::new(&store.conn)
+            .begin(&ToolCallRecord {
+                id: "tc-orphan".into(),
+                project_id: ProjectId::new("p"),
+                session_id: SessionId::new("s-run"),
+                subagent: None,
+                tool_call_id: ToolCallId::new("c1"),
+                tool: "bash".into(),
+                action: "bash.exec".into(),
+                resource: "sleep 60".into(),
+                risk: Risk::Exec,
+                summary: "Run: sleep 60".into(),
+                decision: AuditDecision::Allow,
+                decided_by: ResolvedBy::Human,
+                started_at: 100,
+                status: ToolCallStatus::Started,
+                finished_at: None,
+                output_summary: None,
+            })
+            .unwrap();
+        drop(store);
         let handle = open_and_reconcile_store(dir.path()).unwrap();
-        let p_c = p.clone();
         let (statuses, calls) = handle
             .call(move |s| {
-                let statuses = [
-                    s.get_session(&p_c, &SessionId::new("s-idle"))?.status,
-                    s.get_session(&p_c, &SessionId::new("s-run"))?.status,
-                    s.get_session(&p_c, &SessionId::new("s-wait"))?.status,
-                    s.get_session(&p_c, &SessionId::new("s-err"))?.status,
-                ];
-                let calls = s.list_tool_calls(&p_c, None, 10)?;
+                let sessions = OwnerSessionRepository::new(&s.conn);
+                let statuses = ["s-idle", "s-run", "s-wait", "s-err"]
+                    .map(|id| sessions.get(&SessionId::new(id)).unwrap().unwrap().status);
+                let calls = OwnerAuditRepository::new(&s.conn).list_session(&SessionId::new("s-run"), 10)?;
                 Ok((statuses, calls))
             })
             .await

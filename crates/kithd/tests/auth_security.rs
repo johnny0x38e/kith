@@ -5,10 +5,11 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kithd::auth::{AuthConfig, ensure_personal_principal, load_or_create_token, token_path};
-use kithd::open_and_reconcile_store;
+use kith_store::{Store, StoreHandle};
+use kithd::auth::{AuthConfig, load_or_create_token, token_path};
 use kithd::routes::{AppState, CreateSessionResponse, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -23,8 +24,10 @@ struct AuthTestEnv {
 impl AuthTestEnv {
     async fn new(outcomes: Vec<FakeOutcome>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let store = open_and_reconcile_store(tmp.path()).unwrap();
-        let principal = store.call(ensure_personal_principal).await.unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+        let store = StoreHandle::spawn(Store { conn }).unwrap();
         let token = load_or_create_token(tmp.path()).unwrap();
 
         #[cfg(unix)]
@@ -37,7 +40,7 @@ impl AuthTestEnv {
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
         cfg.default_cwd = tmp.path().to_path_buf();
         let sessions = SessionManager::new(store, cfg);
-        let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone(), principal));
+        let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
         Self { app, token, sessions, _tmp: tmp }
     }
 
@@ -53,7 +56,7 @@ impl AuthTestEnv {
 }
 
 #[tokio::test]
-async fn bearer_token_resolves_principal_and_rejects_invalid_credentials() {
+async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let env = AuthTestEnv::new(vec![FakeOutcome::text("hi local")]).await;
 
     // Public endpoints work without Authorization when Host is loopback.
@@ -91,7 +94,7 @@ async fn bearer_token_resolves_principal_and_rejects_invalid_credentials() {
     let (status, _, _) = env.call(req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Valid token -> 201 and resolves the bootstrapped local principal.
+    // Valid token creates a project session.
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
@@ -103,7 +106,7 @@ async fn bearer_token_resolves_principal_and_rejects_invalid_credentials() {
     let (status, _, body) = env.call(req).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(created.profile_id.as_str(), "default");
+    assert!(!created.project_id.as_str().is_empty());
 
     // Send a message with the same token.
     let req = Request::builder()

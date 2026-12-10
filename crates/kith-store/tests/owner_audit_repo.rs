@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use kith_protocol::audit::{AuditDecision, OwnerToolCallRecord, ToolCallStatus};
+use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::event::ResolvedBy;
 use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
 use kith_protocol::permission::Risk;
@@ -10,13 +10,13 @@ use rusqlite::Connection;
 fn database() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-    conn.execute_batch(include_str!("../migrations/0001_single_owner.sql")).unwrap();
+    conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
     conn.execute_batch("INSERT INTO projects(id,root_path,name,created_at,last_used_at) VALUES ('p','/p','P',0,0); INSERT INTO sessions(id,project_id,created_at,updated_at) VALUES ('s','p',0,0);").unwrap();
     conn
 }
 
-fn record(id: &str) -> OwnerToolCallRecord {
-    OwnerToolCallRecord {
+fn record(id: &str) -> ToolCallRecord {
+    ToolCallRecord {
         id: id.into(),
         project_id: ProjectId::new("p"),
         session_id: SessionId::new("s"),

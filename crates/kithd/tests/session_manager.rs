@@ -7,10 +7,8 @@ use kith_core::provider::{
     ProviderStream,
 };
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, StopReason};
-use kith_protocol::ids::{ProfileId, SessionId, UserId, WorkspaceId};
-use kith_protocol::model::{Principal, Role, WorkspaceKind};
-use kith_protocol::permission::{PermissionMode, PermissionReply, RuleScope};
-use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, template_by_id};
+use kith_protocol::ids::{ProjectId, SessionId};
+use kith_protocol::permission::{PermissionMode, PermissionReply};
 use kith_store::{SessionStatus, Store, StoreHandle};
 use kithd::session::{
     CreateSessionParams, EventSubscription, SendDisposition, SessionError, SessionManager, SessionManagerConfig,
@@ -23,8 +21,6 @@ use tokio::sync::{Notify, mpsc};
 
 struct TestEnv {
     store: StoreHandle,
-    admin: Principal,
-    member: Principal,
     _tmp: tempfile::TempDir,
     work_dir: std::path::PathBuf,
 }
@@ -36,38 +32,14 @@ impl TestEnv {
         std::fs::create_dir_all(&work_dir).unwrap();
 
         let store = Store::open_in_memory().unwrap();
-        let ws = WorkspaceId::new("w1");
-        let admin_uid = UserId::new("u-admin");
-        let member_uid = UserId::new("u-member");
-        let admin_pid = ProfileId::new("p-admin");
-        let member_pid = ProfileId::new("p-member");
-
-        store
-            .create_workspace_with_admin(&ws, WorkspaceKind::Household, "Home", "en", &admin_uid, "Admin", 100)
-            .unwrap();
-        let boot = Principal {
-            workspace_id: ws.clone(),
-            user_id: admin_uid.clone(),
-            profile_id: ProfileId::new("boot"),
-            role: Role::Admin,
-        };
-        store
-            .create_profile(&boot, &admin_uid, &admin_pid, "coding", &template_by_id(TEMPLATE_CODING).unwrap(), 100)
-            .unwrap();
-        store.conn.execute("INSERT INTO users(id, workspace_id, display_name, role, created_at) VALUES (?1, ?2, 'Member', 'member', 100)", [member_uid.as_str(), ws.as_str()]).unwrap();
-        store
-            .create_profile(&boot, &member_uid, &member_pid, "daily", &template_by_id(TEMPLATE_DAILY).unwrap(), 100)
-            .unwrap();
-
-        let admin = store.principal(&ws, &admin_uid, &admin_pid).unwrap();
-        let member = store.principal(&ws, &member_uid, &member_pid).unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
-        Self { store: handle, admin, member, _tmp: tmp, work_dir }
+        Self { store: handle, _tmp: tmp, work_dir }
     }
 
     fn manager(&self, provider: Arc<dyn Provider>) -> SessionManager {
         let mut cfg = SessionManagerConfig::new(provider);
         cfg.default_cwd = self.work_dir.clone();
+        cfg.data_layout = Some(kith_store::layout::DataLayout::new(self._tmp.path()));
         SessionManager::new(self.store.clone(), cfg)
     }
 }
@@ -151,27 +123,15 @@ async fn collect_until_turn_finished(sub: &mut EventSubscription) -> Vec<EventEn
 }
 
 #[tokio::test]
-async fn create_session_applies_profile_defaults_and_enforces_tenancy() {
+async fn create_session_applies_owner_defaults_and_registers_project() {
     let env = TestEnv::new();
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![])));
-
-    let meta = mgr.create_session(&env.member, CreateSessionParams::default()).await.unwrap();
-    assert_eq!(meta.user_id, env.member.user_id);
-    assert_eq!(meta.profile_id, env.member.profile_id);
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
     assert_eq!(meta.status, SessionStatus::Idle);
-    assert_eq!(meta.permission_mode, template_by_id(TEMPLATE_DAILY).unwrap().config.permissions.mode);
-
-    // Sessions are private to their owner, even from workspace admins.
+    assert_eq!(meta.permission_mode, PermissionMode::Manual);
+    assert_eq!(mgr.snapshot(&meta.id).await.unwrap().project_id, meta.project_id);
     assert!(matches!(
-        mgr.snapshot(&env.admin, &meta.id).await,
-        Err(SessionError::Store(kith_store::StoreError::NotFound(_)))
-    ));
-    assert!(matches!(
-        mgr.send_message(&env.admin, &meta.id, "hi".into()).await,
-        Err(SessionError::Store(kith_store::StoreError::NotFound(_)))
-    ));
-    assert!(matches!(
-        mgr.subscribe(&env.admin, &meta.id, None).await,
+        mgr.snapshot(&SessionId::new("missing")).await,
         Err(SessionError::Store(kith_store::StoreError::NotFound(_)))
     ));
 }
@@ -186,10 +146,10 @@ async fn background_turn_persists_durable_events_and_broadcasts_all_in_order() {
     ])]));
     let mgr = env.manager(provider);
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut live = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut live = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    let disp = mgr.send_message(&env.admin, &meta.id, "greet me".into()).await.unwrap();
+    let disp = mgr.send_message(&meta.id, "greet me".into()).await.unwrap();
     assert_eq!(disp, SendDisposition::Started);
 
     let events = collect_until_turn_finished(&mut live).await;
@@ -215,7 +175,7 @@ async fn background_turn_persists_durable_events_and_broadcasts_all_in_order() {
         assert_eq!(p.event, l.event);
     }
 
-    let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.status, SessionStatus::Idle);
     assert_eq!(snap.messages.len(), 2);
     assert_eq!(snap.messages[0].text(), "greet me");
@@ -229,10 +189,10 @@ async fn client_disconnect_does_not_stop_turn_and_reconnect_replays_cleanly() {
     let (provider, started, release) = GatedProvider::new();
     let mgr = env.manager(provider);
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.admin, &meta.id, "keep going".into()).await.unwrap();
+    mgr.send_message(&meta.id, "keep going".into()).await.unwrap();
 
     // Wait until the first delta arrives, then disconnect (drop the subscriber).
     let last_seen = loop {
@@ -249,13 +209,13 @@ async fn client_disconnect_does_not_stop_turn_and_reconnect_replays_cleanly() {
     mgr.wait_idle(&meta.id).await;
 
     // Session finished and persisted its full answer despite the client disconnect.
-    let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.status, SessionStatus::Idle);
     assert_eq!(snap.messages.len(), 2);
     assert_eq!(snap.messages[1].text(), "part-1 part-2");
 
     // Reconnecting with `Last-Event-ID = last_seen` replays all remaining durable events.
-    let mut reconnected = mgr.subscribe(&env.admin, &meta.id, Some(last_seen)).await.unwrap();
+    let mut reconnected = mgr.subscribe(&meta.id, Some(last_seen)).await.unwrap();
     let tail = collect_until_turn_finished(&mut reconnected).await;
     assert!(!tail.is_empty());
     assert!(tail.iter().all(|e| e.seq > last_seen && e.event.is_durable()));
@@ -274,10 +234,10 @@ async fn slow_subscriber_receives_resync_required() {
     cfg.event_channel_capacity = 2;
     let mgr = SessionManager::new(env.store.clone(), cfg);
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut slow_sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut slow_sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.admin, &meta.id, "spam".into()).await.unwrap();
+    mgr.send_message(&meta.id, "spam".into()).await.unwrap();
     mgr.wait_idle(&meta.id).await;
 
     let err = slow_sub.recv().await.unwrap_err();
@@ -295,15 +255,12 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     let mgr = env.manager(provider);
 
     let meta = mgr
-        .create_session(
-            &env.admin,
-            CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() },
-        )
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
         .await
         .unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.admin, &meta.id, "write note".into()).await.unwrap();
+    mgr.send_message(&meta.id, "write note".into()).await.unwrap();
 
     // Wait for PermissionRequested.
     let perm_req = loop {
@@ -316,7 +273,7 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     // Snapshot reflects the pending prompt (poll briefly for status transition after sink emit).
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+            let snap = mgr.snapshot(&meta.id).await.unwrap();
             if snap.status == SessionStatus::WaitingPermission && snap.pending_permissions.len() == 1 {
                 assert_eq!(snap.pending_permissions[0].id, perm_req.id);
                 break;
@@ -327,7 +284,7 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     .await
     .unwrap();
 
-    mgr.resolve_permission(&env.admin, &meta.id, &perm_req.id, PermissionReply::AllowOnce).await.unwrap();
+    mgr.resolve_permission(&meta.id, &perm_req.id, PermissionReply::AllowOnce).await.unwrap();
 
     let rest = collect_until_turn_finished(&mut sub).await;
     mgr.wait_idle(&meta.id).await;
@@ -337,14 +294,18 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     )));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved!");
 
-    let p = env.admin.clone();
-    let calls = env.store.call(move |s| s.list_tool_calls(&p, None, 10)).await.unwrap();
+    let sid = meta.id.clone();
+    let calls = env
+        .store
+        .call(move |s| kith_store::owner_audit_repo::OwnerAuditRepository::new(&s.conn).list_session(&sid, 10))
+        .await
+        .unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool, "write");
 }
 
 #[tokio::test]
-async fn interrupt_cancels_pending_approval_and_member_cannot_grant_workspace_rule() {
+async fn interrupt_cancels_pending_approval() {
     let env = TestEnv::new();
     let target = env.work_dir.join("blocked.txt");
     let provider = Arc::new(FakeProvider::new(vec![
@@ -354,15 +315,12 @@ async fn interrupt_cancels_pending_approval_and_member_cannot_grant_workspace_ru
     let mgr = env.manager(provider);
 
     let meta = mgr
-        .create_session(
-            &env.member,
-            CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() },
-        )
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
         .await
         .unwrap();
-    let mut sub = mgr.subscribe(&env.member, &meta.id, None).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.member, &meta.id, "write blocked".into()).await.unwrap();
+    mgr.send_message(&meta.id, "write blocked".into()).await.unwrap();
 
     let perm_req = loop {
         let ev = tokio::time::timeout(Duration::from_secs(5), sub.recv()).await.unwrap().unwrap();
@@ -374,7 +332,7 @@ async fn interrupt_cancels_pending_approval_and_member_cannot_grant_workspace_ru
     // Wait until the approver has registered the pending request.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let snap = mgr.snapshot(&env.member, &meta.id).await.unwrap();
+            let snap = mgr.snapshot(&meta.id).await.unwrap();
             if !snap.pending_permissions.is_empty() {
                 break;
             }
@@ -384,20 +342,8 @@ async fn interrupt_cancels_pending_approval_and_member_cannot_grant_workspace_ru
     .await
     .unwrap();
 
-    // Non-admin member cannot grant a workspace-wide AllowAlways rule.
-    let err = mgr
-        .resolve_permission(
-            &env.member,
-            &meta.id,
-            &perm_req.id,
-            PermissionReply::AllowAlways { rule_scope: RuleScope::Workspace, pattern: "*".into() },
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(err, SessionError::Forbidden(_)));
-
     // Interrupt cancels the pending approval cleanly.
-    assert!(mgr.interrupt(&env.member, &meta.id).await.unwrap());
+    assert!(mgr.interrupt(&meta.id).await.unwrap());
     let rest = collect_until_turn_finished(&mut sub).await;
     mgr.wait_idle(&meta.id).await;
 
@@ -410,7 +356,7 @@ async fn interrupt_cancels_pending_approval_and_member_cannot_grant_workspace_ru
         Some(AgentEvent::TurnFinished { reason: StopReason::Interrupted })
     ));
     assert!(!target.exists());
-    let snap = mgr.snapshot(&env.member, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.status, SessionStatus::Interrupted);
     assert!(snap.pending_permissions.is_empty());
 }
@@ -421,13 +367,13 @@ async fn follow_up_queues_behind_active_turn_and_runs_automatically() {
     let (provider, started, release) = GatedProvider::new();
     let mgr = env.manager(provider);
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    assert_eq!(mgr.send_message(&env.admin, &meta.id, "first".into()).await.unwrap(), SendDisposition::Started);
+    assert_eq!(mgr.send_message(&meta.id, "first".into()).await.unwrap(), SendDisposition::Started);
     started.notified().await;
 
-    assert_eq!(mgr.send_message(&env.admin, &meta.id, "second".into()).await.unwrap(), SendDisposition::Queued);
+    assert_eq!(mgr.send_message(&meta.id, "second".into()).await.unwrap(), SendDisposition::Queued);
 
     release.notify_one();
     let first_events = collect_until_turn_finished(&mut sub).await;
@@ -443,7 +389,7 @@ async fn follow_up_queues_behind_active_turn_and_runs_automatically() {
         Some(AgentEvent::TurnFinished { reason: StopReason::EndTurn })
     ));
 
-    let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.messages.len(), 4);
     assert_eq!(snap.messages[0].text(), "first");
     assert_eq!(snap.messages[1].text(), "part-1 part-2");
@@ -457,13 +403,13 @@ async fn send_now_interrupts_active_turn_and_delivers_urgent_prompt() {
     let (provider, started, _release) = GatedProvider::new();
     let mgr = env.manager(provider);
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    assert_eq!(mgr.send_message(&env.admin, &meta.id, "slow".into()).await.unwrap(), SendDisposition::Started);
+    assert_eq!(mgr.send_message(&meta.id, "slow".into()).await.unwrap(), SendDisposition::Started);
     started.notified().await;
 
-    assert_eq!(mgr.send_now(&env.admin, &meta.id, "urgent".into()).await.unwrap(), SendDisposition::Queued);
+    assert_eq!(mgr.send_now(&meta.id, "urgent".into()).await.unwrap(), SendDisposition::Queued);
 
     let interrupted = collect_until_turn_finished(&mut sub).await;
     let urgent = collect_until_turn_finished(&mut sub).await;
@@ -475,7 +421,7 @@ async fn send_now_interrupts_active_turn_and_delivers_urgent_prompt() {
     ));
     assert!(matches!(urgent.last().map(|e| &e.event), Some(AgentEvent::TurnFinished { reason: StopReason::EndTurn })));
 
-    let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.status, SessionStatus::Idle);
     assert_eq!(snap.messages.last().unwrap().text(), "turn-1-reply");
 }
@@ -485,17 +431,17 @@ async fn provider_error_emits_error_and_marks_session_error() {
     let env = TestEnv::new();
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![FakeOutcome::auth()])));
 
-    let meta = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.admin, &meta.id, "hi".into()).await.unwrap();
+    mgr.send_message(&meta.id, "hi".into()).await.unwrap();
     let events = collect_until_turn_finished(&mut sub).await;
     mgr.wait_idle(&meta.id).await;
 
     assert!(events.iter().any(|e| matches!(&e.event, AgentEvent::Error { message } if message.contains("401"))));
     assert!(matches!(events.last().map(|e| &e.event), Some(AgentEvent::TurnFinished { reason: StopReason::Error })));
 
-    let snap = mgr.snapshot(&env.admin, &meta.id).await.unwrap();
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
     assert_eq!(snap.status, SessionStatus::Error);
 }
 
@@ -506,20 +452,20 @@ async fn resumed_session_in_fresh_manager_continues_without_id_collision() {
     let first_last_seq: u64;
     {
         let mgr1 = env.manager(Arc::new(FakeProvider::new(vec![FakeOutcome::text("first reply")])));
-        let meta = mgr1.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
+        let meta = mgr1.create_session(CreateSessionParams::default()).await.unwrap();
         sid = meta.id.clone();
-        mgr1.send_message(&env.admin, &sid, "hello 1".into()).await.unwrap();
+        mgr1.send_message(&sid, "hello 1".into()).await.unwrap();
         mgr1.wait_idle(&sid).await;
-        first_last_seq = mgr1.snapshot(&env.admin, &sid).await.unwrap().last_event_seq;
+        first_last_seq = mgr1.snapshot(&sid).await.unwrap().last_event_seq;
         assert!(first_last_seq > 0);
     }
 
     // Fresh SessionManager over the same SQLite store simulates a daemon restart.
     let provider2 = Arc::new(FakeProvider::new(vec![FakeOutcome::text("second reply")]));
     let mgr2 = env.manager(Arc::clone(&provider2) as Arc<dyn Provider>);
-    let mut sub = mgr2.subscribe(&env.admin, &sid, Some(first_last_seq)).await.unwrap();
+    let mut sub = mgr2.subscribe(&sid, Some(first_last_seq)).await.unwrap();
 
-    mgr2.send_message(&env.admin, &sid, "hello 2".into()).await.unwrap();
+    mgr2.send_message(&sid, "hello 2".into()).await.unwrap();
     let events = collect_until_turn_finished(&mut sub).await;
     mgr2.wait_idle(&sid).await;
 
@@ -534,7 +480,7 @@ async fn resumed_session_in_fresh_manager_continues_without_id_collision() {
     assert_eq!(reqs[0].messages[1].text(), "first reply");
     assert_eq!(reqs[0].messages[2].text(), "hello 2");
 
-    let snap = mgr2.snapshot(&env.admin, &sid).await.unwrap();
+    let snap = mgr2.snapshot(&sid).await.unwrap();
     assert_eq!(snap.messages.len(), 4);
     assert_eq!(snap.messages[3].text(), "second reply");
 }
@@ -550,15 +496,12 @@ async fn steer_injects_into_running_turn_at_next_step_boundary() {
     let mgr = env.manager(Arc::clone(&provider) as Arc<dyn Provider>);
 
     let meta = mgr
-        .create_session(
-            &env.admin,
-            CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() },
-        )
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
         .await
         .unwrap();
-    let mut sub = mgr.subscribe(&env.admin, &meta.id, None).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
 
-    mgr.send_message(&env.admin, &meta.id, "do step 1".into()).await.unwrap();
+    mgr.send_message(&meta.id, "do step 1".into()).await.unwrap();
 
     // Wait until step 1 pauses on approval, then steer before approving.
     let perm_req = loop {
@@ -569,7 +512,7 @@ async fn steer_injects_into_running_turn_at_next_step_boundary() {
     };
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if !mgr.snapshot(&env.admin, &meta.id).await.unwrap().pending_permissions.is_empty() {
+            if !mgr.snapshot(&meta.id).await.unwrap().pending_permissions.is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -578,8 +521,8 @@ async fn steer_injects_into_running_turn_at_next_step_boundary() {
     .await
     .unwrap();
 
-    assert_eq!(mgr.steer(&env.admin, &meta.id, "also mention Rust".into()).await.unwrap(), SendDisposition::Queued);
-    mgr.resolve_permission(&env.admin, &meta.id, &perm_req.id, PermissionReply::AllowOnce).await.unwrap();
+    assert_eq!(mgr.steer(&meta.id, "also mention Rust".into()).await.unwrap(), SendDisposition::Queued);
+    mgr.resolve_permission(&meta.id, &perm_req.id, PermissionReply::AllowOnce).await.unwrap();
 
     let rest = collect_until_turn_finished(&mut sub).await;
     mgr.wait_idle(&meta.id).await;
@@ -598,29 +541,38 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
     let sid = SessionId::new("s-old");
     env.store
         .call({
-            let principal = env.admin.clone();
             let sid = sid.clone();
             move |store| {
-                store.create_session(
-                    &principal,
-                    &sid,
-                    None,
-                    Some("unconfigured/unconfigured"),
-                    PermissionMode::Manual,
-                    None,
-                    None,
+                let project = ProjectId::new("project");
+                kith_store::project_repo::ProjectRepository::new(&store.conn).create(
+                    &project,
+                    "/unconfigured",
+                    "repo",
                     100,
+                )?;
+                kith_store::owner_session_repo::OwnerSessionRepository::new(&store.conn).create(
+                    kith_store::owner_session_repo::NewOwnerSession {
+                        id: &sid,
+                        project_id: &project,
+                        parent_session_id: None,
+                        subagent: None,
+                        cwd: None,
+                        model: Some("unconfigured/unconfigured"),
+                        permission_mode: PermissionMode::Manual,
+                        owner_config: Default::default(),
+                        created_at: 100,
+                    },
                 )
             }
         })
         .await
         .unwrap();
 
-    let listed = mgr.list_sessions(&env.admin, None, 10).await.unwrap();
+    let listed = mgr.list_sessions(None, 10).await.unwrap();
     let row = listed.iter().find(|session| session.id == sid).unwrap();
     assert_eq!(row.model.as_deref(), Some("fake/mock-1"));
 
-    mgr.send_message(&env.admin, &sid, "hi".into()).await.unwrap();
+    mgr.send_message(&sid, "hi".into()).await.unwrap();
     mgr.wait_idle(&sid).await;
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 1);
@@ -628,102 +580,57 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
 }
 
 #[tokio::test]
-async fn memory_plugin_toggle_controls_tools_and_prompt_injection() {
-    use kith_protocol::memory::{MemoryScope, MemorySource};
-    use kith_protocol::plugins;
+async fn owner_memory_setting_controls_tools_and_prompt_injection() {
+    use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
+    use kith_protocol::memory::MemoryScope;
+    use kith_store::BuiltinMemoryPlugin;
 
     let env = TestEnv::new();
-    let admin = env.admin.clone();
-    env.store
-        .call(move |s| {
-            s.add_memory(
-                &admin,
-                "m-toggle",
-                MemoryScope::User,
-                "喜欢简洁回答",
-                &[],
-                MemorySource::User,
-                None,
-                None,
-                None,
-                10,
-            )
-        })
-        .await
-        .unwrap();
-
-    let no_mem_pid = ProfileId::new("p-no-mem");
-    let admin_p = env.admin.clone();
-    let no_mem_pid_clone = no_mem_pid.clone();
-    env.store
-        .call(move |s| {
-            let mut tmpl = template_by_id(TEMPLATE_CODING).unwrap();
-            tmpl.config.plugins.insert(plugins::MEMORY.into(), kith_protocol::profile::PluginSetting::off());
-            s.create_profile(&admin_p, &admin_p.user_id, &no_mem_pid_clone, "no-memory", &tmpl, 10)
-        })
-        .await
-        .unwrap();
-
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("on"), FakeOutcome::text("off")]));
-    let mgr = env.manager(Arc::clone(&provider) as Arc<dyn Provider>);
-
-    let s_on = mgr.create_session(&env.admin, CreateSessionParams::default()).await.unwrap();
-    mgr.send_message(&env.admin, &s_on.id, "hi".into()).await.unwrap();
-    mgr.wait_idle(&s_on.id).await;
-
-    let mut no_mem_principal = env.admin.clone();
-    no_mem_principal.profile_id = no_mem_pid;
-    let s_off = mgr.create_session(&no_mem_principal, CreateSessionParams::default()).await.unwrap();
-    mgr.send_message(&no_mem_principal, &s_off.id, "hi".into()).await.unwrap();
-    mgr.wait_idle(&s_off.id).await;
-
-    let reqs = provider.requests();
-    assert_eq!(reqs.len(), 2);
-    assert!(reqs[0].system.contains("喜欢简洁回答"));
-    assert!(reqs[0].tools.iter().any(|t| t.name == "memory.search"));
-    assert!(reqs[0].tools.iter().any(|t| t.name == "memory.remember"));
-
-    assert!(!reqs[1].system.contains("喜欢简洁回答"));
-    assert!(reqs[1].tools.iter().all(|t| !t.name.starts_with("memory.")));
+    let mgr = env.manager(provider.clone());
+    let on = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let plugin =
+        BuiltinMemoryPlugin::new(env.store.clone(), Some(kith_store::layout::DataLayout::new(env._tmp.path())));
+    plugin
+        .provider()
+        .remember(
+            &MemoryContext { project: on.project_id.clone(), auto_adopt: true },
+            MemoryScope::Global,
+            "喜欢简洁回答".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    mgr.send_message(&on.id, "hi".into()).await.unwrap();
+    mgr.wait_idle(&on.id).await;
+    std::fs::write(env._tmp.path().join("config.toml"), "[memory]\nenabled = false\n").unwrap();
+    let off = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    mgr.send_message(&off.id, "hi".into()).await.unwrap();
+    mgr.wait_idle(&off.id).await;
+    let requests = provider.requests();
+    assert!(requests[0].system.contains("喜欢简洁回答"));
+    assert!(requests[0].tools.iter().any(|t| t.name == "memory.search"));
+    assert!(!requests[1].system.contains("喜欢简洁回答"));
+    assert!(requests[1].tools.iter().all(|t| !t.name.starts_with("memory.")));
 }
 
 #[tokio::test]
-async fn compaction_uses_profile_compaction_model_and_precompact_writes_pending_memory() {
+async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_memory() {
     use kith_core::compaction::CompactionPolicy;
     use kith_core::provider::ProviderRegistry;
     use kith_protocol::event::{ItemDone, ItemStart};
     use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
-    use kith_protocol::profile::PluginSetting;
     use kith_store::layout::DataLayout;
-    use kith_store::memory_markdown::memory_markdown_path;
+    use kith_store::owner_memory_markdown::path as memory_markdown_path;
 
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
     let raw_store = Store::open(layout.db_path()).unwrap();
-    let ws = WorkspaceId::new("w1");
-    let uid = UserId::new("u1");
-    let pid = ProfileId::new("p1");
-    raw_store.create_workspace_with_admin(&ws, WorkspaceKind::Personal, "Home", "en", &uid, "Johnny", 1).unwrap();
-    let boot = Principal {
-        workspace_id: ws.clone(),
-        user_id: uid.clone(),
-        profile_id: ProfileId::new("boot"),
-        role: Role::Admin,
-    };
-    let mut tmpl = template_by_id(TEMPLATE_CODING).unwrap();
-    tmpl.config.model.compaction_model = Some("cheap/mini-1".into());
-    tmpl.config.limits.compact_cap_tokens = Some(120);
-    tmpl.config.memory.auto_adopt = false;
-    raw_store.create_profile(&boot, &uid, &pid, "coding", &tmpl, 1).unwrap();
-    let principal = raw_store.principal(&ws, &uid, &pid).unwrap();
-
-    // Second profile with compaction_model set, but memory plugin disabled.
-    let pid_no_mem = ProfileId::new("p2");
-    let mut tmpl_no_mem = tmpl.clone();
-    tmpl_no_mem.config.plugins.insert(kith_protocol::plugins::MEMORY.into(), PluginSetting::off());
-    raw_store.create_profile(&boot, &uid, &pid_no_mem, "no-mem", &tmpl_no_mem, 1).unwrap();
-    let principal_no_mem = raw_store.principal(&ws, &uid, &pid_no_mem).unwrap();
-
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n",
+    )
+    .unwrap();
     let store = StoreHandle::spawn(raw_store).unwrap();
 
     let main_provider = Arc::new(FakeProvider::new(vec![
@@ -738,7 +645,7 @@ async fn compaction_uses_profile_compaction_model_and_precompact_writes_pending_
     // 3. Compaction summary (session 2 — memory disabled, so no PreCompact extraction call)
     let cheap_provider = Arc::new(FakeProvider::new(vec![
         FakeOutcome::text(
-            r#"{"memories":[{"scope":"profile","content":"Always run just ci before pushing","tags":["ci"]}]}"#,
+            r#"{"memories":[{"scope":"project","content":"Always run just ci before pushing","tags":["ci"]}]}"#,
         ),
         FakeOutcome::text("## Goal\nShip K-073\n## Next step\nVerify tests"),
         FakeOutcome::text("## Goal\nNo-memory session summary"),
@@ -752,12 +659,12 @@ async fn compaction_uses_profile_compaction_model_and_precompact_writes_pending_
     let mgr = SessionManager::new(store.clone(), cfg);
 
     // Session 1: memory enabled + compaction_model = cheap/mini-1.
-    let meta = mgr.create_session(&principal, CreateSessionParams::default()).await.unwrap();
-    let mut sub = mgr.subscribe(&principal, &meta.id, None).await.unwrap();
-    mgr.send_message(&principal, &meta.id, "alpha ".repeat(140)).await.unwrap();
+    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
+    mgr.send_message(&meta.id, "alpha ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub).await;
 
-    mgr.send_message(&principal, &meta.id, "short second turn".into()).await.unwrap();
+    mgr.send_message(&meta.id, "short second turn".into()).await.unwrap();
     let events = collect_until_turn_finished(&mut sub).await;
     assert!(events.iter().any(|e| matches!(e.event, AgentEvent::ItemStarted { item: ItemStart::Compaction, .. })));
     assert!(
@@ -765,26 +672,37 @@ async fn compaction_uses_profile_compaction_model_and_precompact_writes_pending_
     );
 
     // Candidate memory written by PreCompact hook as pending_review with session provenance.
-    let p_check = principal.clone();
-    let memories = store.call(move |s| s.list_memories(&p_check, None, true, 20)).await.unwrap();
+    let project = meta.project_id.clone();
+    let memories = store
+        .call(move |s| {
+            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(&project, None, true, 20)
+        })
+        .await
+        .unwrap();
     assert_eq!(memories.len(), 1);
-    assert_eq!(memories[0].scope, MemoryScope::Profile);
+    assert_eq!(memories[0].scope, MemoryScope::Project);
     assert_eq!(memories[0].content, "Always run just ci before pushing");
     assert_eq!(memories[0].status, MemoryStatus::PendingReview);
     assert_eq!(memories[0].source, MemorySource::Agent);
-    assert_eq!(memories[0].provenance.session_id.as_ref(), Some(&meta.id));
-    assert_eq!(memories[0].provenance.note.as_deref(), Some("pre_compact"));
+    assert_eq!(memories[0].source_session_id.as_ref(), Some(&meta.id));
+    assert_eq!(memories[0].source_note.as_deref(), Some("pre_compact"));
 
-    let md = std::fs::read_to_string(memory_markdown_path(&layout, &principal, MemoryScope::Profile).unwrap()).unwrap();
+    let md = std::fs::read_to_string(memory_markdown_path(&layout, &meta.project_id, MemoryScope::Project).unwrap())
+        .unwrap();
     assert!(md.contains("Always run just ci before pushing"));
 
     // Session 2: memory disabled -> compaction still uses cheap/mini-1 to summarize, skips extraction.
-    let meta2 = mgr.create_session(&principal_no_mem, CreateSessionParams::default()).await.unwrap();
-    let mut sub2 = mgr.subscribe(&principal_no_mem, &meta2.id, None).await.unwrap();
-    mgr.send_message(&principal_no_mem, &meta2.id, "beta ".repeat(140)).await.unwrap();
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n[memory]\nenabled = false\n",
+    )
+    .unwrap();
+    let meta2 = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let mut sub2 = mgr.subscribe(&meta2.id, None).await.unwrap();
+    mgr.send_message(&meta2.id, "beta ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub2).await;
 
-    mgr.send_message(&principal_no_mem, &meta2.id, "second turn no mem".into()).await.unwrap();
+    mgr.send_message(&meta2.id, "second turn no mem".into()).await.unwrap();
     let events2 = collect_until_turn_finished(&mut sub2).await;
     assert!(
         events2.iter().any(|e| matches!(e.event, AgentEvent::ItemCompleted { item: ItemDone::Compaction { .. }, .. }))

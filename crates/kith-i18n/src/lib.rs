@@ -13,7 +13,6 @@
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource};
 use kith_protocol::locale::{DEFAULT_LOCALE, SUPPORTED_LOCALES, normalize_locale};
-use kith_protocol::profile::ProfileTemplate;
 use std::sync::LazyLock;
 use unic_langid::LanguageIdentifier;
 
@@ -130,24 +129,7 @@ impl I18n {
         self.message_ids(DEFAULT_LOCALE).into_iter().filter(|k| !have.contains(k)).collect()
     }
 
-    /// Translate a built-in profile template's name/description/persona prompt. Fields without a
-    /// translation keep the template's own text.
-    pub fn localize_template(&self, tpl: &ProfileTemplate, locale: &str) -> ProfileTemplate {
-        let mut out = tpl.clone();
-        let get = |suffix: &str| self.lookup(locale, &format!("template-{}-{suffix}", tpl.id), None).map(|t| t.text);
-        if let Some(v) = get("name") {
-            out.name = v;
-        }
-        if let Some(v) = get("description") {
-            out.description = v;
-        }
-        if let Some(v) = get("prompt") {
-            out.config.persona.system_prompt = v;
-        }
-        out
-    }
-
-    /// Agent system prompt: core prompt + "reply in <language>" directive + the profile persona.
+    /// Agent system prompt: core prompt + "reply in <language>" directive + the owner persona.
     /// `content_locale` selects the reply language and is normalized to a supported locale.
     pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
         let loc = normalize_locale(content_locale).unwrap_or(DEFAULT_LOCALE);
@@ -166,7 +148,6 @@ impl I18n {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::profile::{TEMPLATE_DAILY, builtin_templates, template_by_id};
 
     fn i18n() -> &'static I18n {
         I18n::global()
@@ -235,34 +216,6 @@ mod tests {
             assert!(extra.is_empty(), "{loc} has keys unknown to en: {extra:?}");
         }
         assert!(i18n().message_ids("en").len() > 20);
-    }
-
-    #[test]
-    fn every_builtin_template_is_translated_in_every_locale() {
-        for tpl in builtin_templates() {
-            for loc in SUPPORTED_LOCALES {
-                for suffix in ["name", "description", "prompt"] {
-                    let key = format!("template-{}-{suffix}", tpl.id);
-                    let t = i18n().lookup(loc, &key, None).unwrap_or_else(|| panic!("{key} missing in {loc}"));
-                    assert_eq!(t.locale, loc, "{key} fell back for {loc}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn localizes_templates_without_touching_behaviour() {
-        let tpl = template_by_id(TEMPLATE_DAILY).unwrap();
-        let en = i18n().localize_template(&tpl, "en");
-        let zh = i18n().localize_template(&tpl, "zh-CN");
-        assert_eq!((en.name.as_str(), zh.name.as_str()), ("Daily assistant", "日常助手"));
-        assert!(zh.config.persona.system_prompt.starts_with("你是"));
-        // only text changes: plugins/permissions/locks are identical
-        assert_eq!(
-            (en.config.plugins.clone(), en.locked, en.rules.clone()),
-            (tpl.config.plugins.clone(), tpl.locked, tpl.rules.clone())
-        );
-        assert_eq!(zh.config.plugins, tpl.config.plugins);
     }
 
     #[test]

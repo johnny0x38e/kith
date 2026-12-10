@@ -1,17 +1,12 @@
 //! On-disk layout under `$KITH_HOME` (default `~/.kith`).
 //!
-//! ```text
-//! <home>/kith.db                                   SQLite: the source of truth for all rows
-//! <home>/data/workspace/                             shared-layer files (attachments of workspace memory, shared docs)
-//! <home>/data/users/<user_id>/memory/                attachments / exports of the user's private memory
-//! <home>/data/users/<user_id>/files/                 default working dir for this user's tool runs
-//! <home>/data/users/<user_id>/profiles/<profile_id>/memory/        attachments of profile memory
-//! <home>/data/users/<user_id>/profiles/<profile_id>/sessions/<session_id>/   spill-over blobs
-//! ```
+//! `<home>/kith.db` stores SQLite data. Global memory lives under `memory/`;
+//! project memory and session files live under `projects/<project_id>/`.
+//!
 //! Directory names are the immutable ids (never display names), validated as safe path segments so a
 //! hostile id can never escape its directory.
 
-use kith_protocol::ids::{ProfileId, ProjectId, SessionId, UserId};
+use kith_protocol::ids::{ProjectId, SessionId};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +35,10 @@ pub struct DataLayout {
 impl DataLayout {
     pub fn new(home: impl Into<PathBuf>) -> Self {
         Self { home: home.into() }
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -85,62 +84,6 @@ impl DataLayout {
         create_private_dir(&project_dir)?;
         create_private_dir(&project_dir.join("memory"))?;
         create_private_dir(&project_dir.join("sessions"))?;
-        Ok(())
-    }
-
-    pub fn data_root(&self) -> PathBuf {
-        self.home.join("data")
-    }
-    pub fn workspace_dir(&self) -> PathBuf {
-        self.data_root().join("workspace")
-    }
-    pub fn workspace_memory_dir(&self) -> PathBuf {
-        self.workspace_dir().join("memory")
-    }
-    pub fn workspace_memory_markdown_path(&self) -> PathBuf {
-        self.workspace_memory_dir().join("MEMORY.md")
-    }
-    pub fn users_root(&self) -> PathBuf {
-        self.data_root().join("users")
-    }
-    pub fn user_dir(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
-        Ok(self.users_root().join(safe_segment(u.as_str())?))
-    }
-    pub fn user_memory_dir(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
-        Ok(self.user_dir(u)?.join("memory"))
-    }
-    pub fn user_memory_markdown_path(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
-        Ok(self.user_memory_dir(u)?.join("MEMORY.md"))
-    }
-    pub fn user_files_dir(&self, u: &UserId) -> Result<PathBuf, LayoutError> {
-        Ok(self.user_dir(u)?.join("files"))
-    }
-    pub fn profile_dir(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
-        Ok(self.user_dir(u)?.join("profiles").join(safe_segment(p.as_str())?))
-    }
-    pub fn profile_memory_dir(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
-        Ok(self.profile_dir(u, p)?.join("memory"))
-    }
-    pub fn profile_memory_markdown_path(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
-        Ok(self.profile_memory_dir(u, p)?.join("MEMORY.md"))
-    }
-    pub fn session_dir(&self, u: &UserId, p: &ProfileId, s: &SessionId) -> Result<PathBuf, LayoutError> {
-        Ok(self.profile_dir(u, p)?.join("sessions").join(safe_segment(s.as_str())?))
-    }
-
-    /// Create the directory skeleton for a new user (private, `0700` on unix).
-    pub fn ensure_user_dirs(&self, u: &UserId) -> Result<(), LayoutError> {
-        for d in [self.user_memory_dir(u)?, self.user_files_dir(u)?, self.user_dir(u)?.join("profiles")] {
-            create_private_dir(&d)?;
-        }
-        create_private_dir(&self.workspace_dir())?;
-        Ok(())
-    }
-
-    pub fn ensure_profile_dirs(&self, u: &UserId, p: &ProfileId) -> Result<(), LayoutError> {
-        self.ensure_user_dirs(u)?;
-        create_private_dir(&self.profile_memory_dir(u, p)?)?;
-        create_private_dir(&self.profile_dir(u, p)?.join("sessions"))?;
         Ok(())
     }
 
