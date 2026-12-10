@@ -1,7 +1,7 @@
-//! Three-layer memory vocabulary. Storage/retrieval is the memory plugin's job (rows live in the
-//! `memories` table); only the shared types live here.
+//! Memory vocabulary for the single-owner model and the legacy three-layer model.
+//! Storage and retrieval belong to the memory plugin.
 
-use crate::ids::{ProfileId, SessionId, UserId, WorkspaceId};
+use crate::ids::{ProfileId, ProjectId, SessionId, UserId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// Narrowest scope wins on conflict: Profile > User > Workspace.
@@ -35,6 +35,32 @@ pub enum MemorySource {
     /// The agent proposed it (tool call or pre-compaction extraction).
     Agent,
     Import,
+}
+
+/// Memory layers for the single-owner model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerMemoryScope {
+    Global,
+    Project,
+}
+
+/// A single-owner memory and its source information.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerMemoryRecord {
+    pub id: String,
+    pub scope: OwnerMemoryScope,
+    pub project_id: Option<ProjectId>,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source: MemorySource,
+    pub status: MemoryStatus,
+    pub source_session_id: Option<SessionId>,
+    pub source_entry_id: Option<String>,
+    pub source_note: Option<String>,
+    pub confirmed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Where a memory came from: required for every write, enforced by the schema.
