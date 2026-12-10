@@ -1,6 +1,5 @@
 use crate::tool::*;
 use async_trait::async_trait;
-use kith_protocol::permission::Risk;
 use serde_json::{Value, json};
 
 /// Default maximum lines returned by [`ReadTool`] before truncating and spilling to a temp file.
@@ -30,17 +29,17 @@ impl Tool for ReadTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let p = resolve(ctx, str_field(input, "path")?);
+        let p = resolve_canonical(ctx, str_field(input, "path")?);
         Ok(ActionAssessment {
             action: "fs.read".into(),
             resource: p.display().to_string(),
-            risk: Risk::ReadOnly,
+            risk: fs_risk(ctx, &p, false),
             summary: format!("Read {}", p.display()),
         })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let p = resolve(ctx, str_field(&input, "path")?);
+        let p = resolve_canonical(ctx, str_field(&input, "path")?);
         let text = match tokio::fs::read_to_string(&p).await {
             Ok(t) => t,
             Err(e) => return Ok(ToolOutput::err(format!("cannot read {}: {e}", p.display()))),

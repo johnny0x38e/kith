@@ -948,6 +948,7 @@ impl Agent {
                     && tool.spec().read_only
                 {
                     let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+                        .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
                         .with_read_tracker(session.read_tracker.clone())
                         .with_todo_list(session.todo_list.clone());
                     if let Some(broker) = self.wrapped_question_broker() {
@@ -1530,6 +1531,7 @@ impl Agent {
             return (format!("unknown tool `{name}`"), true, false);
         };
         let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
+            .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
             .with_read_tracker(session.read_tracker.clone())
             .with_todo_list(session.todo_list.clone());
         if let Some(broker) = self.wrapped_question_broker() {
@@ -1746,6 +1748,7 @@ impl Agent {
         cs.depth = parent.depth + 1;
         cs.subagent = Some(spec.name.clone());
         cs.project_id = parent.project_id.clone();
+        cs.project_root = parent.project_root.clone();
         cs.owner_config = parent.owner_config.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));

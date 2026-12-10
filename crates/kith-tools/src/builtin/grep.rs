@@ -2,7 +2,6 @@ use crate::tool::*;
 use async_trait::async_trait;
 use globset::GlobBuilder;
 use ignore::WalkBuilder;
-use kith_protocol::permission::Risk;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 use std::fs::File;
@@ -45,20 +44,26 @@ impl Tool for GrepTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let root =
-            input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let root = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| resolve_canonical(ctx, p))
+            .unwrap_or_else(|| ctx.cwd.clone());
         Ok(ActionAssessment {
             action: "fs.read".into(),
             resource: root.display().to_string(),
-            risk: Risk::ReadOnly,
+            risk: fs_risk(ctx, &root, false),
             summary: format!("Grep {}", str_field(input, "pattern")?),
         })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let pattern = str_field(&input, "pattern")?.to_string();
-        let root =
-            input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let root = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| resolve_canonical(ctx, p))
+            .unwrap_or_else(|| ctx.cwd.clone());
         let glob = input.get("glob").and_then(Value::as_str).map(str::to_owned);
         let case_insensitive = input.get("case_insensitive").and_then(Value::as_bool).unwrap_or(false);
         let limit = input

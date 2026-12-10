@@ -103,6 +103,8 @@ pub struct ToolContext {
     pub session_id: SessionId,
     /// Working directory of the session (tools resolve relative paths against it).
     pub cwd: PathBuf,
+    /// Canonical project root used to judge reads and writes outside the project.
+    pub project_root: PathBuf,
     pub cancel: CancellationToken,
     /// Per-session record of files that have been read, enforcing read-before-write.
     pub read_tracker: ReadTracker,
@@ -114,14 +116,21 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub fn new(session_id: SessionId, cwd: PathBuf, cancel: CancellationToken) -> Self {
+        let project_root = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
         Self {
             session_id,
             cwd,
+            project_root,
             cancel,
             read_tracker: ReadTracker::new(),
             todo_list: TodoStore::new(),
             question_broker: None,
         }
+    }
+
+    pub fn with_project_root(mut self, root: PathBuf) -> Self {
+        self.project_root = root.canonicalize().unwrap_or(root);
+        self
     }
 
     pub fn with_read_tracker(mut self, tracker: ReadTracker) -> Self {
@@ -191,6 +200,91 @@ pub(crate) fn resolve(ctx: &ToolContext, p: &str) -> PathBuf {
     if p.is_absolute() { p } else { ctx.cwd.join(p) }
 }
 
+/// Resolve a path and follow existing symlinks, including symlinked parents of new files.
+pub(crate) fn resolve_canonical(ctx: &ToolContext, p: &str) -> PathBuf {
+    canonicalize_nearest(&resolve(ctx, p))
+}
+
+fn canonicalize_nearest(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return normalize_lexical(&canonical);
+    }
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(canonical) = parent.canonicalize() {
+            let mut out = canonical;
+            for part in missing.iter().rev() {
+                out.push(part);
+            }
+            return normalize_lexical(&out);
+        }
+        current = parent.to_path_buf();
+    }
+    normalize_lexical(path)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .and_then(|home| home.canonicalize().ok().or(Some(home)))
+}
+
+fn is_protected(path: &Path) -> bool {
+    if path.components().any(|component| component.as_os_str() == ".git") {
+        return true;
+    }
+    if let Some(home) = home_dir() {
+        if path.starts_with(home.join(".ssh")) || path.starts_with(home.join(".kith")) {
+            return true;
+        }
+        if path.starts_with(home.join(".config").join("fish"))
+            && path.file_name().is_some_and(|name| name == "config.fish")
+        {
+            return true;
+        }
+    }
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        matches!(name, ".bashrc" | ".bash_profile" | ".bash_login" | ".zshrc" | ".zprofile" | ".zshenv" | ".profile")
+    })
+}
+
+/// Reads and writes inside the project are R0/R1; outside reads and writes are R2; protected
+/// writes are R3 so they still require the owner under the permissive modes.
+pub(crate) fn fs_risk(ctx: &ToolContext, path: &Path, write: bool) -> Risk {
+    let path = canonicalize_nearest(path);
+    if write && is_protected(&path) {
+        Risk::Critical
+    } else if !path.starts_with(&ctx.project_root) {
+        Risk::Exec
+    } else if write {
+        Risk::LocalWrite
+    } else {
+        Risk::ReadOnly
+    }
+}
+
 static SPILL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Persist full truncated tool output to a temp file and return its path.
@@ -218,5 +312,86 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> (&str, usize) {
     match cut_byte {
         Some(byte_idx) => (&s[..byte_idx], total),
         None => (s, total),
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use kith_protocol::ids::SessionId;
+
+    fn ctx(root: &Path) -> ToolContext {
+        ToolContext::new(SessionId::new("s"), root.to_path_buf(), CancellationToken::new())
+            .with_project_root(root.to_path_buf())
+    }
+
+    #[test]
+    fn project_paths_are_read_only_or_local_writes_and_outside_paths_are_exec() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let ctx = ctx(&root);
+        assert_eq!(fs_risk(&ctx, &root.join("src/main.rs"), false), Risk::ReadOnly);
+        assert_eq!(fs_risk(&ctx, &root.join("src/main.rs"), true), Risk::LocalWrite);
+        let escaped = resolve_canonical(&ctx, "../outside/new.txt");
+        assert_eq!(escaped, outside.canonicalize().unwrap().join("new.txt"));
+        assert_eq!(fs_risk(&ctx, &escaped, false), Risk::Exec);
+        assert_eq!(fs_risk(&ctx, &escaped, true), Risk::Exec);
+    }
+
+    #[test]
+    fn protected_writes_are_critical() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = ctx(temp.path());
+        assert_eq!(fs_risk(&ctx, &temp.path().join(".git/hooks/pre-commit"), true), Risk::Critical);
+        assert_eq!(fs_risk(&ctx, &temp.path().join(".zshrc"), true), Risk::Critical);
+        if let Some(home) = home_dir() {
+            assert_eq!(fs_risk(&ctx, &home.join(".ssh/id_rsa"), true), Risk::Critical);
+            assert_eq!(fs_risk(&ctx, &home.join(".kith/config.toml"), true), Risk::Critical);
+        }
+    }
+
+    #[test]
+    fn file_tools_apply_the_path_risk() {
+        use crate::builtin::{GlobTool, ReadTool, WriteTool};
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let ctx = ctx(&root);
+        assert_eq!(ReadTool.assess(&json!({"path": "src/main.rs"}), &ctx).unwrap().risk, Risk::ReadOnly);
+        assert_eq!(
+            ReadTool.assess(&json!({"path": outside.join("secret.txt").display().to_string()}), &ctx).unwrap().risk,
+            Risk::Exec
+        );
+        assert_eq!(
+            WriteTool.assess(&json!({"path": ".git/hooks/pre-commit", "content": "x"}), &ctx).unwrap().risk,
+            Risk::Critical
+        );
+        assert_eq!(
+            GlobTool.assess(&json!({"pattern": "*", "path": outside.display().to_string()}), &ctx).unwrap().risk,
+            Risk::Exec
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parents_cannot_hide_paths_outside_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let ctx = ctx(&root);
+        let escaped = resolve_canonical(&ctx, "link/new.txt");
+        assert_eq!(escaped, outside.canonicalize().unwrap().join("new.txt"));
+        assert_eq!(fs_risk(&ctx, &escaped, true), Risk::Exec);
     }
 }

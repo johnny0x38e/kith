@@ -26,6 +26,8 @@ pub struct SessionState {
     /// Name of the subagent spec when `depth > 0` (for attributing approval prompts).
     pub subagent: Option<String>,
     pub cwd: PathBuf,
+    /// Canonical project root used by file tools for path boundaries.
+    pub project_root: Option<PathBuf>,
     /// Project instruction files (`AGENTS.md` / `CLAUDE.md`) cached by content hash (K-072).
     pub instructions: InstructionCache,
     /// Rendered memory block recalled from the active memory plugin for the system prompt (K-067).
@@ -62,6 +64,7 @@ impl SessionState {
             depth: 0,
             subagent: None,
             cwd: cwd.into(),
+            project_root: None,
             instructions: InstructionCache::default(),
             memory_block: String::new(),
             read_tracker: ReadTracker::new(),

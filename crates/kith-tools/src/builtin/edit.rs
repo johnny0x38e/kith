@@ -1,6 +1,5 @@
 use crate::tool::*;
 use async_trait::async_trait;
-use kith_protocol::permission::Risk;
 use serde_json::{Value, json};
 
 /// Exact string replacement. Fails if `old_string` is absent or ambiguous (unless `replace_all`).
@@ -41,17 +40,17 @@ impl Tool for EditTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let p = resolve(ctx, str_field(input, "path")?);
+        let p = resolve_canonical(ctx, str_field(input, "path")?);
         Ok(ActionAssessment {
             action: "fs.write".into(),
             resource: p.display().to_string(),
-            risk: Risk::LocalWrite,
+            risk: fs_risk(ctx, &p, true),
             summary: format!("Edit {}", p.display()),
         })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let p = resolve(ctx, str_field(&input, "path")?);
+        let p = resolve_canonical(ctx, str_field(&input, "path")?);
         let old = str_field(&input, "old_string")?;
         let new = str_field(&input, "new_string")?;
         let all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);

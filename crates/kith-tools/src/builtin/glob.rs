@@ -2,7 +2,6 @@ use crate::tool::*;
 use async_trait::async_trait;
 use globset::GlobBuilder;
 use ignore::WalkBuilder;
-use kith_protocol::permission::Risk;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -34,20 +33,26 @@ impl Tool for GlobTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let root =
-            input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let root = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| resolve_canonical(ctx, p))
+            .unwrap_or_else(|| ctx.cwd.clone());
         Ok(ActionAssessment {
             action: "fs.read".into(),
             resource: root.display().to_string(),
-            risk: Risk::ReadOnly,
+            risk: fs_risk(ctx, &root, false),
             summary: format!("Glob {}", str_field(input, "pattern")?),
         })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let pattern = str_field(&input, "pattern")?.to_string();
-        let root =
-            input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let root = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| resolve_canonical(ctx, p))
+            .unwrap_or_else(|| ctx.cwd.clone());
         let limit = input
             .get("limit")
             .and_then(Value::as_u64)

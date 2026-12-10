@@ -1,6 +1,5 @@
 use crate::tool::*;
 use async_trait::async_trait;
-use kith_protocol::permission::Risk;
 use serde_json::{Value, json};
 
 pub struct WriteTool;
@@ -21,17 +20,17 @@ impl Tool for WriteTool {
     }
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let p = resolve(ctx, str_field(input, "path")?);
+        let p = resolve_canonical(ctx, str_field(input, "path")?);
         Ok(ActionAssessment {
             action: "fs.write".into(),
             resource: p.display().to_string(),
-            risk: Risk::LocalWrite,
+            risk: fs_risk(ctx, &p, true),
             summary: format!("Write {}", p.display()),
         })
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let p = resolve(ctx, str_field(&input, "path")?);
+        let p = resolve_canonical(ctx, str_field(&input, "path")?);
         let content = str_field(&input, "content")?;
         if tokio::fs::try_exists(&p).await? && !ctx.read_tracker.has_read(&p) {
             return Ok(ToolOutput::err(format!(

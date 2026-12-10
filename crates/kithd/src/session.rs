@@ -356,6 +356,7 @@ impl UserQuestionBroker for SessionQuestionBroker {
 
 struct LiveSessionInputs {
     messages: Vec<Message>,
+    project_root: PathBuf,
     resumed: bool,
     rules: Vec<Rule>,
 }
@@ -633,7 +634,7 @@ impl SessionManager {
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages: Vec::new(), resumed: false, rules },
+            LiveSessionInputs { messages: Vec::new(), project_root: root, resumed: false, rules },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(session_id, live);
@@ -1084,12 +1085,23 @@ impl SessionManager {
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
         let rules = self.load_rules(&meta.project_id, &meta.id).await?;
+        let project_id = meta.project_id.clone();
+        let project_root = self
+            .inner
+            .store
+            .call(move |store| {
+                ProjectRepository::new(&store.conn)
+                    .get(&project_id)?
+                    .map(|project| PathBuf::from(project.root_path))
+                    .ok_or(StoreError::NotFound("project"))
+            })
+            .await?;
         let candidate = self.build_live_session(
             &config,
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages, resumed, rules },
+            LiveSessionInputs { messages, project_root, resumed, rules },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
@@ -1125,7 +1137,7 @@ impl SessionManager {
         bare_model: String,
         inputs: LiveSessionInputs,
     ) -> Arc<LiveSession> {
-        let LiveSessionInputs { messages, resumed, rules } = inputs;
+        let LiveSessionInputs { messages, project_root, resumed, rules } = inputs;
         let hub = Arc::new(EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
@@ -1202,6 +1214,7 @@ impl SessionManager {
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
         state.project_id = Some(meta.project_id.clone());
+        state.project_root = Some(project_root);
         state.owner_config = config.clone();
         state.messages = messages;
         state.leaf = meta.leaf_entry_id.clone();
