@@ -60,8 +60,8 @@
 | M0 基础                         | 仓库可构建、可测试，架构和数据模型文档就位                                                                                                                                          | 已完成                              |
 | M1 Agent 核心                   | 主循环按 L1–L11 工作，工具结果逐条落盘，进程被杀后能恢复出合法历史                                                                                                                  | 已完成                              |
 | M2 服务与 CLI 端到端            | `kith run` 能完成一次「读 → 改 → 审批 → 完成」的真实修改，断线重连不丢事件                                                                                                          | 已完成                              |
-| M3 可日用的单机编码版           | Johnny 在自己电脑上用桌面端日常写代码：审批弹窗、diff、文件树可用；「总是允许」重启后仍生效；文件工具有路径边界；API key 能在界面里配置                                             | 三个 P0 完成，剩 K-093、K-135–K-137 |
-| M3.5 单用户化重构               | 代码里不再有 Workspace / User / Profile / Principal；数据模型是 owner + 项目 + 会话，记忆两层；原有功能的测试仍然通过                                                               | 进行中                              |
+| M3 可日用的单机编码版           | Johnny 在自己电脑上用桌面端日常写代码：审批弹窗、diff、文件树可用；「总是允许」重启后仍生效；文件工具有路径边界；API key 能在界面里配置                                             | 收口补缺全部完成，仅剩 K-061、K-070 |
+| M3.5 单用户化重构               | 代码里不再有 Workspace / User / Profile / Principal；数据模型是 owner + 项目 + 会话，记忆两层；原有功能的测试仍然通过                                                               | 已完成                              |
 | M4 Web 远程访问、编码能力与插件 | 在别处用浏览器经 TLS 登录自己的 kithd 接着干活；能手动压缩和分叉会话、撤销文件改动、加载 skills；能接 MCP server；能切换编码 / 办公模式，关闭的插件零上下文开销；需要时打开办公插件 | 未开始                              |
 | M5 加固与扩展                   | 三个平台都有 OS 沙箱约束 agent 的 bash；能产出签名安装包；Wasm 插件可加载                                                                                                           | 未开始                              |
 
@@ -172,7 +172,7 @@
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 主循环 `kith_core::agent` | M1（L1–L11）已全部实现并通过离线测试与 DeepSeek 实测：固定顺序 `between_steps()`、只读 R0 工具与 `task` 并发（上限 4）、拒绝语义（`StopReason::Denied`）、item 生命周期事件、steering/follow-up 队列、hooks（含 `PreToolUse` 参数改写与重评估、`Stop`、`PostToolBatch`）、两层重试、200 步与 token/费用/墙钟上限及无工具总结、真实 usage 与 mid-turn 压缩、thinking 按 `(provider, model)` 回放。缺口：`SessionStart` / `SessionEnd` 从未触发（K-152）、手动压缩与分叉在 HTTP 上不可用（K-139） |
 | Provider                  | OpenAI-compatible、DeepSeek（含真实抓取的 SSE 样本）、Anthropic Messages（含流式、工具调用与 `thinking` 签名 / `redacted_thinking` 回放）已实现；`ProvidersConfig`/`ProviderRegistry` 支持 `$KITH_HOME/providers.toml` 或环境变量自动发现；设置页可选择 provider、模型并保存 API key（0600 `api_keys.toml`）；`FakeProvider`、`CassetteProvider` 与 `eval_deepseek` 基线可用。缺口：Anthropic 没有 prompt caching（K-146）                                                                      |
-| 工具                      | read / write / edit / glob / grep / bash / `web_fetch` / `todo` / `ask_user` 全部可用；bash 用 `tree-sitter-bash` 拆解子命令后评估；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件；文件工具按项目根和符号链接评估风险，受保护写入升级为 R3（K-133）。缺口：Windows 下改用 PowerShell，但 Windows CI 仍待验证（K-137）；`web_fetch` 无 SSRF 防护（K-142）                                                                                                                        |
+| 工具                      | read / write / edit / glob / grep / bash / `web_fetch` / `todo` / `ask_user` 全部可用；bash 用 `tree-sitter-bash` 拆解子命令后评估，Windows 上使用 PowerShell（K-137）；支持 `.gitignore`、read-before-write 校验与超长输出落临时文件；文件工具按项目根和符号链接评估风险，受保护写入升级为 R3（K-133）。缺口：`web_fetch` 无 SSRF 防护（K-142）                                                                                                                                                |
 | 权限                      | 权限引擎、模式（Plan / Manual / AcceptEdits / DontAsk）、审批和规则持久化已实现；Auto 在分类器接入前降级为 Manual（K-138，分类器 K-088）                                                                                                                                                                                                                                                                                                                                                        |
 | 存储                      | SQLite `SessionStore`（专用写线程 `StoreHandle`、逐条工具落盘、未配对修复、`list_sessions`）、事件序号与 `session_events`、`session_queue`、`StoreToolAudit` 均已实现并有集成测试。数据模型已切换为 owner + 项目 + 会话，项目列表及按项目过滤会话已实现（K-128）。用量在每次模型响应后落库并带费用（K-136）；会话支持标题、重命名、归档和删除（K-135）                                                                                                                                          |
 | `kithd`                   | 完整 HTTP/JSON + SSE 服务：`SessionManager`、`EventHub`、`SessionApprover`、会话 REST、SSE 断线续传、审批 / 中断 / steer、loopback 守卫、`~/.kith/token`（0600）、`Host`/`Origin`/`Content-Type` 安全中间件、Cookie 会话与 CORS 白名单、插件路由、Web 静态托管、PID 文件与优雅退出、重启对账与恢复。会话 API 使用项目 ID，鉴权只验证 owner 凭据；`GET/PUT /v1/config` 读写 owner 配置                                                                                                           |
@@ -182,7 +182,7 @@
 | Web 端                    | GPUI WASM 入口（`kith-web`）、同源静态托管、Cookie 会话与 CORS 白名单已实现（K-074–K-077）；release WASM 约 29 MiB。缺口：口令登录（K-079）、TLS 与设备令牌（K-145）、包体积（K-148）、无障碍与输入法验证（K-117、K-118）、PWA（K-078）                                                                                                                                                                                                                                                         |
 | 插件                      | `kith-plugin-api` 契约、Builtin 与 Process runtime、`kith plugin *`、hooks 接入主循环、内置记忆插件已实现。缺口：目录监听热插拔（K-084）、MCP 适配器（K-087）、能力授权仍是自动授予全部声明（K-149）；办公类插件是可选、非内置的插件（K-158 开关）                                                                                                                                                                                                                                              |
 | 记忆                      | 内置记忆插件已实现全局 / 项目两层，默认 `pending_review`，支持 FTS5 trigram、`MEMORY.md` 双向同步和抽屉确认界面                                                                                                                                                                                                                                                                                                                                                                                 |
-| CI                        | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`，Ubuntu）已就绪；macOS 与 Windows 矩阵见 K-137                                                                                                                                                                                                                                                                                                                                                                                     |
+| CI                        | 本地 `just ci` 与 GitHub Actions（`.github/workflows/ci.yml`，Ubuntu / macOS / Windows 矩阵）均已通过（K-137）                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ## 4. 里程碑
 
@@ -228,7 +228,7 @@
 - **任务**：`K-037`–`K-050`，全部 `done`。
 - **已确认**：本机监听方式采用 Q5 推荐方案（2026-12-08）：M2 先用 loopback TCP + `~/.kith/token`，M3 再加 UDS；GitHub Actions CI（`K-050`）已确认添加。
 
-### M3 可日用的单机编码版（基本完成，剩收口补缺）
+### M3 可日用的单机编码版（收口补缺已完成，剩 K-061、K-070）
 
 - **目标**：Johnny 自己在自己的电脑上日常用 Kith 写代码。
 - **范围**：
@@ -239,7 +239,7 @@
     - 其他：`kith chat`、UDS、用户级服务托管（launchd / systemd --user / Windows）、项目指令文件（只读 `AGENTS.md`、`CLAUDE.md`，Q12 已决定）；
     - **收口补缺（2026-12-09 评审后新增）**：权限规则持久化（K-132，P0）、文件工具路径边界（K-133，P0）、provider 与 API key 配置（K-134，P0）、会话标题与归档（K-135）、用量与费用（K-136）、Windows 上的 bash 与跨平台 CI（K-137）、Auto 模式降级标注（K-138）、待审记忆的确认界面（K-093）。
 - **完成标准**：桌面端能连 kithd 完成一次带审批的对话，会话可恢复；记忆插件能记住并检索；中文和英文界面都不出现占位文案；三个 P0（K-132、K-133、K-134）完成；`just ci` 通过。
-- **任务**：`K-051`–`K-073`、`K-112`–`K-116`（已完成 26 个，`K-061`、`K-070` 待办）、`K-093`、`K-132`–`K-138`。
+- **任务**：`K-051`–`K-073`、`K-112`–`K-116`、`K-093`、`K-132`–`K-138`（已完成 34 个，仅剩 `K-061`、`K-070` 待办）。
 - **已确认**（2026-12-08）：做 GPUI spike；`gpui-kit` 已精确锁定 `=0.13.0`；界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审；不引入 `KITH.md`；桌面端包含 Windows。
 
 ### M3.5 单用户化重构（2026-12-09 转向，新增）
@@ -291,7 +291,7 @@
 | --- | ----------------------------------------------------------------------------------------------- | -------------------------------------- |
 | 5   | 权限规则的作用域是 global / project / session，「总是允许」默认选哪一层（K-132）                | 实现暂用「本会话」，可改；默认值待确认 |
 | 6   | Q13 许可证与可见性：仓库里不放 `LICENSE` 文件，等你决定                                         | 待定                                   |
-| 7   | Windows：桌面端仍含 Windows，bash 在 Windows 上用 Git Bash 还是 PowerShell（K-137）             | 待定                                   |
+| 7   | Windows：桌面端仍含 Windows，bash 在 Windows 上用 Git Bash 还是 PowerShell（K-137）             | 已采用 PowerShell 并通过三平台 CI      |
 | 8   | MCP 适配器（K-087）和 Auto 分类器（K-088）这两个编码 agent 的关键项，是否排在 M3 收口之后第一批 | 建议是（Q1、Q8 仍是推荐未确认）        |
 | 9   | OS 沙箱（K-097–K-099）现在是约束 agent 的 bash，是否提前到 M4 做（Q7）                          | 建议提前；待确认                       |
 | 10  | 评审 P2 的 11 个补缺任务（K-147–K-157）放「暂缓」是否认可                                       | 如此                                   |
@@ -339,7 +339,7 @@
 | Subagent（§5）                | K-028                                                                       | K-090 返回检查与 resume（M4，P1）、K-141 自定义 agent（M4，P1）、K-108 嵌套评估（M5）                              | 已覆盖   |
 | 上下文压缩（§6）              | K-026、K-027、K-073                                                         | K-091 后台预摘要（M4，P2）、K-139 手动压缩与分叉（M4，P1）                                                         | 已覆盖   |
 | 权限（§7）                    | K-020、K-055、K-062、K-063、K-132、K-138                                    | K-088 分类器（M4，P1）、K-089 注入探针（M4，P2）                                                                   | 已覆盖   |
-| 工具（§8）                    | K-030、K-031、K-032、K-063、K-064、K-065、K-066、K-133                      | K-137 Windows bash（M3 收口，P1）、K-140 检查点撤销（M4，P1）、K-142 SSRF（M4，P1）                                | 已覆盖   |
+| 工具（§8）                    | K-030、K-031、K-032、K-063、K-064、K-065、K-066、K-133、K-137               | K-140 检查点撤销（M4，P1）、K-142 SSRF（M4，P1）                                                                   | 已覆盖   |
 | 插件系统（§9.1–§9.4）         | K-067、K-068                                                                | K-084 热插拔（M4，P1）、K-096 Wasm runtime（M5）、K-149 能力授权（暂缓）                                           | 已覆盖   |
 | 工作模式与插件开关（§9.5）    | —                                                                           | K-158（M4，P1，设计待讨论）                                                                                        | 已覆盖   |
 | MCP（§9.6）                   | —                                                                           | K-087 适配器（M4，P1）、K-156 远程与 OAuth（暂缓）                                                                 | 已覆盖   |
@@ -393,7 +393,7 @@
 
 ### 7.3 里程碑顺序
 
-- **执行顺序**：M3.5（K-120–K-131、K-159，已完成）→ M3 收口补缺（K-093、K-135–K-138；K-132–K-134 已完成）→ M4 → M5。
+- **执行顺序**：M3.5（K-120–K-131、K-159，已完成）→ M3 收口补缺（K-093、K-132–K-138，已完成）→ M4 → M5。
 - M3 收口补缺里有 6 个任务依赖 M3.5：K-093（依赖 K-127）、K-132（K-123、K-124）、K-133（K-123）、K-134（K-130）、K-135（K-128）、K-136（K-123）。它们在 TASKS 里列在 M3 一节，但要等 M3.5 做完才能开始。
 - M4 里依赖项目模型或新数据模型的任务（K-141、K-158 依赖 K-128；K-079、K-144、K-145 依赖 K-124；K-139 依赖 K-123）也都在 M3.5 之后。
 - 办公插件（K-085、K-086、K-094、K-095）依赖 K-158，K-158 依赖 K-128（M3.5），顺序成立。
