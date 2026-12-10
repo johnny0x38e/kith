@@ -51,6 +51,7 @@ pub enum SessionError {
 #[derive(Debug, Clone, Default)]
 pub struct CreateSessionParams {
     pub expected_project_id: Option<ProjectId>,
+    pub locale: Option<String>,
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub permission_mode: Option<PermissionMode>,
@@ -474,6 +475,33 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    pub async fn owner_config(&self) -> Result<OwnerConfig, SessionError> {
+        let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
+        tokio::task::spawn_blocking(move || match home {
+            Some(home) => crate::load_owner_config(&home).map_err(|err| SessionError::Invalid(err.to_string())),
+            None => Ok(OwnerConfig::default()),
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))?
+    }
+
+    /// Persist owner settings; new sessions read the file again.
+    pub async fn save_owner_config(&self, config: OwnerConfig) -> Result<OwnerConfig, SessionError> {
+        let home = self
+            .inner
+            .config
+            .data_layout
+            .as_ref()
+            .map(|layout| layout.home().to_path_buf())
+            .ok_or_else(|| SessionError::Invalid("owner settings unavailable".into()))?;
+        let saved = config.clone();
+        tokio::task::spawn_blocking(move || crate::write_owner_config(&home, &config))
+            .await
+            .map_err(|err| SessionError::Invalid(err.to_string()))?
+            .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        Ok(saved)
+    }
+
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
         let memory_plugin = Arc::new(BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone()));
         let plugins_dir = config.data_layout.as_ref().map(DataLayout::plugins_dir);
@@ -518,7 +546,7 @@ impl SessionManager {
         let cwd = params.cwd.unwrap_or_else(|| self.inner.config.default_cwd.clone());
         let cwd_for_root = cwd.clone();
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
-        let (root, cwd, config) = tokio::task::spawn_blocking(move || {
+        let (root, cwd, mut config) = tokio::task::spawn_blocking(move || {
             let cwd = cwd_for_root.canonicalize().map_err(|err| SessionError::Invalid(err.to_string()))?;
             let root = crate::project::project_root(&cwd).map_err(|err| SessionError::Invalid(err.to_string()))?;
             let config = match home {
@@ -529,6 +557,8 @@ impl SessionManager {
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))??;
+        config.locale =
+            Some(kith_protocol::locale::content_locale(params.locale.as_deref(), config.locale.as_deref()).to_owned());
         let permission_mode = params.permission_mode.unwrap_or(config.permissions.mode);
         let requested_model = params.model.or_else(|| config.model.default.clone());
         let (provider, bare_model, canonical_model) = self
@@ -1024,6 +1054,16 @@ impl SessionManager {
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
+        let locale = kith_protocol::locale::content_locale(None, config.locale.as_deref());
+        let i18n = kith_i18n::I18n::global();
+        let language = i18n.t(locale, &format!("language-name-{locale}"));
+        let directive =
+            i18n.t_args(locale, "prompt-language", &[("language", kith_i18n::FluentValue::from(language.as_str()))]);
+        if agent_cfg.system_prompt.is_empty() {
+            agent_cfg.system_prompt = directive;
+        } else {
+            agent_cfg.system_prompt = format!("{}\n\n{directive}", agent_cfg.system_prompt);
+        }
         if !config.persona.system_prompt.is_empty() {
             if agent_cfg.system_prompt.is_empty() {
                 agent_cfg.system_prompt = config.persona.system_prompt.clone();

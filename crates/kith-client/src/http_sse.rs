@@ -103,6 +103,28 @@ impl HttpSseTransport {
         Ok(body.projects)
     }
 
+    pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/config")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn save_owner_config(
+        &self,
+        config: &kith_protocol::owner::OwnerConfig,
+    ) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/config")))
+            .json(config)
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url("/v1/sessions")))
@@ -329,8 +351,14 @@ impl Transport for HttpSseTransport {
     async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
         match command {
             ClientCommand::CreateSession { cwd, model } => {
-                self.create_session(CreateSessionOpts { cwd, model, permission_mode: None, expected_project_id: None })
-                    .await?;
+                self.create_session(CreateSessionOpts {
+                    cwd,
+                    model,
+                    permission_mode: None,
+                    expected_project_id: None,
+                    locale: None,
+                })
+                .await?;
                 Ok(())
             }
             ClientCommand::SendMessage { session_id, text } => {

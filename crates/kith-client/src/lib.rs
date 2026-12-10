@@ -80,6 +80,8 @@ pub struct CreateSessionOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_project_id: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

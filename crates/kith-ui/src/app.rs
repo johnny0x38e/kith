@@ -16,6 +16,7 @@ use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::model::Project;
+use kith_protocol::owner::OwnerConfig;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -40,6 +41,7 @@ pub struct AppView {
     pub(super) link: String,
     pub(super) sessions: Vec<SessionSummary>,
     pub(super) projects: Vec<Project>,
+    pub(super) owner_config: OwnerConfig,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -94,6 +96,7 @@ impl AppView {
             link: t("link-connecting").to_string(),
             sessions: Vec::new(),
             projects: Vec::new(),
+            owner_config: OwnerConfig::default(),
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -109,6 +112,12 @@ impl AppView {
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
+    }
+
+    fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
+        super::i18n::apply_owner_locale(config.locale.as_deref());
+        self.owner_config = config;
+        self.composer.update(cx, |state, cx| state.set_placeholder(t("chat-placeholder"), window, cx));
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -286,6 +295,22 @@ impl AppView {
             }
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Projects(projects) => self.projects = projects,
+            UiUpdate::OwnerConfig(config) => {
+                self.apply_owner_config(config, window, cx);
+            }
+            UiUpdate::ConfigSaved(result) => match result {
+                Ok(config) => {
+                    self.apply_owner_config(config, window, cx);
+                    self.settings = None;
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.error = Some(message);
+                    } else {
+                        self.link = message;
+                    }
+                }
+            },
             UiUpdate::Sessions(rows) => {
                 if self.current.is_none() {
                     self.current = rows.first().map(|session| session.id.clone());

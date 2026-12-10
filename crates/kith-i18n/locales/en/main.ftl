@@ -2,7 +2,7 @@
 ## Keys: <area>-<name>. Variables use $names. Keep en and zh-CN in lockstep (a test enforces it).
 
 app-name = Kith
-app-tagline = Your household and team assistant
+app-tagline = Your coding assistant
 
 chat-placeholder = Ask anything...
 chat-send = Send
@@ -25,15 +25,12 @@ memory-pending = { $n ->
    *[other] { $n } memories are waiting for your confirmation
 }
 memory-confirm = Confirm
-memory-source = Added by { $user } via { $profile }
 
-profile-locked = This profile is locked by an admin.
 
 ## kithd error messages. The wire format carries a stable code plus params; the text is localized.
 error-forbidden = You are not allowed to do that.
-error-forbidden-admin = This needs an admin.
 error-not-found = Not found.
-error-conflict = The item was changed by someone else. Reload and try again.
+error-conflict = The item changed. Reload and try again.
 error-invalid-locale = Unsupported language: { $locale }.
 error-rate-limited = Too many requests. Try again in { $seconds } seconds.
 error-provider-auth = The model provider rejected the API key.
@@ -62,7 +59,6 @@ settings-language = Interface language
 settings-new = New session defaults
 settings-model = Provider and model (leave blank for the owner default)
 settings-default-mode = Default permission mode
-settings-owner-default = Owner default
 settings-current-mode = Current session permissions (applied immediately)
 settings-save = Save defaults
 settings-close = Close

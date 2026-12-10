@@ -3,9 +3,8 @@
 //! * Engine: [Project Fluent](https://projectfluent.org) via `fluent-bundle` 0.16 (pure Rust; no OS
 //!   locale APIs or file IO, so it compiles to `wasm32-unknown-unknown`). Resources are `.ftl` files
 //!   under `locales/<locale>/` embedded with `include_str!`.
-//! * **No global locale**: every lookup takes the locale explicitly, because kithd serves several
-//!   people with different languages at the same time. Resolve the locale first with
-//!   `kith_protocol::locale` (request > profile > user > workspace > `en`).
+//! * **No global locale**: every lookup takes the locale explicitly, allowing clients to use
+//!   different languages. Resolve the locale with `kith_protocol::locale` before lookup.
 //! * Fallback chain for a key: requested locale -> `en` -> the key itself (never panics, never empty).
 //!
 //! See docs/architecture.md §18.
@@ -23,10 +22,8 @@ type Bundle = FluentBundle<FluentResource>;
 /// `(locale, file name, contents)` of every embedded resource.
 const RESOURCES: &[(&str, &str, &str)] = &[
     ("en", "main.ftl", include_str!("../locales/en/main.ftl")),
-    ("en", "templates.ftl", include_str!("../locales/en/templates.ftl")),
     ("en", "prompts.ftl", include_str!("../locales/en/prompts.ftl")),
     ("zh-CN", "main.ftl", include_str!("../locales/zh-CN/main.ftl")),
-    ("zh-CN", "templates.ftl", include_str!("../locales/zh-CN/templates.ftl")),
     ("zh-CN", "prompts.ftl", include_str!("../locales/zh-CN/prompts.ftl")),
 ];
 

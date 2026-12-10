@@ -1,8 +1,8 @@
 use super::app::AppView;
 use super::chat::mode_key;
 use super::i18n::{set_ui_locale, t, ui_locale};
-use super::live::{UiCmd, kith_home};
-use super::preferences::Preferences;
+use super::live::UiCmd;
+use super::settings_config::updated_config;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -12,8 +12,8 @@ use kith_protocol::permission::PermissionMode;
 
 pub(super) struct SettingsPage {
     model: Entity<InputState>,
-    mode: Option<PermissionMode>,
-    error: Option<String>,
+    mode: PermissionMode,
+    pub(super) error: Option<String>,
 }
 
 const MODES: [PermissionMode; 5] = [
@@ -29,14 +29,10 @@ impl AppView {
         if self.settings.is_some() {
             return;
         }
-        let (prefs, error) = match Preferences::load(&kith_home()) {
-            Ok(prefs) => (prefs, None),
-            Err(err) => (Preferences::default(), Some(err.to_string())),
-        };
-        let model = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("provider/model").default_value(prefs.model.unwrap_or_default())
-        });
-        self.settings = Some(SettingsPage { model, mode: prefs.mode, error });
+        let model = self.owner_config.model.default.clone().unwrap_or_default();
+        let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
+        let mode = self.owner_config.permissions.mode;
+        self.settings = Some(SettingsPage { model, mode, error: None });
         cx.notify();
     }
 
@@ -51,50 +47,39 @@ impl AppView {
         {
             page.error = Some(t("settings-invalid-model").to_string());
         } else {
-            let result = Preferences::load(&kith_home()).and_then(|mut prefs| {
-                prefs.model = (!spec.is_empty()).then(|| spec.to_owned());
-                prefs.mode = page.mode;
-                prefs.save(&kith_home())
-            });
-            match result {
-                Ok(()) => self.settings = None,
-                Err(err) => page.error = Some(err.to_string()),
+            let config =
+                updated_config(self.owner_config.clone(), (!spec.is_empty()).then(|| spec.to_owned()), page.mode);
+            if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(config)).is_err() {
+                page.error = Some(t("settings-link-closed").to_string());
             }
         }
         cx.notify();
     }
 
     fn change_language(&mut self, locale: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let result = Preferences::load(&kith_home()).and_then(|mut prefs| {
-            prefs.locale = Some(locale.to_owned());
-            prefs.save(&kith_home())
-        });
-        match result {
-            Ok(()) => {
-                let connecting = self.link == t("link-connecting").as_ref();
-                set_ui_locale(locale);
-                self.composer.update(cx, |s, cx| s.set_placeholder(t("chat-placeholder"), window, cx));
-                if connecting {
-                    self.link = t("link-connecting").to_string();
-                }
-            }
-            Err(err) => {
-                if let Some(page) = &mut self.settings {
-                    page.error = Some(err.to_string());
-                }
-            }
+        let connecting = self.link == t("link-connecting").as_ref();
+        set_ui_locale(locale);
+        self.owner_config.locale = Some(locale.to_owned());
+        self.composer.update(cx, |s, cx| s.set_placeholder(t("chat-placeholder"), window, cx));
+        if connecting {
+            self.link = t("link-connecting").to_string();
+        }
+        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(self.owner_config.clone())).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.error = Some(t("settings-link-closed").to_string());
         }
         cx.notify();
     }
 
     pub(super) fn render_settings(&self, page: &SettingsPage, cx: &mut Context<Self>) -> AnyElement {
         let mut modes = h_flex().gap_1().flex_wrap();
-        for (index, mode) in std::iter::once(None).chain(MODES.map(Some)).enumerate() {
+        for (index, mode) in MODES.into_iter().enumerate() {
             modes = modes.child(
                 Button::new(("default-mode", index))
                     .small()
                     .selected(page.mode == mode)
-                    .label(t(mode.map(mode_key).unwrap_or("settings-owner-default")))
+                    .label(t(mode_key(mode)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings {
                             page.mode = mode;

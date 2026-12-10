@@ -44,7 +44,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | **内容语言**（agent 回复语言、系统提示词） | 请求显式指定 > owner 配置 `locale` > `en`                                |
 | **界面语言**（客户端文案、kithd 错误消息） | 请求显式指定 > owner 配置 `locale` > `Accept-Language` / 环境变量 > `en` |
 
-原来的 Profile > User > Workspace 三级解析函数已删除；旧数据库字段和 profile 配置仍待移除。上述 owner 语言优先级由 K-129 接入。
+Profile > User > Workspace 三级解析已删除。内容语言和界面语言都按上表解析；内容语言在创建会话时写入配置快照，恢复会话后继续使用，显式请求可覆盖 owner 设置。
 
 ## 4. SQLite 与文件各放什么
 
@@ -128,7 +128,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | `memory`      | `enabled`、`auto_adopt`                                                               |
 | `permissions` | 默认权限模式                                                                          |
 
-- **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页保存时写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
+- **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
 - 原来的模板（`daily_assistant`、`coding_assistant`、`office_assistant`、`kids_homework`）、`profiles.locked`、按 profile 的工具 allow-list（`ProfileConfig::allows_tool`）和 `plugin_for_builtin_tool` 映射全部删除。内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不再靠「插件开关」隐藏。
 

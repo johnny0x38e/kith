@@ -10,6 +10,7 @@ use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, Sessi
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::ids::{PermissionRequestId, SessionId};
 use kith_protocol::model::Project;
+use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionReply;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,6 +22,7 @@ pub(super) enum UiCmd {
     NewSession { epoch: u64, project: Option<Project> },
     Open { id: SessionId, epoch: u64 },
     Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
+    SaveConfig(OwnerConfig),
 }
 
 #[derive(Debug)]
@@ -30,6 +32,8 @@ pub(super) enum UiUpdate {
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
+    OwnerConfig(OwnerConfig),
+    ConfigSaved(Result<OwnerConfig, String>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -125,9 +129,7 @@ async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<()
 }
 
 async fn create_session(client: &HttpSseTransport, project: Option<Project>) -> Result<CreatedSession, ClientError> {
-    let prefs =
-        super::preferences::Preferences::load(&kith_home()).map_err(|err| ClientError::Transport(err.to_string()))?;
-    let mut opts = prefs.session_options();
+    let mut opts = kith_client::CreateSessionOpts::default();
     if let Some(project) = project {
         opts.cwd = Some(project.root_path);
         opts.expected_project_id = Some(project.id);
@@ -137,6 +139,7 @@ async fn create_session(client: &HttpSseTransport, project: Option<Project>) -> 
 
 async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, ClientError> {
     client.healthz().await?;
+    out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
@@ -201,6 +204,13 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             out.epoch = epoch;
             *current = id;
             CmdEffect::Reopen
+        }
+        UiCmd::SaveConfig(config) => {
+            match client.save_owner_config(&config).await {
+                Ok(saved) => out.send(UiUpdate::ConfigSaved(Ok(saved))),
+                Err(err) => out.send(UiUpdate::ConfigSaved(Err(err.to_string()))),
+            }
+            CmdEffect::Stay
         }
         UiCmd::NewSession { epoch, project } => {
             out.epoch = epoch;

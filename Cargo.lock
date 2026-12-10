@@ -4460,6 +4460,7 @@ dependencies = [
  "http-body-util",
  "kith-client",
  "kith-core",
+ "kith-i18n",
  "kith-plugin-api",
  "kith-protocol",
  "kith-store",

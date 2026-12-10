@@ -120,6 +120,64 @@ async fn create_session_send_message_202_and_get_snapshot() {
 }
 
 #[tokio::test]
+async fn owner_config_is_authenticated_and_reads_current_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
+    let (status, _) = send_json(&app, Method::GET, "/v1/config", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n").unwrap();
+    let (status, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["locale"], "zh-CN");
+    let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) =
+        send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"zh-CN","permissions":{"mode":"plan"}})), None)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["locale"], "zh-CN");
+    assert_eq!(body["permissions"]["mode"], "plan");
+    let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
+    assert_eq!(saved["locale"], "zh-CN");
+    let (_, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
+    assert_eq!(body["locale"], "zh-CN");
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(created.permission_mode, PermissionMode::Plan);
+}
+
+#[tokio::test]
+async fn session_request_locale_overrides_owner_locale() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n").unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done")]));
+    let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    cfg.default_cwd = temp.path().to_path_buf();
+    let sessions = SessionManager::new(handle, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"locale": "en"})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({"text":"hello"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&created.id).await;
+    assert!(provider.requests()[0].system.contains("Reply in English"));
+}
+
+#[tokio::test]
 async fn session_creation_and_errors_use_owner_authentication() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();

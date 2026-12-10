@@ -63,6 +63,18 @@ impl FetchSse {
         Ok(body.projects)
     }
 
+    pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        self.json("GET", "/v1/config", None).await
+    }
+
+    pub async fn save_owner_config(
+        &self,
+        config: &kith_protocol::owner::OwnerConfig,
+    ) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        let body = serde_json::to_value(config).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("PUT", "/v1/config", Some(body)).await
+    }
+
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {
         let body = serde_json::to_value(opts).map_err(|error| ClientError::Transport(error.to_string()))?;
         self.json("POST", "/v1/sessions", Some(body)).await

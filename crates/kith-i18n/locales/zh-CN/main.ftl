@@ -2,7 +2,7 @@
 ## 键名：<区域>-<名称>。变量用 $名称。en 与 zh-CN 必须保持同步（有测试检查）。
 
 app-name = Kith
-app-tagline = 你的家庭与团队助手
+app-tagline = 你的编程助手
 
 chat-placeholder = 想问什么都可以……
 chat-send = 发送
@@ -19,15 +19,12 @@ items-count = { $n } 项
 
 memory-pending = 有 { $n } 条记忆等待你确认
 memory-confirm = 确认
-memory-source = 由 { $user } 通过 { $profile } 添加
 
-profile-locked = 此配置已被管理员锁定。
 
 ## kithd 错误消息。线上传输的是稳定的错误码和参数，文本在这里本地化。
 error-forbidden = 你没有权限执行此操作。
-error-forbidden-admin = 此操作需要管理员权限。
 error-not-found = 未找到。
-error-conflict = 该内容已被他人修改，请刷新后重试。
+error-conflict = 内容已更改，请刷新后重试。
 error-invalid-locale = 不支持的语言：{ $locale }。
 error-rate-limited = 请求过于频繁，请在 { $seconds } 秒后重试。
 error-provider-auth = 模型服务商拒绝了 API 密钥。
@@ -56,7 +53,6 @@ settings-language = 界面语言
 settings-new = 新会话默认设置
 settings-model = 服务提供方和模型（留空使用 owner 默认值）
 settings-default-mode = 默认权限模式
-settings-owner-default = 使用 owner 默认值
 settings-current-mode = 当前会话权限模式（立即生效）
 settings-save = 保存默认设置
 settings-close = 关闭

@@ -71,9 +71,14 @@ pub fn resolve_token(explicit: Option<String>, home: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Resolve CLI UI locale from explicit `--locale`/`KITH_LOCALE`, `LC_ALL`, or `LANG`.
-pub fn resolve_cli_locale(explicit: Option<&str>) -> &'static str {
+/// Resolve CLI UI locale from the request, owner settings, or process environment.
+pub fn resolve_cli_locale(explicit: Option<&str>, owner: Option<&str>) -> &'static str {
     if let Some(raw) = explicit
+        && let Some(loc) = normalize_locale(raw)
+    {
+        return loc;
+    }
+    if let Some(raw) = owner
         && let Some(loc) = normalize_locale(raw)
     {
         return loc;

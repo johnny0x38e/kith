@@ -73,6 +73,27 @@ pub fn load_owner_config(home: &Path) -> anyhow::Result<kith_protocol::owner::Ow
     }
 }
 
+/// Write owner settings to `<home>/config.toml`, replacing the file atomically.
+pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfig) -> anyhow::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let text = toml::to_string_pretty(config)?;
+    let temp = home.join("config.toml.tmp");
+    std::fs::write(&temp, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let path = home.join("config.toml");
+    // Windows cannot rename over an existing file.
+    #[cfg(windows)]
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    std::fs::rename(temp, path)?;
+    Ok(())
+}
+
 /// Open the SQLite store under `home` and reconcile sessions and tool calls left unfinished by a
 /// prior crash (L9, data-model §8).
 pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {

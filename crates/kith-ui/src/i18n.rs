@@ -1,16 +1,15 @@
 //! Desktop copy, looked up through `kith-i18n` (Fluent).
 //!
-//! The desktop uses `KITH_LOCALE`, the saved preference, then zh-CN. gpui-kit's own component
-//! strings follow the same tag via its rust-i18n `set_locale`.
+//! gpui-kit's component strings follow the same locale as application copy.
 
 use super::copy_cache::{self, CopyCache};
 use gpui_kit::SharedString;
 use kith_i18n::I18n;
-use kith_protocol::locale::{DEFAULT_LOCALE, normalize_locale};
+use kith_protocol::locale::{DEFAULT_LOCALE, interface_locale, normalize_locale};
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-const UI_DEFAULT: &str = "zh-CN";
+const UI_DEFAULT: &str = DEFAULT_LOCALE;
 
 static UI_LOCALE: Mutex<String> = Mutex::new(String::new());
 
@@ -20,14 +19,18 @@ thread_local! {
 
 /// Read `KITH_LOCALE` and point both Fluent and gpui-kit's rust-i18n at it.
 pub fn apply_process_locale() {
-    let saved = super::preferences::Preferences::load(&super::live::kith_home()).ok().and_then(|p| p.locale);
+    apply_owner_locale(None);
+}
+
+/// Apply the owner's language unless `KITH_LOCALE` or the platform asks for another one.
+pub(super) fn apply_owner_locale(owner: Option<&str>) {
     #[cfg(target_family = "wasm")]
-    let fallback =
-        web_sys::window().and_then(|window| window.navigator().language()).unwrap_or_else(|| UI_DEFAULT.to_owned());
+    let platform = web_sys::window().and_then(|window| window.navigator().language());
     #[cfg(not(target_family = "wasm"))]
-    let fallback = UI_DEFAULT.to_owned();
-    let raw = std::env::var("KITH_LOCALE").ok().or(saved).unwrap_or(fallback);
-    let locale = normalize_locale(&raw).unwrap_or(UI_DEFAULT);
+    let platform =
+        std::env::var("LC_ALL").ok().filter(|value| !value.is_empty()).or_else(|| std::env::var("LANG").ok());
+    let requested = std::env::var("KITH_LOCALE").ok();
+    let locale = interface_locale(requested.as_deref(), owner, platform.as_deref());
     set_ui_locale(locale);
 }
 

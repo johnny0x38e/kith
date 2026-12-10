@@ -8,6 +8,20 @@
 pub const SUPPORTED_LOCALES: [&str; 2] = ["en", "zh-CN"];
 pub const DEFAULT_LOCALE: &str = "en";
 
+/// Resolve content language from the request and owner settings.
+pub fn content_locale(request: Option<&str>, owner: Option<&str>) -> &'static str {
+    request.and_then(normalize_locale).or_else(|| owner.and_then(normalize_locale)).unwrap_or(DEFAULT_LOCALE)
+}
+
+/// Resolve interface language from the request, owner settings and platform preference.
+pub fn interface_locale(request: Option<&str>, owner: Option<&str>, platform: Option<&str>) -> &'static str {
+    request
+        .and_then(normalize_locale)
+        .or_else(|| owner.and_then(normalize_locale))
+        .or_else(|| platform.and_then(normalize_locale))
+        .unwrap_or(DEFAULT_LOCALE)
+}
+
 /// Map a user/OS/HTTP supplied tag to a supported locale, or `None` if we do not ship it.
 pub fn normalize_locale(tag: &str) -> Option<&'static str> {
     let t = tag.trim().replace('_', "-").to_ascii_lowercase();
@@ -63,5 +77,16 @@ mod tests {
         assert_eq!(from_accept_language("en-US,en;q=0.9"), Some("en"));
         assert_eq!(from_accept_language("de, *;q=0.1"), None);
         assert_eq!(from_accept_language("zh;q=0.2, en;q=0.9"), Some("en"));
+    }
+
+    #[test]
+    fn owner_locale_precedes_platform_and_explicit_request_precedes_owner() {
+        assert_eq!(content_locale(Some("en-US"), Some("zh-CN")), "en");
+        assert_eq!(content_locale(None, Some("zh-CN")), "zh-CN");
+        assert_eq!(content_locale(Some("fr"), None), "en");
+        assert_eq!(interface_locale(Some("en"), Some("zh"), Some("zh")), "en");
+        assert_eq!(interface_locale(None, Some("zh"), Some("en")), "zh-CN");
+        assert_eq!(interface_locale(None, None, Some("zh_CN.UTF-8")), "zh-CN");
+        assert_eq!(interface_locale(None, None, None), "en");
     }
 }

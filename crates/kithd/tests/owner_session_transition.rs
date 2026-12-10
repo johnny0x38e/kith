@@ -19,7 +19,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     let work = temp.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("note.txt"), "owner content").unwrap();
-    std::fs::write(temp.path().join("config.toml"), "[memory]\nenabled = true\n[permissions]\nmode = \"plan\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nenabled = true\n[permissions]\nmode = \"plan\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
         .unwrap();
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -42,9 +42,10 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         .remember(&context, MemoryScope::Project, "project fact for session".into(), vec![])
         .await
         .unwrap();
-    std::fs::write(temp.path().join("config.toml"), "[memory]\nenabled = false\n[permissions]\nmode = \"manual\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nenabled = false\n[permissions]\nmode = \"manual\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
         .unwrap();
-    let second = manager.create_session(CreateSessionParams::default()).await.unwrap();
+    let second =
+        manager.create_session(CreateSessionParams { locale: Some("en".into()), ..Default::default() }).await.unwrap();
     assert_eq!(second.permission_mode, PermissionMode::Manual);
     assert_eq!(first.project_id, second.project_id);
     manager.send_message(&first.id, "read note".into()).await.unwrap();
@@ -68,6 +69,8 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     resumed.wait_idle(&second.id).await;
     let requests = resumed_provider.requests();
     assert!(requests[0].system.contains("first session settings"));
+    assert!(requests[0].system.contains("简体中文"));
+    assert!(requests[1].system.contains("Reply in English"));
     assert!(requests[0].system.contains("project fact for session"));
     assert!(!requests[0].system.contains("second session settings"));
     assert!(requests[1].system.contains("second session settings"));

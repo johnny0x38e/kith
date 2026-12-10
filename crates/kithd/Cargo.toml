@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 kith-protocol.workspace = true
+kith-i18n.workspace = true
 kith-core.workspace = true
 kith-tools.workspace = true
 kith-plugin-api.workspace = true

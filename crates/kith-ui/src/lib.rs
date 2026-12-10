@@ -26,9 +26,8 @@ mod live;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
-mod preferences;
-#[cfg(any(feature = "gpui", feature = "web"))]
 mod settings;
+mod settings_config;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod sidebar;
 #[cfg(feature = "gpui")]

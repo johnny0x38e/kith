@@ -168,10 +168,10 @@ flowchart TD
 | `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi`                                                    | 与运行时无关；子进程/WASM 适配器在 kithd 内实现                                                                     |
 | `kith-core`       | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测                                                                          |
 | `kith-store`      | SQLite 迁移、仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                                            | 已使用单 owner schema、项目仓库和两层记忆                                                                           |
-| `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化                                                             | 纯 Rust，**wasm32 可编**；详见 §18                                                                                  |
+| `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、系统提示词本地化                                                                  | 纯 Rust，**wasm32 可编**；详见 §18                                                                                  |
 | `kith-client`     | `Transport` trait、`Endpoint`；原生 HTTP + SSE（`http_sse`、`http_command`）、浏览器 fetch + SSE（`fetch_sse`）、共用 SSE 解码（`sse`）        | 前端共享；两种传输都已实现（K-043、K-075）                                                                          |
-| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。桌面和 Web 侧栏按项目分组；`gpui` feature 默认关闭                |
-| `kithd`           | axum 服务、鉴权（token + Cookie）、会话调度、事件扇出、插件宿主、Web 静态托管                                                                  | 已实现单 owner 会话、SSE、审批、插件路由与 Web 托管                                                                 |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。侧栏按项目分组，设置页写回 owner 配置；`gpui` feature 默认关闭    |
+| `kithd`           | axum 服务、鉴权（token + Cookie）、会话调度、事件扇出、插件宿主、Web 静态托管                                                                  | 已实现单 owner 会话、SSE、审批、插件路由、Web 托管与 owner 配置读写                                                 |
 | `kith`            | CLI（clap）                                                                                                                                    | `run`、`chat`、`project list`、`daemon`、`plugin` 已实现；可按项目 ID 创建会话                                      |
 | `kith-desktop`    | 桌面窗口入口                                                                                                                                   | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14                                                               |
 
@@ -561,7 +561,7 @@ erDiagram
 
 ### 11.4 配置（`config.toml` 与 `providers.toml`）
 
-> 现状：会话创建时读取 owner `config.toml` 并保存会话配置快照；完整设置接口由 K-130 完成。provider 配置 `providers.toml` 已有（K-042），API key 配置见 K-134。
+> 现状：会话创建时读取 owner `config.toml` 并保存会话配置快照；`GET/PUT /v1/config` 与设置页写回已接通。provider 配置 `providers.toml` 已有（K-042），API key 配置见 K-134。
 
 | 文件                             | 放什么                                                                                                                                             | 谁读                                              |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -765,17 +765,17 @@ flowchart LR
 
 ### 18.3 locale 字段与解析
 
-见 `docs/data-model.md` §3：只剩 owner 配置里的 `locale`。**内容语言**：请求显式 > owner 配置 > `en`；**界面语言**：请求显式 > owner 配置 > `Accept-Language` / 环境变量 > `en`（原 Profile > User > Workspace 多级解析函数已删除；owner 优先级待 K-129 接入）。HTTP 请求可用 `Accept-Language` 作为「请求显式」的来源（`from_accept_language`）。支持集合 `SUPPORTED_LOCALES = [en, zh-CN]`，输入统一归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` → 受支持的标签）。
+见 `docs/data-model.md` §3：只剩 owner 配置里的 `locale`。**内容语言**：请求显式 > owner 配置 > `en`；**界面语言**：请求显式 > owner 配置 > `Accept-Language` / 环境变量 > `en`（原 Profile > User > Workspace 多级解析已删除；由 `content_locale` 和 `interface_locale` 按上表解析）。HTTP 请求可用 `Accept-Language` 作为「请求显式」的来源（`from_accept_language`）。支持集合 `SUPPORTED_LOCALES = [en, zh-CN]`，输入统一归一（`zh_CN.UTF-8`、`zh-Hans`、`en-US` → 受支持的标签）。
 
 ### 18.4 各表面的策略
 
 | 表面                 | 策略                                                                                                                                                                                                                                                                                                                               |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CLI（kith）**      | 启动时按 `--lang` > owner 配置 > 环境 `LANG`（归一后）> `en` 解析；文案走 `I18n::global().t(locale, key)`。                                                                                                                                                                                                                        |
-| **桌面（GPUI）**     | 应用文案走 Fluent，组件走 gpui-kit 的 rust-i18n。桌面设置页切换语言后调用 `set_locale` 并重绘。启动时依次读取 `KITH_LOCALE`、`$KITH_HOME/desktop.json` 的语言偏好，缺省为 zh-CN。字体回退（中文）需在 UI 层配置（见 §14）。                                                                                                        |
-| **Web（wasm）**      | 与桌面同一 `kith-i18n`；初始语言取浏览器 `navigator.language`（归一）再被用户偏好覆盖；资源已内嵌，无需额外网络请求。                                                                                                                                                                                                              |
+| **CLI（kith）**      | 启动时按 `--locale` > owner 配置 > 环境 `LC_ALL` / `LANG`（归一后）> `en` 解析；文案走 `I18n::global().t(locale, key)`。                                                                                                                                                                                                           |
+| **桌面（GPUI）**     | 应用文案走 Fluent，组件走 gpui-kit 的 rust-i18n。连接 kithd 后读取 `GET /v1/config` 的 `locale`；`KITH_LOCALE` 或平台语言优先。设置页切换语言后调用 `set_locale` 并写回 `config.toml`。字体回退（中文）需在 UI 层配置（见 §14）。                                                                                                  |
+| **Web（wasm）**      | 与桌面同一 `kith-i18n`；owner 配置优先于浏览器 `navigator.language`，`KITH_LOCALE` 最优先；资源已内嵌，无需额外网络请求。                                                                                                                                                                                                          |
 | **kithd 错误信息**   | 线上传输 **稳定错误码 + 参数**（如 `unauthorized`、`rate_limited{seconds}`），**英文 `message` 仅作开发者日志**；客户端或 kithd 按「界面语言」用 `error-*` 键渲染。`Denied`/`StoreError` 后续补稳定码（现为英文字符串，已有 `error-*` 样例键）。日志、审计行、`tool_calls.output_summary` **不本地化**（机器可读、跨语言可检索）。 |
-| **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ owner 配置里的自定义说明（原样，不翻译）。语言取**内容语言**。`I18n::system_prompt(content_locale, persona)` 已实现。                                                                                                    |
+| **agent 系统提示词** | 组装顺序：核心提示词（`prompt-core-system`）+ 语言指令（「请使用简体中文回复，除非用户使用了其他语言」）+ owner 配置里的自定义说明（原样，不翻译）。kithd 把语言指令追加到当前系统提示词；语言取**内容语言**。                                                                                                                     |
 | **模板**             | 已删除（2026-12-09，随 Profile 模板一起移除，K-129）。                                                                                                                                                                                                                                                                             |
 | **工具与记忆内容**   | 用户数据原样保存，不翻译。工具描述（给模型看的 schema 描述）保持英文（模型对英文工具描述更稳），仅人类可见的权限确认文案本地化。                                                                                                                                                                                                   |
 
@@ -784,17 +784,16 @@ flowchart LR
 ```
 crates/kith-i18n/
   locales/<locale>/main.ftl        界面、CLI、kithd 错误（键：<区域>-<名称>，如 chat-send、error-forbidden）
-  locales/<locale>/templates.ftl   内置模板文本（现状还在，随 K-129 删除）
   locales/<locale>/prompts.ftl     agent 系统提示词片段、语言名称
-  src/lib.rs                       I18n（内嵌 include_str!，全局单例，t / t_args / lookup / localize_template / system_prompt）
+  src/lib.rs                       I18n（内嵌 include_str!，全局单例，t / t_args / lookup / system_prompt）
 ```
 
 - 回退链：请求的 locale → `en` → **键名本身**（不 panic、不返回空串）。`lookup()` 同时返回实际命中的 locale，便于监控「缺翻译」。
-- `en` 是参考语言：新增键必须先加到 `en`；单测强制 **zh-CN 与 en 键集完全一致**（模板相关的检查随 K-129 删除）。
-- 新增语言步骤：加 `locales/<tag>/` 三个文件 → `SUPPORTED_LOCALES` 与归一化表 → DB `locale` 的 CHECK（新迁移）→ gpui-kit 若无该语言的组件翻译，用 `ui.yml` 补。
+- `en` 是参考语言：新增键必须先加到 `en`；单测强制 **zh-CN 与 en 键集完全一致**。
+- 新增语言步骤：加 `locales/<tag>/` 的两个文件 → `SUPPORTED_LOCALES` 与归一化表 → gpui-kit 若无该语言的组件翻译，用 `ui.yml` 补。
 - 不使用 Fluent 的 bidi 隔离符（当前均为 LTR）；加入 RTL 语言时再启用。
 - 日期、数字、货币格式：本期不做（Fluent 的 `NUMBER` 已有，`DATETIME` 未实现）；需要时由客户端用平台能力或 `icu` 家族处理。
-- **现状**：桌面界面文案已接入 Fluent（K-053、K-112、K-113、K-116）；kithd 错误的稳定错误码见 K-144。模板文案（`templates.ftl`）随 K-129 删除。
+- **现状**：桌面界面文案已接入 Fluent（K-053、K-112、K-113、K-116）；owner 配置的 `locale` 已接入 CLI、桌面和内容语言；旧模板文案已删除。kithd 错误的稳定错误码见 K-144。
 
 ### 18.6 参考
 

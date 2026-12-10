@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 pub struct ChatOptions {
     pub session: Option<SessionId>,
     pub project: Option<ProjectId>,
+    pub locale: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<PermissionMode>,
@@ -137,6 +138,7 @@ where
                     model: opts.model,
                     permission_mode: opts.mode,
                     expected_project_id: opts.project.clone(),
+                    locale: opts.locale,
                 })
                 .await?;
             crate::check_session_project(opts.project.as_ref(), &created)?;

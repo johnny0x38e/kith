@@ -47,6 +47,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub expected_project_id: Option<ProjectId>,
     #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
@@ -265,6 +267,7 @@ fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
+        .route("/v1/config", get(owner_config).put(save_owner_config))
         .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -337,6 +340,24 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
     Ok(Json(ListProjectsResponse { projects }))
 }
 
+async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
+    Ok(Json(state.sessions.owner_config().await?))
+}
+
+async fn save_owner_config(
+    State(state): State<AppState>,
+    Json(mut config): Json<kith_protocol::owner::OwnerConfig>,
+) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
+    if let Some(locale) = config.locale.as_deref() {
+        config.locale = Some(
+            kith_protocol::locale::normalize_locale(locale)
+                .ok_or_else(|| ApiError::BadRequest(format!("unsupported language: {locale}")))?
+                .to_owned(),
+        );
+    }
+    Ok(Json(state.sessions.save_owner_config(config).await?))
+}
+
 async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
@@ -345,6 +366,7 @@ async fn create_session(
         .sessions
         .create_session(CreateSessionParams {
             expected_project_id: req.expected_project_id,
+            locale: req.locale,
             cwd: req.cwd.map(PathBuf::from),
             model: req.model,
             permission_mode: req.permission_mode,
