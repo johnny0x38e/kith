@@ -34,7 +34,7 @@
 
 ## 2026-12-10
 
-### K-134：provider 与 API key 配置
+### K-134：provider 与 API key 配置（`ef01e7c`）
 
 - 新增 `GET/PUT /v1/providers` 与 `POST /v1/providers/test`；设置页可选择 deepseek / anthropic / openai、填写模型和 API key，并测试连接。
 - API key 存在 `<KITH_HOME>/api_keys.toml`（0600）或环境变量，`providers.toml` 只保存非密钥配置；`SaveProviderRequest` 的 Debug 隐藏密钥。
