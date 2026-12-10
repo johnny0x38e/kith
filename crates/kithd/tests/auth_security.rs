@@ -6,7 +6,9 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_store::{Store, StoreHandle};
-use kithd::auth::{AuthConfig, load_or_create_token, token_path};
+#[cfg(unix)]
+use kithd::auth::token_path;
+use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::routes::{AppState, CreateSessionResponse, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use rusqlite::Connection;
