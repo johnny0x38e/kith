@@ -1,6 +1,6 @@
 use super::app::AppView;
 use super::chat::mode_key;
-use super::i18n::{set_ui_locale, t, ui_locale};
+use super::i18n::{set_ui_locale, t, t_args, ui_locale};
 use super::live::UiCmd;
 use super::settings_config::updated_config;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
+use kith_protocol::usage::UsageSummary;
 
 pub(super) struct SettingsPage {
     model: Entity<InputState>,
@@ -53,6 +54,18 @@ fn provider_request(
         model: model.to_string(),
         api_key: (!api_key.is_empty()).then(|| api_key.to_string()),
     })
+}
+
+fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
+    t_args(
+        "settings-usage-line",
+        &[
+            ("scope", kith_i18n::FluentValue::from(scope)),
+            ("input", kith_i18n::FluentValue::from(summary.usage.input_tokens)),
+            ("output", kith_i18n::FluentValue::from(summary.usage.output_tokens)),
+            ("cost", kith_i18n::FluentValue::from(format!("{:.4}", summary.cost_usd).as_str())),
+        ],
+    )
 }
 
 impl AppView {
@@ -269,6 +282,9 @@ impl AppView {
             .child(modes)
             .child(div().font_semibold().child(t("settings-rules")))
             .child(saved_rules)
+            .child(div().font_semibold().child(t("settings-usage")))
+            .child(div().text_xs().child(usage_line(t("cli-usage-session").as_str(), &self.current_usage)))
+            .child(div().text_xs().child(usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)))
             .when_some(page.error.as_ref(), |el, err| el.child(div().text_color(cx.theme().danger).child(err.clone())))
             .child(
                 h_flex()

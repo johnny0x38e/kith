@@ -21,6 +21,7 @@ use kith_protocol::ids::{PermissionRequestId, PluginId, ProjectId, QuestionId, R
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
+use kith_protocol::usage::UsageReport;
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -278,6 +279,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/rules/{id}", delete(delete_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
         .route("/v1/providers/test", post(test_provider))
+        .route("/v1/usage", get(usage_report))
         .route("/v1/projects", get(list_projects))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -352,6 +354,23 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
     Ok(Json(state.sessions.owner_config().await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UsageQuery {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+async fn usage_report(
+    State(state): State<AppState>,
+    Query(query): Query<UsageQuery>,
+) -> Result<Json<UsageReport>, ApiError> {
+    let session = query.session_id.map(SessionId::new);
+    let project = query.project_id.map(ProjectId::new);
+    Ok(Json(state.sessions.usage_report(session, project).await?))
 }
 
 async fn provider_settings(State(state): State<AppState>) -> Result<Json<ProviderSettings>, ApiError> {

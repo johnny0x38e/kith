@@ -19,6 +19,7 @@ use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
+use kith_protocol::usage::UsageSummary;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -46,6 +47,8 @@ pub struct AppView {
     pub(super) owner_config: OwnerConfig,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) providers: ProviderSettings,
+    pub(super) current_usage: UsageSummary,
+    pub(super) current_project_usage: UsageSummary,
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
@@ -103,6 +106,8 @@ impl AppView {
             owner_config: OwnerConfig::default(),
             rules: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
+            current_usage: UsageSummary::default(),
+            current_project_usage: UsageSummary::default(),
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
@@ -366,6 +371,8 @@ impl AppView {
                     row.permission_mode = snap.permission_mode;
                     row.status.clone_from(&snap.status);
                 }
+                self.current_usage = snap.usage.clone();
+                self.current_project_usage = snap.project_usage.clone();
                 self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.outgoing.clear();
                 self.tool_diffs.clear();

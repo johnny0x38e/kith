@@ -1034,3 +1034,42 @@ async fn auto_mode_requests_fall_back_to_manual() {
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
     assert_eq!(switched.permission_mode, PermissionMode::Manual);
 }
+
+#[tokio::test]
+async fn usage_totals_are_persisted_and_exposed() {
+    use kith_protocol::event::Usage;
+
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text_with_usage(
+        "hi",
+        Usage { input_tokens: 100, output_tokens: 20, cache_read_tokens: 10, reasoning_tokens: 0 },
+    )]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app();
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({"text":"hi"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+
+    let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(snap.usage.usage.input_tokens, 100);
+    assert_eq!(snap.usage.usage.output_tokens, 20);
+    assert_eq!(snap.project_usage.usage.input_tokens, 100);
+
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/usage?session_id={}", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["session"]["usage"]["input_tokens"], 100);
+    assert_eq!(body["project"]["usage"]["input_tokens"], 100);
+    assert_eq!(body["overall"]["usage"]["input_tokens"], 100);
+}

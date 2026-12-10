@@ -491,7 +491,7 @@ pub trait Provider: Send + Sync {
 - 模型标识 `provider/model`，在 owner 配置（`config.toml`）里配置默认值，subagent / 压缩 / 分类器可各配独立模型。
 - 能力协商：`supports_tools=false` 的模型不下发工具；`supports_thinking` 决定是否保留 `Thinking` 块（跨 provider 切换时丢弃，Pi 的 context handoff 思路）。
 - 错误归一：`ContextOverflow`（触发压缩恢复）、`RateLimited(retry_after)`、`Auth`、`Transport`。
-- 计费/用量：`Usage` 事件累计到 `sessions` 与项目维度（用于预算与展示）。
+- 计费/用量：`Usage` 事件累计到会话和项目，并写入 `usage_records`（含 `cost`）；快照、`GET /v1/usage` 和 CLI 可查看。
 - 首批适配（**已决定，Q2**）：**Anthropic Messages**、**OpenAI-compatible Chat Completions**、**DeepSeek**；后续 Gemini。
     - 已实现：OpenAI-compatible（`provider/openai_compat`，含 SSE 解析、工具调用分片归并、`Quirks` 厂商差异表）和 **DeepSeek**（`provider/deepseek.rs`，基于前者，密钥读环境变量 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_BASE_URL`）。
     - 已实现：**Anthropic Messages**（K-046：流式、工具调用、`thinking` 签名与 `redacted_thinking` 回放）。
@@ -549,7 +549,7 @@ erDiagram
 | `session_queue`             | steering 与排队消息                                                                                                                                            | 两个队列落库（L4）                                                                   |
 | `permission_rules`          | `scope('global','project','session'), owner_id, effect, action, resource, position`                                                                            | 分层规则；同层 `position` 大者后写                                                   |
 | `tool_calls`                | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改；取代原来的 `audit_log` |
-| `usage_records`             | `session_id, project_id, model, input/output/cache_read/reasoning_tokens, cost`                                                                                | `cost` 与写入由 K-136 补上                                                           |
+| `usage_records`             | `session_id, project_id, model, input/output/cache_read/reasoning_tokens, cost`                                                                                | 已接入运行时；按会话 / 项目 / 总体汇总                                               |
 | `memories` + `memories_fts` | `scope('global','project'), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                           | FTS5 trigram；`CHECK` 保证 scope 与 `project_id` 一致                                |
 | `plugins` / `plugin_kv`     | manifest、已授予能力、全局是否启用、插件私有 KV；另有按项目的开关覆盖（表名待定，K-158）                                                                       | 没有按 workspace / user 的启用作用域                                                 |
 | `credentials`               | `kind('password','device'), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，供口令登录和设备令牌用（K-079、K-145）                                       |

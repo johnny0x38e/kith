@@ -14,6 +14,7 @@ use kith_protocol::ids::{PermissionRequestId, ProjectId, QuestionId, RuleId, Ses
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
+use kith_protocol::usage::UsageReport;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,6 +116,26 @@ impl HttpSseTransport {
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn usage_report(
+        &self,
+        session_id: Option<&SessionId>,
+        project_id: Option<&ProjectId>,
+    ) -> Result<UsageReport, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/usage")));
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(session) = session_id {
+            query.push(("session_id", session.as_str().to_string()));
+        }
+        if let Some(project) = project_id {
+            query.push(("project_id", project.as_str().to_string()));
+        }
+        if !query.is_empty() {
+            req = req.query(&query);
+        }
+        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 

@@ -13,13 +13,13 @@
 | M0 基础                         | 13   | 13   | 0     | 0    | 0               | 0        |
 | M1 Agent 核心                   | 23   | 23   | 0     | 0    | 0               | 0        |
 | M2 服务与 CLI 端到端            | 14   | 14   | 0     | 0    | 0               | 0        |
-| M3 可日用的单机编码版           | 36   | 30   | 0     | 6    | 0               | 0        |
+| M3 可日用的单机编码版           | 36   | 31   | 0     | 5    | 0               | 0        |
 | M3.5 单用户化重构               | 13   | 13   | 0     | 0    | 0               | 0        |
 | M4 Web 远程访问、编码能力与插件 | 29   | 4    | 0     | 25   | 0               | 0        |
 | M5 加固与扩展                   | 9    | 0    | 0     | 9    | 0               | 0        |
 | 暂缓                            | 13   | 0    | 0     | 0    | 13              | 0        |
 | 已取消                          | 9    | 0    | 0     | 0    | 0               | 9        |
-| **合计**                        | 159  | 97   | 0     | 40   | 13              | 9        |
+| **合计**                        | 159  | 98   | 0     | 39   | 13              | 9        |
 
 **执行顺序**：M3.5（K-120–K-131、K-159）→ M3 收口补缺（三个 P0：K-132、K-133、K-134，以及 K-093、K-135–K-138）→ M4 → M5。M3 收口补缺里有 6 个任务依赖 M3.5（K-093、K-132–K-136），虽然列在 M3 一节，也要等 M3.5 做完。对照表见 [ROADMAP §7](ROADMAP.md#7-架构组件与任务的对照)。
 
@@ -164,7 +164,7 @@
 | K-133 | 文件工具路径边界与受保护路径      | done | K-123        | kith-tools, kith-core                 | read / glob / grep 也按路径评估风险，项目根外的读取不再是 R0；write / edit 规范化路径并处理符号链接；`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件写入永远 Ask；`../` 和符号链接逃逸有测试                                     | P0。read / glob / grep 也按项目根评估，受保护写入为 R3；`99c1c22`                                 |
 | K-134 | provider 与 API key 配置          | done | K-130        | kithd, kith-ui, kith-core             | 设置页可选 provider 和模型、填写 API key；key 存系统钥匙串或 0600 文件，不入 SQLite、不入 `config.toml`；launchd / systemd 托管的 kithd 能读到 key；缺 key 时给明确提示（含首次启动引导）；可「测试连接」                    | P0。key 存 0600 `api_keys.toml` 或环境变量，设置页可选择 provider、保存 key 并测试连接；`ef01e7c` |
 | K-135 | 会话标题、重命名、删除与归档      | todo | K-128        | kithd, kith-store, kith-ui, kith      | 首条消息后自动生成标题（便宜模型，失败时取首句）；可重命名、归档、删除（带确认）；`PATCH/DELETE /v1/sessions/{id}`；侧栏和 `kith` 列表显示标题、可隐藏已归档                                                                 | P1                                                                                                |
-| K-136 | 用量与费用记录                    | todo | K-123        | kith-core, kith-store, kithd, kith-ui | 每次模型响应后调用用量仓库并落 `usage_records`；价格表按模型算费用；会话和项目的累计 token 与费用可在 UI 和 `kith` 查看；与 L7 预算联动                                                                                      | P1。单用户用量仓库已准备，尚未接入运行时                                                          |
+| K-136 | 用量与费用记录                    | done | K-123        | kith-core, kith-store, kithd, kith-ui | 每次模型响应后调用用量仓库并落 `usage_records`；价格表按模型算费用；会话和项目的累计 token 与费用可在 UI 和 `kith` 查看；与 L7 预算联动                                                                                      | P1。每次模型响应落库并带费用；本提交                                                              |
 | K-137 | Windows 上 bash 可用与跨平台 CI   | todo | K-063        | kith-tools, docs                      | 在 Windows 上找到可用的 shell（Git Bash 或 PowerShell）并有测试；bash 工具不再写死 `sh -c`；`just ci` 在 macOS 与 Windows 上通过                                                                                             | P1。CI 矩阵要改 `.github/workflows/ci.yml`；当前令牌不能推送 workflow 变更，需 Johnny 在本机推送  |
 | K-138 | Auto 模式在分类器上线前降级并标注 | done | K-062        | kith-core, kith-ui, kith              | K-088 完成前，Auto 在界面和 CLI 里隐藏或标注「未启用，按 Manual 处理」；`--mode auto` 给出明确提示；行为与文案一致，有测试                                                                                                   | P1。K-088 上线后撤销；`5c3dd64`                                                                   |
 

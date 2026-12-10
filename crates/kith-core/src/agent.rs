@@ -121,6 +121,25 @@ pub struct TokenPricing {
 }
 
 impl TokenPricing {
+    /// Default list prices per million tokens. Owner limits can override any component.
+    pub fn for_model(model: &str) -> Self {
+        let model = model.to_ascii_lowercase();
+        let (input, output, cache) = if model.contains("deepseek") {
+            (0.28, 0.42, Some(0.028))
+        } else if model.contains("opus") {
+            (15.0, 75.0, Some(1.5))
+        } else if model.contains("sonnet") {
+            (3.0, 15.0, Some(0.3))
+        } else if model.contains("haiku") {
+            (1.0, 5.0, Some(0.1))
+        } else if model.contains("gpt-4o") {
+            (2.5, 10.0, Some(1.25))
+        } else {
+            (0.0, 0.0, None)
+        };
+        Self { input_per_million_usd: input, output_per_million_usd: output, cache_read_per_million_usd: cache }
+    }
+
     pub fn cost_usd(&self, usage: &Usage) -> f64 {
         let uncached = usage.input_tokens.saturating_sub(usage.cache_read_tokens) as f64;
         let cache = usage.cache_read_tokens as f64;
@@ -679,6 +698,17 @@ impl Agent {
         self.sink.emit(AgentEvent::UsageUpdated { usage: usage.clone() });
     }
 
+    async fn persist_usage(&self, session: &SessionState, usage: &Usage) {
+        let (Some(store), Some(project)) = (self.store.as_ref(), session.project_id.as_ref()) else {
+            return;
+        };
+        let target = session.usage_session_id.as_ref().unwrap_or(&session.id);
+        let cost = self.config.pricing.cost_usd(usage);
+        if let Err(err) = store.record_usage(project, target, &self.config.model, usage, cost, now_ms()).await {
+            tracing::warn!(session = %session.id, error = %err, "usage record failed; budgets still apply");
+        }
+    }
+
     async fn commit_sample(
         &self,
         session: &mut SessionState,
@@ -687,6 +717,7 @@ impl Agent {
     ) -> Result<(), AgentError> {
         if let Some(u) = &sample.usage {
             self.apply_usage(session, u);
+            self.persist_usage(session, u).await;
             if u.input_tokens > 0 {
                 session.last_input_tokens = Some((u.input_tokens, req_msg_count));
             }
@@ -1719,7 +1750,7 @@ impl Agent {
         let mut child = self.clone();
         child.tools = tools;
         child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
-        child.store = None;
+        child.store = self.store.clone();
         child.queue = None;
         child.config.system_prompt = spec.system_prompt.clone();
         child.config.max_steps = match self.config.subagent_max_steps {
@@ -1749,6 +1780,7 @@ impl Agent {
         cs.subagent = Some(spec.name.clone());
         cs.project_id = parent.project_id.clone();
         cs.project_root = parent.project_root.clone();
+        cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.owner_config = parent.owner_config.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));
@@ -1988,6 +2020,18 @@ async fn invoke_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn per_model_pricing_charges_output_and_discounts_cache_hits() {
+        let p = TokenPricing::for_model("deepseek-flash");
+        let usage =
+            Usage { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_tokens: 0, reasoning_tokens: 0 };
+        assert!((p.cost_usd(&usage) - 0.70).abs() < 1e-9);
+        let cached =
+            Usage { input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 1_000_000, reasoning_tokens: 0 };
+        assert!(p.cost_usd(&cached) < p.cost_usd(&usage));
+        assert_eq!(TokenPricing::for_model("unknown-model").cost_usd(&usage), 0.0);
+    }
+
     use crate::permission::{DenyAll, PermissionEngine};
     use crate::provider::{MockProvider, ProviderStop};
     use kith_protocol::permission::PermissionMode;

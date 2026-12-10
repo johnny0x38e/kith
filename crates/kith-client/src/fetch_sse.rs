@@ -23,6 +23,7 @@ use crate::{
 };
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
+use kith_protocol::usage::UsageReport;
 
 /// Browser transport using fetch and a streaming response body.
 #[derive(Clone)]
@@ -66,6 +67,23 @@ impl FetchSse {
 
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         self.json("GET", "/v1/config", None).await
+    }
+
+    pub async fn usage_report(
+        &self,
+        session_id: Option<&SessionId>,
+        project_id: Option<&ProjectId>,
+    ) -> Result<UsageReport, ClientError> {
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        if let Some(session) = session_id {
+            params.append("session_id", session.as_str());
+        }
+        if let Some(project) = project_id {
+            params.append("project_id", project.as_str());
+        }
+        let query: String = params.to_string().into();
+        let path = if query.is_empty() { "/v1/usage".to_owned() } else { format!("/v1/usage?{query}") };
+        self.json("GET", &path, None).await
     }
 
     pub async fn provider_settings(&self) -> Result<ProviderSettings, ClientError> {

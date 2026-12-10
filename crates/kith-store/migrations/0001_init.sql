@@ -114,6 +114,7 @@ CREATE TABLE usage_records (
   output_tokens     INTEGER NOT NULL,
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,
   reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
+  cost              REAL NOT NULL DEFAULT 0,
   created_at        INTEGER NOT NULL
 );
 CREATE INDEX usage_project_time ON usage_records(project_id, created_at);

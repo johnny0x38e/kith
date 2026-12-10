@@ -246,6 +246,8 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 2,
             messages: vec![call, result],
+            usage: Default::default(),
+            project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
         };
@@ -329,6 +331,8 @@ mod tests {
             leaf_entry_id: None,
             last_event_seq: 9,
             messages: vec![Message::user_text("hi"), assistant("there")],
+            usage: Default::default(),
+            project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
         };
@@ -372,6 +376,8 @@ mod tests {
                     ]
                 }),
             }])],
+            usage: Default::default(),
+            project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
         };

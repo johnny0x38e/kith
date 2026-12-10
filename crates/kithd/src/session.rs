@@ -21,6 +21,7 @@ use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, Ru
 use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
+use kith_protocol::usage::{UsageReport, UsageSummary};
 use kith_store::layout::DataLayout;
 use kith_store::owner_session_repo::{NewOwnerSession, OwnerSession as SessionMeta, OwnerSessionRepository};
 use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
@@ -80,6 +81,10 @@ pub struct SessionSnapshot {
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub usage: UsageSummary,
+    #[serde(default)]
+    pub project_usage: UsageSummary,
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub pending_questions: Vec<UserQuestion>,
@@ -487,6 +492,40 @@ impl SessionManager {
         self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
     }
 
+    pub async fn usage_report(
+        &self,
+        session_id: Option<SessionId>,
+        project_id: Option<ProjectId>,
+    ) -> Result<UsageReport, SessionError> {
+        let project_id = match (&session_id, project_id) {
+            (Some(session_id), _) => {
+                let sid = session_id.clone();
+                let meta = self
+                    .inner
+                    .store
+                    .call(move |store| {
+                        OwnerSessionRepository::new(&store.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))
+                    })
+                    .await?;
+                Some(meta.project_id)
+            }
+            (None, project_id) => project_id,
+        };
+        let session = session_id;
+        self.inner
+            .store
+            .call(move |store| {
+                let repo = kith_store::usage_repo::UsageRepository::new(&store.conn);
+                Ok(UsageReport {
+                    session: session.as_ref().map(|session| repo.session_summary(session, 0)).transpose()?,
+                    project: project_id.as_ref().map(|project| repo.project_summary(project, 0)).transpose()?,
+                    overall: Some(repo.overall_summary(0)?),
+                })
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn owner_config(&self) -> Result<OwnerConfig, SessionError> {
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
         tokio::task::spawn_blocking(move || match home {
@@ -678,7 +717,7 @@ impl SessionManager {
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
-        let (meta, messages) = self
+        let (meta, messages, usage, project_usage) = self
             .inner
             .store
             .call(move |s| {
@@ -687,7 +726,10 @@ impl SessionManager {
                     Some(leaf) => s.load_branch(&sid, leaf)?,
                     None => Vec::new(),
                 };
-                Ok((meta, messages))
+                let usage = kith_store::usage_repo::UsageRepository::new(&s.conn).session_summary(&sid, 0)?;
+                let project_usage =
+                    kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(&meta.project_id, 0)?;
+                Ok((meta, messages, usage, project_usage))
             })
             .await?;
 
@@ -716,6 +758,8 @@ impl SessionManager {
             leaf_entry_id: meta.leaf_entry_id,
             last_event_seq: meta.last_event_seq,
             messages,
+            usage,
+            project_usage,
             pending_permissions,
             pending_questions,
         })
@@ -1158,6 +1202,7 @@ impl SessionManager {
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
+        agent_cfg.pricing = kith_core::TokenPricing::for_model(&agent_cfg.model);
         let locale = kith_protocol::locale::content_locale(None, config.locale.as_deref());
         let i18n = kith_i18n::I18n::global();
         let language = i18n.t(locale, &format!("language-name-{locale}"));

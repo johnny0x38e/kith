@@ -87,6 +87,15 @@ enum Cmd {
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
     },
+    /// Show token and cost totals.
+    Usage {
+        /// Restrict the session total to this session.
+        #[arg(long)]
+        session: Option<String>,
+        /// Restrict the project total to this project.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// List registered projects.
     Project {
         #[command(subcommand)]
@@ -198,6 +207,49 @@ async fn main() -> ExitCode {
             let mut stderr = std::io::stderr();
             match kith::chat::execute_chat(&client, opts, locale, &mut reader, &mut stdout, &mut stderr).await {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Usage { session, project } => {
+            let client = HttpSseTransport::new(ep);
+            let session_id = session.map(SessionId::new);
+            let project_id = project.map(ProjectId::new);
+            match client.usage_report(session_id.as_ref(), project_id.as_ref()).await {
+                Ok(report) => {
+                    let i18n = kith_i18n::I18n::global();
+                    let print = |summary: Option<kith_protocol::usage::UsageSummary>, scope: &str| {
+                        if let Some(summary) = summary {
+                            println!(
+                                "{}",
+                                i18n.t_args(
+                                    locale,
+                                    "cli-usage-line",
+                                    &[
+                                        ("scope", kith_i18n::FluentValue::from(scope)),
+                                        ("input", kith_i18n::FluentValue::from(summary.usage.input_tokens)),
+                                        ("output", kith_i18n::FluentValue::from(summary.usage.output_tokens)),
+                                        (
+                                            "cost",
+                                            kith_i18n::FluentValue::from(format!("{:.4}", summary.cost_usd).as_str()),
+                                        ),
+                                    ],
+                                )
+                            );
+                        }
+                    };
+                    print(report.session, i18n.t(locale, "cli-usage-session").as_str());
+                    print(report.project, i18n.t(locale, "cli-usage-project").as_str());
+                    print(report.overall, i18n.t(locale, "cli-usage-overall").as_str());
+                    ExitCode::SUCCESS
+                }
                 Err(err) => {
                     let msg = kith_i18n::I18n::global().t_args(
                         locale,

@@ -28,6 +28,8 @@ pub struct SessionState {
     pub cwd: PathBuf,
     /// Canonical project root used by file tools for path boundaries.
     pub project_root: Option<PathBuf>,
+    /// Session that owns usage records for this run (a subagent bills its parent).
+    pub usage_session_id: Option<SessionId>,
     /// Project instruction files (`AGENTS.md` / `CLAUDE.md`) cached by content hash (K-072).
     pub instructions: InstructionCache,
     /// Rendered memory block recalled from the active memory plugin for the system prompt (K-067).
@@ -65,6 +67,7 @@ impl SessionState {
             subagent: None,
             cwd: cwd.into(),
             project_root: None,
+            usage_session_id: None,
             instructions: InstructionCache::default(),
             memory_block: String::new(),
             read_tracker: ReadTracker::new(),
@@ -137,6 +140,16 @@ pub trait SessionStore: Send + Sync {
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String>;
     /// Walk from `leaf` to the root and rebuild the active-branch message list (honouring compactions).
     async fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>, String>;
+    /// Append one model response to the usage ledger.
+    async fn record_usage(
+        &self,
+        project: &ProjectId,
+        session: &SessionId,
+        model: &str,
+        usage: &Usage,
+        cost_usd: f64,
+        now: i64,
+    ) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

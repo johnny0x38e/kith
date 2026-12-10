@@ -129,6 +129,10 @@ pub struct SessionSnapshot {
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub usage: kith_protocol::usage::UsageSummary,
+    #[serde(default)]
+    pub project_usage: kith_protocol::usage::UsageSummary,
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub pending_questions: Vec<UserQuestion>,

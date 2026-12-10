@@ -5,12 +5,14 @@
 //! [`SessionStore`] and `kithd` handlers) never block Tokio worker threads and SQLite writes stay
 //! serialized.
 
+use crate::usage_repo::UsageRepository;
 use crate::{Store, StoreError};
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
 use kith_core::session::{Entry, MessageQueue, QueuedMessage, SessionStore};
 use kith_protocol::command::QueuedKind;
-use kith_protocol::ids::{EntryId, SessionId};
+use kith_protocol::event::Usage;
+use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
@@ -81,6 +83,26 @@ impl SessionStore for StoreHandle {
         let session = session.clone();
         let leaf = leaf.clone();
         self.call(move |store| store.load_branch(&session, &leaf)).await.map_err(|e| e.to_string())
+    }
+
+    async fn record_usage(
+        &self,
+        project: &ProjectId,
+        session: &SessionId,
+        model: &str,
+        usage: &Usage,
+        cost_usd: f64,
+        now: i64,
+    ) -> Result<(), String> {
+        let project = project.clone();
+        let session = session.clone();
+        let model = model.to_string();
+        let usage = usage.clone();
+        self.call(move |store| {
+            UsageRepository::new(&store.conn).record(&project, &session, &model, &usage, cost_usd, now)
+        })
+        .await
+        .map_err(|err| err.to_string())
     }
 }
 
