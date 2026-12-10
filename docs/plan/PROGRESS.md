@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 102、todo 35、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 103、todo 34、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,12 +19,12 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-119 已完成**：桌面与 Web 共享 `ask_user` 提问弹窗，支持快照恢复、选项与自由文本回答、取消中断。
+- **K-119、K-142 已完成**：桌面与 Web 共享 `ask_user` 提问弹窗已上线；`web_fetch` 已接入 SSRF 防护与域名白名单。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-079 owner 口令登录（前置 K-145）、K-139 手动压缩与分叉、K-142 `web_fetch` SSRF 防护、K-143 密钥脱敏、K-144 日志与诊断、K-146 Anthropic prompt caching 等。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-143 密钥脱敏、K-146 Anthropic prompt caching、K-079 owner 口令登录（前置 K-145）、K-139 手动压缩与分叉、K-144 日志与诊断等。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
@@ -35,6 +35,14 @@
 ---
 
 ## 2026-12-10
+
+### K-142：`web_fetch` 的 SSRF 防护
+
+- `WebFetchTool` 新增 `WebFetchPolicy`：在 `assess` 与 `call` 阶段拒绝回环、RFC 1918 私网、CGNAT（含 `100.100.100.200`）、链路本地（含 `169.254.169.254`）、保留段、IPv6 ULA / 链路本地 / IPv4 映射与 NAT64 / 6to4 嵌址，以及 `localhost` / `*.local` / `*.internal` / `metadata.goog` 等受限主机名。
+- 禁用自动跳转并改为逐跳校验重定向（最多 5 跳），每跳先解析 DNS、校验全部解析 IP，并通过 `resolve_to_addrs` 固定连接地址，防止 DNS 重绑定。
+- 在 `OwnerConfig` 新增 `[web_fetch] allowed_domains`（支持精确域名和 `*.domain` 子域通配），`kithd` 创建会话时下发到 `WebFetchTool`。
+- 测试覆盖受限 IP/IPv6、主机名、DNS 解析拦截、重定向拦截、域名白名单及原有抓取与取消逻辑；`just ci` 通过。
+- 下一步：推进 K-143（工具输出与日志的密钥脱敏）或 K-146（Anthropic prompt caching）。
 
 ### K-119：提问的桌面和 Web 界面（`91c4c40`）
 

@@ -87,6 +87,24 @@ pub struct OwnerConfig {
     pub memory: MemoryPrefs,
     #[serde(default)]
     pub permissions: OwnerPermissions,
+    #[serde(default, skip_serializing_if = "WebFetchPrefs::is_empty")]
+    pub web_fetch: WebFetchPrefs,
+}
+
+/// Network allowlist settings for the built-in `web_fetch` tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebFetchPrefs {
+    /// Optional domain allowlist (exact hosts like `docs.rs` or wildcard subdomains like
+    /// `*.rust-lang.org`). When empty, any public host is allowed while loopback, private,
+    /// link-local, and cloud metadata addresses remain blocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_domains: Vec<String>,
+}
+
+impl WebFetchPrefs {
+    pub fn is_empty(&self) -> bool {
+        self.allowed_domains.is_empty()
+    }
 }
 
 /// The default permission mode for new sessions.
@@ -143,6 +161,7 @@ mod tests {
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..ModelPrefs::default() },
             memory: MemoryPrefs { auto_adopt: true, ..MemoryPrefs::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Plan },
+            web_fetch: WebFetchPrefs { allowed_domains: vec!["docs.rs".into(), "*.rust-lang.org".into()] },
             ..OwnerConfig::default()
         };
         let value = serde_json::to_value(&config).unwrap();

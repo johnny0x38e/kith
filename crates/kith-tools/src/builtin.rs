@@ -20,7 +20,7 @@ pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use read::ReadTool;
 pub use todo::TodoTool;
-pub use web_fetch::WebFetchTool;
+pub use web_fetch::{WebFetchPolicy, WebFetchTool};
 pub use write::WriteTool;
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
@@ -31,7 +31,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(GlobTool),
         Arc::new(GrepTool),
         Arc::new(BashTool),
-        Arc::new(WebFetchTool),
+        Arc::new(WebFetchTool::default()),
         Arc::new(TodoTool),
         Arc::new(AskUserTool),
     ]

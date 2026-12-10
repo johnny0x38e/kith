@@ -1349,6 +1349,11 @@ impl SessionManager {
             .then(|| MemoryContext { project: meta.project_id.clone(), auto_adopt: config.memory.auto_adopt });
         let plugin_snap = self.inner.plugins.active_snapshot();
         let mut tools = self.inner.config.tools.clone();
+        if !config.web_fetch.allowed_domains.is_empty() && tools.get("web_fetch").is_some() {
+            let policy =
+                kith_tools::builtin::WebFetchPolicy::with_allowed_domains(config.web_fetch.allowed_domains.clone());
+            tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(policy)));
+        }
         for tool in plugin_snap.tools {
             tools.register(tool);
         }

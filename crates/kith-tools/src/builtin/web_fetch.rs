@@ -4,7 +4,9 @@ use futures::StreamExt;
 use kith_protocol::permission::Risk;
 use reqwest::{Client, Url, header, redirect};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Default output character cap returned directly to the model.
 pub const DEFAULT_WEB_FETCH_MAX_CHARS: usize = 20_000;
@@ -23,8 +25,181 @@ pub const MAX_WEB_FETCH_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_REDIRECTS: usize = 5;
 
+/// SSRF and domain allowlist policy enforced by [`WebFetchTool`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebFetchPolicy {
+    /// Optional domain allowlist (exact host like `docs.rs` or wildcard subdomain `*.rust-lang.org`).
+    /// When empty, any public host is allowed while loopback, private, link-local, and cloud
+    /// metadata addresses remain blocked.
+    pub allowed_domains: Vec<String>,
+    block_private_ips: bool,
+    #[cfg(test)]
+    allowed_test_loopback_port: Option<u16>,
+}
+
+impl Default for WebFetchPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_domains: Vec::new(),
+            block_private_ips: true,
+            #[cfg(test)]
+            allowed_test_loopback_port: None,
+        }
+    }
+}
+
+impl WebFetchPolicy {
+    pub fn with_allowed_domains(allowed_domains: Vec<String>) -> Self {
+        Self { allowed_domains, ..Self::default() }
+    }
+}
+
+#[async_trait]
+trait HostResolver: Send + Sync {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String>;
+}
+
+struct SystemResolver;
+
+#[async_trait]
+impl HostResolver for SystemResolver {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(Iterator::collect)
+            .map_err(|err| format!("dns lookup failed for `{host}`: {err}"))
+    }
+}
+
 /// Fetch an HTTP(S) page and convert HTML responses into readable plain text.
-pub struct WebFetchTool;
+#[derive(Clone)]
+pub struct WebFetchTool {
+    policy: WebFetchPolicy,
+    resolver: Arc<dyn HostResolver>,
+}
+
+impl Default for WebFetchTool {
+    fn default() -> Self {
+        Self::with_policy(WebFetchPolicy::default())
+    }
+}
+
+impl WebFetchTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_policy(policy: WebFetchPolicy) -> Self {
+        Self { policy, resolver: Arc::new(SystemResolver) }
+    }
+
+    #[cfg(test)]
+    fn with_policy_and_resolver(policy: WebFetchPolicy, resolver: Arc<dyn HostResolver>) -> Self {
+        Self { policy, resolver }
+    }
+}
+
+fn normalize_host(raw: &str) -> String {
+    raw.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Returns `true` if `host` matches at least one entry in `allowed_domains`.
+///
+/// Entries support exact hosts (`docs.rs`) and subdomain wildcards (`*.example.com` or `.example.com`).
+pub fn host_matches_allowlist(host: &str, allowed_domains: &[String]) -> bool {
+    let normalized = normalize_host(host);
+    if normalized.is_empty() {
+        return false;
+    }
+    allowed_domains.iter().any(|entry| {
+        let pattern = normalize_host(entry);
+        if pattern.is_empty() {
+            return false;
+        }
+        if let Some(suffix) = pattern.strip_prefix("*.").or_else(|| pattern.strip_prefix('.')) {
+            !suffix.is_empty()
+                && normalized.len() > suffix.len()
+                && normalized.ends_with(suffix)
+                && normalized.as_bytes()[normalized.len() - suffix.len() - 1] == b'.'
+        } else {
+            normalized == pattern
+        }
+    })
+}
+
+fn is_blocked_hostname(host: &str) -> bool {
+    let normalized = normalize_host(host);
+    matches!(
+        normalized.as_str(),
+        "localhost" | "ip6-localhost" | "ip6-loopback" | "metadata.goog" | "metadata.google.internal" | "instance-data"
+    ) || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".internal")
+}
+
+/// Returns `true` if `ip` is loopback, private, link-local, cloud metadata, or another
+/// non-public / special-purpose address that `web_fetch` must not contact.
+pub fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_ipv4(v4),
+        IpAddr::V6(v6) => is_blocked_ipv6(v6),
+    }
+}
+
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || ip.is_documentation()
+        || (a == 198 && (b == 18 || b == 19))
+        || ip.is_multicast()
+        || a >= 240
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(v4);
+    }
+    if let Some(v4) = ip.to_ipv4() {
+        return ip.is_unspecified() || ip.is_loopback() || is_blocked_ipv4(v4);
+    }
+    let seg = ip.segments();
+    // NAT64 well-known prefix (64:ff9b::/96): inspect embedded IPv4 address.
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+        let embedded = Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8);
+        return is_blocked_ipv4(embedded);
+    }
+    // NAT64 local-use prefix (64:ff9b:1::/48).
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001 {
+        return true;
+    }
+    // 6to4 (2002::/16): inspect embedded IPv4 address.
+    if seg[0] == 0x2002 {
+        let embedded = Ipv4Addr::new((seg[1] >> 8) as u8, seg[1] as u8, (seg[2] >> 8) as u8, seg[2] as u8);
+        return is_blocked_ipv4(embedded);
+    }
+    // Teredo (2001:0000::/32).
+    if seg[0] == 0x2001 && seg[1] == 0 {
+        return true;
+    }
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        // Deprecated site-local (fec0::/10).
+        || (seg[0] & 0xffc0) == 0xfec0
+        // Documentation (2001:db8::/32).
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        // Discard-only (100::/64).
+        || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+        // Benchmarking (2001:2::/48).
+        || (seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0)
+}
 
 fn parse_and_validate_url(raw: &str) -> Result<Url, ToolError> {
     let trimmed = raw.trim();
@@ -47,22 +222,58 @@ fn parse_and_validate_url(raw: &str) -> Result<Url, ToolError> {
     Ok(url)
 }
 
-fn build_client(timeout: Duration) -> Result<Client, ToolError> {
-    let policy = redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            attempt.error("too many redirects")
-        } else if !matches!(attempt.url().scheme(), "http" | "https") {
-            attempt.error("redirect to non-http(s) scheme blocked")
-        } else {
-            attempt.follow()
+fn parse_ip_host(host: &str) -> Option<IpAddr> {
+    normalize_host(host).parse::<IpAddr>().ok()
+}
+
+fn is_allowed_test_endpoint(ip: IpAddr, port: Option<u16>, policy: &WebFetchPolicy) -> bool {
+    #[cfg(test)]
+    {
+        ip.is_loopback() && policy.allowed_test_loopback_port.is_some_and(|allowed| port == Some(allowed))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (ip, port, policy);
+        false
+    }
+}
+
+fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<(), ToolError> {
+    let host_str = url.host_str().ok_or_else(|| ToolError::InvalidInput("url is missing a host".into()))?;
+    if !policy.allowed_domains.is_empty() && !host_matches_allowlist(host_str, &policy.allowed_domains) {
+        return Err(ToolError::InvalidInput(format!("host `{host_str}` is not in the web_fetch domain allowlist")));
+    }
+    if !policy.block_private_ips {
+        return Ok(());
+    }
+    if let Some(ip) = parse_ip_host(host_str) {
+        if is_blocked_ip(ip) && !is_allowed_test_endpoint(ip, url.port_or_known_default(), policy) {
+            return Err(ToolError::InvalidInput(format!("blocked private or restricted address `{ip}`")));
         }
-    });
-    Client::builder()
+        return Ok(());
+    }
+    if is_blocked_hostname(host_str) {
+        return Err(ToolError::InvalidInput(format!("blocked restricted host `{host_str}`")));
+    }
+    Ok(())
+}
+
+fn build_hop_client(
+    timeout: Duration,
+    pinned_host: Option<(&str, &[SocketAddr])>,
+    no_proxy: bool,
+) -> Result<Client, ToolError> {
+    let mut builder = Client::builder()
         .timeout(timeout)
-        .redirect(policy)
-        .user_agent(concat!("kith/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))
+        .redirect(redirect::Policy::none())
+        .user_agent(concat!("kith/", env!("CARGO_PKG_VERSION")));
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    if let Some((host, addrs)) = pinned_host {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+    builder.build().map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))
 }
 
 #[async_trait]
@@ -94,6 +305,7 @@ impl Tool for WebFetchTool {
 
     fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let url = parse_and_validate_url(str_field(input, "url")?)?;
+        validate_url_policy(&url, &self.policy)?;
         Ok(ActionAssessment {
             action: "net.fetch".into(),
             resource: url.to_string(),
@@ -104,6 +316,7 @@ impl Tool for WebFetchTool {
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let url = parse_and_validate_url(str_field(&input, "url")?)?;
+        validate_url_policy(&url, &self.policy)?;
         let max_chars = input
             .get("max_chars")
             .and_then(Value::as_u64)
@@ -115,8 +328,7 @@ impl Tool for WebFetchTool {
             .map(|n| n.clamp(100, MAX_WEB_FETCH_TIMEOUT_MS))
             .unwrap_or(DEFAULT_WEB_FETCH_TIMEOUT_MS);
 
-        let client = build_client(Duration::from_millis(timeout_ms))?;
-        let work = fetch_text(&client, url, max_chars);
+        let work = fetch_text(&self.policy, self.resolver.as_ref(), url, max_chars, Duration::from_millis(timeout_ms));
 
         tokio::select! {
             _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),
@@ -125,18 +337,108 @@ impl Tool for WebFetchTool {
     }
 }
 
-async fn fetch_text(client: &Client, url: Url, max_chars: usize) -> Result<ToolOutput, ToolError> {
-    let resp = match client
-        .get(url.clone())
-        .header(header::ACCEPT, "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return Ok(ToolOutput::err(format!("fetch failed for {url}: {e}"))),
+async fn resolve_and_validate(
+    url: &Url,
+    policy: &WebFetchPolicy,
+    resolver: &dyn HostResolver,
+) -> Result<Option<(String, Vec<SocketAddr>)>, String> {
+    validate_url_policy(url, policy).map_err(|err| err.to_string())?;
+    let host_str = url.host_str().ok_or_else(|| format!("url `{url}` is missing a host"))?;
+    let port = url.port_or_known_default().ok_or_else(|| format!("unable to determine port for `{url}`"))?;
+    if let Some(ip) = parse_ip_host(host_str) {
+        if policy.block_private_ips && is_blocked_ip(ip) && !is_allowed_test_endpoint(ip, Some(port), policy) {
+            return Err(format!("blocked private or restricted address `{ip}`"));
+        }
+        return Ok(None);
+    }
+    let addrs = resolver.resolve(host_str, port).await?;
+    if addrs.is_empty() {
+        return Err(format!("dns lookup returned no addresses for `{host_str}`"));
+    }
+    if policy.block_private_ips {
+        for addr in &addrs {
+            if is_blocked_ip(addr.ip()) && !is_allowed_test_endpoint(addr.ip(), Some(addr.port()), policy) {
+                return Err(format!(
+                    "blocked private or restricted address `{}` resolved from `{host_str}`",
+                    addr.ip()
+                ));
+            }
+        }
+    }
+    Ok(Some((host_str.to_owned(), addrs)))
+}
+
+async fn fetch_text(
+    policy: &WebFetchPolicy,
+    resolver: &dyn HostResolver,
+    initial_url: Url,
+    max_chars: usize,
+    timeout: Duration,
+) -> Result<ToolOutput, ToolError> {
+    let deadline = Instant::now() + timeout;
+    let mut current_url = initial_url;
+
+    let resp = {
+        let mut hop = 0usize;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(ToolOutput::err(format!("fetch timed out for {current_url}")));
+            };
+            let pinned = match resolve_and_validate(&current_url, policy, resolver).await {
+                Ok(pinned) => pinned,
+                Err(reason) => return Ok(ToolOutput::err(format!("fetch blocked for {current_url}: {reason}"))),
+            };
+            let no_proxy = {
+                #[cfg(test)]
+                {
+                    policy.allowed_test_loopback_port.is_some() || !policy.block_private_ips
+                }
+                #[cfg(not(test))]
+                {
+                    false
+                }
+            };
+            let client =
+                build_hop_client(remaining, pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())), no_proxy)?;
+            let resp = match client
+                .get(current_url.clone())
+                .header(header::ACCEPT, "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => return Ok(ToolOutput::err(format!("fetch failed for {current_url}: {e}"))),
+            };
+
+            if resp.status().is_redirection() {
+                if hop >= MAX_REDIRECTS {
+                    return Ok(ToolOutput::err(format!(
+                        "too many redirects (limit {MAX_REDIRECTS}) for {current_url}"
+                    )));
+                }
+                let Some(loc_raw) = resp.headers().get(header::LOCATION) else {
+                    break resp;
+                };
+                let Ok(loc) = loc_raw.to_str() else {
+                    return Ok(ToolOutput::err(format!("invalid redirect Location header from {current_url}")));
+                };
+                let next_url = match current_url.join(loc) {
+                    Ok(u) => u,
+                    Err(e) => return Ok(ToolOutput::err(format!("invalid redirect target `{loc}`: {e}"))),
+                };
+                if let Err(err) = parse_and_validate_url(next_url.as_str()) {
+                    return Ok(ToolOutput::err(format!("redirect blocked for {next_url}: {err}")));
+                }
+                current_url = next_url;
+                hop += 1;
+                continue;
+            }
+
+            break resp;
+        }
     };
 
-    let final_url = resp.url().clone();
+    let final_url = current_url;
     let status = resp.status();
     let content_type =
         resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
@@ -430,9 +732,24 @@ fn decode_one_entity(entity: &str) -> Option<String> {
 mod tests {
     use super::*;
     use kith_protocol::ids::SessionId;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_util::sync::CancellationToken;
+
+    struct StaticResolver(HashMap<String, Vec<SocketAddr>>);
+
+    #[async_trait]
+    impl HostResolver for StaticResolver {
+        async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<SocketAddr>, String> {
+            self.0.get(&normalize_host(host)).cloned().ok_or_else(|| format!("no test dns record for `{host}`"))
+        }
+    }
+
+    fn loopback_test_tool() -> WebFetchTool {
+        WebFetchTool::with_policy(WebFetchPolicy { block_private_ips: false, ..WebFetchPolicy::default() })
+    }
 
     async fn spawn_http_once(response: Vec<u8>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -450,16 +767,215 @@ mod tests {
 
     #[test]
     fn assess_declares_net_fetch_exec_risk_and_rejects_bad_schemes() {
+        let tool = WebFetchTool::default();
         let ctx = ToolContext::new(SessionId::new("s"), ".".into(), CancellationToken::new());
-        let ok = WebFetchTool.assess(&json!({"url": "https://example.com/docs"}), &ctx).unwrap();
+        let ok = tool.assess(&json!({"url": "https://example.com/docs"}), &ctx).unwrap();
         assert_eq!(ok.action, "net.fetch");
         assert_eq!(ok.resource, "https://example.com/docs");
         assert_eq!(ok.risk, Risk::Exec);
-        assert!(!WebFetchTool.spec().read_only);
+        assert!(!tool.spec().read_only);
 
-        assert!(WebFetchTool.assess(&json!({"url": "file:///etc/passwd"}), &ctx).is_err());
-        assert!(WebFetchTool.assess(&json!({"url": "ftp://example.com/a"}), &ctx).is_err());
-        assert!(WebFetchTool.assess(&json!({"url": "https://user:pass@example.com/"}), &ctx).is_err());
+        assert!(tool.assess(&json!({"url": "file:///etc/passwd"}), &ctx).is_err());
+        assert!(tool.assess(&json!({"url": "ftp://example.com/a"}), &ctx).is_err());
+        assert!(tool.assess(&json!({"url": "https://user:pass@example.com/"}), &ctx).is_err());
+    }
+
+    #[test]
+    fn blocks_loopback_private_link_local_metadata_and_ipv6_mapped_addresses() {
+        let blocked = [
+            "127.0.0.1",
+            "127.255.255.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.100.100.200",
+            "100.64.0.1",
+            "0.0.0.0",
+            "198.18.0.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "2002:7f00:0001::1",
+            "2001:db8::1",
+        ];
+        for raw in blocked {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected {raw} to be blocked");
+        }
+
+        let allowed = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "::ffff:93.184.216.34",
+            "64:ff9b::93.184.216.34",
+        ];
+        for raw in allowed {
+            let ip: IpAddr = raw.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "expected {raw} to be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn default_policy_blocks_ssrf_targets_at_assess_and_call() {
+        let tool = WebFetchTool::default();
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+        let urls = [
+            "http://127.0.0.1/admin",
+            "http://2130706433/admin",
+            "http://localhost/admin",
+            "http://api.localhost/admin",
+            "http://printer.local/",
+            "http://10.0.0.5/",
+            "http://172.16.1.2/",
+            "http://192.168.1.10/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.goog/",
+            "http://[::1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+        ];
+        for url in urls {
+            assert!(tool.assess(&json!({"url": url}), &ctx).is_err(), "assess should reject {url}");
+            assert!(tool.call(json!({"url": url}), &ctx).await.is_err(), "call should reject {url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_dns_resolution_to_private_or_metadata_ips() {
+        let mut records = HashMap::new();
+        records.insert("internal.example.com".into(), vec!["127.0.0.1:80".parse().unwrap()]);
+        records.insert(
+            "rebind.example.com".into(),
+            vec!["93.184.216.34:80".parse().unwrap(), "169.254.169.254:80".parse().unwrap()],
+        );
+        records.insert("v6mapped.example.com".into(), vec!["[::ffff:10.0.0.1]:80".parse().unwrap()]);
+        let tool = WebFetchTool::with_policy_and_resolver(WebFetchPolicy::default(), Arc::new(StaticResolver(records)));
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+
+        for host in ["internal.example.com", "rebind.example.com", "v6mapped.example.com"] {
+            let url = format!("http://{host}/");
+            assert!(tool.assess(&json!({"url": url}), &ctx).is_ok());
+            let out = tool.call(json!({"url": url}), &ctx).await.unwrap();
+            assert!(out.is_error, "expected DNS SSRF block for {host}, got: {}", out.content);
+            assert!(out.content.contains("blocked"), "unexpected message for {host}: {}", out.content);
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_redirects_to_private_addresses_and_disallowed_domains() {
+        // Target server that must never receive a request.
+        let secret_hit = Arc::new(AtomicBool::new(false));
+        let secret_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let secret_addr = secret_listener.local_addr().unwrap();
+        let hit_flag = Arc::clone(&secret_hit);
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = secret_listener.accept().await {
+                hit_flag.store(true, Ordering::SeqCst);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret").await;
+            }
+        });
+
+        // Redirector server that points to the blocked loopback target.
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{secret_addr}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut records = HashMap::new();
+        records.insert("allowed.example.com".into(), vec![redirect_addr]);
+        let policy = WebFetchPolicy {
+            allowed_domains: vec!["allowed.example.com".into()],
+            block_private_ips: true,
+            allowed_test_loopback_port: Some(redirect_addr.port()),
+        };
+        let tool = WebFetchTool::with_policy_and_resolver(policy, Arc::new(StaticResolver(records)));
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+
+        let out = tool
+            .call(json!({"url": format!("http://allowed.example.com:{}/start", redirect_addr.port())}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error, "expected redirect to secret target to be blocked, got: {}", out.content);
+        assert!(out.content.contains("blocked"), "unexpected message: {}", out.content);
+        assert!(!secret_hit.load(Ordering::SeqCst), "blocked redirect target was contacted");
+
+        // Redirect to a domain outside the allowlist is also blocked.
+        let hop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop_addr = hop_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = hop_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: https://other.example.org/p\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let mut records = HashMap::new();
+        records.insert("docs.example.com".into(), vec![hop_addr]);
+        let policy = WebFetchPolicy {
+            allowed_domains: vec!["*.example.com".into()],
+            block_private_ips: true,
+            allowed_test_loopback_port: Some(hop_addr.port()),
+        };
+        let tool = WebFetchTool::with_policy_and_resolver(policy, Arc::new(StaticResolver(records)));
+        let out = tool
+            .call(json!({"url": format!("http://docs.example.com:{}/start", hop_addr.port())}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("allowlist"), "unexpected message: {}", out.content);
+    }
+
+    #[tokio::test]
+    async fn enforces_domain_allowlist_for_exact_and_wildcard_hosts() {
+        let allowlist = vec!["docs.rs".into(), "*.rust-lang.org".into()];
+        assert!(host_matches_allowlist("docs.rs", &allowlist));
+        assert!(host_matches_allowlist("DOCS.RS.", &allowlist));
+        assert!(host_matches_allowlist("doc.rust-lang.org", &allowlist));
+        assert!(host_matches_allowlist("a.b.rust-lang.org", &allowlist));
+        assert!(!host_matches_allowlist("rust-lang.org", &allowlist));
+        assert!(!host_matches_allowlist("evilrust-lang.org", &allowlist));
+        assert!(!host_matches_allowlist("sub.docs.rs", &allowlist));
+        assert!(!host_matches_allowlist("example.com", &allowlist));
+
+        let mut records = HashMap::new();
+        records.insert("docs.rs".into(), vec!["127.0.0.1:443".parse().unwrap()]);
+        let tool = WebFetchTool::with_policy_and_resolver(
+            WebFetchPolicy::with_allowed_domains(allowlist),
+            Arc::new(StaticResolver(records)),
+        );
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+
+        // Disallowed host fails at assess.
+        assert!(tool.assess(&json!({"url": "https://example.com/"}), &ctx).is_err());
+        // Allowed host passes assess, yet DNS resolving to loopback is still blocked.
+        assert!(tool.assess(&json!({"url": "https://docs.rs/tokio"}), &ctx).is_ok());
+        let out = tool.call(json!({"url": "https://docs.rs/tokio"}), &ctx).await.unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("blocked"));
     }
 
     #[test]
@@ -498,7 +1014,7 @@ mod tests {
         let url = spawn_http_once(raw.into_bytes()).await;
         let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
 
-        let out = WebFetchTool.call(json!({"url": url, "max_chars": 120}), &ctx).await.unwrap();
+        let out = loopback_test_tool().call(json!({"url": url, "max_chars": 120}), &ctx).await.unwrap();
         assert!(!out.is_error, "{}", out.content);
         assert!(out.content.contains("Title: Demo"));
         assert!(out.content.contains("output truncated to 120 chars"));
@@ -519,7 +1035,7 @@ mod tests {
                 .to_vec();
         let bin_url = spawn_http_once(bin).await;
         let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
-        let out = WebFetchTool.call(json!({"url": bin_url}), &ctx).await.unwrap();
+        let out = loopback_test_tool().call(json!({"url": bin_url}), &ctx).await.unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("binary"));
 
@@ -527,7 +1043,7 @@ mod tests {
             b"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
                 .to_vec();
         let err_url = spawn_http_once(not_found).await;
-        let out = WebFetchTool.call(json!({"url": err_url}), &ctx).await.unwrap();
+        let out = loopback_test_tool().call(json!({"url": err_url}), &ctx).await.unwrap();
         assert!(out.is_error);
         assert!(out.content.contains("HTTP 404"));
     }
@@ -550,7 +1066,7 @@ mod tests {
         });
 
         let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), cancel);
-        let err = WebFetchTool.call(json!({"url": format!("http://{addr}/slow")}), &ctx).await.unwrap_err();
+        let err = loopback_test_tool().call(json!({"url": format!("http://{addr}/slow")}), &ctx).await.unwrap_err();
         assert!(matches!(err, ToolError::Cancelled));
     }
 }
