@@ -199,6 +199,7 @@ fn scan(namespaces: &BTreeSet<String>) -> Scan {
     for path in source_files() {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let source = std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        let source = source.replace("\r\n", "\n").replace('\r', "\n");
         let source = strip_test_module(&source);
         for pattern in ["t(format!", "t(&format!"] {
             for (pos, _) in source.match_indices(pattern) {
