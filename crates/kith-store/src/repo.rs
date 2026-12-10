@@ -4,7 +4,7 @@
 //! come from [`kith_protocol::authz`]; the schema's composite foreign keys / CHECKs / triggers are
 //! the second line of defence.
 
-use crate::{Store, StoreError, layout::DataLayout};
+use crate::{Store, StoreError};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::authz::{Action, authorize};
 use kith_protocol::event::ResolvedBy;
@@ -270,70 +270,6 @@ impl Store {
             return Err(StoreError::NotFound("profile"));
         }
         Ok(profile)
-    }
-
-    pub fn list_profiles(&self, p: &Principal, owner: &UserId) -> Result<Vec<Profile>> {
-        if *owner != p.user_id && !p.role.is_admin() {
-            return Ok(vec![]);
-        }
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM profiles WHERE workspace_id = ?1 AND user_id = ?2 AND archived_at IS NULL ORDER BY created_at, id",
-            Self::PROFILE_COLS
-        ))?;
-        let rows = st.query_map(params![p.workspace_id.as_str(), owner.as_str()], Self::profile_from_row)?;
-        rows.map(|r| Self::build_profile(r?)).collect()
-    }
-
-    /// Replace a profile's config. Owner (unless locked) or admin. `expected_version` must match the
-    /// stored `config_version` (optimistic concurrency); returns the updated profile.
-    pub fn update_profile_config(
-        &self,
-        p: &Principal,
-        id: &ProfileId,
-        cfg: &ProfileConfig,
-        expected_version: u32,
-        now: i64,
-    ) -> Result<Profile> {
-        let cur = self.get_profile(p, id)?;
-        authorize(p, &Action::EditProfile { owner: &cur.user_id, locked: cur.locked })?;
-        let text = render_profile_config(cfg)?;
-        let n = self.conn.execute(
-            "UPDATE profiles SET config_toml = ?4, config_version = config_version + 1, updated_at = ?5 WHERE workspace_id = ?1 AND id = ?2 AND config_version = ?3",
-            params![p.workspace_id.as_str(), id.as_str(), expected_version, text, now],
-        )?;
-        if n == 0 {
-            return Err(StoreError::Conflict(format!(
-                "profile {id} changed (expected config_version {expected_version})"
-            )));
-        }
-        self.get_profile(p, id)
-    }
-
-    /// Write the profile's `config.toml` mirror from the database (DB is the source of truth).
-    pub fn export_profile_config(
-        &self,
-        layout: &DataLayout,
-        p: &Principal,
-        id: &ProfileId,
-    ) -> Result<std::path::PathBuf> {
-        let prof = self.get_profile(p, id)?;
-        let text = render_profile_config(&prof.config)?;
-        Ok(layout.write_profile_config(&prof.user_id, &prof.id, &text)?)
-    }
-
-    /// Import a hand-edited `config.toml` back into the database (validated; same authorization and
-    /// lock rules as any other config edit; bumps `config_version`).
-    pub fn import_profile_config(
-        &self,
-        layout: &DataLayout,
-        p: &Principal,
-        id: &ProfileId,
-        now: i64,
-    ) -> Result<Profile> {
-        let cur = self.get_profile(p, id)?;
-        let text = layout.read_profile_config(&cur.user_id, &cur.id)?;
-        let cfg = parse_profile_config(&text)?;
-        self.update_profile_config(p, id, &cfg, cur.config_version, now)
     }
 
     // ---- memory ---------------------------------------------------------------------------------

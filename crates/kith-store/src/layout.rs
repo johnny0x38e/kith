@@ -1,11 +1,10 @@
-//! On-disk layout under `$KITH_HOME` (default `~/.kith`) and the profile `config.toml` mirror.
+//! On-disk layout under `$KITH_HOME` (default `~/.kith`).
 //!
 //! ```text
 //! <home>/kith.db                                   SQLite: the source of truth for all rows
 //! <home>/data/workspace/                             shared-layer files (attachments of workspace memory, shared docs)
 //! <home>/data/users/<user_id>/memory/                attachments / exports of the user's private memory
 //! <home>/data/users/<user_id>/files/                 default working dir for this user's tool runs
-//! <home>/data/users/<user_id>/profiles/<profile_id>/config.toml    mirror of profiles.config_toml
 //! <home>/data/users/<user_id>/profiles/<profile_id>/memory/        attachments of profile memory
 //! <home>/data/users/<user_id>/profiles/<profile_id>/sessions/<session_id>/   spill-over blobs
 //! ```
@@ -119,9 +118,6 @@ impl DataLayout {
     pub fn profile_dir(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
         Ok(self.user_dir(u)?.join("profiles").join(safe_segment(p.as_str())?))
     }
-    pub fn profile_config_path(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
-        Ok(self.profile_dir(u, p)?.join("config.toml"))
-    }
     pub fn profile_memory_dir(&self, u: &UserId, p: &ProfileId) -> Result<PathBuf, LayoutError> {
         Ok(self.profile_dir(u, p)?.join("memory"))
     }
@@ -146,24 +142,6 @@ impl DataLayout {
         create_private_dir(&self.profile_memory_dir(u, p)?)?;
         create_private_dir(&self.profile_dir(u, p)?.join("sessions"))?;
         Ok(())
-    }
-
-    /// Atomically (tmp + rename) write the `config.toml` mirror of a profile.
-    pub fn write_profile_config(&self, u: &UserId, p: &ProfileId, toml_text: &str) -> Result<PathBuf, LayoutError> {
-        self.ensure_profile_dirs(u, p)?;
-        let path = self.profile_config_path(u, p)?;
-        let tmp = path.with_extension("toml.tmp");
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(toml_text.as_bytes())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &path)?;
-        Ok(path)
-    }
-
-    pub fn read_profile_config(&self, u: &UserId, p: &ProfileId) -> Result<String, LayoutError> {
-        Ok(std::fs::read_to_string(self.profile_config_path(u, p)?)?)
     }
 
     /// Atomically write a memory layer's `MEMORY.md` mirror.

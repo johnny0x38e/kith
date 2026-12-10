@@ -168,11 +168,9 @@ fn personal_workspace_memory_can_be_confirmed() {
 // ---- cross-user / cross-workspace isolation -----------------------------------------------------
 
 #[test]
-fn profiles_of_other_users_are_invisible_but_admins_can_manage_config() {
+fn profiles_of_other_users_are_invisible_but_admins_can_read_them() {
     let h = household(WorkspaceKind::Household);
     assert!(is_not_found(h.store.get_profile(&h.mom, &pid("kid-hw"))));
-    assert!(h.store.list_profiles(&h.mom, &uid("kid")).unwrap().is_empty());
-    assert_eq!(h.store.list_profiles(&h.mom, &uid("mom")).unwrap().len(), 1);
     assert_eq!(h.store.get_profile(&h.admin, &pid("kid-hw")).unwrap().user_id, uid("kid"));
 }
 
@@ -310,69 +308,11 @@ fn daily_template_disables_coding_and_kids_template_locks() {
 }
 
 #[test]
-fn members_edit_their_own_unlocked_profiles_admins_edit_any() {
-    let h = household(WorkspaceKind::Household);
-    let mut mom_prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
-    mom_prof.config.persona.system_prompt = "Be brief.".into();
-    let updated = h
-        .store
-        .update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, mom_prof.config_version, T + 1)
-        .unwrap();
-    assert_eq!(updated.config_version, 2);
-    assert!(matches!(
-        h.store.update_profile_config(&h.mom, &pid("mom-daily"), &mom_prof.config, 1, T + 2),
-        Err(StoreError::Conflict(_))
-    ));
-    assert!(h.store.update_profile_config(&h.mom, &pid("kid-hw"), &mom_prof.config, 1, T).is_err());
-    let kid_prof = h.store.get_profile(&h.kid, &pid("kid-hw")).unwrap();
-    assert!(is_forbidden(h.store.update_profile_config(&h.kid, &pid("kid-hw"), &kid_prof.config, 1, T)));
-    h.store.update_profile_config(&h.admin, &pid("kid-hw"), &kid_prof.config, 1, T).unwrap();
-}
-
-#[test]
 fn members_cannot_create_profiles_for_others() {
     let h = household(WorkspaceKind::Household);
     let t = template_by_id(TEMPLATE_DAILY).unwrap();
     assert!(is_forbidden(h.store.create_profile(&h.mom, &uid("kid"), &pid("evil"), "evil", &t, T)));
     h.store.create_profile(&h.admin, &uid("kid"), &pid("kid-2"), "second", &t, T).unwrap();
-}
-
-#[test]
-fn config_toml_round_trips_and_mirrors_to_disk() {
-    let h = household(WorkspaceKind::Household);
-    let tmp = tempfile::tempdir().unwrap();
-    let layout = DataLayout::new(tmp.path());
-    let path = h.store.export_profile_config(&layout, &h.mom, &pid("mom-daily")).unwrap();
-    assert!(path.ends_with("data/users/mom/profiles/mom-daily/config.toml"));
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("[plugins.\"builtin.coding\"]") && text.contains("enabled = false"), "{text}");
-    // hand-edit: turn on the scheduler and set a profile locale, then import
-    let edited = text
-        .replace("[plugins.\"builtin.scheduler\"]\nenabled = false", "[plugins.\"builtin.scheduler\"]\nenabled = true");
-    assert_ne!(edited, text);
-    std::fs::write(&path, format!("locale = \"en\"\n{edited}")).unwrap();
-    let imported = h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 5).unwrap();
-    assert!(imported.config.plugin_enabled("builtin.scheduler"));
-    assert_eq!(imported.config.locale.as_deref(), Some("en"));
-    assert_eq!(imported.config_version, 2);
-    // bad files are rejected and change nothing
-    std::fs::write(&path, "locale = \"fr\"\n").unwrap();
-    assert!(matches!(
-        h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6),
-        Err(StoreError::Invalid(_))
-    ));
-    std::fs::write(&path, "this is [not toml").unwrap();
-    assert!(matches!(
-        h.store.import_profile_config(&layout, &h.mom, &pid("mom-daily"), T + 6),
-        Err(StoreError::Invalid(_))
-    ));
-    assert_eq!(h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap().config_version, 2);
-    // a locked profile's owner cannot sneak changes in through the file
-    let kid_path = h.store.export_profile_config(&layout, &h.admin, &pid("kid-hw")).unwrap();
-    let kid_text = std::fs::read_to_string(&kid_path).unwrap().replace("enabled = false", "enabled = true");
-    std::fs::write(&kid_path, kid_text).unwrap();
-    assert!(is_forbidden(h.store.import_profile_config(&layout, &h.kid, &pid("kid-hw"), T)));
-    assert!(!h.store.get_profile(&h.kid, &pid("kid-hw")).unwrap().config.plugin_enabled("builtin.shell"));
 }
 
 // ---- shared (workspace) memory ------------------------------------------------------------------
@@ -447,7 +387,8 @@ fn recall_prefers_narrow_scopes_honours_profile_switches_and_handles_chinese() {
     assert_eq!(h.store.search_memories(&h.mom, "周五晚饭", Some(1)).unwrap().len(), 1);
     let mut prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
     prof.config.memory.use_workspace_memory = false;
-    h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
+    let config = kith_store::repo::render_profile_config(&prof.config).unwrap();
+    h.store.conn.execute("UPDATE profiles SET config_toml = ?1 WHERE id = ?2", [config.as_str(), "mom-daily"]).unwrap();
     assert!(
         h.store.search_memories(&h.mom, "周五晚饭", None).unwrap().iter().all(|m| m.scope != MemoryScope::Workspace)
     );
@@ -468,7 +409,8 @@ fn agent_proposals_stay_pending_unless_the_profile_auto_adopts() {
     assert!(h.store.search_memories(&h.mom, "oat milk", None).unwrap().is_empty());
     let mut prof = h.store.get_profile(&h.mom, &pid("mom-daily")).unwrap();
     prof.config.memory.auto_adopt = true;
-    h.store.update_profile_config(&h.mom, &pid("mom-daily"), &prof.config, prof.config_version, T).unwrap();
+    let config = kith_store::repo::render_profile_config(&prof.config).unwrap();
+    h.store.conn.execute("UPDATE profiles SET config_toml = ?1 WHERE id = ?2", [config.as_str(), "mom-daily"]).unwrap();
     assert_eq!(
         mem(&h, &h.mom, "a2", MemoryScope::User, "likes soy milk", MemorySource::Agent).status,
         MemoryStatus::Active
@@ -592,7 +534,6 @@ fn layout_paths_follow_the_documented_tree_and_reject_traversal() {
     let (u, p) = (uid("u1"), pid("p1"));
     assert_eq!(l.workspace_dir().to_str(), Some("/h/data/workspace"));
     assert_eq!(l.user_memory_dir(&u).unwrap().to_str(), Some("/h/data/users/u1/memory"));
-    assert_eq!(l.profile_config_path(&u, &p).unwrap().to_str(), Some("/h/data/users/u1/profiles/p1/config.toml"));
     assert_eq!(
         l.session_dir(&u, &p, &SessionId::new("s9")).unwrap().to_str(),
         Some("/h/data/users/u1/profiles/p1/sessions/s9")
