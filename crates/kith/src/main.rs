@@ -116,6 +116,11 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// Manage authentication credentials (owner password).
+    Auth {
+        #[command(subcommand)]
+        action: AuthCmd,
+    },
     /// Check kithd, port, token, provider API key, and database health.
     Doctor {
         /// Output diagnostic results as JSON.
@@ -178,6 +183,18 @@ enum SessionCmd {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum AuthCmd {
+    /// Set or replace the owner login password (Argon2id).
+    SetPassword {
+        /// Read the password from standard input instead of prompting.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove the owner login password (token login remains active).
+    ClearPassword,
 }
 
 #[derive(Subcommand)]
@@ -412,6 +429,68 @@ async fn main() -> ExitCode {
                     eprintln!("{msg}");
                     ExitCode::from(1)
                 }
+            }
+        }
+        Cmd::Auth { action } => {
+            let client = HttpSseTransport::new(ep);
+            let i18n = kith_i18n::I18n::global();
+            match action {
+                AuthCmd::SetPassword { password_stdin } => {
+                    use std::io::{BufRead, Write};
+                    if !password_stdin {
+                        eprint!("{} ", i18n.t(locale, "cli-auth-password-prompt"));
+                        let _ = std::io::stderr().flush();
+                    }
+                    let mut line = String::new();
+                    if let Err(err) = std::io::stdin().lock().read_line(&mut line) {
+                        eprintln!(
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-error",
+                                &[("message", kith_i18n::FluentValue::from(err.to_string().as_str()))],
+                            )
+                        );
+                        return ExitCode::from(1);
+                    }
+                    let password = line.trim_end_matches(['\r', '\n']);
+                    match client.set_owner_password(password).await {
+                        Ok(()) => {
+                            println!("{}", i18n.t(locale, "cli-auth-password-set"));
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => {
+                            let rendered = kith::localize_client_error(locale, &err);
+                            eprintln!(
+                                "{}",
+                                i18n.t_args(
+                                    locale,
+                                    "cli-error",
+                                    &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                                )
+                            );
+                            ExitCode::from(1)
+                        }
+                    }
+                }
+                AuthCmd::ClearPassword => match client.clear_owner_password().await {
+                    Ok(()) => {
+                        println!("{}", i18n.t(locale, "cli-auth-password-cleared"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        let rendered = kith::localize_client_error(locale, &err);
+                        eprintln!(
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-error",
+                                &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                },
             }
         }
         Cmd::Doctor { json } => {

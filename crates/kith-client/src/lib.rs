@@ -221,6 +221,13 @@ pub struct SetModeResult {
     pub permission_mode: PermissionMode,
 }
 
+/// Response from `GET /v1/auth/methods`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMethods {
+    pub password_enabled: bool,
+    pub token_enabled: bool,
+}
+
 /// Response from `GET /v1/version`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonVersion {

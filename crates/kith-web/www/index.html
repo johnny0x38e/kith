@@ -34,6 +34,24 @@
                 font: inherit;
                 padding: 10px;
             }
+            #mode-tabs {
+                display: none;
+                grid-template-columns: 1fr 1fr;
+                gap: 8px;
+            }
+            #mode-tabs.visible {
+                display: grid;
+            }
+            #mode-tabs button {
+                background: #f2f4f7;
+                border: 1px solid #d0d5dd;
+                cursor: pointer;
+            }
+            #mode-tabs button[aria-pressed="true"] {
+                background: #101828;
+                border-color: #101828;
+                color: #ffffff;
+            }
             #error {
                 color: #b42318;
                 min-height: 1.5em;
@@ -44,9 +62,13 @@
         <main id="login">
             <form>
                 <h1>Kith</h1>
-                <label for="token">访问令牌</label>
+                <div id="mode-tabs" role="group" aria-label="登录方式">
+                    <button type="button" id="tab-password" aria-pressed="true">口令</button>
+                    <button type="button" id="tab-token" aria-pressed="false">访问令牌</button>
+                </div>
+                <label id="credential-label" for="token">访问令牌</label>
                 <input id="token" type="password" autocomplete="off" required />
-                <button type="submit">连接</button>
+                <button id="submit" type="submit">连接</button>
                 <p id="error" role="alert"></p>
             </form>
         </main>
@@ -54,14 +76,40 @@
             import init, { run } from "./pkg/kith_web.js";
             const login = document.querySelector("#login");
             const form = login.querySelector("form");
-            const token = document.querySelector("#token");
+            const tabs = document.querySelector("#mode-tabs");
+            const tabPassword = document.querySelector("#tab-password");
+            const tabToken = document.querySelector("#tab-token");
+            const label = document.querySelector("#credential-label");
+            const input = document.querySelector("#token");
+            const button = document.querySelector("#submit");
             const error = document.querySelector("#error");
             const chinese = navigator.language.toLowerCase().startsWith("zh");
             document.documentElement.lang = chinese ? "zh-CN" : "en";
             if (!chinese) {
-                form.querySelector("label").textContent = "Access token";
-                form.querySelector("button").textContent = "Connect";
+                tabs.setAttribute("aria-label", "Sign-in method");
+                tabPassword.textContent = "Password";
+                tabToken.textContent = "Access token";
+                button.textContent = "Connect";
             }
+
+            let mode = "token";
+            function setMode(next) {
+                mode = next;
+                tabPassword.setAttribute("aria-pressed", String(mode === "password"));
+                tabToken.setAttribute("aria-pressed", String(mode === "token"));
+                if (mode === "password") {
+                    label.textContent = chinese ? "口令" : "Password";
+                    input.autocomplete = "current-password";
+                } else {
+                    label.textContent = chinese ? "访问令牌" : "Access token";
+                    input.autocomplete = "off";
+                }
+                error.textContent = "";
+            }
+            tabPassword.addEventListener("click", () => setMode("password"));
+            tabToken.addEventListener("click", () => setMode("token"));
+            setMode("token");
+
             const spike = new URLSearchParams(location.search).has("spike");
             const ready = init();
             ready.catch(() => {});
@@ -75,24 +123,45 @@
                 await ready;
                 run(true);
             } else {
-                const button = form.querySelector("button");
                 button.disabled = true;
                 form.addEventListener("submit", async (event) => {
                     event.preventDefault();
                     error.textContent = "";
                     button.disabled = true;
                     try {
-                        const credential = token.value.trim();
-                        const response = await fetch("/v1/auth/session", {
-                            method: "POST",
-                            headers: { Authorization: `Bearer ${credential}` },
-                            cache: "no-store",
-                        });
-                        if (!response.ok)
+                        const response =
+                            mode === "password"
+                                ? await fetch("/v1/auth/session", {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ password: input.value }),
+                                      cache: "no-store",
+                                  })
+                                : await fetch("/v1/auth/session", {
+                                      method: "POST",
+                                      headers: { Authorization: `Bearer ${input.value.trim()}` },
+                                      cache: "no-store",
+                                  });
+                        if (response.status === 429) {
+                            const retry = response.headers.get("Retry-After") || "";
                             throw new Error(
-                                chinese ? "连接失败，请检查访问令牌。" : "Connection failed. Check the access token.",
+                                chinese
+                                    ? `尝试次数过多，请${retry ? `在 ${retry} 秒后` : "稍后"}重试。`
+                                    : `Too many failed attempts. Try again${retry ? ` in ${retry} seconds` : " later"}.`,
                             );
-                        token.value = "";
+                        }
+                        if (!response.ok) {
+                            throw new Error(
+                                mode === "password"
+                                    ? chinese
+                                        ? "登录失败，请检查口令。"
+                                        : "Sign-in failed. Check your password."
+                                    : chinese
+                                      ? "连接失败，请检查访问令牌。"
+                                      : "Connection failed. Check the access token.",
+                            );
+                        }
+                        input.value = "";
                         await start();
                     } catch (cause) {
                         error.textContent =
@@ -101,6 +170,14 @@
                     }
                 });
                 try {
+                    const methodsResp = await fetch("/v1/auth/methods", { cache: "no-store" });
+                    if (methodsResp.ok) {
+                        const methods = await methodsResp.json();
+                        if (methods.password_enabled) {
+                            tabs.classList.add("visible");
+                            setMode("password");
+                        }
+                    }
                     const response = await fetch("/v1/auth/session", { cache: "no-store" });
                     if (response.ok) await start();
                     else button.disabled = false;

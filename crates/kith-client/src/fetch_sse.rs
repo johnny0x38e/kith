@@ -18,8 +18,8 @@ use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCred
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CompactResult, CreateSessionOpts, CreatedSession, Endpoint, InterruptResult, MemoryUpdate, SendResult,
-    SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, Endpoint, InterruptResult,
+    MemoryUpdate, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
 };
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -220,6 +220,20 @@ impl FetchSse {
 
     pub async fn logout(&self) -> Result<(), ClientError> {
         self.request("DELETE", "/v1/auth/session", None, None, None).await?;
+        Ok(())
+    }
+
+    pub async fn auth_methods(&self) -> Result<AuthMethods, ClientError> {
+        self.json("GET", "/v1/auth/methods", None).await
+    }
+
+    pub async fn set_owner_password(&self, password: &str) -> Result<(), ClientError> {
+        self.request("PUT", "/v1/auth/password", Some(json!({ "password": password })), None, None).await?;
+        Ok(())
+    }
+
+    pub async fn clear_owner_password(&self) -> Result<(), ClientError> {
+        self.request("DELETE", "/v1/auth/password", None, None, None).await?;
         Ok(())
     }
 

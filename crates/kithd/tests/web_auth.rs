@@ -212,3 +212,120 @@ async fn https_session_cookie_is_secure() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(response.headers()[header::SET_COOKIE].to_str().unwrap().contains("; Secure"));
 }
+
+#[tokio::test]
+async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let manager = SessionManager::new(store.clone(), SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let auth =
+        AuthConfig::with_store("local-token", store.clone()).with_rate_limit(3, std::time::Duration::from_secs(60));
+    let app = api_router_with_auth(AppState::new(manager), auth);
+    let origin = "http://127.0.0.1:7433";
+
+    // Initially only token login is enabled.
+    let resp = app.clone().oneshot(request(Method::GET, "/v1/auth/methods", Some(origin), None, None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["password_enabled"], false);
+    assert_eq!(body["token_enabled"], true);
+
+    // Setting password requires owner authentication and minimum length.
+    let unauth = Request::builder()
+        .method(Method::PUT)
+        .uri("/v1/auth/password")
+        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"password":"correct-horse-battery"}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(unauth).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    let short = Request::builder()
+        .method(Method::PUT)
+        .uri("/v1/auth/password")
+        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::AUTHORIZATION, "Bearer local-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"password":"short"}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(short).await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+    let set_pw = Request::builder()
+        .method(Method::PUT)
+        .uri("/v1/auth/password")
+        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::AUTHORIZATION, "Bearer local-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"password":"correct-horse-battery"}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(set_pw).await.unwrap().status(), StatusCode::NO_CONTENT);
+
+    // Stored hash is Argon2id PHC string, never plaintext.
+    let stored_hash = store
+        .call(|s| kith_store::credential_repo::CredentialRepository::new(&s.conn).get_owner_password_hash())
+        .await
+        .unwrap()
+        .expect("password hash must be stored");
+    assert!(stored_hash.starts_with("$argon2id$"));
+    assert!(!stored_hash.contains("correct-horse-battery"));
+
+    // Methods endpoint reports password login enabled alongside token login.
+    let resp = app.clone().oneshot(request(Method::GET, "/v1/auth/methods", Some(origin), None, None)).await.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["password_enabled"], true);
+    assert_eq!(body["token_enabled"], true);
+
+    // Password login issues a valid HttpOnly SameSite=Strict session cookie.
+    let pw_login = |pw: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/v1/auth/session")
+            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "password": pw }).to_string()))
+            .unwrap()
+    };
+    let resp = app.clone().oneshot(pw_login("correct-horse-battery")).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", Some(origin), Some(&cookie), None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Bearer token login still coexists with password login.
+    let resp = app
+        .clone()
+        .oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some("local-token")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    // Repeated wrong passwords trigger HTTP 429 rate limiting.
+    for _ in 0..3 {
+        let resp = app.clone().oneshot(pw_login("wrong-password")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = app.clone().oneshot(pw_login("correct-horse-battery")).await.unwrap();
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(locked.headers().contains_key(header::RETRY_AFTER));
+    let body: serde_json::Value =
+        serde_json::from_slice(&locked.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["error"]["code"], "rate_limited");
+
+    // Clearing owner password disables password login again.
+    let clear = app
+        .clone()
+        .oneshot(request(Method::DELETE, "/v1/auth/password", Some(origin), None, Some("local-token")))
+        .await
+        .unwrap();
+    assert_eq!(clear.status(), StatusCode::NO_CONTENT);
+    let resp = app.oneshot(request(Method::GET, "/v1/auth/methods", Some(origin), None, None)).await.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["password_enabled"], false);
+}

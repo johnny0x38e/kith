@@ -35,6 +35,7 @@ kith-ui = { path = "crates/kith-ui" }
 
 # external
 anyhow = "1"
+argon2 = "0.5"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"

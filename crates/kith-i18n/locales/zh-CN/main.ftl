@@ -215,3 +215,6 @@ cli-plugin-empty = 当前没有已安装的插件。
 cli-plugin-enabled = 已启用插件 { $id }（{ $state }）。
 cli-plugin-disabled = 已禁用插件 { $id }（{ $state }）。
 cli-plugin-reloaded = 已重新加载插件 { $id }（{ $state }）。
+cli-auth-password-prompt = 请输入新的 owner 口令（至少 8 个字符）：
+cli-auth-password-set = 已保存 owner 口令。
+cli-auth-password-cleared = 已清除 owner 口令。

@@ -6,12 +6,19 @@
 //! 2. Reject non-JSON `Content-Type` on mutating methods (`POST`/`PUT`/`PATCH`/`DELETE`).
 //! 3. Authenticate non-public routes with a Bearer token or browser session cookie.
 
+use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::Json;
-use axum::body::Body;
-use axum::extract::State;
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use kith_core::audit::now_ms;
+use kith_protocol::error::{ErrorCode, ErrorEnvelope, ErrorPayload};
+use kith_store::StoreHandle;
+use kith_store::credential_repo::{CredentialRepository, OWNER_PASSWORD_ID};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
@@ -20,6 +27,96 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+
+/// Minimum character length for an owner password.
+pub const MIN_PASSWORD_LEN: usize = 8;
+/// Maximum byte length accepted for a password to cap hashing work.
+pub const MAX_PASSWORD_BYTES: usize = 1024;
+/// Default maximum failed login attempts before temporary lockout.
+pub const DEFAULT_MAX_LOGIN_FAILURES: u32 = 5;
+/// Default lockout window for repeated login failures (15 minutes).
+pub const DEFAULT_LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+struct FailureBucket {
+    failures: u32,
+    reset_at: Instant,
+}
+
+/// In-memory per-client failed-login rate limiter (K-079).
+pub struct LoginRateLimiter {
+    max_failures: u32,
+    window: Duration,
+    buckets: Mutex<HashMap<String, FailureBucket>>,
+}
+
+impl LoginRateLimiter {
+    pub fn new(max_failures: u32, window: Duration) -> Self {
+        Self { max_failures: max_failures.max(1), window, buckets: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn check_locked(&self, key: &str, now: Instant) -> Option<u64> {
+        let mut buckets = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bucket = buckets.get(key)?;
+        if bucket.reset_at <= now {
+            buckets.remove(key);
+            return None;
+        }
+        if bucket.failures >= self.max_failures {
+            Some(bucket.reset_at.saturating_duration_since(now).as_secs().max(1))
+        } else {
+            None
+        }
+    }
+
+    pub fn record_failure(&self, key: &str, now: Instant) {
+        let mut buckets = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if buckets.len() >= 4096 {
+            buckets.retain(|_, b| b.reset_at > now);
+            if buckets.len() >= 4096 {
+                buckets.clear();
+            }
+        }
+        let entry = buckets.entry(key.to_owned()).or_insert(FailureBucket { failures: 0, reset_at: now + self.window });
+        if entry.reset_at <= now {
+            entry.failures = 0;
+            entry.reset_at = now + self.window;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+    }
+
+    pub fn reset(&self, key: &str) {
+        let mut buckets = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        buckets.remove(key);
+    }
+}
+
+/// Hash an owner password with Argon2id and a 16-byte OS-random salt, returning a PHC string.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!("password must be at least {MIN_PASSWORD_LEN} characters"));
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(format!("password must be at most {MAX_PASSWORD_BYTES} bytes"));
+    }
+    let mut salt_bytes = [0u8; 16];
+    getrandom::fill(&mut salt_bytes).map_err(|err| format!("OS RNG failed: {err}"))?;
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|err| format!("salt encoding failed: {err}"))?;
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|err| format!("password hashing failed: {err}"))?;
+    Ok(hash.to_string())
+}
+
+/// Verify a plaintext password against a stored Argon2id PHC hash string.
+pub fn verify_password(password: &str, phc_hash: &str) -> bool {
+    if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+        return false;
+    }
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+}
 
 /// Default loopback listen address for `kithd`.
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:7433";
@@ -61,6 +158,9 @@ pub struct AuthConfig {
     pub allowed_hosts: Vec<String>,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
     allowed_origins: Vec<String>,
+    /// Optional SQLite store backing owner password and device credentials.
+    store: Option<StoreHandle>,
+    rate_limiter: Arc<LoginRateLimiter>,
     web_sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
 }
 
@@ -70,8 +170,28 @@ impl AuthConfig {
             local_token: token.into(),
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            store: None,
+            rate_limiter: Arc::new(LoginRateLimiter::new(DEFAULT_MAX_LOGIN_FAILURES, DEFAULT_LOGIN_WINDOW)),
             web_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_store(token: impl Into<String>, store: StoreHandle) -> Self {
+        let mut cfg = Self::local(token);
+        cfg.store = Some(store);
+        cfg
+    }
+
+    pub fn with_rate_limit(mut self, max_failures: u32, window: Duration) -> Self {
+        self.rate_limiter = Arc::new(LoginRateLimiter::new(max_failures, window));
+        self
+    }
+
+    pub async fn has_owner_password(&self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        store.call(|s| CredentialRepository::new(&s.conn).get_owner_password_hash()).await.ok().flatten().is_some()
     }
 
     /// Configure exact HTTP origins for cross-origin browser access.
@@ -240,7 +360,8 @@ pub async fn security_and_auth_middleware(
 
     let mut cookie_authenticated = false;
     let path = req.uri().path();
-    let is_public = *req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version");
+    let is_public = (*req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version" | "/v1/auth/methods"))
+        || (*req.method() == Method::POST && path == "/v1/auth/session");
     if !is_public {
         let valid_bearer = extract_bearer(req.headers())
             .is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()));
@@ -371,14 +492,142 @@ fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
     found
 }
 
-/// Exchange a local Bearer token for an independent, short-lived browser session.
-pub async fn create_web_session(State(cfg): State<AuthConfig>, headers: HeaderMap) -> Response {
-    if !extract_bearer(&headers).is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes())) {
-        return unauthorized_response("valid bearer token required");
+/// Response body for `GET /v1/auth/methods`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthMethodsResponse {
+    pub password_enabled: bool,
+    pub token_enabled: bool,
+}
+
+/// Optional JSON body for `POST /v1/auth/session` when signing in with the owner password.
+#[derive(Debug, Default, Deserialize)]
+struct CreateWebSessionRequest {
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// Request body for `PUT /v1/auth/password`.
+#[derive(Debug, Deserialize)]
+pub struct SetPasswordRequest {
+    pub password: String,
+}
+
+/// Report which login methods are currently available (`GET /v1/auth/methods`).
+pub async fn auth_methods(State(cfg): State<AuthConfig>) -> Response {
+    let password_enabled = cfg.has_owner_password().await;
+    let mut response = Json(AuthMethodsResponse { password_enabled, token_enabled: true }).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Set or replace the owner's Argon2id password hash (`PUT /v1/auth/password`).
+pub async fn set_owner_password(State(cfg): State<AuthConfig>, Json(req): Json<SetPasswordRequest>) -> Response {
+    let Some(store) = cfg.store.clone() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
+    };
+    let password = req.password;
+    let hashed = match tokio::task::spawn_blocking(move || hash_password(&password)).await {
+        Ok(Ok(hash)) => hash,
+        Ok(Err(msg)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorEnvelope { error: ErrorPayload::new(ErrorCode::InvalidRequest, msg) }),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "password hashing failed");
+        }
+    };
+    let now = now_ms();
+    match store.call(move |s| CredentialRepository::new(&s.conn).set_owner_password(&hashed, now)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => {
+            tracing::error!(%err, "failed to store owner password");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "failed to store password")
+        }
     }
+}
+
+/// Remove the owner password so only token login remains (`DELETE /v1/auth/password`).
+pub async fn clear_owner_password(State(cfg): State<AuthConfig>) -> Response {
+    let Some(store) = cfg.store.clone() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
+    };
+    match store.call(|s| CredentialRepository::new(&s.conn).clear_owner_password()).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => {
+            tracing::error!(%err, "failed to clear owner password");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "failed to clear password")
+        }
+    }
+}
+
+/// Exchange a local Bearer token or owner password for an independent, short-lived browser session.
+pub async fn create_web_session(
+    State(cfg): State<AuthConfig>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if let Err(response) = validate_cookie_origin(&headers, &Method::POST, &cfg.allowed_origins) {
         return response;
     }
+
+    let client_key =
+        connect_info.map(|Extension(ConnectInfo(addr))| addr.ip().to_string()).unwrap_or_else(|| "local".into());
+    let now = Instant::now();
+    if let Some(retry_after) = cfg.rate_limiter.check_locked(&client_key, now) {
+        return rate_limited_response(retry_after);
+    }
+
+    let authenticated = if headers.contains_key(header::AUTHORIZATION) {
+        extract_bearer(&headers).is_some_and(|token| constant_time_eq(token.as_bytes(), cfg.local_token.as_bytes()))
+    } else if !body.is_empty() {
+        let Ok(parsed) = serde_json::from_slice::<CreateWebSessionRequest>(&body) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorEnvelope {
+                    error: ErrorPayload::new(ErrorCode::InvalidRequest, "invalid login request body"),
+                }),
+            )
+                .into_response();
+        };
+        let Some(password) = parsed.password.filter(|p| !p.is_empty()) else {
+            cfg.rate_limiter.record_failure(&client_key, now);
+            return unauthorized_response("valid credentials required");
+        };
+        if let Some(store) = &cfg.store {
+            let stored_hash =
+                store.call(|s| CredentialRepository::new(&s.conn).get_owner_password_hash()).await.ok().flatten();
+            if let Some(hash) = stored_hash {
+                let matched =
+                    tokio::task::spawn_blocking(move || verify_password(&password, &hash)).await.unwrap_or(false);
+                if matched {
+                    let ts = now_ms();
+                    let _ = store.send(move |s| {
+                        let _ = CredentialRepository::new(&s.conn).touch_last_used(OWNER_PASSWORD_ID, ts);
+                    });
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !authenticated {
+        cfg.rate_limiter.record_failure(&client_key, now);
+        return unauthorized_response("valid credentials required");
+    }
+
+    cfg.rate_limiter.reset(&client_key);
     let token = match cfg.create_web_session() {
         Ok(token) => token,
         Err(response) => return response,
@@ -506,6 +755,19 @@ fn unauthorized_response(message: &str) -> Response {
     resp
 }
 
+fn rate_limited_response(retry_after_secs: u64) -> Response {
+    let payload = ErrorPayload::new(
+        ErrorCode::RateLimited,
+        format!("too many failed login attempts; try again in {retry_after_secs} seconds"),
+    )
+    .with_param("seconds", retry_after_secs.to_string());
+    let mut resp = (StatusCode::TOO_MANY_REQUESTS, Json(ErrorEnvelope { error: payload })).into_response();
+    if let Ok(value) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +839,39 @@ mod tests {
         assert!(constant_time_eq(b"secret", b"secret"));
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b"secret1"));
+    }
+
+    #[test]
+    fn argon2id_hash_and_verify_round_trips_and_rejects_short_passwords() {
+        assert!(hash_password("short").is_err());
+        let h1 = hash_password("correct-horse-battery").unwrap();
+        let h2 = hash_password("correct-horse-battery").unwrap();
+        assert!(h1.starts_with("$argon2id$"));
+        assert_ne!(h1, h2, "each hash must use a fresh random salt");
+        assert!(verify_password("correct-horse-battery", &h1));
+        assert!(!verify_password("wrong-password", &h1));
+        assert!(!verify_password("correct-horse-battery", "not-a-phc-hash"));
+    }
+
+    #[test]
+    fn login_rate_limiter_locks_after_threshold_and_resets_on_success() {
+        let limiter = LoginRateLimiter::new(3, Duration::from_secs(60));
+        let start = Instant::now();
+        for _ in 0..2 {
+            limiter.record_failure("127.0.0.1", start);
+            assert!(limiter.check_locked("127.0.0.1", start).is_none());
+        }
+        limiter.record_failure("127.0.0.1", start);
+        assert!(limiter.check_locked("127.0.0.1", start).is_some());
+        // Other clients are unaffected.
+        assert!(limiter.check_locked("10.0.0.2", start).is_none());
+        // Expires after window.
+        assert!(limiter.check_locked("127.0.0.1", start + Duration::from_secs(61)).is_none());
+        // Reset clears failures.
+        limiter.record_failure("127.0.0.1", start);
+        limiter.record_failure("127.0.0.1", start);
+        limiter.record_failure("127.0.0.1", start);
+        limiter.reset("127.0.0.1");
+        assert!(limiter.check_locked("127.0.0.1", start).is_none());
     }
 }

@@ -106,10 +106,10 @@ async fn main() -> anyhow::Result<()> {
 
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
-    let sessions = SessionManager::new(store, session_cfg);
+    let sessions = SessionManager::new(store.clone(), session_cfg);
     let web_dir =
         cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
-    let mut auth = AuthConfig::local(token);
+    let mut auth = AuthConfig::with_store(token, store);
     let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
     let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
@@ -118,7 +118,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
     tracing::info!(%addr, pid = std::process::id(), "kithd listening");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown())
+        .await?;
     Ok(())
 }
 

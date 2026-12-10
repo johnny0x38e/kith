@@ -2,8 +2,9 @@
 
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint, InterruptResult,
-    MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
+    InterruptResult, MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
+    Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -253,6 +254,37 @@ impl HttpSseTransport {
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn auth_methods(&self) -> Result<AuthMethods, ClientError> {
+        let resp = self
+            .client
+            .get(self.url("/v1/auth/methods"))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn set_owner_password(&self, password: &str) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/auth/password")))
+            .json(&json!({ "password": password }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn clear_owner_password(&self) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url("/v1/auth/password")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
     }
 
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<CreatedSession, ClientError> {

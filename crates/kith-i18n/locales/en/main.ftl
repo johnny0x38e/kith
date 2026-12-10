@@ -221,3 +221,6 @@ cli-plugin-empty = No plugins installed.
 cli-plugin-enabled = Enabled plugin { $id } ({ $state }).
 cli-plugin-disabled = Disabled plugin { $id } ({ $state }).
 cli-plugin-reloaded = Reloaded plugin { $id } ({ $state }).
+cli-auth-password-prompt = New owner password (at least 8 characters):
+cli-auth-password-set = Owner password saved.
+cli-auth-password-cleared = Owner password removed.
