@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-139：手动压缩与会话分叉
+### K-139：手动压缩与会话分叉（`9bcccb3`）
 
 - `kith-core` 新增 `compaction::compact_at` 和 `Agent::compact_now`，手动触发 microcompact、`PreCompact` hooks 与摘要落盘并广播 `Compaction` 事件；`kith-store` 新增 `Store::fork_session`，可从当前叶节点或任意 `entry_id` 克隆分支生成独立会话。
 - `kithd` 新增 `POST /v1/sessions/{id}/compact` 与 `POST /v1/sessions/{id}/fork`，并在 `SessionSnapshot` 中返回当前分支的 `entries` 摘要；`kith-client`（原生 `HttpSseTransport` 与浏览器 `FetchSse`）接入 `ClientCommand::Compact` / `Fork` 及对应方法。
