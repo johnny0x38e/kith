@@ -118,34 +118,44 @@ pub struct TokenPricing {
     pub input_per_million_usd: f64,
     pub output_per_million_usd: f64,
     pub cache_read_per_million_usd: Option<f64>,
+    pub cache_write_per_million_usd: Option<f64>,
 }
 
 impl TokenPricing {
     /// Default list prices per million tokens. Owner limits can override any component.
     pub fn for_model(model: &str) -> Self {
         let model = model.to_ascii_lowercase();
-        let (input, output, cache) = if model.contains("deepseek") {
-            (0.28, 0.42, Some(0.028))
+        let (input, output, cache_read, cache_write) = if model.contains("deepseek") {
+            (0.28, 0.42, Some(0.028), None)
         } else if model.contains("opus") {
-            (15.0, 75.0, Some(1.5))
+            (15.0, 75.0, Some(1.5), Some(18.75))
         } else if model.contains("sonnet") {
-            (3.0, 15.0, Some(0.3))
+            (3.0, 15.0, Some(0.3), Some(3.75))
         } else if model.contains("haiku") {
-            (1.0, 5.0, Some(0.1))
+            (1.0, 5.0, Some(0.1), Some(1.25))
         } else if model.contains("gpt-4o") {
-            (2.5, 10.0, Some(1.25))
+            (2.5, 10.0, Some(1.25), None)
         } else {
-            (0.0, 0.0, None)
+            (0.0, 0.0, None, None)
         };
-        Self { input_per_million_usd: input, output_per_million_usd: output, cache_read_per_million_usd: cache }
+        Self {
+            input_per_million_usd: input,
+            output_per_million_usd: output,
+            cache_read_per_million_usd: cache_read,
+            cache_write_per_million_usd: cache_write,
+        }
     }
 
     pub fn cost_usd(&self, usage: &Usage) -> f64 {
-        let uncached = usage.input_tokens.saturating_sub(usage.cache_read_tokens) as f64;
-        let cache = usage.cache_read_tokens as f64;
-        let cache_rate = self.cache_read_per_million_usd.unwrap_or(self.input_per_million_usd);
+        let cached = usage.cache_read_tokens.saturating_add(usage.cache_write_tokens);
+        let uncached = usage.input_tokens.saturating_sub(cached) as f64;
+        let cache_read = usage.cache_read_tokens as f64;
+        let cache_write = usage.cache_write_tokens as f64;
+        let cache_read_rate = self.cache_read_per_million_usd.unwrap_or(self.input_per_million_usd);
+        let cache_write_rate = self.cache_write_per_million_usd.unwrap_or(self.input_per_million_usd);
         (uncached * self.input_per_million_usd
-            + cache * cache_rate
+            + cache_read * cache_read_rate
+            + cache_write * cache_write_rate
             + usage.output_tokens as f64 * self.output_per_million_usd)
             / 1_000_000.0
     }
@@ -2023,13 +2033,34 @@ mod tests {
     #[test]
     fn per_model_pricing_charges_output_and_discounts_cache_hits() {
         let p = TokenPricing::for_model("deepseek-flash");
-        let usage =
-            Usage { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_tokens: 0, reasoning_tokens: 0 };
+        let usage = Usage {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+        };
         assert!((p.cost_usd(&usage) - 0.70).abs() < 1e-9);
-        let cached =
-            Usage { input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 1_000_000, reasoning_tokens: 0 };
+        let cached = Usage {
+            input_tokens: 1_000_000,
+            output_tokens: 0,
+            cache_read_tokens: 1_000_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+        };
         assert!(p.cost_usd(&cached) < p.cost_usd(&usage));
         assert_eq!(TokenPricing::for_model("unknown-model").cost_usd(&usage), 0.0);
+
+        let sonnet = TokenPricing::for_model("claude-sonnet-4-5");
+        let anthropic_usage = Usage {
+            input_tokens: 2_500_000,
+            output_tokens: 0,
+            cache_read_tokens: 1_000_000,
+            cache_write_tokens: 1_000_000,
+            reasoning_tokens: 0,
+        };
+        // 0.5M uncached ($1.50) + 1M cache read ($0.30) + 1M cache write ($3.75) = $5.55.
+        assert!((sonnet.cost_usd(&anthropic_usage) - 5.55).abs() < 1e-9);
     }
 
     use crate::permission::{DenyAll, PermissionEngine};

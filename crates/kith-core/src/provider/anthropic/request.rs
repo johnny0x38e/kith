@@ -4,6 +4,12 @@ use crate::provider::{ChatRequest, ReasoningEffort, ThinkingMode};
 use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use serde_json::{Map, Value, json};
 
+const MEMORY_BLOCK_SEPARATOR: &str = "\n\n# Memory\n";
+
+fn ephemeral_cache_control() -> Value {
+    json!({ "type": "ephemeral" })
+}
+
 /// Build the JSON request body for Anthropic's `/v1/messages` endpoint.
 pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
     let mut body = Map::new();
@@ -12,7 +18,7 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
     body.insert("stream".into(), json!(true));
 
     if !req.system.is_empty() {
-        body.insert("system".into(), json!(req.system));
+        body.insert("system".into(), Value::Array(encode_system(&req.system)));
     }
 
     let thinking_enabled = match req.thinking {
@@ -46,7 +52,7 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
     }
 
     if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
+        let mut tools: Vec<Value> = req
             .tools
             .iter()
             .map(|t| {
@@ -57,12 +63,64 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
                 })
             })
             .collect();
+        if let Some(Value::Object(last)) = tools.last_mut() {
+            last.insert("cache_control".into(), ephemeral_cache_control());
+        }
         body.insert("tools".into(), Value::Array(tools));
     }
 
     let target_origin = ThinkingOrigin::new(provider_id, &req.model);
-    body.insert("messages".into(), Value::Array(encode_messages(&req.messages, &target_origin)));
+    let mut messages = encode_messages(&req.messages, &target_origin);
+    mark_history_cache_breakpoint(&mut messages);
+    body.insert("messages".into(), Value::Array(messages));
     Value::Object(body)
+}
+
+fn encode_system(system: &str) -> Vec<Value> {
+    if let Some((base, memory_tail)) = system.split_once(MEMORY_BLOCK_SEPARATOR) {
+        let mut blocks = Vec::with_capacity(2);
+        if !base.is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": base,
+                "cache_control": ephemeral_cache_control(),
+            }));
+        }
+        let memory = format!("# Memory\n{memory_tail}");
+        blocks.push(json!({
+            "type": "text",
+            "text": memory,
+            "cache_control": ephemeral_cache_control(),
+        }));
+        blocks
+    } else {
+        vec![json!({
+            "type": "text",
+            "text": system,
+            "cache_control": ephemeral_cache_control(),
+        })]
+    }
+}
+
+/// Place one ephemeral breakpoint on the last cacheable content block in `messages`.
+/// Thinking and redacted-thinking blocks are skipped because Anthropic rejects `cache_control`
+/// on them.
+fn mark_history_cache_breakpoint(messages: &mut [Value]) {
+    for msg in messages.iter_mut().rev() {
+        let Some(Value::Array(blocks)) = msg.get_mut("content") else {
+            continue;
+        };
+        for block in blocks.iter_mut().rev() {
+            let Some(obj) = block.as_object_mut() else {
+                continue;
+            };
+            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(kind, "text" | "tool_use" | "tool_result") {
+                obj.insert("cache_control".into(), ephemeral_cache_control());
+                return;
+            }
+        }
+    }
 }
 
 fn encode_messages(messages: &[Message], target_origin: &ThinkingOrigin) -> Vec<Value> {

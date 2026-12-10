@@ -32,19 +32,22 @@ pub enum StopReason {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
-    /// Total prompt tokens of the request, **including** `cache_read_tokens`.
+    /// Total prompt tokens of the request, **including** `cache_read_tokens` and `cache_write_tokens`.
     pub input_tokens: u64,
     /// Total generated tokens, **including** `reasoning_tokens` when the vendor reports them.
     pub output_tokens: u64,
     /// Subset of `input_tokens` served from the provider's prompt cache (billed cheaper).
     pub cache_read_tokens: u64,
+    /// Subset of `input_tokens` written into the provider's prompt cache (e.g. Anthropic cache creation).
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     /// Subset of `output_tokens` spent on hidden reasoning (0 if not reported).
     #[serde(default)]
     pub reasoning_tokens: u64,
 }
 
 impl Usage {
-    /// Prompt plus completion tokens. Cache hits are already included in `input_tokens`.
+    /// Prompt plus completion tokens. Cache hits and writes are already included in `input_tokens`.
     pub fn total_tokens(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
     }
@@ -54,6 +57,7 @@ impl Usage {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
     }
 }

@@ -1041,7 +1041,13 @@ async fn usage_totals_are_persisted_and_exposed() {
 
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text_with_usage(
         "hi",
-        Usage { input_tokens: 100, output_tokens: 20, cache_read_tokens: 10, reasoning_tokens: 0 },
+        Usage {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            reasoning_tokens: 0,
+        },
     )]));
     let env = RouteTestEnv::new(provider);
     let app = env.app();

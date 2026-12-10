@@ -56,7 +56,16 @@ async fn streams_reasoning_text_and_cache_usage() {
         assert_eq!(text_of(&evs), "9.8 更大，因为 9.8 = 9.80 > 9.11。", "chunk={chunk}");
         let usage =
             evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-        assert_eq!(usage, Usage { input_tokens: 49, output_tokens: 106, cache_read_tokens: 0, reasoning_tokens: 83 });
+        assert_eq!(
+            usage,
+            Usage {
+                input_tokens: 49,
+                output_tokens: 106,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 83
+            }
+        );
         assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
     }
 }
@@ -88,7 +97,16 @@ async fn buffers_fragmented_parallel_tool_calls() {
     let first_call = evs.iter().position(|e| matches!(e, ProviderEvent::ToolCall { .. })).unwrap();
     assert!(evs[..first_call].iter().all(|e| !matches!(e, ProviderEvent::Usage(_) | ProviderEvent::Done(_))));
     let usage = evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-    assert_eq!(usage, Usage { input_tokens: 365, output_tokens: 109, cache_read_tokens: 0, reasoning_tokens: 33 });
+    assert_eq!(
+        usage,
+        Usage {
+            input_tokens: 365,
+            output_tokens: 109,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 33
+        }
+    );
     assert!(matches!(evs[evs.len() - 2], ProviderEvent::Usage(_)));
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::ToolUse)));
 }
@@ -98,7 +116,10 @@ async fn live_deepseek_length_stop_maps_to_max_tokens() {
     let evs = ok_events(replay(fixture("length_stop.sse"), 9).await);
     assert_eq!(text_of(&evs), "1, 2, 3,");
     let usage = evs.iter().find_map(|e| if let ProviderEvent::Usage(u) = e { Some(u.clone()) } else { None }).unwrap();
-    assert_eq!(usage, Usage { input_tokens: 15, output_tokens: 8, cache_read_tokens: 0, reasoning_tokens: 0 });
+    assert_eq!(
+        usage,
+        Usage { input_tokens: 15, output_tokens: 8, cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 }
+    );
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::MaxTokens)));
 }
 
@@ -130,6 +151,7 @@ async fn length_stop_and_trailing_openai_usage_chunk() {
         input_tokens: 5,
         output_tokens: 2,
         cache_read_tokens: 3,
+        cache_write_tokens: 0,
         reasoning_tokens: 0
     })));
     assert_eq!(evs.last(), Some(&ProviderEvent::Done(ProviderStop::MaxTokens)));

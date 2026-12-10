@@ -88,12 +88,7 @@ impl Provider for ParallelSubagentProvider {
 
         Ok(Box::pin(futures::stream::iter(vec![
             Ok(ProviderEvent::TextDelta(format!("done:{prompt}"))),
-            Ok(ProviderEvent::Usage(Usage {
-                input_tokens: 10,
-                output_tokens: 5,
-                cache_read_tokens: 0,
-                reasoning_tokens: 0,
-            })),
+            Ok(ProviderEvent::Usage(Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() })),
             Ok(ProviderEvent::Done(ProviderStop::EndTurn)),
         ])))
     }
@@ -178,12 +173,7 @@ async fn subagent_token_budget_truncates_with_summary_and_reports_budget_exceede
 
     let provider = Arc::new(FakeProvider::new(vec![
         FakeOutcome::tool("t1", TASK_TOOL, json!({"agent": "tight", "prompt": "work"})),
-        FakeOutcome::tool_with_usage(
-            "c1",
-            "slow_read",
-            json!({}),
-            Usage { input_tokens: 120, output_tokens: 0, cache_read_tokens: 0, reasoning_tokens: 0 },
-        ),
+        FakeOutcome::tool_with_usage("c1", "slow_read", json!({}), Usage { input_tokens: 120, ..Usage::default() }),
         FakeOutcome::text("partial child summary"),
         FakeOutcome::text("parent done"),
     ]));

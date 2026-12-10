@@ -185,6 +185,7 @@ impl StreamNormaliser {
             // Kith `Usage::input_tokens` includes cache reads and cache writes.
             self.usage.input_tokens = uncached.saturating_add(read).saturating_add(created);
             self.usage.cache_read_tokens = read;
+            self.usage.cache_write_tokens = created;
             self.saw_usage = true;
         }
         if let Some(out) = u.get("output_tokens").and_then(Value::as_u64) {

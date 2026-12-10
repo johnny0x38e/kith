@@ -55,7 +55,7 @@ impl Tool for CountingTool {
 }
 
 fn usage(tokens: u64) -> Usage {
-    Usage { input_tokens: tokens, output_tokens: 0, cache_read_tokens: 0, reasoning_tokens: 0 }
+    Usage { input_tokens: tokens, ..Usage::default() }
 }
 
 fn session() -> SessionState {

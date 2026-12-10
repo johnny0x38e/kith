@@ -70,7 +70,7 @@ impl Tool for BigOutputTool {
 }
 
 fn usage(input_tokens: u64) -> Usage {
-    Usage { input_tokens, output_tokens: 10, cache_read_tokens: 0, reasoning_tokens: 0 }
+    Usage { input_tokens, output_tokens: 10, ..Usage::default() }
 }
 
 #[tokio::test]

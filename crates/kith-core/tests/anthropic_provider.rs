@@ -15,6 +15,7 @@ use serde_json::json;
 const THINKING_TEXT_SSE: &str = include_str!("fixtures/anthropic/thinking_text.sse");
 const THINKING_TOOL_CALLS_SSE: &str = include_str!("fixtures/anthropic/thinking_tool_calls.sse");
 const MAX_TOKENS_SSE: &str = include_str!("fixtures/anthropic/max_tokens.sse");
+const PROMPT_CACHE_HIT_SSE: &str = include_str!("fixtures/anthropic/prompt_cache_hit.sse");
 
 async fn replay_fixture(raw: &str, chunk_size: usize) -> Vec<Result<ProviderEvent, ProviderError>> {
     let chunks: Vec<Result<Vec<u8>, String>> = raw.as_bytes().chunks(chunk_size).map(|c| Ok(c.to_vec())).collect();
@@ -45,11 +46,12 @@ async fn streams_thinking_signature_text_and_cache_usage_across_arbitrary_splits
         assert_eq!(thinking, "Let me check the answer.");
         assert_eq!(text, "Hello world!");
         assert!(events.contains(&ProviderEvent::ThinkingSignature("sig_abc123".into())));
-        // input_tokens (120) + cache_creation (30) + cache_read (50) = 200; cache_read = 50.
+        // input_tokens (120) + cache_creation (30) + cache_read (50) = 200; read = 50, write = 30.
         assert!(events.contains(&ProviderEvent::Usage(Usage {
             input_tokens: 200,
             output_tokens: 42,
             cache_read_tokens: 50,
+            cache_write_tokens: 30,
             reasoning_tokens: 0,
         })));
         assert_eq!(events.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
@@ -167,12 +169,16 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
 
     let body = request::build_body(&req, "anthropic");
     assert_eq!(body["model"], "claude-sonnet-4-5");
-    assert_eq!(body["system"], "Be concise.");
+    assert_eq!(
+        body["system"],
+        json!([{ "type": "text", "text": "Be concise.", "cache_control": { "type": "ephemeral" } }])
+    );
     assert_eq!(body["thinking"], json!({ "type": "enabled", "budget_tokens": 2048 }));
     // Temperature is omitted when extended thinking is enabled.
     assert!(body.get("temperature").is_none());
     assert_eq!(body["metadata"]["user_id"], "u1");
     assert_eq!(body["tools"][0]["name"], "read");
+    assert_eq!(body["tools"][0]["cache_control"], json!({ "type": "ephemeral" }));
 
     let msgs = body["messages"].as_array().unwrap();
     // Adjacent user messages were merged into one.
@@ -212,4 +218,99 @@ fn http_errors_key_redaction_and_registry_discovery() {
     let reg = ProviderRegistry::from_config_with_env(&pcfg, lookup).unwrap();
     assert_eq!(reg.default_provider_id(), "anthropic");
     assert_eq!(reg.default_model(), anthropic::MODEL_SONNET);
+}
+
+fn count_cache_breakpoints(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            usize::from(map.contains_key("cache_control")) + map.values().map(count_cache_breakpoints).sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter().map(count_cache_breakpoints).sum(),
+        _ => 0,
+    }
+}
+
+#[tokio::test]
+async fn replays_prompt_cache_hit_fixture_with_read_and_write_usage() {
+    let events: Vec<ProviderEvent> =
+        replay_fixture(PROMPT_CACHE_HIT_SSE, 17).await.into_iter().map(Result::unwrap).collect();
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ProviderEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Cached prefix reused.");
+    // uncached (80) + cache_write (350) + cache_read (4200) = 4630.
+    assert!(events.contains(&ProviderEvent::Usage(Usage {
+        input_tokens: 4630,
+        output_tokens: 18,
+        cache_read_tokens: 4200,
+        cache_write_tokens: 350,
+        reasoning_tokens: 0,
+    })));
+    assert_eq!(events.last(), Some(&ProviderEvent::Done(ProviderStop::EndTurn)));
+}
+
+#[test]
+fn places_up_to_four_cache_breakpoints_across_tools_system_memory_and_history() {
+    let origin = Some(ThinkingOrigin::new("anthropic", "claude-sonnet-4-5"));
+    let req = ChatRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: "Core prompt.\n\n# Project Instructions\nUse Rust.\n\n# Memory\n(Precedence on conflict: project > global)\n- (project) Keep diffs minimal".into(),
+        messages: vec![
+            Message::user_text("Inspect src/lib.rs"),
+            Message::assistant(vec![
+                ContentBlock::Text { text: "Checking now.".into() },
+                ContentBlock::Thinking {
+                    text: "trailing thought".into(),
+                    origin,
+                    signature: Some("sig_tail".into()),
+                    encrypted: None,
+                },
+            ]),
+        ],
+        tools: vec![
+            ToolSpec {
+                name: "read".into(),
+                description: "Read file".into(),
+                input_schema: json!({ "type": "object" }),
+                read_only: true,
+            },
+            ToolSpec {
+                name: "edit".into(),
+                description: "Edit file".into(),
+                input_schema: json!({ "type": "object" }),
+                read_only: false,
+            },
+        ],
+        max_tokens: 4096,
+        temperature: None,
+        thinking: ThinkingMode::ProviderDefault,
+        end_user: None,
+    };
+
+    let body = request::build_body(&req, "anthropic");
+    let ephemeral = json!({ "type": "ephemeral" });
+
+    // Breakpoint 1: last tool only.
+    assert!(body["tools"][0].get("cache_control").is_none());
+    assert_eq!(body["tools"][1]["cache_control"], ephemeral);
+
+    // Breakpoints 2 & 3: base system + project instructions, and separate memory block.
+    let system_blocks = body["system"].as_array().unwrap();
+    assert_eq!(system_blocks.len(), 2);
+    assert_eq!(system_blocks[0]["text"], "Core prompt.\n\n# Project Instructions\nUse Rust.");
+    assert_eq!(system_blocks[0]["cache_control"], ephemeral);
+    assert!(system_blocks[1]["text"].as_str().unwrap().starts_with("# Memory\n"));
+    assert_eq!(system_blocks[1]["cache_control"], ephemeral);
+
+    // Breakpoint 4: history prefix skips trailing thinking block and marks the text block before it.
+    let last_msg_blocks = body["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(last_msg_blocks[0]["cache_control"], ephemeral);
+    assert!(last_msg_blocks[1].get("cache_control").is_none());
+
+    // Anthropic enforces a maximum of 4 cache_control breakpoints per request.
+    assert_eq!(count_cache_breakpoints(&body), 4);
 }
