@@ -10,7 +10,7 @@
 ```
 Owner（唯一的用户，不建 users 表，不分角色）
  ├─ 全局：config.toml（人设、模型、限额、记忆偏好）、provider 与密钥、全局记忆、全局权限规则
- └─ Project（一个代码目录，按工作目录或 Git 根登记）
+ └─ Project（按 Git 根登记；非 Git 目录按工作目录登记）
      ├─ 项目记忆、项目权限规则
      └─ Session（含 subagent 子会话；entries 追加式树）
 ```
@@ -52,18 +52,18 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 | 数据                                  | 存放                                                                                                  | 说明                                                                                          |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 项目                                  | SQLite `projects`                                                                                     | 按工作目录或 Git 根登记（K-128）                                                              |
+| 项目                                  | SQLite `projects`                                                                                     | 按 Git 根登记，非 Git 目录按工作目录登记（K-128）                                             |
 | 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering                           |
 | 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                        | 见 §6                                                                                         |
 | 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                       | 取代原来的 `audit_log` 作为唯一的行为记录                                                     |
 | 用量                                  | SQLite `usage_records`（追加式）                                                                      | 单用户用量仓库已准备；K-136 接入运行时并加价格表                                              |
 | 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                          | 见 §5                                                                                         |
 | 插件                                  | SQLite `plugins`（manifest、已授予能力、全局是否启用）、`plugin_kv`，另加按项目的开关覆盖（表名待定） | 去掉 `plugin_enablement` 的 workspace / user 作用域；全局开关放 `plugins`，项目级开关见 K-158 |
-| **owner 配置**                        | **文件 `config.toml` 为准**（**建议，待确认**）                                                       | 取代 `profiles.config_toml` 和「库为准、磁盘镜像」的做法，见 §7                               |
+| **owner 配置**                        | **文件 `config.toml` 为准**（2026-12-10 确认）                                                        | 取代 `profiles.config_toml` 和「库为准、磁盘镜像」的做法，见 §7                               |
 | provider 配置                         | `providers.toml`（现有）                                                                              | 密钥不进 SQLite、不进配置文件，走系统钥匙串或 0600 文件（K-134）                              |
 | 附件、大输出、导出                    | 文件系统                                                                                              | 见下目录树                                                                                    |
 
-### 目录布局（**建议，待确认**；落地时在 `kith_store::layout::DataLayout` 里改）
+### 目录布局（记忆镜像位置已确认；其余布局为建议）
 
 ```
 <KITH_HOME>/                               默认 ~/.kith，可用 --home 或 KITH_HOME 覆盖
@@ -92,7 +92,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 - 检索顺序：**项目 > 全局**（窄层覆盖宽层）。按需检索（`search_memories`），不整体塞进提示词。FTS5 `trigram` 使中文可检索，查询需 ≥3 个字符，更短的退化为 `LIKE`（决定项 D7，沿用）。
 - 来源 `MemoryProvenance` 保留：`source`（user / agent / import）、来源会话和条目、备注、时间。去掉「提议者 user / profile」「确认人」等多用户字段，确认只记时间。
-- **确认策略（Q10 的修订，建议，待确认）**：agent 提议的记忆默认 `pending_review`，owner 确认后才 `active`；owner 可在配置里打开 `memory.auto_adopt`，让两层都直接生效。原来的「Workspace 层始终要人确认」「按 workspace 配置确认策略」（`SharedMemoryConfirmation`）随 Workspace 一起删除。待审记忆的确认界面见 K-093。
+- **确认策略（Q10 的修订，2026-12-10 确认）**：agent 提议的记忆默认 `pending_review`，owner 确认后才 `active`；owner 可在配置里打开 `memory.auto_adopt`，让两层都直接生效。原来的「Workspace 层始终要人确认」「按 workspace 配置确认策略」（`SharedMemoryConfirmation`）随 Workspace 一起删除。待审记忆的确认界面见 K-093。
 - 两份 `MEMORY.md`（全局、每个项目一份）仍是数据库的写穿镜像，手改文件后自动同步（K-067 已有私有层的同步逻辑，改成对两层都适用）。
 - `memory.*` 工具的 `scope` 参数只剩 `global`、`project`。`MemoryContext` 由宿主按当前会话的项目填充，插件无法自选。
 - 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 随代码仓库走（K-072，Q12 已决定不引入 `KITH.md`）；记忆是随你和项目走、存在 `KITH_HOME` 里的事实。
@@ -115,7 +115,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - 插件、MCP server 和 skills 的开关按全局（`plugins`）和项目（项目级覆盖）保存，各有自己的启用状态；工作模式可以给默认值，但不绑定它们。生效状态 = 共享核心 + 模式附加项 + 单独开关的覆盖。具体优先级、表结构和会话中途切换的语义待讨论，见 architecture §9.5。
 - K-120 的 schema 草案为这些列和项目级开关预留；K-159 切换迁移。
 
-## 7. owner 配置（`config.toml`，**建议，待确认**）
+## 7. owner 配置（`config.toml`，文件为准已确认）
 
 原 `ProfileConfig` 的内容迁进来，变成一份全局配置：
 
@@ -193,7 +193,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | D1     | 角色只有 admin / member                  | 作废：没有角色                                                            |
 | D2     | 管理员不能读成员的会话与私有记忆         | 作废：只有一个用户                                                        |
 | D3     | 共享记忆由提议者或管理员确认             | 作废：改为 owner 确认，见 §5（Q10 修订）                                  |
-| D4     | Profile 配置库为准、磁盘镜像             | 作废：改为 `config.toml` 为准（建议，待确认），见 §7                      |
+| D4     | Profile 配置库为准、磁盘镜像             | 作废：改为 `config.toml` 为准（2026-12-10 确认），见 §7                   |
 | D5     | 文件隔离是纵深防御，真隔离靠沙箱         | 作废：没有多用户隔离；沙箱（K-097–K-099）仍做，目的改为约束 agent 的 bash |
 | D6     | 定时任务无头模式用 `dont_ask`            | 定时任务插件回来时沿用                                                    |
 | D7     | 记忆 FTS 用 `trigram`，短查询退化 LIKE   | 保留                                                                      |

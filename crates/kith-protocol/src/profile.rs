@@ -40,7 +40,7 @@ pub struct ProfileConfig {
     #[serde(default)]
     pub plugins: BTreeMap<String, PluginSetting>,
     #[serde(default)]
-    pub memory: MemoryPrefs,
+    pub memory: ProfileMemoryPrefs,
 }
 
 impl Default for ProfileConfig {
@@ -53,14 +53,14 @@ impl Default for ProfileConfig {
             limits: RunLimits::default(),
             permissions: ProfilePermissions::default(),
             plugins: BTreeMap::new(),
-            memory: MemoryPrefs::default(),
+            memory: ProfileMemoryPrefs::default(),
         }
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Persona {
-    /// Name the assistant goes by in this profile.
+    /// Name the assistant goes by.
     #[serde(default)]
     pub name: Option<String>,
     /// Appended to the core system prompt.
@@ -82,7 +82,7 @@ pub enum ThinkingSetting {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelPrefs {
-    /// `provider/model`, e.g. `deepseek/deepseek-flash`. `None` = workspace default.
+    /// `provider/model`, e.g. `deepseek/deepseek-flash`. `None` leaves the model unspecified.
     #[serde(default)]
     pub default: Option<String>,
     /// Optional `provider/model` (or bare model id) used for compaction summaries and
@@ -93,7 +93,7 @@ pub struct ModelPrefs {
     pub thinking: ThinkingSetting,
 }
 
-/// Optional caps applied when a session is created from this profile.
+/// Optional caps applied when a session is created.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunLimits {
     /// Main-session step cap. `None` = core default (200).
@@ -148,7 +148,7 @@ impl PluginSetting {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MemoryPrefs {
+pub struct ProfileMemoryPrefs {
     /// Skip the confirmation step for the Profile and User layers (the Workspace layer always asks).
     #[serde(default)]
     pub auto_adopt: bool,
@@ -163,7 +163,7 @@ pub struct MemoryPrefs {
     pub use_workspace_memory: bool,
 }
 
-impl Default for MemoryPrefs {
+impl Default for ProfileMemoryPrefs {
     fn default() -> Self {
         Self { auto_adopt: false, recall_limit: recall_default(), use_user_memory: true, use_workspace_memory: true }
     }
@@ -273,7 +273,7 @@ pub fn builtin_templates() -> Vec<ProfileTemplate> {
                 persona: Persona { name: None, system_prompt: "You are a patient tutor for a child. Explain step by step, encourage the child to think, never just give final answers to homework.".into() },
                 permissions: ProfilePermissions { mode: PermissionMode::Plan },
                 plugins: plugin_map(&[(plugins::CODING, false), (plugins::SHELL, false), (plugins::MEMORY, false), (plugins::SCHEDULER, false)]),
-                memory: MemoryPrefs { use_user_memory: false, use_workspace_memory: false, ..MemoryPrefs::default() },
+                memory: ProfileMemoryPrefs { use_user_memory: false, use_workspace_memory: false, ..ProfileMemoryPrefs::default() },
                 ..ProfileConfig::default()
             },
             rules: vec![RuleSpec { effect: Effect::Deny, action: "net.*".into(), resource: "**".into() }],

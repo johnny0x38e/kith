@@ -11,6 +11,7 @@ pub mod locale;
 pub mod memory;
 pub mod message;
 pub mod model;
+pub mod owner;
 pub mod permission;
 pub mod plugins;
 pub mod profile;

@@ -160,19 +160,19 @@ flowchart TD
   web --> client
 ```
 
-| Crate             | 职责                                                                                                                                           | 备注                                                                                                                    |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `kith-protocol`   | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`MemoryScope`、`Project`、owner 配置类型                 | 只依赖 serde；**必须保持 wasm 可编译**。现已新增 `Project` / `ProjectId`；旧身份类型和 `authz` 仍在，owner 配置待 K-122 |
-| `kith-tools`      | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash/web_fetch/todo/ask_user                                  | bash 经 tree-sitter 拆解子命令后评估风险                                                                                |
-| `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi`                                                    | 与运行时无关；子进程/WASM 适配器在 kithd 内实现                                                                         |
-| `kith-core`       | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测                                                                              |
-| `kith-store`      | SQLite 迁移、仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                                            | 现状仍是按 `Principal` 作用域的多用户模型，K-121 改仓库层、K-159 切换迁移                                               |
-| `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化                                                             | 纯 Rust，**wasm32 可编**；详见 §18                                                                                      |
-| `kith-client`     | `Transport` trait、`Endpoint`；原生 HTTP + SSE（`http_sse`、`http_command`）、浏览器 fetch + SSE（`fetch_sse`）、共用 SSE 解码（`sse`）        | 前端共享；两种传输都已实现（K-043、K-075）                                                                              |
-| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd         |
-| `kithd`           | axum 服务、鉴权（token + Cookie）、会话调度、事件扇出、插件宿主、Web 静态托管                                                                  | 已实现会话、SSE、审批、插件路由与 Web 托管；现状请求里仍带 profile，K-124 去掉                                          |
-| `kith`            | CLI（clap）                                                                                                                                    | `run`、`chat`、`daemon`、`plugin` 已实现；现状仍有 `--profile`，K-125 去掉                                              |
-| `kith-desktop`    | 桌面窗口入口                                                                                                                                   | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14                                                                   |
+| Crate             | 职责                                                                                                                                           | 备注                                                                                                                                    |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `kith-protocol`   | ID、`Message`/`ContentBlock`、`AgentEvent`、`ClientCommand`、`Risk`/`PermissionMode`、`MemoryScope`、`Project`、owner 配置类型                 | 只依赖 serde；**必须保持 wasm 可编译**。现已新增 `Project` / `ProjectId` / `OwnerConfig`；旧身份类型和 `authz` 仍在，owner 配置尚未接入 |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash/web_fetch/todo/ask_user                                  | bash 经 tree-sitter 拆解子命令后评估风险                                                                                                |
+| `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi`                                                    | 与运行时无关；子进程/WASM 适配器在 kithd 内实现                                                                                         |
+| `kith-core`       | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测                                                                                              |
+| `kith-store`      | SQLite 迁移、仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                                            | 现状仍是按 `Principal` 作用域的多用户模型，K-121 改仓库层、K-159 切换迁移                                                               |
+| `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化                                                             | 纯 Rust，**wasm32 可编**；详见 §18                                                                                                      |
+| `kith-client`     | `Transport` trait、`Endpoint`；原生 HTTP + SSE（`http_sse`、`http_command`）、浏览器 fetch + SSE（`fetch_sse`）、共用 SSE 解码（`sse`）        | 前端共享；两种传输都已实现（K-043、K-075）                                                                                              |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd                         |
+| `kithd`           | axum 服务、鉴权（token + Cookie）、会话调度、事件扇出、插件宿主、Web 静态托管                                                                  | 已实现会话、SSE、审批、插件路由与 Web 托管；现状请求里仍带 profile，K-124 去掉                                                          |
+| `kith`            | CLI（clap）                                                                                                                                    | `run`、`chat`、`daemon`、`plugin` 已实现；现状仍有 `--profile`，K-125 去掉                                                              |
+| `kith-desktop`    | 桌面窗口入口                                                                                                                                   | 视图在 `kith-ui`；`gpui` feature 默认关闭，原因见 §14                                                                                   |
 
 后续新增：`kith-provider-*`（各家 LLM 适配，目前放 core 内模块）、`kith-plugin-*`（官方插件）。`kith-web`（WASM 入口）已建。
 
@@ -560,7 +560,7 @@ erDiagram
 
 ### 11.4 配置（`config.toml` 与 `providers.toml`）
 
-> 现状：没有 owner 级的 `config.toml`；现有的 `config.toml` 是按 profile 存的镜像（`kith_store::layout`，K-130 取代）。provider 配置 `providers.toml` 已有（K-042）。计划：K-130（owner 配置）、K-134（provider 与 API key 配置）。「文件为准」是**建议，待确认**（ROADMAP §5.1 第 2 条）。
+> 现状：没有 owner 级的 `config.toml`；运行时仍读取数据库中的 profile 配置。provider 配置 `providers.toml` 已有（K-042）。owner 配置以文件为准已于 2026-12-10 确认，由 K-130 接入；provider 与 API key 配置见 K-134。
 
 | 文件                             | 放什么                                                                                                                                             | 谁读                                              |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -591,7 +591,7 @@ flowchart BT
 | **项目** | 该项目的会话   | owner，或 agent 提议后由 owner 确认 | 构建和测试命令、目录约定、架构决定、坑 |
 
 - **记忆是插件**：core 只提供注入点——会话开始调用 `MemoryProvider::recall(ctx, query, limit)` 把结果放进 system prompt 的记忆块；`remember/forget` 由插件暴露为 `memory.*` 工具，`scope` 参数只有 `global` 和 `project`。`MemoryContext{project}` 由宿主按当前会话填充，**插件无法自选**。
-- 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（写入属 R2 并走审批）；② `PreCompact` 钩子自动抽取候选记忆，**默认进 `pending_review`**，owner 确认后生效（避免模型把错误事实固化）。owner 可在配置里打开 `memory.auto_adopt` 直接生效（Q10 的修订，建议，待确认）。
+- 写入路径：① 用户明说「记住…」→ agent 调 `memory.remember(scope=…)`（写入属 R2 并走审批）；② `PreCompact` 钩子自动抽取候选记忆，**默认进 `pending_review`**，owner 确认后生效（避免模型把错误事实固化）。owner 可在配置里打开 `memory.auto_adopt` 直接生效（Q10 的修订，2026-12-10 确认）。
 - 检索：FTS5 + 标签；向量检索（sqlite-vec 或外置）为可选升级。每条记忆有来源（user/agent/import）与时间，可审计、可一键清除。
 - 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 是**随代码仓库走**的指令；记忆是**随你和项目走**、存在 `KITH_HOME` 里的事实，不写进代码仓库。
 - 每层各有一份 `MEMORY.md` 写穿镜像，手改自动同步（K-067 的做法，两层都适用）。
@@ -718,7 +718,7 @@ flowchart LR
 | **Q7**  | OS 沙箱何时做？是否提供 bypass 模式？                                         | M1 / M3；有 / 无 bypass                                               | **M3 做沙箱**；**不提供 bypass**（至少在沙箱就绪前），`DontAsk` 已覆盖无人值守场景。                                                                                                                                                 |
 | **Q8**  | Auto 模式的分类器与注入探针？                                                 | 用主模型 / 独立便宜模型；要不要探针                                   | **独立便宜模型**（配置里设置，未配置则 Auto 退化为 Manual）；探针 M2 做成可选开关；**R3 永不自动放行**。                                                                                                                             |
 | **Q9**  | Team 模式多人共享 kithd 的执行隔离？                                          | —                                                                     | ✅ **作废**（2026-12-09）：不做多用户。远程访问的执行风险见 §13。                                                                                                                                                                    |
-| **Q10** | 记忆自动写入策略？                                                            | 自动生效 / 默认待审                                                   | ✅ 2026-12-08 决定默认 `pending_review`；**2026-12-09 修订（建议，待确认）**：只有全局、项目两层，两层都默认待审，owner 可在配置里打开 `memory.auto_adopt`。「Workspace 层始终要人确认」随 Workspace 删除。                          |
+| **Q10** | 记忆自动写入策略？                                                            | 自动生效 / 默认待审                                                   | ✅ 2026-12-08 决定默认 `pending_review`；**2026-12-10 确认修订**：只有全局、项目两层，两层的 agent 提议默认待审，owner 可在配置里打开 `memory.auto_adopt`。「Workspace 层始终要人确认」随 Workspace 删除。                           |
 | **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA                                                       | **允许**（静态文件，不引入 Node 工具链，由 Rust 构建脚本内嵌）；M2 再做，M1 先做普通网页。                                                                                                                                           |
 | **Q12** | 项目指令文件命名？                                                            | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md`                             | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。                                                                                                                                                     |
 | **Q13** | 许可证与可见性？                                                              | Apache-2.0 / MIT / 闭源                                               | **Apache-2.0**（与 GPUI Kit 一致，含专利授权）；个人项目阶段保持私有仓库，M1 后再决定是否开源。骨架里先写了 Apache-2.0，可改。                                                                                                       |
