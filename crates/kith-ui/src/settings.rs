@@ -29,13 +29,8 @@ fn scope_key(scope: RuleScope) -> &'static str {
     }
 }
 
-const MODES: [PermissionMode; 5] = [
-    PermissionMode::Manual,
-    PermissionMode::Plan,
-    PermissionMode::AcceptEdits,
-    PermissionMode::Auto,
-    PermissionMode::DontAsk,
-];
+const MODES: [PermissionMode; 4] =
+    [PermissionMode::Manual, PermissionMode::Plan, PermissionMode::AcceptEdits, PermissionMode::DontAsk];
 
 fn provider_request(
     settings: &kith_protocol::provider::ProviderSettings,

@@ -355,6 +355,8 @@ flowchart TD
     - 连续 N 次 block / unsure 后升级为人工确认（避免死循环）；无头场景降级为 deny + 通知。
 4. 分类器模型独立配置（便宜、快），不可用时回退到 `Ask`。
 
+> **现状（K-138）**：LLM 分类器尚未接入（K-088）。kithd 把 Auto 请求降级为 Manual，UI 和 CLI 不提供 Auto 选项；核心 `AutoApprover` 接口保留给 K-088。
+
 ### 7.5 其他场景
 
 - **无头任务（如将来恢复的定时任务插件）**：只允许 `DontAsk`（或 Auto 且无 R3），任务创建时由用户一次性批准其规则集（类似「任务级授权」）。
@@ -812,7 +814,7 @@ crates/kith-i18n/
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | **网络入口**                 | 默认只监听 loopback；校验 `Host`、`Origin`、`Content-Type`，防 DNS rebinding 和 CSRF                                      | `kithd/src/auth.rs`                                                             | 已实现（K-041）；UDS 计划 K-070                                                  |
 | **鉴权（是不是 owner）**     | 本机 Bearer token（`0600`）；浏览器用 token 换 Cookie；远程 TLS + 口令 + 可撤销设备令牌；CORS 白名单                      | `kithd/src/auth.rs`                                                             | token、Cookie、CORS 已实现（K-041、K-077）；口令 K-079、TLS 与设备令牌 K-145     |
-| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式 → 审批；R3 永不自动放行；没有 bypass | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、审批和规则持久化已实现（K-132）；Auto 分类器 K-088、K-138                  |
+| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式 → 审批；R3 永不自动放行；没有 bypass | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、审批和规则持久化已实现（K-132）；Auto 降级为 Manual（K-138），分类器 K-088 |
 | **文件路径**                 | 文件工具按项目根评估风险；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入升级为 R3                          | `kith_tools::tool::fs_risk`、`kith_tools::builtin::{read,write,edit,glob,grep}` | 已实现（K-133）                                                                  |
 | **shell 命令**               | `tree-sitter-bash` 拆子命令分别评估；OS 沙箱（seatbelt / Landlock / Job Object）                                          | `kith_tools::builtin::bash::analyze`                                            | 分析已实现（K-063）；沙箱计划 M5（K-097–K-099）；Windows 上 bash 不可用（K-137） |
 | **出站网络**                 | 目标：`web_fetch` 拒绝回环、内网和云元数据地址                                                                            | `kith_tools::builtin::web_fetch`                                                | **缺口**：无 SSRF 防护（K-142）                                                  |
@@ -836,7 +838,7 @@ crates/kith-i18n/
 | Agent 主循环          | §4        | `kith_core::agent`、`kith_core::session`                                              | L1–L11 已实现                                                        | 死循环防护（L12）暂缓                                                              | K-011–K-025、K-110、K-111                                            |
 | 上下文压缩            | §6        | `kith_core::compaction`                                                               | 阶段式压缩、真实 usage、未知窗口 64k                                 | 手动压缩与分叉、后台预摘要                                                         | K-026、K-027、K-073、K-091、K-139                                    |
 | Subagent              | §5        | `kith_core::subagent`                                                                 | 深度 1、并发、结构化返回                                             | 返回检查与 resume、自定义 agent                                                    | K-028、K-090、K-108、K-141                                           |
-| 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现                                   | Auto 分类器                                                                        | K-020、K-062、K-132、K-133、K-138、K-088                             |
+| 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现；Auto 降级为 Manual               | Auto 分类器（K-088）                                                               | K-020、K-062、K-132、K-133、K-138、K-088                             |
 | 工具                  | §8        | `kith-tools`                                                                          | 9 个内置工具；文件工具按项目根评估路径风险                           | SSRF、Windows bash、检查点撤销                                                     | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142                 |
 | 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | 未实现                                                               | 编码 / 办公两种模式，共享能力之上的过滤器                                          | K-158                                                                |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；全局 enable / disable 已有，开关不持久化 | 热插拔、按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149 |

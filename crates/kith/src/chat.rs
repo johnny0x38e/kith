@@ -40,7 +40,7 @@ pub fn parse_mode_name(raw: &str) -> Option<PermissionMode> {
         "plan" => Some(PermissionMode::Plan),
         "manual" => Some(PermissionMode::Manual),
         "accept-edits" | "accept_edits" => Some(PermissionMode::AcceptEdits),
-        "auto" => Some(PermissionMode::Auto),
+
         "dont-ask" | "dont_ask" => Some(PermissionMode::DontAsk),
         _ => None,
     }
@@ -275,6 +275,7 @@ mod tests {
         );
         assert_eq!(parse_slash_command("/mode plan"), Some(SlashCommand::SetMode(Ok(PermissionMode::Plan))));
         assert_eq!(parse_slash_command("/mode nope"), Some(SlashCommand::SetMode(Err("nope".into()))));
+        assert_eq!(parse_mode_name("auto"), None);
         assert_eq!(parse_slash_command("hello world"), None);
         assert_eq!(parse_slash_command("/unknown"), None);
     }
