@@ -36,6 +36,12 @@
 
 ## 2026-12-10
 
+### 文档核对与收口
+
+- 补齐 `TASKS.md` 中 K-093 的提交号（`2c65715`），确认全表 159 项统计与各分组一致（done 109 / todo 28 / blocked 13 / canceled 9）。
+- 同步 `ROADMAP.md` §0.6（M4 状态更新为 `进行中（12/29）`）与 §7.1/§7.2 对照表，同步 `architecture.md` §20 组件一览。
+- 下一步：推送 `main` 至远端；下次从 M4 剩余无阻塞 P1 任务（K-084 / K-140 / K-141）或待定设计对齐继续推进。
+
 ### K-145：远程访问：TLS 与设备令牌（`38a7c66`）
 
 - `kithd` 新增 `tls` 模块（基于 `rustls` + `tokio-rustls` + `hyper-util`），支持 `--tls-cert` / `--tls-key` / `--allow-remote` / `--allowed-hosts` 及对应环境变量；`ListenConfig::validate` 对非 loopback 监听强制要求远程开关、TLS 和有效鉴权，否则启动失败；TLS 模式下会话 Cookie 始终附加 `; Secure`。
