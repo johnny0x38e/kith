@@ -1,7 +1,7 @@
 # Kith 架构文档
 
 > 状态：描述**目标架构**（单用户；编程为核心，办公通过可开关的插件兼顾）。初版 2026-12-06；2026-12-09 按新方向整体修订，并逐个组件标明**现状**与**目标**。产品目标与里程碑见 [ROADMAP §0](plan/ROADMAP.md#0-产品目标)。
-> **2026-12-09 方向调整**：Kith 转为以编程为核心、办公通过可开关的插件兼顾的单用户 agent，无 profile、无多用户；§1、§11–§13 已重写，其余章节里的 Workspace / User / Profile、household / team 说明已逐处改过或标注作废。决定与原因见 [ROADMAP](plan/ROADMAP.md) §2.0，目标数据模型见 [data-model.md](data-model.md)。代码还没跟上，移除任务是 TASKS 的 M3.5（K-120–K-131）。
+> **2026-12-09 方向调整**：Kith 转为以编程为核心、办公通过可开关的插件兼顾的单用户 agent，无 profile、无多用户；§1、§11–§13 已重写，其余章节里的 Workspace / User / Profile、household / team 说明已逐处改过或标注作废。决定与原因见 [ROADMAP](plan/ROADMAP.md) §2.0，目标数据模型见 [data-model.md](data-model.md)。代码还没跟上，移除任务是 TASKS 的 M3.5（K-120–K-131、K-159）。
 > 范围：整体架构；代码见 `crates/`，本文引用的 crate、模块和类型与代码一致。§15 是 v0.1 初稿的里程碑，只保留供对照。
 >
 > **怎么区分现状与目标**：标「**现状**」的是代码今天的样子；标「**目标**」「**计划**」的是要做的；没有标注的描述按目标读。各组件的现状、目标和对应任务的总表见 §20。
@@ -166,7 +166,7 @@ flowchart TD
 | `kith-tools`      | `Tool` trait、`ToolRegistry`（turn 级 snapshot）、内置 read/write/edit/glob/grep/bash/web_fetch/todo/ask_user                                  | bash 经 tree-sitter 拆解子命令后评估风险                                                                        |
 | `kith-plugin-api` | `Plugin`、`PluginManifest`、`Capability`、`Hook`、`MemoryProvider`、`PluginHost`、`HostApi`                                                    | 与运行时无关；子进程/WASM 适配器在 kithd 内实现                                                                 |
 | `kith-core`       | `Agent` 主循环、`Provider` trait（+`MockProvider`）、`PermissionEngine`、`CompactionPolicy`/`compact`、subagent、`SessionState`/`SessionStore` | 无网络服务、无 UI；已含可运行的循环 + 单测                                                                      |
-| `kith-store`      | SQLite 迁移、仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                                            | 现状仍是按 `Principal` 作用域的多用户模型，K-120、K-121 改为单用户                                              |
+| `kith-store`      | SQLite 迁移、仓库层、数据目录布局（见 §11 与 `docs/data-model.md`）                                                                            | 现状仍是按 `Principal` 作用域的多用户模型，K-121 改仓库层、K-159 切换迁移                                       |
 | `kith-i18n`       | 内嵌 Fluent 资源（en、zh-CN）、按请求的 locale 查找、回退链、模板/系统提示词本地化                                                             | 纯 Rust，**wasm32 可编**；详见 §18                                                                              |
 | `kith-client`     | `Transport` trait、`Endpoint`；原生 HTTP + SSE（`http_sse`、`http_command`）、浏览器 fetch + SSE（`fetch_sse`）、共用 SSE 解码（`sse`）        | 前端共享；两种传输都已实现（K-043、K-075）                                                                      |
 | `kith-ui`         | 桌面和浏览器共用的 GPUI 视图                                                                                                                   | 依赖 `kith-client`、`kith-protocol`、`kith-i18n`。`gpui` feature 默认关闭；打开后用 `HttpSseTransport` 连 kithd |
@@ -533,9 +533,9 @@ erDiagram
 
 > **已决定（2026-12-09，Johnny）。** Kith 转向以编程为核心、办公通过可开关的插件兼顾：数据模型只有**单一 owner + 项目 + 会话**，记忆分**全局 / 项目**两层。原来的 Workspace(personal/household/team) → User(admin/member) → Profile（模板）整套删除，包括 profile 锁、儿童和家庭模板、按 profile 的工具与模式约束。本节为概览，完整设计、目录布局、配置、决定记录见 [`docs/data-model.md`](data-model.md)（冲突以该文为准）。
 >
-> **现状**：代码和 `0001_init.sql` 仍是旧的多用户模型，移除任务是 M3.5 的 K-120–K-131；移除前，本节描述的是目标而不是现状。
+> **现状**：运行时代码和 `0001_init.sql` 仍是旧的多用户模型；K-120 的单用户 schema 草案在 `0001_single_owner.sql`；K-121–K-124 完成后由 K-159 在同一提交中切换迁移并更新 `MIGRATIONS`。移除任务是 M3.5 的 K-120–K-131、K-159；移除前，本节描述的是目标。
 
-### 11.3 目标表结构概览（完整 DDL 见 `crates/kith-store/migrations/0001_init.sql`，K-120 改写）
+### 11.3 目标表结构概览（schema 草案见 `crates/kith-store/migrations/0001_single_owner.sql`）
 
 | 表                          | 关键列                                                                                                                                           | 说明                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -842,7 +842,7 @@ crates/kith-i18n/
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                           | 未实现                                                               | MCP server 作为 Process 插件，有自己的开关                                         | K-087、K-156                                                         |
 | Skills                | §9.7      | 计划：`kith-core`                                                                              | 未实现                                                               | 全局和项目两处加载、按需加载全文、有自己的开关                                     | K-141、K-158                                                         |
 | 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory`          | 三层记忆插件已实现                                                   | 全局 / 项目两层；待审确认界面                                                      | K-067、K-073、K-127、K-093                                           |
-| 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                                     | 旧的 Workspace → User → Profile 模型                                 | owner + 项目 + 会话                                                                | K-004、K-015–K-018、K-120–K-123、K-128                               |
+| 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                                     | 旧的 Workspace → User → Profile 模型                                 | owner + 项目 + 会话                                                                | K-004、K-015–K-018、K-120–K-123、K-128、K-159                        |
 | i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                          | 桌面文案已接入；模板文案还在                                         | 删除模板；locale 只看 owner 配置                                                   | K-006、K-053、K-112、K-113、K-116、K-129                             |
 | Web 传输与鉴权        | §2.4、§13 | `kith-client::{fetch_sse,sse}`、`kithd/src/auth.rs`                                            | WASM 传输、静态托管、Cookie、CORS                                    | 口令登录、TLS、设备令牌                                                            | K-075–K-077、K-079、K-145                                            |
 | 配置（`config.toml`） | §11.4     | `kith_store::layout`（现状 profile 镜像）、`kith_core::provider::registry`（`providers.toml`） | 只有 provider 配置；owner 配置还是 profile 镜像                      | owner 级 `config.toml` 取代 profile 配置                                           | K-042、K-130、K-134                                                  |

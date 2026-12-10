@@ -1,7 +1,7 @@
 # Kith 数据模型（单用户；编程为核心，办公通过可开关的插件兼顾）
 
 > 状态：2026-12-09 Johnny 决定 Kith 转向**以编程为核心、办公通过可开关的插件兼顾**，本文按新方向重写，描述**目标模型**。
-> 代码仍是旧的 Workspace → User → Profile 模型，移除工作见 [TASKS.md](plan/TASKS.md) 的 K-120–K-131（M3.5）。各节末尾和 §9 列出哪些现有代码和表会被删掉。
+> 代码仍是旧的 Workspace → User → Profile 模型，移除工作见 [TASKS.md](plan/TASKS.md) 的 K-120–K-131、K-159（M3.5）。各节末尾和 §9 列出哪些现有代码和表会被删掉。
 > 与 `docs/architecture.md` §11–§13 保持一致；冲突时以本文为准。
 > 标注「**建议，待确认**」的条目是我根据新方向补出来的具体设计，Johnny 没有逐项拍板，动手前要先问他。
 
@@ -113,7 +113,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - **模式是共享能力之上的过滤器**：共享核心（基础工具、MCP server、skills、会话历史和记忆）两种模式都用；编码模式（默认）再打开编辑类工具和 diff 相关能力，办公模式再打开办公插件和对应的提示词段。
 - 会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`）。会话内切换模式保留会话历史和共享状态，只改变之后发送的工具 schema 和提示词段。
 - 插件、MCP server 和 skills 的开关按全局（`plugins`）和项目（项目级覆盖）保存，各有自己的启用状态；工作模式可以给默认值，但不绑定它们。生效状态 = 共享核心 + 模式附加项 + 单独开关的覆盖。具体优先级、表结构和会话中途切换的语义待讨论，见 architecture §9.5。
-- K-120 改写 `0001_init.sql` 时要为这些列和项目级开关预留。
+- K-120 的 schema 草案为这些列和项目级开关预留；K-159 切换迁移。
 
 ## 7. owner 配置（`config.toml`，**建议，待确认**）
 
@@ -134,7 +134,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 8. 表结构（目标）
 
-完整 DDL 在 `crates/kith-store/migrations/0001_init.sql`（K-120 改写，首个发布版前可原地改）。
+单用户 schema 草案在 `crates/kith-store/migrations/0001_single_owner.sql`，独立测试通过；运行时仍使用旧的 `0001_init.sql`。K-120 只交付草案和测试；K-121–K-124 完成后，K-159 在同一提交中删除旧迁移、将草案改名为 `0001_init.sql` 并更新 `MIGRATIONS`。首个发布版前可原地改。工作模式和项目插件开关的具体存储仍须在 K-158 讨论。
 
 | 表                          | 关键列                                                                                                                                           | 说明                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -158,17 +158,17 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 现有代码仍是多用户模型，下表是移除范围，各任务详见 [TASKS.md](plan/TASKS.md) M3.5。
 
-| 位置                                  | 删除或改造的内容                                                                                                                                                                                                                                                                                                                           | 任务  |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
-| `kith-store` 迁移 `0001_init.sql`     | 表 `workspaces`、`users`、`profiles`、`audit_log`、`scheduled_tasks`、`plugin_enablement`；触发器 `users_keep_one_admin_*`、`users_personal_*`、`workspaces_kind_upgrade_only`；所有表的 `workspace_id / user_id / profile_id` 列和复合外键；`memories` 的三层 `CHECK`                                                                     | K-120 |
-| `kith-store` 仓库层、目录布局         | `&Principal` 参数、`ensure_personal_principal`、`resolve_locales`、用户和 profile 的增删改、角色与 kind 校验、`isolation_rules`、审计事件写入、`data/users/…` 布局                                                                                                                                                                         | K-121 |
-| `kith-protocol`                       | `model.rs`（`Workspace`、`WorkspaceKind`、`WorkspaceCapabilities`、`WorkspaceSettings`、`SharedMemoryConfirmation`、`Role`、`User`、`Profile`、`Principal`）、`authz.rs`、`profile.rs` 里的模板与 profile 权限、`plugins::plugin_effective`、`audit.rs` 的管理事件、`schedule.rs`、`WorkspaceId / UserId / ProfileId`、`locale` 的多级解析 | K-122 |
-| `kith-core`                           | `SessionState.identity`、`ToolAudit` 的身份参数、记忆上下文里的 workspace / user / profile、会话创建对 profile 的依赖                                                                                                                                                                                                                      | K-123 |
-| `kithd`                               | `RequestPrincipal`、启动时创建 personal 工作区、会话请求和快照里的 `profile_id`、`/v1/profiles`、插件路由里的 `ManageWorkspace` 等授权检查                                                                                                                                                                                                 | K-124 |
-| `kith` CLI、`kith-client`             | `--profile` 等参数和对应请求字段                                                                                                                                                                                                                                                                                                           | K-125 |
-| `kith-ui`、`kith-desktop`、`kith-web` | 界面里的 profile 概念（设置页「恢复 profile 默认」、记忆抽屉的 profile 层、会话和事件里的 `profile_id`）                                                                                                                                                                                                                                   | K-126 |
-| 记忆（store、plugin-api、协议、工具） | 三层改两层；`MemoryScope`、`MemoryContext`、`MEMORY.md` 的三套路径、确认策略                                                                                                                                                                                                                                                               | K-127 |
-| `kith-i18n`                           | `templates.ftl` 和模板本地化函数、profile 与 workspace 相关文案                                                                                                                                                                                                                                                                            | K-129 |
+| 位置                                  | 删除或改造的内容                                                                                                                                                                                                                                                                                                                           | 任务         |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| `kith-store` 迁移 `0001_init.sql`     | 表 `workspaces`、`users`、`profiles`、`audit_log`、`scheduled_tasks`、`plugin_enablement`；触发器 `users_keep_one_admin_*`、`users_personal_*`、`workspaces_kind_upgrade_only`；所有表的 `workspace_id / user_id / profile_id` 列和复合外键；`memories` 的三层 `CHECK`                                                                     | K-120、K-159 |
+| `kith-store` 仓库层、目录布局         | `&Principal` 参数、`ensure_personal_principal`、`resolve_locales`、用户和 profile 的增删改、角色与 kind 校验、`isolation_rules`、审计事件写入、`data/users/…` 布局                                                                                                                                                                         | K-121        |
+| `kith-protocol`                       | `model.rs`（`Workspace`、`WorkspaceKind`、`WorkspaceCapabilities`、`WorkspaceSettings`、`SharedMemoryConfirmation`、`Role`、`User`、`Profile`、`Principal`）、`authz.rs`、`profile.rs` 里的模板与 profile 权限、`plugins::plugin_effective`、`audit.rs` 的管理事件、`schedule.rs`、`WorkspaceId / UserId / ProfileId`、`locale` 的多级解析 | K-122        |
+| `kith-core`                           | `SessionState.identity`、`ToolAudit` 的身份参数、记忆上下文里的 workspace / user / profile、会话创建对 profile 的依赖                                                                                                                                                                                                                      | K-123        |
+| `kithd`                               | `RequestPrincipal`、启动时创建 personal 工作区、会话请求和快照里的 `profile_id`、`/v1/profiles`、插件路由里的 `ManageWorkspace` 等授权检查                                                                                                                                                                                                 | K-124        |
+| `kith` CLI、`kith-client`             | `--profile` 等参数和对应请求字段                                                                                                                                                                                                                                                                                                           | K-125        |
+| `kith-ui`、`kith-desktop`、`kith-web` | 界面里的 profile 概念（设置页「恢复 profile 默认」、记忆抽屉的 profile 层、会话和事件里的 `profile_id`）                                                                                                                                                                                                                                   | K-126        |
+| 记忆（store、plugin-api、协议、工具） | 三层改两层；`MemoryScope`、`MemoryContext`、`MEMORY.md` 的三套路径、确认策略                                                                                                                                                                                                                                                               | K-127        |
+| `kith-i18n`                           | `templates.ftl` 和模板本地化函数、profile 与 workspace 相关文案                                                                                                                                                                                                                                                                            | K-129        |
 
 仍有价值、保留的部分：复合外键之外的完整性约束（追加式 `tool_calls` 触发器、`usage_records` 不可改）、`StoreHandle` 写线程、事件序号与 `session_events`、FTS5 记忆检索、Cookie 会话与 CORS 白名单。
 
@@ -197,6 +197,6 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | D5     | 文件隔离是纵深防御，真隔离靠沙箱         | 作废：没有多用户隔离；沙箱（K-097–K-099）仍做，目的改为约束 agent 的 bash |
 | D6     | 定时任务无头模式用 `dont_ask`            | 定时任务插件回来时沿用                                                    |
 | D7     | 记忆 FTS 用 `trigram`，短查询退化 LIKE   | 保留                                                                      |
-| D8     | 首个发布版前原地改 `0001_init.sql`       | 保留；K-120 正是用这条直接重写迁移                                        |
+| D8     | 首个发布版前原地改 `0001_init.sql`       | 保留；K-120 准备草案，K-159 原地替换迁移                                  |
 | D9     | 不支持一人多 workspace（Q6）             | 作废：没有 workspace                                                      |
 | D10    | 新增 personal 工作区，可升级为 household | 作废                                                                      |
