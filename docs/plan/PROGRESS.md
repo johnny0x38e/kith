@@ -36,6 +36,12 @@
 
 ## 2026-12-10
 
+### K-137：Windows shell 选择（部分）
+
+- bash 工具在 Windows 上改用 `powershell.exe -NoProfile -NonInteractive -Command`，Unix 保持 `sh -c`；单测覆盖选择逻辑。
+- 任务保持 `todo`：Windows CI 矩阵和实际验证需要 Johnny 在本机推送 `.github/workflows/ci.yml` 变更。
+- 下一步：Windows CI 验证或 K-061/K-070。
+
 ### K-093：待审记忆界面
 
 - 新增 `GET /v1/memory/pending` 和 `PATCH /v1/memory/{id}`，按当前会话取全局 / 项目两层待审记忆，可改内容、确认或拒绝。
