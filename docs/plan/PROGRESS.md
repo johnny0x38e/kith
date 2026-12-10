@@ -36,7 +36,7 @@
 
 ## 2026-12-10
 
-### K-119：提问的桌面和 Web 界面
+### K-119：提问的桌面和 Web 界面（`91c4c40`）
 
 - `kith-client` 的 `FetchSse` 补齐 `answer_question` 和 `interrupt`；`kith-ui` 的 `Transcript` 维护 `pending_questions`，接入 `SessionSnapshot` 恢复和 `UserQuestionAsked` / `UserQuestionAnswered` 事件。
 - 新增共享弹窗 `QuestionForm`（桌面和 Web 共用），支持预设选项点击提交、自由文本输入（含空值校验和回车提交）以及取消（调用会话中断）；存在待处理审批时先显示审批，避免弹窗叠层。
