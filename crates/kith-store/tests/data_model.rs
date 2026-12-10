@@ -3,13 +3,12 @@
 //! Data-model tests: tenancy isolation, authorization, memory layers, tool-call
 //! audit, config.toml mirror, locale resolution. See docs/data-model.md.
 
-use kith_core::permission::{PermissionEngine, Rule, Verdict};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::event::{ResolvedBy, Usage};
-use kith_protocol::ids::{PermissionRequestId, ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
+use kith_protocol::ids::{ProfileId, SessionId, ToolCallId, UserId, WorkspaceId};
 use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::model::{Principal, Role, SharedMemoryConfirmation, WorkspaceKind, WorkspaceSettings};
-use kith_protocol::permission::{Effect, PermissionMode, PermissionRequest, Risk, RuleScope};
+use kith_protocol::permission::Risk;
 use kith_protocol::profile::{TEMPLATE_CODING, TEMPLATE_DAILY, TEMPLATE_KIDS, template_by_id};
 use kith_store::layout::{DataLayout, safe_segment};
 use kith_store::{Store, StoreError};
@@ -644,33 +643,4 @@ fn ensure_dirs_creates_private_directories() {
     ] {
         assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700, "{d:?}");
     }
-}
-
-#[test]
-fn isolation_rules_deny_other_users_directories_even_over_allow_rules() {
-    let l = DataLayout::new("/h");
-    let users = [uid("mom"), uid("kid"), uid("dad")];
-    let rules = l.isolation_rules(&uid("kid"), &users);
-    assert_eq!(rules.len(), 3, "mom, dad and the database");
-    let engine = PermissionEngine::new(
-        PermissionMode::Auto,
-        std::iter::once(Rule::new(Effect::Allow, RuleScope::Session, "fs.*", "*"))
-            .chain(rules.iter().map(|r| Rule::new(r.effect, RuleScope::Workspace, &r.action, &r.resource)))
-            .collect(),
-    );
-    let req = |action: &str, resource: &str| PermissionRequest {
-        id: PermissionRequestId::new("r"),
-        session_id: SessionId::new("s"),
-        tool_call_id: ToolCallId::new("c"),
-        tool: "read".into(),
-        action: action.into(),
-        resource: resource.into(),
-        risk: Risk::ReadOnly,
-        summary: String::new(),
-        subagent: None,
-    };
-    assert!(matches!(engine.evaluate(&req("fs.read", "/h/data/users/mom/memory/notes.md")), Verdict::Deny(_)));
-    assert!(matches!(engine.evaluate(&req("fs.write", "/h/data/users/dad/files/x")), Verdict::Deny(_)));
-    assert!(matches!(engine.evaluate(&req("fs.read", "/h/kith.db")), Verdict::Deny(_)));
-    assert!(matches!(engine.evaluate(&req("fs.read", "/h/data/users/kid/files/hw.md")), Verdict::Allow(_)));
 }

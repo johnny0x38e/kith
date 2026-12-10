@@ -13,8 +13,6 @@
 //! hostile id can never escape its directory.
 
 use kith_protocol::ids::{ProfileId, ProjectId, SessionId, UserId};
-use kith_protocol::permission::Effect;
-use kith_protocol::profile::RuleSpec;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -181,29 +179,6 @@ impl DataLayout {
         }
         std::fs::rename(&tmp, path)?;
         Ok(())
-    }
-
-    /// Defense-in-depth permission rules for file tools of `me`: deny every `fs.*` action on other
-    /// users' directories and on the database. (Deny wins over allow in every mode, so these cannot be
-    /// overridden by an "always allow".) Real isolation still needs OS-level separation (M3); `bash`
-    /// is only covered when the command line mentions the path.
-    pub fn isolation_rules(&self, me: &UserId, all_users: &[UserId]) -> Vec<RuleSpec> {
-        let mut rules: Vec<RuleSpec> = all_users
-            .iter()
-            .filter(|u| *u != me)
-            .filter_map(|u| self.user_dir(u).ok())
-            .map(|dir| RuleSpec {
-                effect: Effect::Deny,
-                action: "fs.*".into(),
-                resource: format!("{}*", dir.display()),
-            })
-            .collect();
-        rules.push(RuleSpec {
-            effect: Effect::Deny,
-            action: "fs.*".into(),
-            resource: format!("{}*", self.db_path().display()),
-        });
-        rules
     }
 }
 
