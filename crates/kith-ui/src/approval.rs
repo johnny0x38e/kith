@@ -10,6 +10,9 @@ use gpui_kit::*;
 use kith_protocol::ids::SessionId;
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
 
+/// Scope preselected when the owner picks "Always allow" (K-167): the rule applies to this project.
+const DEFAULT_RULE_SCOPE: RuleScope = RuleScope::Project;
+
 #[derive(Clone)]
 pub(super) struct ApprovalDiff {
     pub state: Entity<DiffState>,
@@ -46,7 +49,7 @@ impl ApprovalForm {
             diff,
             tx,
             reason,
-            rule_scope: RuleScope::Session,
+            rule_scope: DEFAULT_RULE_SCOPE,
             confirming_rule: false,
             submitting: false,
             error: None,
@@ -216,5 +219,96 @@ impl Render for ApprovalForm {
         body.when_some(self.error.as_ref(), |el, err| {
             el.child(div().text_sm().text_color(cx.theme().danger).child(err.clone()))
         })
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::DEFAULT_RULE_SCOPE;
+    use crate::app::AppView;
+    use crate::live::{UiCmd, UiUpdate};
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_client::SessionSnapshot;
+    use kith_protocol::ids::{PermissionRequestId, ProjectId, SessionId, ToolCallId};
+    use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
+
+    fn request() -> PermissionRequest {
+        PermissionRequest {
+            id: PermissionRequestId::new("r1"),
+            session_id: SessionId::new("s1"),
+            tool_call_id: ToolCallId::new("t1"),
+            tool: "bash".into(),
+            action: "bash.exec".into(),
+            resource: "cargo test".into(),
+            risk: Risk::Exec,
+            summary: "Run cargo test".into(),
+            subagent: None,
+        }
+    }
+
+    fn snapshot() -> SessionSnapshot {
+        SessionSnapshot {
+            id: SessionId::new("s1"),
+            project_id: ProjectId::new("p1"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![request()],
+            pending_questions: vec![],
+        }
+    }
+
+    #[test]
+    fn always_allow_defaults_to_the_project_scope() {
+        assert_eq!(DEFAULT_RULE_SCOPE, RuleScope::Project);
+    }
+
+    #[gpui::test]
+    fn confirming_always_allow_without_changing_scope_persists_a_project_rule(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot()))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.click("always", cx);
+            window.render_frame(cx);
+            window.click("confirm-rule", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::Resolve { session, id, reply } => {
+                assert_eq!(session, SessionId::new("s1"));
+                assert_eq!(id, PermissionRequestId::new("r1"));
+                assert_eq!(
+                    reply,
+                    PermissionReply::AllowAlways { rule_scope: RuleScope::Project, pattern: "cargo test".into() }
+                );
+            }
+            other => panic!("expected Resolve, got {other:?}"),
+        }
     }
 }

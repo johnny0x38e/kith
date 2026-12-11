@@ -182,7 +182,7 @@ memory-scope-project = 项目
 memory-scope-global = 全局
 
 ## CLI 文案（`kith run` / `kith daemon`）。
-cli-permission-prompt = [a] 仅此一次 / [A] 本会话总是允许 / [p] 本项目 / [g] 全局 / [d] 拒绝 / [d 原因]:
+cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:
 cli-permission-risk = 风险级别：{ $risk }
 cli-permission-subagent = 子代理：{ $name }
 cli-tool-started = [工具] { $name }

@@ -188,7 +188,7 @@ memory-scope-project = Project
 memory-scope-global = Global
 
 ## CLI strings (`kith run` / `kith daemon`).
-cli-permission-prompt = [a]llow once / [A]lways (session) / [p]roject / [g]lobal / [d]eny / [d <reason>]:
+cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:
 cli-permission-risk = Risk: { $risk }
 cli-permission-subagent = Subagent: { $name }
 cli-tool-started = [tool] { $name }

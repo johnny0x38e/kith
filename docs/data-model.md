@@ -103,7 +103,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 原来的分层 workspace < user < profile < session 改为 **global < project < session**。
 
 - `permission_rules.scope` 取 `global`、`project`、`session`；`owner_id` 对应项目 ID 或会话 ID（global 为空）。
-- 「总是允许」由客户端选择 scope（本会话 / 本项目 / 全局）和 pattern，kithd 写入对应层；不再校验「谁有权写该 scope」。
+- 「总是允许」由客户端选择 scope（本会话 / 本项目 / 全局）和 pattern，kithd 写入对应层；桌面、Web 和 CLI 默认选本项目（2026-12-11 决定，K-167）；不再校验「谁有权写该 scope」。
 - deny 绝对优先、同层后写者优先的评估顺序不变（architecture §7.2）。
 - kithd 创建和恢复会话时从 `permission_rules` 读取 global / project / session 三层规则；「总是允许」写入所选层，重启后仍生效。`GET /v1/rules` 可查看，`DELETE /v1/rules/{id}` 可删除。
 - 文件工具按项目根和规范化路径评估风险：项目根外读写为 R2，受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入为 R3，仍需审批或显式规则。
