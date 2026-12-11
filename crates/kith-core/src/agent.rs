@@ -15,6 +15,7 @@ use crate::compaction::{
 };
 use crate::extensions::{SKILL_TOOL, SkillTool};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
+use crate::plugin_catalog::{PLUGIN_LOAD_TOOL, PluginCatalogEntry, PluginLoadTool, hidden_tools, render_catalog};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use crate::subagent::{
@@ -246,6 +247,10 @@ pub struct Agent {
     /// One-off context lines committed after the user prompt at the start of the next turn
     /// (e.g. a work mode switch note, K-158 D6).
     pub turn_notes: Vec<String>,
+    /// On-demand plugins listed in the system prompt and loaded with `plugin_load` (K-158 D5).
+    /// Their tools stay registered in `tools` but are left out of requests until loaded.
+    pub plugin_catalog: Arc<Vec<PluginCatalogEntry>>,
+    plugin_catalog_block: String,
 }
 
 impl Agent {
@@ -275,7 +280,15 @@ impl Agent {
             subagents: Vec::new(),
             work_mode_prompt: String::new(),
             turn_notes: Vec::new(),
+            plugin_catalog: Arc::new(Vec::new()),
+            plugin_catalog_block: String::new(),
         }
+    }
+
+    /// Replace the on-demand plugin catalog and its system prompt section.
+    pub fn set_plugin_catalog(&mut self, entries: Vec<PluginCatalogEntry>) {
+        self.plugin_catalog_block = render_catalog(&entries);
+        self.plugin_catalog = Arc::new(entries);
     }
 
     fn window(&self) -> u64 {
@@ -690,11 +703,21 @@ impl Agent {
         {
             return Some(Arc::new(SkillTool::new(Arc::clone(&session.extensions))));
         }
+        if name == PLUGIN_LOAD_TOOL && !self.plugin_catalog.is_empty() {
+            return Some(Arc::new(PluginLoadTool::new(Arc::clone(&self.plugin_catalog))));
+        }
         None
     }
 
     fn step_tools(&self, session: &SessionState) -> Vec<ToolSpec> {
         let mut tools = self.tools.specs();
+        if !self.plugin_catalog.is_empty() {
+            let hidden = hidden_tools(&self.plugin_catalog, &session.messages);
+            tools.retain(|t| !hidden.contains(&t.name));
+            if !tools.iter().any(|t| t.name == PLUGIN_LOAD_TOOL) {
+                tools.push(PluginLoadTool::tool_spec());
+            }
+        }
         let (has_skills, mut custom_agents) = {
             let guard = session.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             (guard.has_skills(), guard.custom_agent_descriptions())
@@ -735,6 +758,7 @@ impl Agent {
             ("work_mode", self.work_mode_prompt.as_str()),
             ("instructions", session.instructions.rendered()),
             ("skills", session.skills_block.as_str()),
+            ("plugins", self.plugin_catalog_block.as_str()),
             ("memory", session.memory_block.as_str()),
         ];
         sections.into_iter().filter(|(_, text)| !text.is_empty()).collect()
@@ -1930,6 +1954,16 @@ impl Agent {
             }
         }
         let mut child = self.clone();
+        // A child only lists on-demand plugins whose tools it may use.
+        let catalog: Vec<PluginCatalogEntry> = self
+            .plugin_catalog
+            .iter()
+            .filter_map(|entry| {
+                let allowed: Vec<String> = entry.tools.iter().filter(|t| tools.get(t).is_some()).cloned().collect();
+                (!allowed.is_empty()).then(|| PluginCatalogEntry { tools: allowed, ..entry.clone() })
+            })
+            .collect();
+        child.set_plugin_catalog(catalog);
         child.tools = tools;
         child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
         child.store = self.store.clone();

@@ -13,9 +13,11 @@ use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::extensions::ExtensionRegistry;
 use kith_core::permission::{Approver, PermissionEngine, Rule};
+use kith_core::plugin_catalog::{PluginCatalogEntry, loaded_plugins};
 use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
 use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use kith_core::subagent::tighten;
+use kith_plugin_api::manifest::PluginLoad;
 use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
@@ -468,10 +470,22 @@ impl LiveSession {
             }
         }
         state.work_mode = mode;
-        for tool in &plugin_snap.tools {
-            agent.tools.register(Arc::clone(tool));
+        let mut catalog = Vec::new();
+        for slice in &plugin_snap.plugins {
+            for tool in &slice.tools {
+                agent.tools.register(Arc::clone(tool));
+            }
+            agent.hooks.extend(slice.hooks.iter().cloned());
+            if slice.manifest.load == PluginLoad::OnDemand && !slice.tools.is_empty() {
+                catalog.push(PluginCatalogEntry {
+                    id: slice.manifest.id.to_string(),
+                    description: slice.manifest.description.clone(),
+                    tools: slice.tools.iter().map(|t| t.spec().name).collect(),
+                    prompt: String::new(),
+                });
+            }
         }
-        agent.hooks.extend(plugin_snap.hooks.iter().cloned());
+        agent.set_plugin_catalog(catalog);
         if let Some(hook) = &self.memory_pre_compact_hook {
             agent.hooks.push(Arc::clone(hook));
         }
@@ -1544,10 +1558,20 @@ impl SessionManager {
             let guard = state.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.skills().map(|s| s.name.clone()).collect()
         };
-        let running: Vec<&kith_protocol::ids::PluginId> =
-            turn.plugin_snapshot.plugins.iter().map(|s| &s.manifest.id).collect();
-        let plugins =
-            effective.iter().map(|id| ContextPlugin { id: id.clone(), running: running.contains(&id) }).collect();
+        let loaded = loaded_plugins(&state.messages);
+        let plugins = effective
+            .iter()
+            .map(|id| {
+                let slice = turn.plugin_snapshot.plugins.iter().find(|s| &s.manifest.id == id);
+                let on_demand = slice.is_some_and(|s| s.manifest.load == PluginLoad::OnDemand && !s.tools.is_empty());
+                ContextPlugin {
+                    id: id.clone(),
+                    running: slice.is_some(),
+                    on_demand,
+                    loaded: slice.is_some() && (!on_demand || loaded.contains(id.as_str())),
+                }
+            })
+            .collect();
         let messages = approx_tokens(&serde_json::to_string(&state.messages).unwrap_or_default());
         let system = prompt_segments.iter().map(|s| s.approx_tokens).sum::<u64>();
         let tool_tokens = tools.iter().map(|t| t.approx_tokens).sum::<u64>();

@@ -134,7 +134,11 @@ pub fn write_context<W: Write>(ctx: &SessionContext, locale: &str, out: &mut W) 
         writeln!(out, "  tool {}\t{}\t~{}", tool.name, tool.source, tool.approx_tokens)?;
     }
     for plugin in &ctx.plugins {
-        let state = if plugin.running { "running" } else { "starts next turn" };
+        let state = match (plugin.running, plugin.on_demand, plugin.loaded) {
+            (false, _, _) => "starts next turn",
+            (true, true, false) => "listed, load on demand",
+            _ => "loaded",
+        };
         writeln!(out, "  plugin {}\t{state}", plugin.id)?;
     }
     if !ctx.skills.is_empty() {

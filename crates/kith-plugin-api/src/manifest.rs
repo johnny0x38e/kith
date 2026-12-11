@@ -50,6 +50,18 @@ pub struct PluginManifest {
     /// Work modes this plugin is enabled in by default; empty means every mode (K-158).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_modes: Vec<WorkMode>,
+    /// How the plugin's tools reach the model: listed in a short catalog and loaded with
+    /// `plugin_load` (default), or sent in full every turn (K-158 D5).
+    #[serde(default)]
+    pub load: PluginLoad,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginLoad {
+    Eager,
+    #[default]
+    OnDemand,
 }
 
 impl PluginManifest {
@@ -89,6 +101,7 @@ mod tests {
             capabilities: vec![Capability::ProvideMemory],
             description: String::new(),
             work_modes: Vec::new(),
+            load: PluginLoad::default(),
         };
         assert!(m.validate().is_ok());
         m.api_version = 99;
@@ -103,6 +116,7 @@ mod tests {
         });
         let mut m: PluginManifest = serde_json::from_value(value).unwrap();
         assert!(m.work_modes.is_empty());
+        assert_eq!(m.load, PluginLoad::OnDemand);
         assert!(m.default_enabled_in(WorkMode::Coding) && m.default_enabled_in(WorkMode::Office));
         m.work_modes = vec![WorkMode::Office];
         assert!(!m.default_enabled_in(WorkMode::Coding) && m.default_enabled_in(WorkMode::Office));

@@ -47,6 +47,12 @@ pub struct ContextTool {
 pub struct ContextPlugin {
     pub id: PluginId,
     pub running: bool,
+    /// Listed in the catalog and loaded with `plugin_load` instead of sent in full.
+    #[serde(default)]
+    pub on_demand: bool,
+    /// Its tool schemas are in the next request.
+    #[serde(default)]
+    pub loaded: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

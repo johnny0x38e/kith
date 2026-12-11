@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 115、doing 1、todo 28、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 116、doing 1、todo 27、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,15 @@
 ---
 
 ## 2026-12-11
+
+### K-158f：按需加载（插件清单与 `plugin_load`）
+
+- `kith-plugin-api`：manifest 新增 `load`（`eager` | `on_demand`，缺省 `on_demand`）；内置记忆插件标为 `eager`。
+- `kith-core` 新模块 `plugin_catalog`：`PluginCatalogEntry`、`render_catalog`（system prompt 的 `# Available Plugins`：插件 id、一句描述、工具名）、`loaded_plugins` / `hidden_tools`（从会话历史里成功的 `plugin_load` 调用推出已加载的插件，不另存）、内置 R0 工具 `PluginLoadTool`（返回工具列表和插件的提示词段，未知插件返回错误并列出可选项）。`Agent.plugin_catalog` + `set_plugin_catalog`；`step_tools` 去掉未加载插件的工具并加上 `plugin_load`；`resolve_tool` 认 `plugin_load`；直接调用未加载插件的工具仍可执行；子 agent 的清单按它的工具白名单过滤。清单段排在 skills 之后、memory 之前。
+- `kithd`：turn 开始时，生效插件里 `on_demand` 且有工具的进清单，`eager` 的照旧直接进 `tools`；上下文视图的插件项加 `on_demand`、`loaded`，提示词段多一个 `plugins`；`kith chat` 的 `/context` 显示「listed, load on demand」或「loaded」。
+- 测试：`plugin_catalog` 单元测试（只认成功的加载、隐藏其余、清单文本、`plugin_load` 输出与 R0）；`process_plugin.rs` 端到端（第一步只有清单和 `plugin_load`，加载后下一步带上工具并执行成功，下一个 turn 仍保持已加载，上下文视图一致）；`kith-core/tests/unavailable_tool_history.rs`：Anthropic、OpenAI 兼容、DeepSeek 的请求构造在历史含已不可用工具调用时照原样回放调用和配对结果（DeepSeek 带 reasoning 回放）。**这些是离线请求体测试；没有 API key，没有在真实 provider 上验证。**
+- 已有的进程插件测试改用 `eager` manifest（它们直接断言工具 schema）。
+- 下一步：K-158e（插件提示词段；skills 目录视规模决定）。
 
 ### K-158c：开关 API、客户端与 CLI（`457a560`）
 

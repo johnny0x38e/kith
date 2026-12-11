@@ -9,6 +9,7 @@ pub mod compaction;
 pub mod extensions;
 pub mod instructions;
 pub mod permission;
+pub mod plugin_catalog;
 pub mod provider;
 pub mod redact;
 pub mod session;

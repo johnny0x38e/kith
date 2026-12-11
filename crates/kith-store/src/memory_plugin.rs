@@ -267,6 +267,7 @@ impl BuiltinMemoryPlugin {
             runtime: PluginRuntime::Builtin,
             capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools, Capability::Hooks],
             work_modes: Vec::new(),
+            load: kith_plugin_api::manifest::PluginLoad::Eager,
         };
         Self { manifest, provider }
     }

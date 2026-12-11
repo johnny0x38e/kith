@@ -9,7 +9,7 @@
 
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
+use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginLoad, PluginManifest, PluginRuntime};
 use kith_plugin_api::rpc::{
     HookDecisionWire, HookEventPayload, InitializeResult, JsonRpcRequest, JsonRpcResponse, METHOD_INITIALIZE,
     METHOD_SHUTDOWN, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ProcessToolSpec, ToolsCallParams, ToolsCallResult,
@@ -54,6 +54,7 @@ fn main() {
         test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin().await;
         test_turns_start_only_effective_plugins_per_mode_and_project().await;
         test_toggle_api_context_view_and_zero_overhead_when_disabled().await;
+        test_on_demand_plugin_is_listed_then_loaded_with_plugin_load().await;
     });
 }
 
@@ -204,6 +205,7 @@ fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str,
     write_plugin_manifest_modes(plugins_dir, id, version, cmd, args, Vec::new());
 }
 
+/// Eager manifest (tools sent every turn) for tests that check tool schemas directly.
 fn write_plugin_manifest_modes(
     plugins_dir: &Path,
     id: &str,
@@ -211,6 +213,29 @@ fn write_plugin_manifest_modes(
     cmd: &str,
     args: &[&str],
     work_modes: Vec<WorkMode>,
+) {
+    write_plugin_manifest_with(
+        plugins_dir,
+        id,
+        version,
+        cmd,
+        args,
+        work_modes,
+        PluginLoad::Eager,
+        "Test stdio JSON-RPC plugin",
+    );
+}
+
+#[expect(clippy::too_many_arguments, reason = "test fixture writer")]
+fn write_plugin_manifest_with(
+    plugins_dir: &Path,
+    id: &str,
+    version: &str,
+    cmd: &str,
+    args: &[&str],
+    work_modes: Vec<WorkMode>,
+    load: PluginLoad,
+    description: &str,
 ) {
     let dir = plugins_dir.join(id);
     std::fs::create_dir_all(&dir).unwrap();
@@ -221,8 +246,9 @@ fn write_plugin_manifest_modes(
         api_version: PLUGIN_API_VERSION,
         runtime: PluginRuntime::Process { command: cmd.into(), args: args.iter().map(|s| (*s).to_owned()).collect() },
         capabilities: vec![Capability::ProvideTools, Capability::Hooks],
-        description: "Test stdio JSON-RPC plugin".into(),
+        description: description.into(),
         work_modes,
+        load,
     };
     let text = toml::to_string(&manifest).unwrap();
     std::fs::write(dir.join("plugin.toml"), text).unwrap();
@@ -918,6 +944,88 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled() {
     );
     assert!(!body.contains("zeta"), "disabled plugin leaked into the request: {body}");
     assert!(client.session_context(&s2.id).await.unwrap().plugins.is_empty());
+
+    server.abort();
+    sessions.plugins().shutdown().await;
+}
+
+/// K-158f: an on-demand plugin is only listed until the model calls `plugin_load`; its tool
+/// schemas join from the next step and stay while the load call is in history.
+async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    write_plugin_manifest_with(
+        &layout.plugins_dir(),
+        "lazy",
+        "0.1.0",
+        &exe,
+        &["--kith-test-plugin-server", "v1"],
+        Vec::new(),
+        PluginLoad::OnDemand,
+        "Echoes text back",
+    );
+    let store = open_and_reconcile_store(tmp.path()).unwrap();
+    let token = load_or_create_token(tmp.path()).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("c1", "plugin_load", json!({"name": "lazy"})),
+        FakeOutcome::tool("c2", "lazy.echo", json!({"text": "hi"})),
+        FakeOutcome::text("done"),
+        FakeOutcome::text("second turn"),
+    ]));
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+    let session = client
+        .create_session(kith_client::CreateSessionOpts {
+            permission_mode: Some(PermissionMode::Manual),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut sub = client.subscribe_events(&session.id, None).await.unwrap();
+    client.send_message(&session.id, "use lazy").await.unwrap();
+    collect_turn(&mut sub).await;
+
+    let reqs = provider.requests();
+    let has = |i: usize, name: &str| reqs[i].tools.iter().any(|t| t.name == name);
+    // Step 1: listed only.
+    assert!(has(0, "plugin_load") && !has(0, "lazy.echo"));
+    assert!(reqs[0].system.contains("# Available Plugins"));
+    assert!(reqs[0].system.contains("- **lazy**: Echoes text back (tools: lazy.echo)"));
+    // Step 2: loaded; the load result names the tools.
+    assert!(has(1, "lazy.echo"));
+    assert!(reqs[1].messages.last().unwrap().content.iter().any(|b| matches!(
+        b,
+        ContentBlock::ToolResult { content, is_error: false, .. } if content.contains("Loaded plugin `lazy`")
+    )));
+    // Step 3: the plugin tool ran.
+    assert!(
+        reqs[2]
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. } if content == "v1:hi"))
+    );
+
+    // Next turn: still loaded (derived from history); the context view agrees.
+    client.send_message(&session.id, "again").await.unwrap();
+    collect_turn(&mut sub).await;
+    assert!(provider.requests()[3].tools.iter().any(|t| t.name == "lazy.echo"));
+    let ctx = client.session_context(&session.id).await.unwrap();
+    let lazy = ctx.plugins.iter().find(|p| p.id.as_str() == "lazy").unwrap();
+    assert!(lazy.running && lazy.on_demand && lazy.loaded);
+    assert!(ctx.prompt_segments.iter().any(|s| s.name == "plugins"));
 
     server.abort();
     sessions.plugins().shutdown().await;

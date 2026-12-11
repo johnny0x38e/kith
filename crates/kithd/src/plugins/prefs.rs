@@ -162,6 +162,7 @@ mod tests {
             capabilities: Vec::new(),
             description: String::new(),
             work_modes: modes,
+            load: Default::default(),
         }
     }
 
