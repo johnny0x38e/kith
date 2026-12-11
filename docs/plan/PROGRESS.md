@@ -39,9 +39,9 @@
 
 ## 2026-12-11
 
-### 记录 Johnny 2026-12-11 的决定（只改文档）
+### 记录 Johnny 2026-12-11 的决定（只改文档，`332b3b0`）
 
-- **K-167**「总是允许」默认作用域改为本项目（代码已提交，见下）。**K-168** 加 Apache-2.0 `LICENSE`（Q13 已决定）。**K-169** README 加「从源码运行」。K-166 的启动错误不再提示删除文件（补充）。
+- **K-167**「总是允许」默认作用域改为本项目。**K-168** 加 Apache-2.0 `LICENSE`（Q13 已决定）。**K-169** README 加「从源码运行」。K-166 的启动错误不再提示删除文件（补充）。
 - **顺序**：K-087 MCP → Command Code provider（K-160、K-161）→ K-088 Auto + OS 沙箱 → 交互优化批次（K-170–K-176）→ K-163、K-164 → K-150、K-154 → 其余暂缓。Q1、Q8 随之确认为已决定。
 - **Q7**：OS 沙箱提前到 M4，与 Auto 一起做；K-097–K-099 从 M5 移到 M4。**Q11**：PWA 允许，只用一个手写的静态 `sw.js`。**Q16**：不加密数据库，依赖操作系统磁盘加密，K-105 取消。至此 architecture §16 的 Q1–Q17 全部有结论。
 - **暂缓**：P2 任务 K-147–K-157 继续暂缓，除了 K-150 图片附件和 K-154 完成通知，它们改回 `todo` 并移到 M4。K-156 缩小为只做 MCP 的 OAuth；HTTP / SSE 传输和静态 header 并入 K-087（architecture §9.6 已改）。
@@ -51,21 +51,21 @@
 - 任务统计改为 183 个：新增 K-160–K-164、K-170–K-176 共 12 个，K-105 和 K-162 取消，K-150、K-154 解除暂缓，K-097–K-099 移到 M4。统计表原来的 todo 数多算了 1，已按实际行数更正。
 - 同步：TASKS（统计、执行顺序、新增任务）、ROADMAP（§0.6、新增 §2.5、M4 / M5 / 暂缓 / 已取消、§5.1、§5.2、§7）、architecture（§1.2、§7、§9.5、§9.6、§10.1、§12、§14.4、§16 的 Q1 / Q7 / Q8 / Q11 / Q16、§19、§20）、data-model §7、AGENTS.md 的 MCP 一句。
 
-### K-169：README 加「从源码运行」
+### K-169：README 加「从源码运行」（`dfb1559`）
 
 - 新增「从源码运行 / Run from source」一节：先决条件（固定的 Rust 工具链、just、C 编译器、Linux 的 GPUI 系统库、Web 端的 `wasm-bindgen-cli` 0.2.130）、`just kithd` + `just desktop`、`kith` CLI 常用命令和审批快捷键、Web 端 `just web-build`、数据目录 `~/.kith` 与 `KITH_HOME`、在设置页或用环境变量配置 API key，并提到 `v0.1.0-alpha.1` 标签。
 - 核对方式：用临时数据目录启动 `kithd`，确认首次启动只生成 `kith.db`、`token`、`logs/`、`plugins/`，`config.toml`、`providers.toml`、`api_keys.toml` 要保存设置后才有；`kith project list`、`kith doctor` 能连上。Linux 系统库清单与 CI 和 architecture §14.2 一致。
 - Johnny 要求：README 不写「改了表结构就删数据库」之类的建议，只说明预发布阶段不迁移、版本不一致时 `kithd` 拒绝启动。
 - 没验证：macOS / Windows 上 C 编译器的具体要求是按 rusqlite 内置 SQLite 的常识写的，CI 没有单独检查。
 
-### K-168：添加 Apache-2.0 许可证
+### K-168：添加 Apache-2.0 许可证（`210bbd5`）
 
 - Johnny 决定（Q13）：许可证用 Apache-2.0。仓库根目录新增 `LICENSE`，是 apache.org 的 Apache License 2.0 官方全文（11358 字节，SHA-256 `cfc7749b…`）。
 - workspace 的 `[workspace.package]` 早就写了 `license = "Apache-2.0"`，12 个 crate 全部 `license.workspace = true`，不用再改。
 - README 末尾加了许可证一节。仓库可见性不变，仍是私有。
 - ROADMAP §5.1 第 6 条、§5.2 和 architecture §16 的 Q13 标为已决定。
 
-### K-167：「总是允许」默认作用域改为本项目
+### K-167：「总是允许」默认作用域改为本项目（`2c5d74a`）
 
 - Johnny 决定：审批时点「总是允许」，默认写的规则作用域是本项目（原来是本会话）。仍可选本会话或所有项目。
 - 桌面和 Web：审批弹窗的作用域默认选「本项目」。CLI：`A` / `always` 和 `p` / `project` 都写本项目规则，新增 `s` / `session` 写本会话规则，`g` / `global` 不变；中英文提示文案同步。
@@ -73,7 +73,7 @@
 - 测试：CLI 输入解析单测；`ui-tests` 下的点选测试（点「总是允许」再点确认，发出的回复是本项目作用域）。`cargo test -p kith-ui --features ui-tests` 通过。
 - ROADMAP §5.1 第 5 条标为已决定。
 
-### K-166 补充：启动错误不再提示删除文件
+### K-166 补充：启动错误不再提示删除文件（`98d4e4c`）
 
 - Johnny 要求：schema 不一致的启动错误不能让用户去删数据库或任何文件。
 - `open_and_reconcile_store` 的错误改为中英双语的一句话：数据库版本与当前 kithd 不一致（预发布版本的表结构已变更），无法启动；后面附数据库路径和缺失的表或列，只用于排查，没有任何删除指引。
