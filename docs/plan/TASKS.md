@@ -13,13 +13,13 @@
 | M0 基础                         | 13   | 13   | 0     | 0    | 0               | 0        |
 | M1 Agent 核心                   | 23   | 23   | 0     | 0    | 0               | 0        |
 | M2 服务与 CLI 端到端            | 14   | 14   | 0     | 0    | 0               | 0        |
-| M3 可日用的单机编码版           | 38   | 35   | 0     | 3    | 0               | 0        |
+| M3 可日用的单机编码版           | 38   | 36   | 0     | 2    | 0               | 0        |
 | M3.5 单用户化重构               | 13   | 13   | 0     | 0    | 0               | 0        |
 | M4 Web 远程访问、编码能力与插件 | 36   | 22   | 0     | 14   | 0               | 0        |
 | M5 加固与扩展                   | 9    | 0    | 0     | 9    | 0               | 0        |
 | 暂缓                            | 13   | 0    | 0     | 0    | 13              | 0        |
 | 已取消                          | 9    | 0    | 0     | 0    | 0               | 9        |
-| **合计**                        | 168  | 120  | 0     | 27   | 13              | 9        |
+| **合计**                        | 168  | 121  | 0     | 26   | 13              | 9        |
 
 **执行顺序**：M3.5（K-120–K-131、K-159）→ M3 收口补缺（三个 P0：K-132、K-133、K-134，以及 K-093、K-135–K-138）→ M4 → M5。M3 收口补缺里有 6 个任务依赖 M3.5（K-093、K-132–K-136），虽然列在 M3 一节，也要等 M3.5 做完。对照表见 [ROADMAP §7](ROADMAP.md#7-架构组件与任务的对照)。
 
@@ -168,7 +168,7 @@
 | K-137 | Windows 上 bash 可用与跨平台 CI              | done | K-063        | kith-tools, docs                      | 在 Windows 上找到可用的 shell（Git Bash 或 PowerShell）并有测试；bash 工具不再写死 `sh -c`；`just ci` 在 macOS 与 Windows 上通过                                                                                                                                                                                                    | P1。Windows 改用 PowerShell（`796140b`），CI 矩阵覆盖 Linux / macOS / Windows（`731c579`、`14abcf9`–`d222bc4`），三平台 `just ci` 已通过                |
 | K-138 | Auto 模式在分类器上线前降级并标注            | done | K-062        | kith-core, kith-ui, kith              | K-088 完成前，Auto 在界面和 CLI 里隐藏或标注「未启用，按 Manual 处理」；`--mode auto` 给出明确提示；行为与文案一致，有测试                                                                                                                                                                                                          | P1。K-088 上线后撤销；`5c3dd64`                                                                                                                         |
 | K-165 | 保存 provider 设置后立即生效（不重启 kithd） | done | K-134        | kithd, kith-ui                        | 设置页保存 API key 或默认模型后，kithd 从磁盘重建 provider 注册表并替换运行中的注册表；新会话、已加载的会话（含启动时还没有 key、存为 `unconfigured/unconfigured` 的会话）的下一轮都用新配置；会话列表和快照显示新的默认模型，桌面和 Web 保存后重新拉取会话列表；路由级测试：保存 key 后不重启，会话模型和一轮对话都用上新 provider | P1。2026-12-11 Johnny 试用时发现：保存 DeepSeek key 后界面仍显示 `unconfigured/unconfigured`，重启才生效。K-160–K-164 留给中转 provider 接入；`c38c897` |
-| K-166 | 启动时检查数据库 schema 是否过旧             | todo | K-159        | kith-store, kithd                     | kithd 启动打开数据库后，把各表和列与按 `0001_init.sql` 新建的库比较；缺表或缺列时直接退出，并提示数据库是旧的预发布 schema、删除该数据库文件后重新启动；不再让请求报 `no such column` 的内部错误；有测试                                                                                                                            | P1。2026-12-11 Johnny 试用时遇到 M3.5 之前的旧库                                                                                                        |
+| K-166 | 启动时检查数据库 schema 是否过旧             | done | K-159        | kith-store, kithd                     | kithd 启动打开数据库后，把各表和列与按 `0001_init.sql` 新建的库比较；缺表或缺列时直接退出，并提示数据库是旧的预发布 schema、删除该数据库文件后重新启动；不再让请求报 `no such column` 的内部错误；有测试                                                                                                                            | P1。2026-12-11 Johnny 试用时遇到 M3.5 之前的旧库                                                                                                        |
 
 ## M3.5 单用户化重构（2026-12-09 转向）— 13 个
 

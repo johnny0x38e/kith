@@ -50,6 +50,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("store worker closed")]
     Closed,
+    #[error("{0}")]
+    StaleSchema(String),
 }
 
 pub struct Store {
@@ -71,6 +73,39 @@ impl Store {
         let store = Self { conn };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Compare the tables and columns of this database with a fresh database built from
+    /// [`MIGRATIONS`]. Before the first release `0001_init.sql` is edited in place, so a database
+    /// created by an older build can be missing tables or columns while still recording
+    /// `0001_init` as applied. Returns a description of the first difference, if any.
+    pub fn schema_mismatch(&self) -> Result<Option<String>, StoreError> {
+        let expected = Self::open_in_memory()?;
+        let tables = |conn: &Connection| -> Result<Vec<String>, rusqlite::Error> {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect()
+        };
+        let columns = |conn: &Connection, table: &str| -> Result<Vec<String>, rusqlite::Error> {
+            let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
+            let rows = stmt.query_map([table], |row| row.get::<_, String>(0))?;
+            rows.collect()
+        };
+        let actual_tables = tables(&self.conn)?;
+        for table in tables(&expected.conn)? {
+            if !actual_tables.contains(&table) {
+                return Ok(Some(format!("table `{table}` is missing")));
+            }
+            let actual_columns = columns(&self.conn, &table)?;
+            let missing: Vec<String> =
+                columns(&expected.conn, &table)?.into_iter().filter(|c| !actual_columns.contains(c)).collect();
+            if !missing.is_empty() {
+                return Ok(Some(format!("table `{table}` is missing column(s): {}", missing.join(", "))));
+            }
+        }
+        Ok(None)
     }
 
     fn migrate(&self) -> Result<(), StoreError> {
@@ -101,6 +136,35 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_mismatch_detects_databases_from_older_pre_release_schemas() {
+        let fresh = Store::open_in_memory().unwrap();
+        assert_eq!(fresh.schema_mismatch().unwrap(), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kith.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES ('0001_init', 0);
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, profile_id TEXT, title TEXT, status TEXT);",
+        )
+        .unwrap();
+        drop(conn);
+        let old = Store::open(&path).unwrap();
+        let mismatch = old.schema_mismatch().unwrap().expect("stale schema detected");
+        assert!(mismatch.contains("is missing"), "{mismatch}");
+
+        // Old multi-user sessions table without project_id, with every other table present.
+        let path = dir.path().join("old-sessions.db");
+        let old = Store::open(&path).unwrap();
+        old.conn
+            .execute_batch("DROP TABLE sessions; CREATE TABLE sessions (id TEXT PRIMARY KEY, profile_id TEXT);")
+            .unwrap();
+        let mismatch = old.schema_mismatch().unwrap().expect("stale schema detected");
+        assert!(mismatch.contains("`sessions`") && mismatch.contains("project_id"), "{mismatch}");
+    }
 
     #[test]
     fn migrations_apply_and_are_idempotent() {

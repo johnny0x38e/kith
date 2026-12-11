@@ -526,7 +526,7 @@ pub trait Provider: Send + Sync {
 
 ### 11.1 选型
 
-**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5。一个 kithd 只服务它的 owner，规模很小，不需要多实例或 HA（原先「team 需要时评估 Postgres」作废）。迁移由 `kith-store::MIGRATIONS` 顺序管理；首个发布版前可原地改 `0001_init.sql`，发布后只追加。
+**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5。一个 kithd 只服务它的 owner，规模很小，不需要多实例或 HA（原先「team 需要时评估 Postgres」作废）。迁移由 `kith-store::MIGRATIONS` 顺序管理；首个发布版前可原地改 `0001_init.sql`，发布后只追加。kithd 启动时检查已有数据库是否缺少当前 schema 的表或列，缺少就退出并提示删除数据库文件，而不是在请求时报 `no such column`（K-166）。
 
 ### 11.2 实体关系
 

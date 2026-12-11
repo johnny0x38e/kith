@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 168 个，done 120、doing 0、todo 27、暂缓（blocked）13、已取消 9。
+- **任务数**：共 168 个，done 121、doing 0、todo 26、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,12 @@
 ---
 
 ## 2026-12-11
+
+### K-166：启动时检查数据库 schema 是否过旧
+
+- 问题：开发期原地改 `0001_init.sql`，旧库里 `schema_migrations` 已记录 `0001_init`，启动时不会重建表；旧库缺 `sessions.project_id` 等列时，kithd 照常启动，之后每个请求都报 `internal session error ... no such column`。
+- 修复：`Store::schema_mismatch` 按 `MIGRATIONS` 在内存里新建一个库，逐表比较表是否存在、列是否齐全（`pragma_table_info`）。`open_and_reconcile_store` 发现差异就返回错误，kithd 启动失败并提示：数据库是过旧的预发布 schema，预发布阶段的 schema 变更不做迁移，请删除该文件（以及旁边的 `-wal`、`-shm`）后重新启动。多出来的表或列不算差异。
+- 测试：store 单测覆盖新库、缺表的旧库和 `sessions` 缺 `project_id` 的旧库；kithd 单测覆盖启动拒绝旧库、新库和当前库正常启动。
 
 ### K-165：保存 provider 设置后立即生效（`c38c897`）
 

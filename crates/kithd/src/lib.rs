@@ -145,7 +145,14 @@ pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfi
 pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     std::fs::create_dir_all(home)?;
     let layout = DataLayout::new(home);
-    let store = Store::open(layout.db_path())?;
+    let db_path = layout.db_path();
+    let store = Store::open(&db_path)?;
+    if let Some(mismatch) = store.schema_mismatch()? {
+        anyhow::bail!(
+            "database {} uses an outdated pre-release schema ({mismatch}). Pre-release schema changes are not migrated; stop kithd, delete this file (plus any -wal and -shm files next to it), and start kithd again to create a fresh database",
+            db_path.display()
+        );
+    }
     let now = now_ms();
     let interrupted = store.reconcile_interrupted_sessions(now)?;
     if interrupted > 0 {
@@ -210,5 +217,34 @@ mod owner_config_tests {
         let output = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
         assert!(!output.contains(secret), "secret leaked in log: {output}");
         assert!(output.contains(kith_core::redact::REDACTED), "expected redaction marker in log: {output}");
+    }
+}
+
+#[cfg(test)]
+mod stale_schema_tests {
+    use super::*;
+
+    #[test]
+    fn startup_rejects_a_database_with_an_outdated_pre_release_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = DataLayout::new(dir.path());
+        let db = layout.db_path();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES ('0001_init', 0);
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, profile_id TEXT, title TEXT, status TEXT);",
+        )
+        .unwrap();
+        drop(conn);
+        let err = open_and_reconcile_store(dir.path()).err().expect("stale database rejected").to_string();
+        assert!(err.contains("outdated pre-release schema"), "{err}");
+        assert!(err.contains("delete this file"), "{err}");
+        assert!(err.contains(&db.display().to_string()), "{err}");
+
+        // A fresh home and a current database both start normally.
+        let fresh = tempfile::tempdir().unwrap();
+        drop(open_and_reconcile_store(fresh.path()).unwrap());
+        drop(open_and_reconcile_store(fresh.path()).unwrap());
     }
 }
