@@ -34,4 +34,6 @@ id_type!(
     RuleId,
     QuestionId,
     PluginId,
+    /// One per-turn file modification checkpoint (K-140).
+    CheckpointId,
 );

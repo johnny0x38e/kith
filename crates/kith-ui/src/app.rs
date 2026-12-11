@@ -413,6 +413,36 @@ impl AppView {
                 self.current = None;
                 self.session_actions = None;
             }
+            UiUpdate::Checkpoints(checkpoints) => {
+                if let Some(page) = &mut self.session_actions {
+                    page.checkpoints = checkpoints;
+                }
+            }
+            UiUpdate::CheckpointRestore(result) => match result {
+                Ok(res) => {
+                    if let Some(page) = &mut self.session_actions {
+                        page.error = None;
+                        if res.applied {
+                            page.restore_preview = None;
+                            page.restore_status = Some(
+                                super::i18n::t_args(
+                                    "session-checkpoint-restored",
+                                    &[("turn", kith_i18n::FluentValue::from(u64::from(res.turn)))],
+                                )
+                                .to_string(),
+                            );
+                        } else {
+                            page.restore_status = None;
+                            page.restore_preview = Some(res);
+                        }
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.session_actions {
+                        page.error = Some(message);
+                    }
+                }
+            },
             UiUpdate::Memories(memories) => {
                 if let Some(id) = &self.editing_memory
                     && !memories.iter().any(|memory| &memory.id == id)

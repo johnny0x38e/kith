@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 110、todo 27、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 111、todo 26、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,12 +19,12 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-079、K-084、K-119、K-139、K-142、K-143、K-144、K-145、K-146 已完成**：owner 口令登录、TLS 与设备令牌、插件热插拔与崩溃自动重启、提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
+- **K-079、K-084、K-119、K-139、K-140、K-142、K-143、K-144、K-145、K-146 已完成**：owner 口令登录、TLS 与设备令牌、插件热插拔与崩溃自动重启、文件改动检查点与撤销、提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-140 检查点撤销、K-141 Skills / 自定义 subagent。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-141 Skills / 自定义 subagent / 斜杠命令。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
@@ -35,6 +35,14 @@
 ---
 
 ## 2026-12-11
+
+### K-140：文件改动检查点与撤销
+
+- **设计确认（Johnny，2026-12-11）**：采用工具写前快照（只捕获 `write` / `edit` 改到的文件，不追踪 `bash` 副作用）；回退只恢复磁盘文件、保留对话历史；回退前检测到用户外部改动时整次中止并列出冲突文件，不覆盖。
+- `kith-protocol` 新增 `CheckpointId` 与 `checkpoint` 线上传输类型；`kith-core::checkpoint` 实现 `CheckpointStore`、`TurnCheckpointRecorder`、`plan_restore` 与 `apply_restore`，在 `Agent` 执行 `write` / `edit` 之前记录 turn 内首次改动前的原文件（上限 10 MiB）与写后 SHA-256，并在同一 turn 的 subagent 写操作中共享记录器。
+- `kith-store` 在 `0001_init.sql` 新增 `checkpoints` 和 `checkpoint_files` 表，实现 `CheckpointRepository` 与 `StoreHandle::CheckpointStore`；`kithd` 接入 `GET /v1/sessions/{id}/checkpoints` 与 `POST /v1/sessions/{id}/checkpoints/{cid}/restore`（支持 `dry_run` 预览、Git 暂存区提示、回退后清理 `ReadTracker` 并在会话恢复时衔接 `turn` 计数）。
+- `kith-client`（原生 + WASM）、`kith chat`（`/checkpoints`、`/rewind [id]`、`/undo` 与冲突中止提示）和 `kith-ui`（桌面与 Web 共用的会话操作面板检查点列表、冲突告警与确认回退）均已接通，补齐中英文文案和全栈测试；`just ci` 通过。
+- 下一步：推进 K-141（Skills / 自定义 subagent / 斜杠命令），或先对齐 K-158 / Q1 / Q8 的设计。
 
 ### K-084：插件热插拔（目录监听与崩溃自动重启）（`2f21d66`）
 

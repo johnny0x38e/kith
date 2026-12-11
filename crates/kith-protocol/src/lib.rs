@@ -4,6 +4,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod checkpoint;
 pub mod command;
 pub mod error;
 pub mod event;

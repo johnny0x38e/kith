@@ -277,3 +277,97 @@ async fn kith_chat_supports_compact_entries_and_fork_commands() {
     let sessions = daemon.client.list_sessions(None, Some(10)).await.unwrap();
     assert_eq!(sessions.len(), 2);
 }
+
+#[tokio::test]
+async fn kith_chat_lists_checkpoints_rewinds_and_aborts_on_external_conflict() {
+    let daemon = TestDaemon::start(vec![
+        FakeOutcome::tool("r1", "read", json!({"path": "note.txt"})),
+        FakeOutcome::tool("e1", "edit", json!({"path": "note.txt", "old_string": "before", "new_string": "after"})),
+        FakeOutcome::text("Edited note.txt."),
+    ])
+    .await;
+
+    let note = daemon.work_dir.join("note.txt");
+    std::fs::write(&note, "before").unwrap();
+
+    // Turn 1 edits note.txt, /checkpoints lists it, and /undo + y restores it to "before".
+    let script = concat!("edit the note\n", "/checkpoints\n", "/undo\n", "y\n", "/exit\n");
+    let mut input = BufReader::new(Cursor::new(script.as_bytes().to_vec()));
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+
+    execute_chat(
+        &daemon.client,
+        ChatOptions {
+            cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
+            mode: Some(PermissionMode::AcceptEdits),
+            ..ChatOptions::default()
+        },
+        "en",
+        &mut input,
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
+
+    let stderr_text = String::from_utf8(err).unwrap();
+    assert!(stderr_text.contains("[turn 1]"), "{stderr_text}");
+    assert!(stderr_text.contains("note.txt"), "{stderr_text}");
+    assert!(stderr_text.contains("Reverted 1 file(s) to before turn 1."), "{stderr_text}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "before");
+
+    // Second daemon: edit note.txt, then modify it externally before resuming with /rewind -> aborts safely.
+    let daemon2 = TestDaemon::start(vec![
+        FakeOutcome::tool("r2", "read", json!({"path": "note.txt"})),
+        FakeOutcome::tool("e2", "edit", json!({"path": "note.txt", "old_string": "before", "new_string": "agent"})),
+        FakeOutcome::text("Updated note."),
+    ])
+    .await;
+    let note2 = daemon2.work_dir.join("note.txt");
+    std::fs::write(&note2, "before").unwrap();
+
+    let created = daemon2
+        .client
+        .create_session(kith_client::CreateSessionOpts {
+            cwd: Some(daemon2.work_dir.to_string_lossy().into_owned()),
+            permission_mode: Some(PermissionMode::AcceptEdits),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut in1 = BufReader::new(Cursor::new(b"update note\n/exit\n".to_vec()));
+    let mut out1 = Vec::new();
+    let mut err1 = Vec::new();
+    execute_chat(
+        &daemon2.client,
+        ChatOptions { session: Some(created.id.clone()), ..ChatOptions::default() },
+        "en",
+        &mut in1,
+        &mut out1,
+        &mut err1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&note2).unwrap(), "agent");
+
+    // External user edit before /rewind.
+    std::fs::write(&note2, "agent + manual edit").unwrap();
+    let mut in2 = BufReader::new(Cursor::new(b"/rewind\n/exit\n".to_vec()));
+    let mut out2 = Vec::new();
+    let mut err2 = Vec::new();
+    execute_chat(
+        &daemon2.client,
+        ChatOptions { session: Some(created.id.clone()), ..ChatOptions::default() },
+        "en",
+        &mut in2,
+        &mut out2,
+        &mut err2,
+    )
+    .await
+    .unwrap();
+
+    let err2_text = String::from_utf8(err2).unwrap();
+    assert!(err2_text.contains("Rewind aborted"), "{err2_text}");
+    assert_eq!(std::fs::read_to_string(&note2).unwrap(), "agent + manual edit");
+}

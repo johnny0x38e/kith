@@ -9,8 +9,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
+use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
@@ -42,6 +43,8 @@ pub(super) enum UiCmd {
     DeleteSession(SessionId),
     CompactSession(SessionId),
     ForkSession { id: SessionId, from_entry: Option<EntryId> },
+    RefreshCheckpoints(SessionId),
+    RestoreCheckpoint { session: SessionId, checkpoint: CheckpointId, dry_run: bool },
     RefreshMemory,
     ConfirmMemory(String),
     RejectMemory(String),
@@ -66,6 +69,8 @@ pub(super) enum UiUpdate {
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
     SessionDeleted,
+    Checkpoints(Vec<CheckpointSummary>),
+    CheckpointRestore(Result<RestoreCheckpointResult, String>),
     Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
     Snapshot(SessionSnapshot),
@@ -390,6 +395,27 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                 CmdEffect::Stay
             }
         },
+        UiCmd::RefreshCheckpoints(id) => {
+            match client.list_checkpoints(&id).await {
+                Ok(checkpoints) => out.send(UiUpdate::Checkpoints(checkpoints)),
+                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RestoreCheckpoint { session, checkpoint, dry_run } => {
+            match client.restore_checkpoint(&session, &checkpoint, dry_run).await {
+                Ok(result) => {
+                    if result.applied
+                        && let Ok(checkpoints) = client.list_checkpoints(&session).await
+                    {
+                        out.send(UiUpdate::Checkpoints(checkpoints));
+                    }
+                    out.send(UiUpdate::CheckpointRestore(Ok(result)));
+                }
+                Err(err) => out.send(UiUpdate::CheckpointRestore(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::RefreshMemory => {
             if let Err(err) = publish_memories(client, current, out).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));

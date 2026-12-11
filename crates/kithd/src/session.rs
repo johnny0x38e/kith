@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use futures::StreamExt as _;
 use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
+use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::permission::{Approver, PermissionEngine, Rule};
 use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
@@ -16,9 +17,10 @@ use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionSt
 use kith_core::subagent::tighten;
 use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
+use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
@@ -385,6 +387,7 @@ struct LiveSessionInputs {
     project_root: PathBuf,
     resumed: bool,
     rules: Vec<Rule>,
+    max_checkpoint_turn: u32,
 }
 
 struct TurnAgent {
@@ -735,7 +738,13 @@ impl SessionManager {
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages: Vec::new(), project_root: root, resumed: false, rules },
+            LiveSessionInputs {
+                messages: Vec::new(),
+                project_root: root,
+                resumed: false,
+                rules,
+                max_checkpoint_turn: 0,
+            },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(session_id, live);
@@ -1172,6 +1181,116 @@ impl SessionManager {
         }
     }
 
+    /// List active (unrestored) per-turn file checkpoints for `session_id`, newest first (K-140).
+    pub async fn list_checkpoints(&self, session_id: &SessionId) -> Result<Vec<CheckpointSummary>, SessionError> {
+        let sid = session_id.clone();
+        self.inner
+            .store
+            .call(move |s| {
+                OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).list_active(&sid)
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Preview (`dry_run = true`) or apply (`dry_run = false`) a file checkpoint restore to the
+    /// state immediately before `checkpoint_id`'s turn (K-140).
+    ///
+    /// Never overwrites external user edits: if any affected file differs from the agent's last
+    /// recorded write, returns `applied = false` with the full conflict list without writing disk.
+    pub async fn restore_checkpoint(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &CheckpointId,
+        dry_run: bool,
+    ) -> Result<RestoreCheckpointResult, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+
+        struct RestoreGuard<'a>(&'a LiveSession);
+        impl Drop for RestoreGuard<'_> {
+            fn drop(&mut self) {
+                let mut ctrl = self.0.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                ctrl.running = false;
+                ctrl.set_status(&self.0.store, &self.0.id, SessionStatus::Idle);
+                drop(ctrl);
+                self.0.idle_notify.notify_waiters();
+            }
+        }
+
+        let _guard = if !dry_run {
+            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ctrl.running {
+                return Err(SessionError::Invalid("cannot restore checkpoint while a turn is running".into()));
+            }
+            ctrl.running = true;
+            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
+            drop(ctrl);
+            Some(RestoreGuard(&live))
+        } else {
+            None
+        };
+
+        let sid = session_id.clone();
+        let cid = checkpoint_id.clone();
+        let records = self
+            .inner
+            .store
+            .call(move |s| kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).load_active_from(&sid, &cid))
+            .await?
+            .ok_or(SessionError::NotFound("checkpoint"))?;
+
+        let repo_dir = {
+            let sid = session_id.clone();
+            self.inner
+                .store
+                .call(move |s| {
+                    let meta =
+                        OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                    Ok(meta.cwd.map(PathBuf::from))
+                })
+                .await?
+                .unwrap_or_else(|| self.inner.config.default_cwd.clone())
+        };
+
+        let plan = tokio::task::spawn_blocking(move || {
+            let staged = staged_git_files(&repo_dir);
+            plan_restore(&records, &staged)
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))?
+        .ok_or(SessionError::NotFound("checkpoint"))?;
+
+        if dry_run || !plan.conflicts.is_empty() {
+            return Ok(plan.to_result(dry_run, false));
+        }
+
+        let state = live.state.lock().await;
+        let restored_paths: Vec<PathBuf> = plan.actions.iter().map(|a| a.path.clone()).collect();
+        let plan_for_apply = plan.clone();
+        tokio::task::spawn_blocking(move || apply_restore(&plan_for_apply))
+            .await
+            .map_err(|err| SessionError::Invalid(err.to_string()))?
+            .map_err(|err| SessionError::Invalid(format!("failed to restore files: {err}")))?;
+
+        for path in &restored_paths {
+            state.read_tracker.clear_path(path);
+        }
+        drop(state);
+
+        let sid = session_id.clone();
+        let cid = checkpoint_id.clone();
+        let now = now_ms();
+        self.inner
+            .store
+            .call(move |s| {
+                kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).mark_restored_from(&sid, &cid, now)
+            })
+            .await?;
+
+        Ok(plan.to_result(false, true))
+    }
+
     /// Fork `session_id` at `from_entry` (or its current leaf when `None`), returning the new
     /// independent session's metadata (K-139).
     pub async fn fork_session(
@@ -1346,12 +1465,16 @@ impl SessionManager {
 
         let sid_branch = session_id.clone();
         let leaf = meta.leaf_entry_id.clone();
-        let messages = self
+        let (messages, max_checkpoint_turn) = self
             .inner
             .store
-            .call(move |s| match &leaf {
-                Some(entry_id) => s.load_branch(&sid_branch, entry_id),
-                None => Ok(Vec::new()),
+            .call(move |s| {
+                let msgs = match &leaf {
+                    Some(entry_id) => s.load_branch(&sid_branch, entry_id)?,
+                    None => Vec::new(),
+                };
+                let max_turn = kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).max_turn(&sid_branch)?;
+                Ok((msgs, max_turn))
             })
             .await?;
         let config = meta.owner_config.clone();
@@ -1380,7 +1503,7 @@ impl SessionManager {
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages, project_root, resumed, rules },
+            LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
@@ -1416,7 +1539,7 @@ impl SessionManager {
         bare_model: String,
         inputs: LiveSessionInputs,
     ) -> Arc<LiveSession> {
-        let LiveSessionInputs { messages, project_root, resumed, rules } = inputs;
+        let LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn } = inputs;
         let hub = Arc::new(EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
@@ -1482,7 +1605,8 @@ impl SessionManager {
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
         agent.question_broker = Some(questions.clone());
         agent.store = Some(store_arc.clone());
-        agent.queue = Some(store_arc);
+        agent.queue = Some(store_arc.clone());
+        agent.checkpoints = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
         agent.summarizer =
             Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
@@ -1511,6 +1635,15 @@ impl SessionManager {
             // existing SQLite primary keys.
             let floor = u64::try_from(now_ms().max(1)).unwrap_or(1).max(meta.last_event_seq.saturating_add(1));
             state.advance_id_counter(floor);
+            let user_turns = u32::try_from(
+                state
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == kith_protocol::message::Role::User && !m.text().is_empty())
+                    .count(),
+            )
+            .unwrap_or(0);
+            state.turn = user_turns.max(max_checkpoint_turn);
         }
 
         Arc::new(LiveSession {

@@ -1,3 +1,4 @@
+use crate::checkpoint::TurnCheckpointRecorder;
 use crate::compaction::{SUMMARY_PREFIX, estimate_tokens};
 use crate::instructions::{InstructionCache, InstructionRefresh};
 use crate::permission::PermissionEngine;
@@ -10,7 +11,7 @@ use kith_protocol::owner::OwnerConfig;
 use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// In-memory working state of one session (what the loop mutates). Persistence is append-only via
 /// [`SessionStore`]; the in-memory `messages` is the *active branch*, post-compaction.
@@ -53,6 +54,8 @@ pub struct SessionState {
     pub last_input_tokens: Option<(u64, usize)>,
     pub turn_cost_usd: f64,
     pub session_cost_usd: f64,
+    /// In-progress per-turn file checkpoint recorder (shared with subagents spawned during the turn).
+    pub(crate) active_checkpoint: Option<Arc<Mutex<TurnCheckpointRecorder>>>,
     pub(crate) next_id: u64,
 }
 
@@ -82,6 +85,7 @@ impl SessionState {
             last_input_tokens: None,
             turn_cost_usd: 0.0,
             session_cost_usd: 0.0,
+            active_checkpoint: None,
             next_id: 0,
         }
     }

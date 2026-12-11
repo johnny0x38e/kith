@@ -7,6 +7,9 @@
 //! ```
 
 use crate::audit::{ToolAudit, now_ms};
+use crate::checkpoint::{
+    CheckpointStore, PendingFileSnapshot, TurnCheckpointRecorder, capture_before_write, mutating_file_path,
+};
 use crate::compaction::{
     CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact, compact_at, strip_thinking,
 };
@@ -24,7 +27,7 @@ use kith_plugin_api::{Hook, HookDecision, HookEvent};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage, UserQuestion};
-use kith_protocol::ids::{EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
+use kith_protocol::ids::{CheckpointId, EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::memory::{MemoryItem, MemoryScope};
 use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
@@ -230,6 +233,8 @@ pub struct Agent {
     pub memory_recall_limit: usize,
     /// Receives one record per tool call when the session has a project.
     pub audit: Option<Arc<dyn ToolAudit>>,
+    /// Optional per-turn file modification checkpoint store (K-140).
+    pub checkpoints: Option<Arc<dyn CheckpointStore>>,
     pub compaction: CompactionPolicy,
     pub config: AgentConfig,
     /// Extra (user-defined) subagent specs, in addition to the built-in `explore` / `general`.
@@ -257,6 +262,7 @@ impl Agent {
             memory: None,
             memory_recall_limit: 16,
             audit: None,
+            checkpoints: None,
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
             subagents: Vec::new(),
@@ -349,7 +355,21 @@ impl Agent {
             return Ok(StopReason::Denied);
         }
 
+        let prompt_for_cp = user_text.clone();
         self.commit(session, Message::user_text(user_text)).await?;
+        if session.depth == 0 {
+            session.active_checkpoint = self.checkpoints.as_ref().map(|_| {
+                let id = CheckpointId::new(session.fresh_id("cp"));
+                Arc::new(Mutex::new(TurnCheckpointRecorder::new(
+                    id,
+                    session.id.clone(),
+                    session.turn,
+                    session.leaf.clone(),
+                    &prompt_for_cp,
+                    now_ms(),
+                )))
+            });
+        }
         for ctx in prompt_contexts {
             self.commit(session, Message::user_text(ctx)).await?;
         }
@@ -464,6 +484,9 @@ impl Agent {
             // Mid-turn compaction check after tool results are appended (L8).
             self.maybe_compact(session, false).await?;
         };
+        if session.depth == 0 {
+            session.active_checkpoint = None;
+        }
         self.sink.emit(AgentEvent::TurnFinished { reason });
         Ok(reason)
     }
@@ -1301,8 +1324,11 @@ impl Agent {
                         match self.authorize(session, req, cancel).await {
                             Ok(by) => {
                                 let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
+                                let cp_pending =
+                                    self.snapshot_before_write(session, &item.name, &effective_input, &item.ctx);
                                 let (content, is_error, status) =
                                     invoke_tool(item.tool.as_ref(), effective_input, &item.ctx, cancel).await;
+                                self.record_after_write(session, cp_pending, is_error).await;
                                 if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
                                     audit.finish(&aid, status, content.chars().take(500).collect());
                                 }
@@ -1656,7 +1682,9 @@ impl Agent {
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
         let todo_before = session.todo_list.version();
+        let cp_pending = self.snapshot_before_write(session, name, &effective_input, &ctx);
         let (content, is_error, status) = invoke_tool(tool.as_ref(), effective_input, &ctx, cancel).await;
+        self.record_after_write(session, cp_pending, is_error).await;
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
             audit.finish(&aid, status, content.chars().take(500).collect());
         }
@@ -1664,6 +1692,50 @@ impl Agent {
             self.sink.emit(AgentEvent::TodoUpdated { items: session.todo_list.snapshot() });
         }
         (content, is_error, false)
+    }
+
+    fn snapshot_before_write(
+        &self,
+        session: &SessionState,
+        tool_name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+    ) -> Option<(std::path::PathBuf, Option<PendingFileSnapshot>)> {
+        self.checkpoints.as_ref()?;
+        let recorder = session.active_checkpoint.as_ref()?;
+        let path = mutating_file_path(tool_name, input, ctx)?;
+        let path_str = path.to_string_lossy();
+        let already = recorder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).has_captured(&path_str);
+        if already {
+            return Some((path, None));
+        }
+        match capture_before_write(&path) {
+            Ok(snap) => Some((path, Some(snap))),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), %err, "failed to snapshot file before write");
+                None
+            }
+        }
+    }
+
+    async fn record_after_write(
+        &self,
+        session: &SessionState,
+        captured: Option<(std::path::PathBuf, Option<PendingFileSnapshot>)>,
+        is_error: bool,
+    ) {
+        if is_error {
+            return;
+        }
+        let (Some((path, pending)), Some(store), Some(recorder)) =
+            (captured, self.checkpoints.as_ref(), session.active_checkpoint.as_ref())
+        else {
+            return;
+        };
+        let record = recorder.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record_write(pending, &path);
+        if let Err(err) = store.save_checkpoint(record).await {
+            tracing::warn!(session = %session.id, %err, "failed to persist turn checkpoint");
+        }
     }
 
     fn wrapped_question_broker(&self) -> Option<Arc<dyn UserQuestionBroker>> {
@@ -1840,6 +1912,7 @@ impl Agent {
         cs.project_root = parent.project_root.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.owner_config = parent.owner_config.clone();
+        cs.active_checkpoint = parent.active_checkpoint.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));
         Ok(PreparedSubagent {

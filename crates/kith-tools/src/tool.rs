@@ -59,6 +59,13 @@ impl ReadTracker {
     pub fn has_read(&self, path: &Path) -> bool {
         self.paths.lock().map(|g| g.contains(&Self::normalize(path))).unwrap_or(false)
     }
+
+    /// Forget that `path` was read (e.g. after rewinding its contents to a checkpoint).
+    pub fn clear_path(&self, path: &Path) {
+        if let Ok(mut guard) = self.paths.lock() {
+            guard.remove(&Self::normalize(path));
+        }
+    }
 }
 
 /// Shared per-session task checklist maintained by [`crate::builtin::TodoTool`].
@@ -201,7 +208,7 @@ pub(crate) fn resolve(ctx: &ToolContext, p: &str) -> PathBuf {
 }
 
 /// Resolve a path and follow existing symlinks, including symlinked parents of new files.
-pub(crate) fn resolve_canonical(ctx: &ToolContext, p: &str) -> PathBuf {
+pub fn resolve_canonical(ctx: &ToolContext, p: &str) -> PathBuf {
     canonicalize_nearest(&resolve(ctx, p))
 }
 

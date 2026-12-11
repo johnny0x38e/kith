@@ -10,9 +10,10 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
+use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -438,6 +439,37 @@ impl HttpSseTransport {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/fork"))))
             .json(&json!({ "from_entry": from_entry }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_checkpoints(&self, session: &SessionId) -> Result<Vec<CheckpointSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            checkpoints: Vec<CheckpointSummary>,
+        }
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/checkpoints"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let body: Resp = resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(body.checkpoints)
+    }
+
+    pub async fn restore_checkpoint(
+        &self,
+        session: &SessionId,
+        checkpoint: &CheckpointId,
+        dry_run: bool,
+    ) -> Result<RestoreCheckpointResult, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/checkpoints/{checkpoint}/restore"))))
+            .json(&RestoreCheckpointRequest { dry_run })
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

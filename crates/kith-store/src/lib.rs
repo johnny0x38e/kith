@@ -6,6 +6,7 @@
 //! the on-disk layout in [`layout`] (docs/data-model.md).
 
 pub mod audit;
+pub mod checkpoint_repo;
 pub mod credential_repo;
 pub mod handle;
 pub mod layout;

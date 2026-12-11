@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
+use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -305,6 +306,29 @@ impl FetchSse {
         from_entry: Option<&EntryId>,
     ) -> Result<CreatedSession, ClientError> {
         self.json("POST", &format!("/v1/sessions/{session}/fork"), Some(json!({ "from_entry": from_entry }))).await
+    }
+
+    pub async fn list_checkpoints(&self, session: &SessionId) -> Result<Vec<CheckpointSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            checkpoints: Vec<CheckpointSummary>,
+        }
+        let resp: Resp = self.json("GET", &format!("/v1/sessions/{session}/checkpoints"), None).await?;
+        Ok(resp.checkpoints)
+    }
+
+    pub async fn restore_checkpoint(
+        &self,
+        session: &SessionId,
+        checkpoint: &CheckpointId,
+        dry_run: bool,
+    ) -> Result<RestoreCheckpointResult, ClientError> {
+        self.json(
+            "POST",
+            &format!("/v1/sessions/{session}/checkpoints/{checkpoint}/restore"),
+            Some(json!({ "dry_run": dry_run })),
+        )
+        .await
     }
 
     async fn request(

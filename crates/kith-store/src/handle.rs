@@ -5,14 +5,17 @@
 //! [`SessionStore`] and `kithd` handlers) never block Tokio worker threads and SQLite writes stay
 //! serialized.
 
+use crate::checkpoint_repo::CheckpointRepository;
 use crate::usage_repo::UsageRepository;
 use crate::{Store, StoreError};
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
+use kith_core::checkpoint::{CheckpointRecord, CheckpointStore};
 use kith_core::session::{Entry, MessageQueue, QueuedMessage, SessionStore};
+use kith_protocol::checkpoint::CheckpointSummary;
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::Usage;
-use kith_protocol::ids::{EntryId, ProjectId, SessionId};
+use kith_protocol::ids::{CheckpointId, EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use std::path::Path;
 use tokio::sync::{mpsc, oneshot};
@@ -127,5 +130,45 @@ impl MessageQueue for StoreHandle {
     async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String> {
         let session = session.clone();
         self.call(move |store| store.list_queued(&session)).await.map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait]
+impl CheckpointStore for StoreHandle {
+    async fn save_checkpoint(&self, record: CheckpointRecord) -> Result<(), String> {
+        self.call(move |store| CheckpointRepository::new(&store.conn).upsert(&record)).await.map_err(|e| e.to_string())
+    }
+
+    async fn list_checkpoints(&self, session_id: &SessionId) -> Result<Vec<CheckpointSummary>, String> {
+        let sid = session_id.clone();
+        self.call(move |store| CheckpointRepository::new(&store.conn).list_active(&sid))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn load_active_from(
+        &self,
+        session_id: &SessionId,
+        target_id: &CheckpointId,
+    ) -> Result<Option<Vec<CheckpointRecord>>, String> {
+        let sid = session_id.clone();
+        let tid = target_id.clone();
+        self.call(move |store| CheckpointRepository::new(&store.conn).load_active_from(&sid, &tid))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn mark_restored_from(
+        &self,
+        session_id: &SessionId,
+        target_id: &CheckpointId,
+        restored_at: i64,
+    ) -> Result<(), String> {
+        let sid = session_id.clone();
+        let tid = target_id.clone();
+        self.call(move |store| CheckpointRepository::new(&store.conn).mark_restored_from(&sid, &tid, restored_at))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }

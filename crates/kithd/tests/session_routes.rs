@@ -1368,3 +1368,140 @@ async fn fork_session_from_any_entry_clones_prefix_independently() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn checkpoints_capture_multi_turn_edits_block_on_external_conflict_and_restore() {
+    use kith_protocol::checkpoint::{CheckpointConflictReason, CheckpointFileAction, RestoreCheckpointResult};
+    use kithd::routes::ListCheckpointsResponse;
+
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![
+        // Turn 1: read alpha.txt then edit v0 -> v1
+        FakeOutcome::tool("r1", "read", json!({"path": "alpha.txt"})),
+        FakeOutcome::tool("e1", "edit", json!({"path": "alpha.txt", "old_string": "v0", "new_string": "v1"})),
+        FakeOutcome::text("turn 1 done"),
+        // Turn 2: edit alpha.txt v1 -> v2 and create beta.txt
+        FakeOutcome::tool("e2", "edit", json!({"path": "alpha.txt", "old_string": "v1", "new_string": "v2"})),
+        FakeOutcome::tool("w1", "write", json!({"path": "beta.txt", "content": "created"})),
+        FakeOutcome::text("turn 2 done"),
+    ])));
+    let alpha = env.work.join("alpha.txt");
+    let beta = env.work.join("beta.txt");
+    std::fs::write(&alpha, "v0").unwrap();
+    let app = env.app();
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "accept_edits" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // Turn 1
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "update alpha to v1" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), "v1");
+
+    // Turn 2
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "update alpha to v2 and add beta" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&created.id).await;
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), "v2");
+    assert_eq!(std::fs::read_to_string(&beta).unwrap(), "created");
+
+    // List checkpoints -> newest first (turn 2, turn 1)
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}/checkpoints", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed: ListCheckpointsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(listed.checkpoints.len(), 2);
+    assert_eq!(listed.checkpoints[0].turn, 2);
+    assert_eq!(listed.checkpoints[1].turn, 1);
+    let cp2_id = listed.checkpoints[0].id.clone();
+    let cp1_id = listed.checkpoints[1].id.clone();
+
+    // Simulate user editing alpha.txt outside Kith -> restore must abort and never overwrite.
+    std::fs::write(&alpha, "v2 + local user edit").unwrap();
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/checkpoints/{cp1_id}/restore", created.id),
+        Some(json!({ "dry_run": false })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let blocked: RestoreCheckpointResult = serde_json::from_value(body).unwrap();
+    assert!(!blocked.applied);
+    assert_eq!(blocked.conflicts.len(), 1);
+    assert_eq!(blocked.conflicts[0].reason, CheckpointConflictReason::ModifiedExternally);
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), "v2 + local user edit");
+    assert!(beta.exists());
+
+    // Once user restores alpha.txt back to v2, preview and restore to before turn 2 succeeds.
+    std::fs::write(&alpha, "v2").unwrap();
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/checkpoints/{cp2_id}/restore", created.id),
+        Some(json!({ "dry_run": true })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview: RestoreCheckpointResult = serde_json::from_value(body).unwrap();
+    assert!(!preview.applied);
+    assert!(preview.conflicts.is_empty());
+    assert!(preview.planned.iter().any(|p| p.action == CheckpointFileAction::Restore && p.path.ends_with("alpha.txt")));
+    assert!(preview.planned.iter().any(|p| p.action == CheckpointFileAction::Delete && p.path.ends_with("beta.txt")));
+
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/checkpoints/{cp2_id}/restore", created.id),
+        Some(json!({ "dry_run": false })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let applied2: RestoreCheckpointResult = serde_json::from_value(body).unwrap();
+    assert!(applied2.applied);
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), "v1");
+    assert!(!beta.exists());
+
+    // Now restore to before turn 1 -> alpha.txt returns to v0, conversation history stays intact.
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/checkpoints/{cp1_id}/restore", created.id),
+        Some(json!({ "dry_run": false })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let applied1: RestoreCheckpointResult = serde_json::from_value(body).unwrap();
+    assert!(applied1.applied);
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), "v0");
+
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}/checkpoints", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let remaining: ListCheckpointsResponse = serde_json::from_value(body).unwrap();
+    assert!(remaining.checkpoints.is_empty());
+
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert!(snap.messages.iter().any(|m| m.text() == "turn 2 done"));
+}

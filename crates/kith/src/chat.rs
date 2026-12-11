@@ -7,7 +7,8 @@
 use crate::run::{AsyncLines, drive_turn, wait_for_interrupt};
 use kith_client::{CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
-use kith_protocol::ids::{EntryId, ProjectId, SessionId};
+use kith_protocol::checkpoint::CheckpointFileAction;
+use kith_protocol::ids::{CheckpointId, EntryId, ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::io::Write;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
@@ -33,6 +34,8 @@ pub enum SlashCommand {
     Compact,
     Entries,
     Fork(Option<EntryId>),
+    Checkpoints,
+    Rewind(Option<CheckpointId>),
     ShowMode,
     SetMode(Result<PermissionMode, String>),
 }
@@ -75,6 +78,8 @@ pub fn parse_slash_command(line: &str) -> Option<SlashCommand> {
         "/compact" => Some(SlashCommand::Compact),
         "/entries" => Some(SlashCommand::Entries),
         "/fork" => Some(SlashCommand::Fork(parts.next().map(EntryId::new))),
+        "/checkpoints" => Some(SlashCommand::Checkpoints),
+        "/rewind" | "/undo" => Some(SlashCommand::Rewind(parts.next().map(CheckpointId::new))),
         "/mode" => match parts.next() {
             None => Some(SlashCommand::ShowMode),
             Some(arg) => match parse_mode_name(arg) {
@@ -262,6 +267,97 @@ where
                     )?;
                     err.flush()?;
                 }
+                SlashCommand::Checkpoints => {
+                    let checkpoints = client.list_checkpoints(&session_id).await?;
+                    if checkpoints.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-checkpoints-empty"))?;
+                    } else {
+                        for cp in &checkpoints {
+                            let files = cp.files.join(", ");
+                            writeln!(err, "{}  [turn {}] {} ({files})", cp.id, cp.turn, cp.prompt_preview)?;
+                        }
+                    }
+                    err.flush()?;
+                }
+                SlashCommand::Rewind(target) => {
+                    let target_id = match target {
+                        Some(id) => id,
+                        None => {
+                            let list = client.list_checkpoints(&session_id).await?;
+                            let Some(latest) = list.first() else {
+                                writeln!(err, "{}", i18n.t(locale, "cli-chat-checkpoints-empty"))?;
+                                err.flush()?;
+                                continue;
+                            };
+                            latest.id.clone()
+                        }
+                    };
+                    let preview = client.restore_checkpoint(&session_id, &target_id, true).await?;
+                    if !preview.conflicts.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-rewind-conflict"))?;
+                        for conflict in &preview.conflicts {
+                            writeln!(err, "  - {}: {}", conflict.path, conflict.detail)?;
+                        }
+                        err.flush()?;
+                        continue;
+                    }
+                    writeln!(
+                        err,
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-chat-rewind-preview",
+                            &[
+                                ("turn", FluentValue::from(u64::from(preview.turn))),
+                                ("checkpoint", FluentValue::from(preview.checkpoint_id.as_str())),
+                            ],
+                        )
+                    )?;
+                    for item in &preview.planned {
+                        let tag = match item.action {
+                            CheckpointFileAction::Restore => "restore",
+                            CheckpointFileAction::Delete => "delete",
+                        };
+                        writeln!(err, "  [{tag}] {}", item.path)?;
+                    }
+                    if !preview.uncommitted_warnings.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-rewind-uncommitted-warning"))?;
+                        for path in &preview.uncommitted_warnings {
+                            writeln!(err, "  - {path}")?;
+                        }
+                    }
+                    write!(err, "{} ", i18n.t(locale, "cli-chat-rewind-confirm"))?;
+                    err.flush()?;
+                    let mut answer = String::new();
+                    let n = input.read_line(&mut answer).await?;
+                    let confirmed = n > 0 && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                    if !confirmed {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-rewind-cancelled"))?;
+                        err.flush()?;
+                        continue;
+                    }
+                    let applied = client.restore_checkpoint(&session_id, &target_id, false).await?;
+                    if !applied.applied {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-rewind-conflict"))?;
+                        for conflict in &applied.conflicts {
+                            writeln!(err, "  - {}: {}", conflict.path, conflict.detail)?;
+                        }
+                    } else {
+                        writeln!(
+                            err,
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-chat-rewind-done",
+                                &[
+                                    ("count", FluentValue::from(applied.planned.len() as u64)),
+                                    ("turn", FluentValue::from(u64::from(applied.turn))),
+                                ],
+                            )
+                        )?;
+                    }
+                    err.flush()?;
+                }
                 SlashCommand::ShowMode => {
                     let snap = client.get_session(&session_id).await?;
                     writeln!(
@@ -331,6 +427,13 @@ mod tests {
         assert_eq!(parse_slash_command("/entries"), Some(SlashCommand::Entries));
         assert_eq!(parse_slash_command("/fork"), Some(SlashCommand::Fork(None)));
         assert_eq!(parse_slash_command("/fork e-s1-2"), Some(SlashCommand::Fork(Some(EntryId::new("e-s1-2")))));
+        assert_eq!(parse_slash_command("/checkpoints"), Some(SlashCommand::Checkpoints));
+        assert_eq!(parse_slash_command("/rewind"), Some(SlashCommand::Rewind(None)));
+        assert_eq!(
+            parse_slash_command("/rewind cp-s1-1"),
+            Some(SlashCommand::Rewind(Some(CheckpointId::new("cp-s1-1"))))
+        );
+        assert_eq!(parse_slash_command("/undo"), Some(SlashCommand::Rewind(None)));
         assert_eq!(parse_slash_command("/mode"), Some(SlashCommand::ShowMode));
         assert_eq!(
             parse_slash_command("/mode accept-edits"),
