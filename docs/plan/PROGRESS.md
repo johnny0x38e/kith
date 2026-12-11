@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-165：保存 provider 设置后立即生效
+### K-165：保存 provider 设置后立即生效（`c38c897`）
 
 - 问题：`kithd` 只在启动时构建一次 provider 注册表；设置页保存 API key 后文件已写入，但运行中的注册表仍是 `unconfigured`，界面显示 `unconfigured/unconfigured`，对话报 `auth: no LLM provider configured`，要重启才生效。
 - 修复：`PUT /v1/providers` 保存成功后用 `load_provider_registry` 从磁盘重建注册表，替换 `SessionManager` 里 `RwLock` 保护的当前注册表。已加载的会话不直接持有 provider，而是持有 `RegistryProvider`，每次调用时按会话的 `provider/model` 从当前注册表解析；`unconfigured` 会话仍发 `unconfigured` 模型名时改用当前默认模型。压缩模型和标题模型同样跟随当前注册表。
