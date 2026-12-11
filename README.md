@@ -1,12 +1,10 @@
 # Kith
 
-以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。单用户：只服务 kithd 的 owner，没有多用户、profile、家庭或团队模式。
+以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。
 
 - 架构文档：[`docs/architecture.md`](docs/architecture.md)；数据模型：[`docs/data-model.md`](docs/data-model.md)。
 - 路线图（M0–M5）、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
 - Web 客户端（远程访问自己的 kithd）启动方式见 [`docs/web.md`](docs/web.md)。
-
-> 2026-12-09 转向：以编程为核心，办公通过可开关的插件兼顾；单用户。数据模型改为「owner + 项目 + 会话」，记忆分全局和项目两层。协议、存储、服务端和 UI 已切换为单 owner；剩余回归见 TASKS 的 M3.5。
 
 ## Workspace
 
