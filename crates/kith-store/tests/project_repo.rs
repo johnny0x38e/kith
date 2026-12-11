@@ -20,7 +20,7 @@ fn projects_are_created_looked_up_and_ordered_by_last_use() {
     let one = repo.get(&ProjectId::new("one")).unwrap().unwrap();
     assert_eq!(one.root_path, "/projects/one");
     assert_eq!(one.name, "One");
-    assert_eq!(one.default_work_mode, "coding");
+    assert_eq!(one.default_work_mode, kith_protocol::work_mode::WorkMode::Coding);
     assert_eq!((one.created_at, one.last_used_at), (10, 10));
     assert_eq!(repo.get_by_root("/projects/one").unwrap(), Some(one));
     assert!(repo.get(&ProjectId::new("missing")).unwrap().is_none());
@@ -29,6 +29,17 @@ fn projects_are_created_looked_up_and_ordered_by_last_use() {
     assert!(repo.touch(&ProjectId::new("one"), 30).unwrap());
     assert!(!repo.touch(&ProjectId::new("missing"), 30).unwrap());
     assert_eq!(repo.list().unwrap().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+}
+
+#[test]
+fn project_default_work_mode_can_be_changed() {
+    use kith_protocol::work_mode::WorkMode;
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    repo.create(&ProjectId::new("one"), "/projects/one", "One", 10).unwrap();
+    assert!(repo.set_default_work_mode(&ProjectId::new("one"), WorkMode::Office).unwrap());
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().default_work_mode, WorkMode::Office);
+    assert!(!repo.set_default_work_mode(&ProjectId::new("missing"), WorkMode::Office).unwrap());
 }
 
 #[test]

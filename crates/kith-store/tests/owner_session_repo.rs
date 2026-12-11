@@ -23,6 +23,7 @@ fn create(repo: &OwnerSessionRepository<'_>, id: &SessionId, project: &str, pare
         cwd: Some("/work"),
         model: Some("example/model"),
         permission_mode: PermissionMode::Manual,
+        work_mode: Default::default(),
         owner_config: kith_protocol::owner::OwnerConfig::default(),
         created_at: now,
     })
@@ -42,6 +43,7 @@ fn new_session<'a>(
         cwd: None,
         model: None,
         permission_mode: PermissionMode::Manual,
+        work_mode: Default::default(),
         owner_config: kith_protocol::owner::OwnerConfig::default(),
         created_at: 0,
     }
@@ -72,7 +74,7 @@ fn sessions_are_stored_and_listed_by_project_without_subagents() {
     assert_eq!(loaded.parent_session_id, Some(first.clone()));
     assert_eq!(loaded.subagent.as_deref(), Some("worker"));
     assert_eq!(loaded.permission_mode, PermissionMode::Manual);
-    assert_eq!(loaded.work_mode, "coding");
+    assert_eq!(loaded.work_mode, kith_protocol::work_mode::WorkMode::Coding);
     assert_eq!(loaded.leaf_entry_id.unwrap().as_str(), "leaf");
     assert_eq!(loaded.last_event_seq, 7);
     assert_eq!(loaded.status, SessionStatus::Running);

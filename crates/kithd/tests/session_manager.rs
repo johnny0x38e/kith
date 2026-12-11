@@ -559,6 +559,7 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
                         cwd: None,
                         model: Some("unconfigured/unconfigured"),
                         permission_mode: PermissionMode::Manual,
+                        work_mode: Default::default(),
                         owner_config: Default::default(),
                         created_at: 100,
                     },

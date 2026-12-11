@@ -432,6 +432,7 @@ where
                         return Ok(reason);
                     }
                     AgentEvent::TurnStarted { .. }
+                    | AgentEvent::WorkModeChanged { .. }
                     | AgentEvent::ItemStarted { .. }
                     | AgentEvent::ItemDelta { .. }
                     | AgentEvent::ItemCompleted { .. }

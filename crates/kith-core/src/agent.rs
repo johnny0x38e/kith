@@ -241,6 +241,11 @@ pub struct Agent {
     pub config: AgentConfig,
     /// Extra (user-defined) subagent specs, in addition to the built-in `explore` / `general`.
     pub subagents: Vec<SubagentSpec>,
+    /// Work-mode section placed right after the base system prompt (K-158).
+    pub work_mode_prompt: String,
+    /// One-off context lines committed after the user prompt at the start of the next turn
+    /// (e.g. a work mode switch note, K-158 D6).
+    pub turn_notes: Vec<String>,
 }
 
 impl Agent {
@@ -268,6 +273,8 @@ impl Agent {
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
             subagents: Vec::new(),
+            work_mode_prompt: String::new(),
+            turn_notes: Vec::new(),
         }
     }
 
@@ -374,6 +381,9 @@ impl Agent {
                     now_ms(),
                 )))
             });
+        }
+        for note in &self.turn_notes {
+            self.commit(session, Message::user_text(note.clone())).await?;
         }
         for ctx in prompt_contexts {
             self.commit(session, Message::user_text(ctx)).await?;
@@ -722,6 +732,9 @@ impl Agent {
         let mut sections = Vec::new();
         if !self.config.system_prompt.is_empty() {
             sections.push(self.config.system_prompt.as_str());
+        }
+        if !self.work_mode_prompt.is_empty() {
+            sections.push(self.work_mode_prompt.as_str());
         }
         let instructions = session.instructions.rendered();
         if !instructions.is_empty() {
@@ -1920,6 +1933,7 @@ impl Agent {
         child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
         child.store = self.store.clone();
         child.queue = None;
+        child.turn_notes = Vec::new();
         child.config.system_prompt = spec.system_prompt.clone();
         child.config.max_steps = match self.config.subagent_max_steps {
             Some(cap) => spec.max_steps.min(cap),
@@ -1950,6 +1964,7 @@ impl Agent {
         cs.project_root = parent.project_root.clone();
         cs.kith_home = parent.kith_home.clone();
         cs.extensions = Arc::clone(&parent.extensions);
+        cs.work_mode = parent.work_mode;
         cs.skills_block = parent.skills_block.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.owner_config = parent.owner_config.clone();
@@ -2184,6 +2199,7 @@ async fn ensure_persisted_child(sub: &PreparedSubagent) -> Result<(), String> {
             cwd: &sub.session.cwd,
             model: &sub.child.config.model,
             mode: sub.session.permissions.mode(),
+            work_mode: sub.session.work_mode,
         })
         .await
 }

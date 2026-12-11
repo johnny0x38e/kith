@@ -245,7 +245,7 @@ sequenceDiagram
 
 ### 4.3 System prompt 组成
 
-`base instructions` + 项目指令文件（只读 `AGENTS.md`/`CLAUDE.md`，Q12 已决定不引入 `KITH.md`；从 Git 根到工作目录按父到子合并）+ **两层记忆注入块**（§12）+ 工具 spec + skill 描述（按需加载全文，Pi 做法）。每段按内容 hash 记录，变更时发增量更新而非整段重发（利于 prompt cache）。
+`base instructions` + **工作模式段**（K-158a，按会话当前模式每个 turn 生成）+ 项目指令文件（只读 `AGENTS.md`/`CLAUDE.md`，Q12 已决定不引入 `KITH.md`；从 Git 根到工作目录按父到子合并）+ **两层记忆注入块**（§12）+ 工具 spec + skill 描述（按需加载全文，Pi 做法）。每段按内容 hash 记录，变更时发增量更新而非整段重发（利于 prompt cache）。
 
 ---
 
@@ -844,7 +844,7 @@ crates/kith-i18n/
 | Subagent              | §5        | `kith_core::subagent`、`kith_core::extensions`                                        | 深度 1、并发、结构化返回、`agents/*.md` 自定义 agent 与子会话持久化已实现（K-141）                                | 返回检查与 resume                                                          | K-028、K-090、K-108、K-141                                                |
 | 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现；Auto 降级为 Manual                                                            | Auto 分类器（K-088）                                                       | K-020、K-062、K-132、K-133、K-138、K-088                                  |
 | 工具                  | §8        | `kith-tools`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`                  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护与按 turn 检查点撤销已实现                   | 保持不变                                                                   | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142                      |
-| 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | 设计已定（2026-12-11），实现中                                                                                    | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                     |
+| 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | `WorkMode`、会话 / 项目字段、切换记录与模式段已实现（K-158a）                                                     | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                     |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 enable / disable 未持久化 | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149      |
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                  | 未实现                                                                                                            | MCP server 作为 Process 插件，有自己的开关                                 | K-087、K-156                                                              |
 | Skills                | §9.7      | `kith_core::extensions`、`kith_protocol::extensions`、`kithd`、`kith`、`kith-ui`      | 全局与项目（`.kith` / `.agents` / `.claude`）加载、`skill` 工具按需读全文与斜杠命令展开已实现（K-141）            | 按全局和按项目的开关                                                       | K-141、K-158                                                              |

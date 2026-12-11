@@ -34,7 +34,7 @@ CREATE TABLE entries (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   parent_id  TEXT REFERENCES entries(id),
   seq        INTEGER NOT NULL,
-  kind       TEXT NOT NULL CHECK (kind IN ('message','compaction','mode_change','model_change','note')),
+  kind       TEXT NOT NULL CHECK (kind IN ('message','compaction','mode_change','work_mode_change','model_change','note')),
   payload    TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   UNIQUE (session_id, seq)

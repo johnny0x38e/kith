@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 112、doing 1、todo 31、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 113、doing 1、todo 30、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,16 @@
 ---
 
 ## 2026-12-11
+
+### K-158a：工作模式类型、会话与项目字段、切换记录
+
+- `kith-protocol` 新增 `WorkMode`（`coding` / `office`，`work_mode` 模块），`Project.default_work_mode` 改用它；新增持久事件 `AgentEvent::WorkModeChanged`。
+- `kith-core`：`EntryKind::WorkModeChange`（不产生模型消息）；`SessionState.work_mode`，子会话继承父会话的模式并写进子会话行；`Agent.work_mode_prompt` 放在基础提示词之后，`Agent.turn_notes` 在用户消息之后提交为上下文消息。
+- `kith-store`：`0001_init.sql` 原地给 `entries.kind` 加 `work_mode_change`（旧开发库需删掉重建）；`OwnerSession.work_mode`、`NewOwnerSession.work_mode`、`Store::set_session_work_mode`、`ProjectRepository::set_default_work_mode`。
+- `kithd`：创建会话可带 `work_mode`（缺省项目默认）；快照、列表和创建响应带 `work_mode`；`PUT /v1/sessions/{id}/work-mode` 写列、追加 entry（turn 进行中时排队到 turn 结束）、发事件；`PATCH /v1/projects/{id}` 改项目默认模式；每个 turn 按当前模式加模式段（`prompt-work-mode-*`，中英文），模式和模型上次见到的不同时加一行切换说明（D6）。办公模式不去掉任何内置工具（D2）。
+- 测试：`kithd/tests/work_mode.rs`（切换、entry、事件回放、提示词段、切换说明只出现一次、办公模式下 write / edit / bash 仍在、项目默认模式）、store 的 entry 往返与列更新。
+- 已知限制：切换后、下一个 turn 前 kithd 重启，切换说明会丢失（模式段仍正确）。
+- 下一步：K-158b（插件开关持久化、生效规则与按需启动）。
 
 ### K-158：工作模式与插件开关的设计决定
 

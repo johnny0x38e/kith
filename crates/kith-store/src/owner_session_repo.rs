@@ -4,6 +4,7 @@ use crate::{StoreError, layout::safe_segment, session::SessionStatus};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionMode;
+use kith_protocol::work_mode::WorkMode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,7 +18,7 @@ pub struct OwnerSession {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    pub work_mode: String,
+    pub work_mode: WorkMode,
     pub owner_config: OwnerConfig,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
@@ -34,6 +35,7 @@ pub struct NewOwnerSession<'a> {
     pub cwd: Option<&'a str>,
     pub model: Option<&'a str>,
     pub permission_mode: PermissionMode,
+    pub work_mode: WorkMode,
     pub owner_config: OwnerConfig,
     pub created_at: i64,
 }
@@ -65,8 +67,8 @@ impl<'a> OwnerSessionRepository<'a> {
         let config =
             serde_json::to_string(&session.owner_config).map_err(|err| StoreError::Invalid(err.to_string()))?;
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, owner_config, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
-            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at],
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9)",
+            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at, session.work_mode.as_str()],
         )?;
         Ok(())
     }
@@ -147,7 +149,12 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         cwd: row.get(5)?,
         model: row.get(6)?,
         permission_mode: mode,
-        work_mode: row.get(8)?,
+        work_mode: {
+            let text: String = row.get(8)?;
+            text.parse().map_err(|err: kith_protocol::work_mode::ParseWorkModeError| {
+                rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(err))
+            })?
+        },
         owner_config: {
             let text: String = row.get(14)?;
             serde_json::from_str(&text).map_err(|err| {

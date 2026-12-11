@@ -205,6 +205,10 @@ pub enum AgentEvent {
         max_attempts: u32,
         delay_ms: u64,
     },
+    /// The session switched work mode (K-158). Takes effect from the next turn.
+    WorkModeChanged {
+        mode: crate::work_mode::WorkMode,
+    },
     TurnFinished {
         reason: StopReason,
     },
@@ -229,6 +233,7 @@ impl AgentEvent {
             | AgentEvent::SessionTitleUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }
+            | AgentEvent::WorkModeChanged { .. }
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Error { .. } => EventDurability::Durable,
         }

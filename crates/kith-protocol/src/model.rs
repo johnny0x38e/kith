@@ -1,6 +1,7 @@
 //! Project metadata.
 
 use crate::ids::ProjectId;
+use crate::work_mode::WorkMode;
 use serde::{Deserialize, Serialize};
 
 /// A project registered by its root path. Timestamps are Unix milliseconds.
@@ -9,7 +10,8 @@ pub struct Project {
     pub id: ProjectId,
     pub root_path: String,
     pub name: String,
-    pub default_work_mode: String,
+    #[serde(default)]
+    pub default_work_mode: WorkMode,
     pub created_at: i64,
     pub last_used_at: i64,
 }
@@ -24,7 +26,7 @@ mod tests {
             id: ProjectId::new("project-1"),
             root_path: "/repo".into(),
             name: "repo".into(),
-            default_work_mode: "coding".into(),
+            default_work_mode: WorkMode::Coding,
             created_at: 1,
             last_used_at: 2,
         };

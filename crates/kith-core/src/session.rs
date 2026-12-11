@@ -50,6 +50,8 @@ pub struct SessionState {
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
     pub permissions: PermissionEngine,
+    /// Work mode the current (or most recent) turn ran under (K-158).
+    pub work_mode: kith_protocol::work_mode::WorkMode,
     pub turn: u32,
     /// Number of model steps completed during the most recent turn.
     pub last_turn_steps: u32,
@@ -88,6 +90,7 @@ impl SessionState {
             messages: Vec::new(),
             leaf: None,
             permissions,
+            work_mode: kith_protocol::work_mode::WorkMode::default(),
             turn: 0,
             last_turn_steps: 0,
             turn_usage: Usage::default(),
@@ -156,6 +159,8 @@ pub enum EntryKind {
         first_kept: EntryId,
     },
     ModeChange(kith_protocol::permission::PermissionMode),
+    /// The session switched work mode (K-158); does not produce a model message.
+    WorkModeChange(kith_protocol::work_mode::WorkMode),
 }
 
 /// Metadata required to persist a subagent child session row before writing its entries.
@@ -168,6 +173,7 @@ pub struct ChildSessionMeta<'a> {
     pub cwd: &'a std::path::Path,
     pub model: &'a str,
     pub mode: kith_protocol::permission::PermissionMode,
+    pub work_mode: kith_protocol::work_mode::WorkMode,
 }
 
 #[async_trait]

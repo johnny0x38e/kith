@@ -116,6 +116,7 @@ impl SessionStore for StoreHandle {
         let cwd = meta.cwd.to_string_lossy().into_owned();
         let model = meta.model.to_owned();
         let mode = meta.mode;
+        let work_mode = meta.work_mode;
         let now = now_ms();
         self.call(move |store| {
             let repo = crate::owner_session_repo::OwnerSessionRepository::new(&store.conn);
@@ -130,6 +131,7 @@ impl SessionStore for StoreHandle {
                 cwd: Some(&cwd),
                 model: Some(&model),
                 permission_mode: mode,
+                work_mode,
                 owner_config: Default::default(),
                 created_at: now,
             })

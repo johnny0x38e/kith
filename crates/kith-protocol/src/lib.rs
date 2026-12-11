@@ -19,6 +19,7 @@ pub mod permission;
 pub mod plugins;
 pub mod provider;
 pub mod usage;
+pub mod work_mode;
 
 /// Bumped on breaking wire changes. Sent in `GET /v1/version` and in the SSE handshake.
 pub const PROTOCOL_VERSION: u32 = 2;

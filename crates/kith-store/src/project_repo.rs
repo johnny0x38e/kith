@@ -1,7 +1,7 @@
 //! Project persistence for the single-owner schema.
 
 use crate::{StoreError, layout::safe_segment};
-use kith_protocol::{ids::ProjectId, model::Project};
+use kith_protocol::{ids::ProjectId, model::Project, work_mode::WorkMode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 pub struct ProjectRepository<'a> {
@@ -62,6 +62,14 @@ impl<'a> ProjectRepository<'a> {
         Ok(projects)
     }
 
+    /// Set the work mode new sessions in this project start in (K-158). Returns false if missing.
+    pub fn set_default_work_mode(&self, id: &ProjectId, mode: WorkMode) -> Result<bool, StoreError> {
+        let count = self
+            .conn
+            .execute("UPDATE projects SET default_work_mode = ?1 WHERE id = ?2", params![mode.as_str(), id.as_str()])?;
+        Ok(count != 0)
+    }
+
     pub fn touch(&self, id: &ProjectId, now: i64) -> Result<bool, StoreError> {
         let count =
             self.conn.execute("UPDATE projects SET last_used_at = ?1 WHERE id = ?2", params![now, id.as_str()])?;
@@ -74,7 +82,12 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         id: ProjectId::new(row.get::<_, String>(0)?),
         root_path: row.get(1)?,
         name: row.get(2)?,
-        default_work_mode: row.get(3)?,
+        default_work_mode: {
+            let text: String = row.get(3)?;
+            text.parse().map_err(|err: kith_protocol::work_mode::ParseWorkModeError| {
+                rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
+            })?
+        },
         created_at: row.get(4)?,
         last_used_at: row.get(5)?,
     })

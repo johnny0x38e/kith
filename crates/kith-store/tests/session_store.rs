@@ -40,6 +40,7 @@ fn setup() -> (StoreHandle, SessionId) {
             cwd: Some("/tmp"),
             model: Some("mock-1"),
             permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
             owner_config: Default::default(),
             created_at: T,
         })
@@ -88,6 +89,41 @@ async fn append_and_load_linear_branch_and_track_leaf() {
         .await
         .unwrap();
     assert_eq!(meta.leaf_entry_id, Some(EntryId::new("e3")));
+}
+
+#[tokio::test]
+async fn work_mode_change_entries_round_trip_and_work_mode_column_updates() {
+    use kith_protocol::work_mode::WorkMode;
+    let (handle, sid) = setup();
+    let ss: Arc<dyn SessionStore> = Arc::new(handle.clone());
+    ss.append(&sid, msg_entry("e1", None, Role::User, "hello")).await.unwrap();
+    ss.append(
+        &sid,
+        Entry {
+            id: EntryId::new("e2"),
+            parent: Some(EntryId::new("e1")),
+            kind: EntryKind::WorkModeChange(WorkMode::Office),
+        },
+    )
+    .await
+    .unwrap();
+    let msgs = ss.load_branch(&sid, &EntryId::new("e2")).await.unwrap();
+    assert_eq!(texts(&msgs), vec!["hello"]);
+    let sid_c = sid.clone();
+    let entries = handle.call(move |s| s.load_branch_entries(&sid_c, &EntryId::new("e2"))).await.unwrap();
+    assert!(matches!(entries[1].kind, EntryKind::WorkModeChange(WorkMode::Office)));
+
+    let sid_c = sid.clone();
+    let meta = handle
+        .call(move |s| {
+            s.set_session_work_mode(&sid_c, WorkMode::Office, T + 1)?;
+            OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(meta.work_mode, WorkMode::Office);
+    let missing = handle.call(|s| s.set_session_work_mode(&SessionId::new("nope"), WorkMode::Coding, T)).await;
+    assert!(missing.is_err());
 }
 
 #[tokio::test]
@@ -208,6 +244,7 @@ async fn rejects_cross_session_parent_entries() {
                 cwd: None,
                 model: None,
                 permission_mode: PermissionMode::Manual,
+                work_mode: Default::default(),
                 owner_config: Default::default(),
                 created_at: T,
             })

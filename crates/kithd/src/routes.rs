@@ -28,6 +28,7 @@ use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_protocol::usage::UsageReport;
+use kith_protocol::work_mode::WorkMode;
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,6 +63,9 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
+    /// Defaults to the project's default work mode (K-158).
+    #[serde(default)]
+    pub work_mode: Option<WorkMode>,
 }
 
 /// Response body for `POST /v1/sessions` (`201 Created`).
@@ -72,6 +76,8 @@ pub struct CreateSessionResponse {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub work_mode: WorkMode,
     pub status: SessionStatus,
     pub created_at: i64,
 }
@@ -157,6 +163,26 @@ pub struct SetModeResponse {
     pub permission_mode: PermissionMode,
 }
 
+/// Request body for `PUT /v1/sessions/{id}/work-mode` (K-158).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetWorkModeRequest {
+    pub mode: WorkMode,
+}
+
+/// Response body for `PUT /v1/sessions/{id}/work-mode`: the mode the next turn will use.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetWorkModeResponse {
+    pub session_id: SessionId,
+    pub work_mode: WorkMode,
+}
+
+/// Request body for `PATCH /v1/projects/{id}` (K-158).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateProjectRequest {
+    #[serde(default)]
+    pub default_work_mode: Option<WorkMode>,
+}
+
 /// Query parameters for `GET /v1/sessions`.
 #[derive(Debug, Default, Deserialize)]
 pub struct ListSessionsQuery {
@@ -186,6 +212,8 @@ pub struct SessionSummary {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub work_mode: WorkMode,
     pub status: SessionStatus,
     pub last_event_seq: u64,
     pub created_at: i64,
@@ -328,6 +356,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/memory/pending", get(pending_memories))
         .route("/v1/memory/{id}", patch(update_memory))
         .route("/v1/projects", get(list_projects))
+        .route("/v1/projects/{id}", patch(update_project))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -343,6 +372,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
+        .route("/v1/sessions/{id}/work-mode", put(set_session_work_mode))
         .route("/v1/plugins", get(list_plugins))
         .route("/v1/plugins/{id}/enable", post(enable_plugin))
         .route("/v1/plugins/{id}/disable", post(disable_plugin))
@@ -407,6 +437,18 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
     let projects =
         state.sessions.store().call(|s| kith_store::project_repo::ProjectRepository::new(&s.conn).list()).await?;
     Ok(Json(ListProjectsResponse { projects }))
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateProjectRequest>,
+) -> Result<Json<Project>, ApiError> {
+    let project_id = ProjectId::new(id);
+    let Some(mode) = req.default_work_mode else {
+        return Err(ApiError::BadRequest("nothing to update".into()));
+    };
+    Ok(Json(state.sessions.set_project_work_mode(&project_id, mode).await?))
 }
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
@@ -589,6 +631,7 @@ async fn create_session(
             cwd: req.cwd.map(PathBuf::from),
             model: req.model,
             permission_mode: req.permission_mode,
+            work_mode: req.work_mode,
         })
         .await?;
 
@@ -600,6 +643,7 @@ async fn create_session(
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: meta.permission_mode,
+            work_mode: meta.work_mode,
             status: meta.status,
             created_at: meta.created_at,
         }),
@@ -642,6 +686,7 @@ async fn list_sessions(
             cwd: m.cwd,
             model: m.model,
             permission_mode: m.permission_mode,
+            work_mode: m.work_mode,
             status: m.status,
             last_event_seq: m.last_event_seq,
             created_at: m.created_at,
@@ -718,6 +763,7 @@ async fn fork_session(
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: meta.permission_mode,
+            work_mode: meta.work_mode,
             status: meta.status,
             created_at: meta.created_at,
         }),
@@ -758,6 +804,16 @@ async fn set_session_mode(
     let session_id = SessionId::new(id);
     let permission_mode = state.sessions.set_permission_mode(&session_id, req.mode).await?;
     Ok(Json(SetModeResponse { session_id, permission_mode }))
+}
+
+async fn set_session_work_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<SetWorkModeRequest>,
+) -> Result<Json<SetWorkModeResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let work_mode = state.sessions.set_work_mode(&session_id, req.mode).await?;
+    Ok(Json(SetWorkModeResponse { session_id, work_mode }))
 }
 
 async fn resolve_permission(

@@ -27,6 +27,7 @@ use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_protocol::usage::{UsageReport, UsageSummary};
+use kith_protocol::work_mode::WorkMode;
 use kith_store::layout::DataLayout;
 use kith_store::owner_session_repo::{NewOwnerSession, OwnerSession as SessionMeta, OwnerSessionRepository};
 use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
@@ -62,6 +63,8 @@ pub struct CreateSessionParams {
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub permission_mode: Option<PermissionMode>,
+    /// Work mode for the new session; defaults to the project's default work mode (K-158).
+    pub work_mode: Option<WorkMode>,
 }
 
 /// Whether an accepted user prompt started a new runner immediately or was queued behind an active
@@ -99,6 +102,8 @@ pub struct SessionSnapshot {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub work_mode: WorkMode,
     pub status: SessionStatus,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
@@ -419,16 +424,35 @@ struct LiveSession {
     /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
     /// a turn holds `state`.
     mode_slot: Arc<Mutex<PermissionMode>>,
-    /// Mode changes still waiting for a `mode_change` entry because a turn held `state`.
-    pending_modes: Mutex<Vec<PermissionMode>>,
+    /// Permission or work mode changes still waiting for an entry because a turn held `state`.
+    pending_modes: Mutex<Vec<EntryKind>>,
+    /// Work mode the next turn runs under (K-158); a switch never affects a running turn.
+    work_mode_slot: Mutex<WorkMode>,
+    /// Work mode the model last ran under; a mismatch at turn start adds a one-line note (D6).
+    announced_work_mode: Mutex<WorkMode>,
+    /// Content locale used for prompt sections assembled per turn.
+    locale: String,
     mode_seq: AtomicU64,
     idle_notify: Notify,
 }
 
 impl LiveSession {
-    fn turn_agent(&self) -> TurnAgent {
+    /// Build the agent for one turn (`announce = true`) or for a manual compaction.
+    async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
+        let mode = current_work_mode(self);
         let plugin_snap = self.plugins.active_snapshot();
         let mut agent = self.base_agent.clone();
+        agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
+        if announce {
+            let announced = std::mem::replace(
+                &mut *self.announced_work_mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                mode,
+            );
+            if announced != mode {
+                agent.turn_notes.push(work_mode_note(&self.locale, announced, mode));
+            }
+        }
+        state.work_mode = mode;
         for tool in &plugin_snap.tools {
             agent.tools.register(Arc::clone(tool));
         }
@@ -440,6 +464,26 @@ impl LiveSession {
     }
 }
 
+fn current_work_mode(live: &LiveSession) -> WorkMode {
+    *live.work_mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn work_mode_prompt(locale: &str, mode: WorkMode) -> String {
+    let key = match mode {
+        WorkMode::Coding => "prompt-work-mode-coding",
+        WorkMode::Office => "prompt-work-mode-office",
+    };
+    kith_i18n::I18n::global().t(locale, key)
+}
+
+fn work_mode_note(locale: &str, from: WorkMode, to: WorkMode) -> String {
+    kith_i18n::I18n::global().t_args(
+        locale,
+        "prompt-work-mode-changed",
+        &[("from", kith_i18n::FluentValue::from(from.as_str())), ("to", kith_i18n::FluentValue::from(to.as_str()))],
+    )
+}
+
 fn current_mode(live: &LiveSession) -> PermissionMode {
     *live.mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -448,11 +492,11 @@ fn set_mode_slot(live: &LiveSession, mode: PermissionMode) {
     *live.mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
 }
 
-fn push_pending_mode(live: &LiveSession, mode: PermissionMode) {
-    live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(mode);
+fn push_pending_mode(live: &LiveSession, kind: EntryKind) {
+    live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(kind);
 }
 
-fn take_pending_modes(live: &LiveSession) -> Vec<PermissionMode> {
+fn take_pending_modes(live: &LiveSession) -> Vec<EntryKind> {
     std::mem::take(&mut *live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
@@ -460,33 +504,43 @@ fn has_pending_modes(live: &LiveSession) -> bool {
     !live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
 }
 
-async fn append_mode_entry(
-    live: &LiveSession,
-    state: &mut SessionState,
-    mode: PermissionMode,
-) -> Result<(), SessionError> {
+async fn append_mode_entry(live: &LiveSession, state: &mut SessionState, kind: EntryKind) -> Result<(), SessionError> {
     let n = live.mode_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let id = EntryId::new(format!("mode-{}-{n}", live.id));
     let parent = state.leaf.clone();
     let sid = live.id.clone();
-    live.store
-        .append(&sid, Entry { id: id.clone(), parent, kind: EntryKind::ModeChange(mode) })
-        .await
-        .map_err(SessionError::Invalid)?;
+    live.store.append(&sid, Entry { id: id.clone(), parent, kind }).await.map_err(SessionError::Invalid)?;
     state.leaf = Some(id);
     Ok(())
 }
 
 async fn flush_pending_modes(live: &LiveSession, state: &mut SessionState) -> Result<(), SessionError> {
     let modes = take_pending_modes(live);
-    for (i, mode) in modes.iter().copied().enumerate() {
-        if let Err(err) = append_mode_entry(live, state, mode).await {
+    for (i, kind) in modes.iter().cloned().enumerate() {
+        if let Err(err) = append_mode_entry(live, state, kind).await {
             let mut pending = live.pending_modes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut restored = modes[i..].to_vec();
             restored.append(&mut pending);
             *pending = restored;
             return Err(err);
         }
+    }
+    Ok(())
+}
+
+/// Append a mode change entry now, or queue it until the running turn releases `state`.
+async fn record_mode_entry(live: &LiveSession, kind: EntryKind) -> Result<(), SessionError> {
+    let Ok(mut state) = live.state.try_lock() else {
+        push_pending_mode(live, kind);
+        return Ok(());
+    };
+    if let Err(err) = flush_pending_modes(live, &mut state).await {
+        push_pending_mode(live, kind);
+        return Err(err);
+    }
+    if let Err(err) = append_mode_entry(live, &mut state, kind.clone()).await {
+        push_pending_mode(live, kind);
+        return Err(err);
     }
     Ok(())
 }
@@ -702,6 +756,7 @@ impl SessionManager {
         let project_id = kith_protocol::ids::ProjectId::new(format!("p-{}", session_id.as_str()));
         let sid_create = session_id.clone();
         let expected_project_id = params.expected_project_id;
+        let requested_work_mode = params.work_mode;
         let session_config = config.clone();
         let now = now_ms();
         let meta = self
@@ -726,6 +781,7 @@ impl SessionManager {
                     cwd: Some(&cwd_str),
                     model: Some(&canonical_model),
                     permission_mode,
+                    work_mode: requested_work_mode.unwrap_or(project.default_work_mode),
                     owner_config: session_config,
                     created_at: now,
                 })?;
@@ -786,6 +842,7 @@ impl SessionManager {
             if let Some(live) = map.get(&meta.id) {
                 meta.status = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
                 meta.permission_mode = current_mode(live);
+                meta.work_mode = current_work_mode(live);
             }
         }
         Ok(metas)
@@ -820,13 +877,19 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, pending_questions, live_mode) = {
+        let (status, pending_permissions, pending_questions, live_mode, live_work_mode) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
-                (st, live.approvals.list_pending(), live.questions.list_pending(), Some(current_mode(live)))
+                (
+                    st,
+                    live.approvals.list_pending(),
+                    live.questions.list_pending(),
+                    Some(current_mode(live)),
+                    Some(current_work_mode(live)),
+                )
             } else {
-                (meta.status, Vec::new(), Vec::new(), None)
+                (meta.status, Vec::new(), Vec::new(), None, None)
             }
         };
 
@@ -837,6 +900,7 @@ impl SessionManager {
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: live_mode.unwrap_or(meta.permission_mode),
+            work_mode: live_work_mode.unwrap_or(meta.work_mode),
             status,
             leaf_entry_id: meta.leaf_entry_id,
             last_event_seq: meta.last_event_seq,
@@ -1211,7 +1275,7 @@ impl SessionManager {
         let _guard = CompactGuard(&live);
 
         let mut state = live.state.lock().await;
-        let turn = live.turn_agent();
+        let turn = live.turn_agent(&mut state, false).await;
         match turn.agent.compact_now(&mut state).await {
             Ok(Some((tokens_before, tokens_after))) => {
                 Ok(CompactOutcome { session_id: session_id.clone(), compacted: true, tokens_before, tokens_after })
@@ -1377,19 +1441,45 @@ impl SessionManager {
             return Err(err.into());
         }
 
-        let Ok(mut state) = live.state.try_lock() else {
-            push_pending_mode(&live, effective);
-            return Ok(effective);
-        };
-        if let Err(err) = flush_pending_modes(&live, &mut state).await {
-            push_pending_mode(&live, effective);
-            return Err(err);
-        }
-        if let Err(err) = append_mode_entry(&live, &mut state, effective).await {
-            push_pending_mode(&live, effective);
-            return Err(err);
-        }
+        record_mode_entry(&live, EntryKind::ModeChange(effective)).await?;
         Ok(effective)
+    }
+
+    /// Switch the session's work mode (K-158). The running turn keeps its start-of-turn tools and
+    /// prompt; the next turn uses the new mode and tells the model about the switch (D6).
+    pub async fn set_work_mode(&self, session_id: &SessionId, mode: WorkMode) -> Result<WorkMode, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        if current_work_mode(&live) == mode {
+            return Ok(mode);
+        }
+        let sid = session_id.clone();
+        let now = now_ms();
+        self.inner.store.call(move |s| s.set_session_work_mode(&sid, mode, now)).await?;
+        *live.work_mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
+        live.hub.emit(AgentEvent::WorkModeChanged { mode });
+        record_mode_entry(&live, EntryKind::WorkModeChange(mode)).await?;
+        Ok(mode)
+    }
+
+    /// Set the default work mode for new sessions in a project (K-158).
+    pub async fn set_project_work_mode(
+        &self,
+        project_id: &ProjectId,
+        mode: WorkMode,
+    ) -> Result<kith_protocol::model::Project, SessionError> {
+        let pid = project_id.clone();
+        let project = self
+            .inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if !repo.set_default_work_mode(&pid, mode)? {
+                    return Err(StoreError::NotFound("project"));
+                }
+                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
+            })
+            .await?;
+        Ok(project)
     }
 
     /// Child sessions take the stricter of the parent's current mode and the requested mode.
@@ -1670,6 +1760,7 @@ impl SessionManager {
         let engine = PermissionEngine::new(meta.permission_mode, rules);
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
+        state.work_mode = meta.work_mode;
         state.project_id = Some(meta.project_id.clone());
         state.project_root = Some(project_root.clone());
         state.kith_home = self.home();
@@ -1709,6 +1800,9 @@ impl SessionManager {
             state: tokio::sync::Mutex::new(state),
             mode_slot,
             pending_modes: Mutex::new(Vec::new()),
+            work_mode_slot: Mutex::new(meta.work_mode),
+            announced_work_mode: Mutex::new(meta.work_mode),
+            locale: locale.to_owned(),
             mode_seq: AtomicU64::new(0),
             idle_notify: Notify::new(),
         })
@@ -1740,6 +1834,7 @@ fn summarize_entry(entry: &Entry) -> EntrySummary {
         }
         EntryKind::Compaction { summary, .. } => ("compaction".to_owned(), summary.clone()),
         EntryKind::ModeChange(mode) => ("mode".to_owned(), format!("{mode:?}")),
+        EntryKind::WorkModeChange(mode) => ("work_mode".to_owned(), mode.as_str().to_owned()),
     };
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(80).collect();
@@ -1787,7 +1882,7 @@ async fn run_turns_with_plugin_snapshots(
 ) -> Result<Vec<StopReason>, AgentError> {
     let mut reasons = Vec::new();
     if let Some(prompt) = initial_prompt {
-        let turn = live.turn_agent();
+        let turn = live.turn_agent(state, true).await;
         let first = turn.agent.run_turn(state, prompt, next_cancel()).await?;
         drop(turn);
         reasons.push(first);
@@ -1805,7 +1900,7 @@ async fn run_turns_with_plugin_snapshots(
         } else {
             break;
         };
-        let turn = live.turn_agent();
+        let turn = live.turn_agent(state, true).await;
         let reason = turn.agent.run_turn(state, next_prompt, next_cancel()).await?;
         drop(turn);
         reasons.push(reason);

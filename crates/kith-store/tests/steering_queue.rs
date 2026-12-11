@@ -42,6 +42,7 @@ fn seed_store(store: &Store) -> SessionId {
             cwd: Some("/tmp"),
             model: Some("mock-1"),
             permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
             owner_config: Default::default(),
             created_at: T,
         })

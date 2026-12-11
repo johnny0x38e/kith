@@ -837,6 +837,7 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
                     cwd: None,
                     model: None,
                     permission_mode: PermissionMode::Auto,
+                    work_mode: Default::default(),
                     owner_config: Default::default(),
                     created_at: 1,
                 },
