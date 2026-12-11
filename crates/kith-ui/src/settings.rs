@@ -60,7 +60,7 @@ fn provider_request(
     let Some(option) = settings.providers.iter().find(|option| option.id == provider) else {
         return Err(t("settings-provider-invalid").to_string());
     };
-    if model.is_empty() || model.contains(char::is_whitespace) || model.contains('/') {
+    if !kith_protocol::provider::is_valid_model_id(model) {
         return Err(t("settings-provider-invalid-model").to_string());
     }
     let api_key = api_key.trim();
@@ -89,7 +89,7 @@ fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
 impl AppView {
     fn save_provider_settings(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
-        let model = page.provider_model.read(cx).value().trim().to_owned();
+        let model = page.provider_model.read(cx).value().to_string();
         let api_key = page.api_key.read(cx).value().trim().to_owned();
         match provider_request(&self.providers, &page.provider, &model, &api_key) {
             Ok(request) => {
@@ -110,7 +110,7 @@ impl AppView {
 
     fn test_provider_settings(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
-        let model = page.provider_model.read(cx).value().trim().to_owned();
+        let model = page.provider_model.read(cx).value().to_string();
         let api_key = page.api_key.read(cx).value().trim().to_owned();
         match provider_request(&self.providers, &page.provider, &model, &api_key) {
             Ok(request) => {
@@ -188,11 +188,11 @@ impl AppView {
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         let input = page.model.read(cx).value();
-        let spec = input.trim();
+        let spec: &str = input.as_ref();
         if !spec.is_empty()
-            && !spec
-                .split_once('/')
-                .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty() && !spec.contains(char::is_whitespace))
+            && !spec.split_once('/').is_some_and(|(p, m)| {
+                !p.is_empty() && !p.contains(char::is_whitespace) && kith_protocol::provider::is_valid_model_id(m)
+            })
         {
             page.error = Some(t("settings-invalid-model").to_string());
         } else {

@@ -333,6 +333,14 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn model_spec_splits_at_the_first_slash() {
+        assert_eq!(
+            parse_model_spec("commandcode/deepseek/deepseek-v4-flash"),
+            (Some("commandcode"), "deepseek/deepseek-v4-flash")
+        );
+        assert_eq!(parse_model_spec("deepseek-v4-flash"), (None, "deepseek-v4-flash"));
+    }
+    #[test]
     fn env_discovery_picks_deepseek_and_openai_without_leaking_keys() {
         let vars: HashMap<&str, &str> = [
             ("DEEPSEEK_API_KEY", "sk-ds-secret"),

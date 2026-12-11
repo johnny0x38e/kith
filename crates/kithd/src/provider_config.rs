@@ -206,12 +206,11 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
 }
 
 fn validate_model(model: &str) -> Result<(), String> {
-    let model = model.trim();
     if model.is_empty() {
         return Err("model must not be empty".into());
     }
-    if model.contains(char::is_whitespace) || model.contains('/') {
-        return Err("model must be a single id without spaces or slashes".into());
+    if !kith_protocol::provider::is_valid_model_id(model) {
+        return Err("model must not contain whitespace or start or end with a slash".into());
     }
     Ok(())
 }
@@ -240,7 +239,7 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
         .as_ref()
         .and_then(|entry| entry.base_url.clone())
         .or_else(|| catalog.as_ref().map(|entry| entry.base_url.to_string()));
-    let model = request.model.trim().to_string();
+    let model = request.model.clone();
     cfg.providers.insert(
         request.provider.clone(),
         ProviderEntryConfig {
@@ -384,6 +383,33 @@ mod tests {
         assert!(save_provider(home.path(), unknown).is_err());
         let bad_model = SaveProviderRequest { provider: "deepseek".into(), model: "bad model".into(), api_key: None };
         assert!(save_provider(home.path(), bad_model).is_err());
+    }
+
+    #[test]
+    fn saves_and_resolves_model_ids_with_slashes() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
+        let settings = save_provider(
+            home.path(),
+            SaveProviderRequest {
+                provider: "deepseek".into(),
+                model: "deepseek/deepseek-v4-flash".into(),
+                api_key: Some("test-key".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(settings.default.as_deref(), Some("deepseek/deepseek/deepseek-v4-flash"));
+        let registry = crate::load_provider_registry(home.path()).unwrap();
+        let (provider, model, canonical) = registry.resolve(None).unwrap();
+        assert_eq!(provider.id(), "deepseek");
+        assert_eq!(model, "deepseek/deepseek-v4-flash");
+        assert_eq!(canonical, "deepseek/deepseek/deepseek-v4-flash");
+
+        for model in ["", "/model", "model/", "model with spaces", " model", "model\t"] {
+            let request = SaveProviderRequest { provider: "deepseek".into(), model: model.into(), api_key: None };
+            assert!(save_provider(home.path(), request).is_err(), "{model:?}");
+        }
+        assert_eq!(provider_settings(home.path()).unwrap().default, settings.default);
     }
 
     #[test]

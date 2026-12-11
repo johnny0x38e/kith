@@ -558,7 +558,7 @@ pub trait Provider: Send + Sync {
 
 ### 10.1 聚合 provider（计划，K-160–K-164，2026-12-11 决定）
 
-> 现状：只有 OpenAI-compatible、DeepSeek、Anthropic 三个适配器和写死的 provider 目录；模型 ID 不能含 `/`，适配器不能加自定义 header，也不会动态拉取模型列表。下面是计划。
+> 现状：只有 OpenAI-compatible、DeepSeek、Anthropic 三个适配器和写死的 provider 目录；模型 ID 支持内含 `/`，适配器不能加自定义 header，也不会动态拉取模型列表。下面是计划。
 
 - **为什么要做**：Command Code、OpenRouter、OpenCode Zen / Go 这类聚合服务用一个 key 提供很多模型，而且**按模型区分协议**。Command Code 的 12 个 Claude 模型只能走 `/provider/v1/messages`（Anthropic Messages），发到 chat completions 会返回 400；其余约 103 个模型走 `/provider/v1/chat/completions`。OpenRouter 的所有聊天模型都能走 chat completions。Zen 和 Go 的文档说其他协议也能用（由 Console 转换），尚未实测。（2026-12-11 调研，来源是各家文档和实际的 `GET /models` 响应。）
 - **预设表 `ProviderPreset`**（编译进二进制的常量表），一行一个聚合商：id、显示名、`api_key_env`、各协议的 base URL、模型列表地址和解析方式（Command Code 的 `supported_endpoints`、Zen / Go 的 `api` / `recommended_api`、OpenRouter 的 `endpoints`）、额外 header（OpenRouter 的应用标识、Go 的 `x-opencode-session`）、Messages 协议的鉴权头（`x-api-key` 或 Bearer）、路由方式（按模型选协议，或只走 chat）。
