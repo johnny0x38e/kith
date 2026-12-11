@@ -431,6 +431,7 @@ stateDiagram-v2
 ```
 
 - 插件目录 `~/.kith/plugins/<id>/plugin.toml`；`notify` 监听变更或 `kith plugin reload <id>`。
+- Windows 上运行中的插件会占用自己的目录（工作目录，以及放在目录内的可执行文件），无法直接删除；要先停用或卸载插件，再删目录。
 - **原子替换**：新实例 `activate` 成功 → 生成新的 `ToolRegistry` generation → 原子切换；进行中的 turn 持有旧 snapshot，旧实例在在途调用排空或超时后才 `deactivate`。
 - 启用与停用：插件可按全局和按项目开启、关闭，工作模式（编码模式 / 办公模式）是预设，见 §9.5；不再按 workspace / user / profile 分层。
 - 崩溃隔离：进程插件崩溃只让其工具返回 `Unavailable`；指数退避重启；超过阈值标 `Failed` 并通知。

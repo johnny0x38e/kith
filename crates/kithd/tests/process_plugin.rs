@@ -445,6 +445,11 @@ async fn test_directory_watcher_discover_auto_reload_broken_manifest_and_uninsta
     assert_eq!(out3.content, "v2:still-v2");
 
     // 5. Remove the plugin directory -> watcher unloads it and clears the active snapshot.
+    // On Windows a running plugin keeps its directory as the working directory, and Windows
+    // refuses to delete a directory that is in use, so disable the plugin first there.
+    if cfg!(windows) {
+        mgr.disable(&PluginId::new("beta")).await.unwrap();
+    }
     std::fs::remove_dir_all(plugins_dir.join("beta")).unwrap();
     wait_for_event(
         &mut events,

@@ -35,6 +35,13 @@
 
 ## 2026-12-11
 
+### Windows CI：插件目录监听测试
+
+- GitHub Actions 在 `f51da05` 上只有 `windows-latest` 失败：`crates/kithd/tests/process_plugin.rs` 第 5 步在 beta 仍为 Active 时删除它的目录，Windows 返回错误码 32（文件被占用）。原因是进程插件以插件目录为工作目录启动，Windows 不允许删除正在被进程当作工作目录的目录；Unix 没有这个限制。
+- 测试只在 Windows 上先 `disable` beta，等子进程退出后再删目录，随后的 `Uninstalled` 事件和空快照断言两个平台保持一致；Unix 仍测试直接删除运行中的插件。`process_plugin.rs` 里其余测试没有删除或改名运行中插件目录的操作。
+- `docs/architecture.md` §9.4 补一句：Windows 上要先停用或卸载插件，再删它的目录。
+- 下一步：推送后确认 Windows CI 通过，再与 Johnny 对齐 K-158、Q1 或 Q8 的设计。
+
 ### K-141：Skills、自定义 subagent 与斜杠命令（`42ad7d9`）
 
 - **设计确认（Johnny，2026-12-11）**：同时扫描 `KITH_HOME/{skills,agents,commands}` 与项目 `.kith/`，并只读兼容 `.agents/skills` 与 `.claude/{skills,agents,commands}`（优先级 `.kith > .agents/.claude > KITH_HOME`）；增加内置只读 R0 工具 `skill({ name })` 按需读取全文；在 `kithd` 的 `send_message` / `steer` / `send_now` 服务端统一展开自定义 `/<cmd> [args]`（支持 `$ARGUMENTS`）。
