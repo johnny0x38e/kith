@@ -413,6 +413,70 @@ async fn http_round_trip_sends_auth_and_body_and_parses_stream() {
 }
 
 #[tokio::test]
+async fn aggregator_discovers_routes_caches_and_sends_bearer_auth() {
+    use kith_core::provider::aggregator::AggregatorProvider;
+    let list = br#"{"data":[{"id":"claude-test","context_length":200000,"supported_endpoints":["/messages"]},{"id":"vendor/chat","supported_endpoints":["/chat/completions"]}]}"#;
+    let messages = include_bytes!("fixtures/anthropic/thinking_tool_calls.sse");
+    let (base, cap) = fake_server(vec![
+        Reply { status: 200, headers: vec![("Content-Type", "application/json")], body: list.to_vec() },
+        sse(fixture("thinking_tool_calls.sse")),
+        sse(messages.to_vec()),
+        Reply { status: 503, headers: vec![], body: Vec::new() },
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("models-commandcode.json");
+    let p = Arc::new(
+        AggregatorProvider::new(
+            "commandcode".into(),
+            format!("{base}/provider/v1"),
+            "test-key".into(),
+            Default::default(),
+            Some(cache.clone()),
+        )
+        .with_headers(vec![("x-test-provider".into(), "custom".into())]),
+    );
+    let tape = tmp.path().join("recording.json");
+    let recorder = kith_core::provider::CassetteProvider::record(p.clone(), &tape, vec!["test-key".into()]);
+    let mut recorded = Vec::new();
+    for model in ["vendor/chat", "claude-test"] {
+        let mut request = req(vec![], ThinkingMode::Off);
+        request.model = model.into();
+        let events: Vec<_> = recorder.stream(request).await.unwrap().collect().await;
+        assert!(events.iter().any(|event| matches!(event, Ok(ProviderEvent::ToolCall { .. }))));
+        recorded.push(events.into_iter().map(Result::unwrap).collect::<Vec<_>>());
+    }
+    let replay = kith_core::provider::CassetteProvider::replay(&tape).unwrap();
+    assert!(!std::fs::read_to_string(&tape).unwrap().contains("test-key"));
+    for (index, model) in ["vendor/chat", "claude-test"].into_iter().enumerate() {
+        let mut request = req(vec![], ThinkingMode::Off);
+        request.model = model.into();
+        let events = replay
+            .stream(request)
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(events, recorded[index]);
+    }
+    assert!(cache.exists());
+    assert_eq!(p.refresh_models(true).await.len(), 2);
+    let requests = cap.lock().unwrap();
+    assert!(requests[0].0.starts_with("GET /provider/v1/models "));
+    assert!(!requests[0].0.to_lowercase().contains("authorization:"));
+    assert!(requests[1].0.starts_with("POST /provider/v1/chat/completions "));
+    assert!(requests[2].0.starts_with("POST /provider/v1/messages "));
+    for (headers, _) in &requests[1..3] {
+        assert!(headers.to_lowercase().contains("authorization: bearer test-key"));
+        assert!(headers.to_lowercase().contains("x-test-provider: custom"));
+        assert!(!headers.to_lowercase().contains("x-api-key:"));
+    }
+}
+
+#[tokio::test]
 async fn http_error_statuses_surface_as_provider_errors() {
     let err = |status, headers| Reply { status, headers, body: br#"{"error":{"message":"nope"}}"#.to_vec() };
     let (base, _) = fake_server(vec![err(401, vec![]), err(402, vec![]), err(429, vec![("Retry-After", "7")])]).await;

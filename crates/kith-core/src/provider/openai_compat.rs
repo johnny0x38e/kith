@@ -93,11 +93,17 @@ impl fmt::Debug for CompatConfig {
 pub struct OpenAiCompatProvider {
     cfg: CompatConfig,
     client: reqwest::Client,
+    headers: Vec<(String, String)>,
 }
 
 impl OpenAiCompatProvider {
     pub fn new(cfg: CompatConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new() }
+        Self { cfg, client: reqwest::Client::new(), headers: Vec::new() }
+    }
+
+    pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.headers = headers;
+        self
     }
 
     pub fn config(&self) -> &CompatConfig {
@@ -124,6 +130,9 @@ impl Provider for OpenAiCompatProvider {
         let mut http = self.client.post(self.url()).json(&body);
         if let Some(key) = &self.cfg.api_key {
             http = http.bearer_auth(key);
+        }
+        for (name, value) in &self.headers {
+            http = http.header(name, value);
         }
         let resp = http.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
         let status = resp.status();

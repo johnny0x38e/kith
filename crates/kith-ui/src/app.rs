@@ -452,6 +452,19 @@ impl AppView {
                 }
             }
             UiUpdate::ProviderSettings(settings) => self.providers = settings,
+            UiUpdate::ProviderModelsRefreshed(result) => match result {
+                Ok(settings) => {
+                    self.providers = settings;
+                    if let Some(page) = &mut self.settings {
+                        page.provider_message = None;
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.provider_message = Some(message);
+                    }
+                }
+            },
             UiUpdate::ProviderSaved(result) => match result {
                 Ok(settings) => {
                     self.providers = settings;
