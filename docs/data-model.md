@@ -108,13 +108,14 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 - kithd 创建和恢复会话时从 `permission_rules` 读取 global / project / session 三层规则；「总是允许」写入所选层，重启后仍生效。`GET /v1/rules` 可查看，`DELETE /v1/rules/{id}` 可删除。
 - 文件工具按项目根和规范化路径评估风险：项目根外读写为 R2，受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入为 R3，仍需审批或显式规则。
 
-## 6.1 工作模式与插件开关（2026-12-09 提出，设计待详细讨论）
+## 6.1 工作模式与插件开关（K-158，2026-12-11 设计已定）
 
-- **工作模式** `WorkMode`（`coding` 编码模式 / `office` 办公模式）与权限模式 `PermissionMode` 是两个不同的概念，命名区分开。
-- **模式是共享能力之上的过滤器**：共享核心（基础工具、MCP server、skills、会话历史和记忆）两种模式都用；编码模式（默认）再打开编辑类工具和 diff 相关能力，办公模式再打开办公插件和对应的提示词段。
-- 会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`）。会话内切换模式保留会话历史和共享状态，只改变之后发送的工具 schema 和提示词段。
-- 插件、MCP server 和 skills 的开关按全局（`plugins`）和项目（项目级覆盖）保存，各有自己的启用状态；工作模式可以给默认值，但不绑定它们。生效状态 = 共享核心 + 模式附加项 + 单独开关的覆盖。具体优先级、表结构和会话中途切换的语义待讨论，见 architecture §9.5。
-- K-120 的 schema 草案为这些列和项目级开关预留；K-159 切换迁移。
+- **工作模式** `WorkMode`（`coding` 编码模式 / `office` 办公模式）与权限模式 `PermissionMode` 是两个不同的概念，命名区分开。会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`），新会话缺省用项目默认，子会话继承父会话。
+- **模式只决定插件默认开关和 system prompt 的模式段**（D2）：不去掉任何内置工具。插件 manifest 用 `work_modes` 声明在哪些模式下默认开启，缺省两种模式都开。
+- **开关三态覆盖**（D1）：`生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认`。全局开关存 `plugins.enabled`（可空：NULL = 不设置，0 / 1 = 显式关 / 开）；项目覆盖存 `project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。`builtin.memory` 不进这套开关。
+- **会话内切换模式**（D6）：写 `sessions.work_mode`，追加 `work_mode_change` entry（payload `{"mode": ...}`），发 `WorkModeChanged` 事件；历史和共享状态保留，下一个 turn 起工具、提示词段按新模式算，并给模型加一行说明。
+- **skills 开关**（D4）：第二批（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，本轮不建表。
+- **迁移**：开发期直接改 `0001_init.sql`，不提供旧库迁移；本地开发库删掉重建。
 
 ## 7. owner 配置（`config.toml`，文件为准已确认）
 
@@ -135,20 +136,21 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 ## 8. 表结构（目标）
 
-单用户 schema 在 `crates/kith-store/migrations/0001_init.sql`，运行时和测试均使用它。开发阶段不处理旧库迁移；首个发布版前可以原地修改。工作模式和项目插件开关的具体存储仍须在 K-158 讨论。
+单用户 schema 在 `crates/kith-store/migrations/0001_init.sql`，运行时和测试均使用它。开发阶段不处理旧库迁移；首个发布版前可以原地修改。工作模式和插件开关的存储见 §6.1（K-158）。
 
 | 表                                 | 关键列                                                                                                                                                         | 说明                                                                  |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `projects`                         | `id, root_path (UNIQUE), name, default_work_mode, created_at, last_used_at`                                                                                    | 一个代码目录；子目录和 worktree 的会话归到同一个项目（规则见 K-128）  |
 | `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 已加入                                         |
-| `entries`                          | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | 不变                                                                  |
+| `entries`                          | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | `kind` 增加 `work_mode_change`（K-158）                               |
 | `session_events`                   | `session_id, seq, ts, payload`                                                                                                                                 | 不变                                                                  |
 | `session_queue`                    | steering 与排队消息                                                                                                                                            | 不变（去掉身份列）                                                    |
 | `permission_rules`                 | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                                  | 见 §6                                                                 |
 | `tool_calls`                       | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | 去掉 `workspace_id / user_id / profile_id`；仍追加式                  |
 | `usage_records`                    | `session_id, project_id, model, input / output / cache_read / cache_write / reasoning_tokens, cost`                                                            | 追加式；`cost` 已加入                                                 |
 | `memories` + `memories_fts`        | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                               | `CHECK`：global 层 `project_id` 为空，project 层不为空                |
-| `plugins`                          | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                               | 合并原 `plugin_enablement`                                            |
+| `plugins`                          | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                               | 合并原 `plugin_enablement`；`enabled` 可空（K-158）                   |
+| `project_plugin_overrides`         | `project_id, plugin_id, enabled`                                                                                                                               | 项目级插件开关覆盖，行不存在 = 不设置（K-158）                        |
 | `plugin_kv`                        | `plugin_id, key, value`                                                                                                                                        | 去掉 `workspace_id`                                                   |
 | `credentials`                      | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，见 §2                                                         |
 | `checkpoints` + `checkpoint_files` | `id, session_id, turn, entry_id, prompt_preview, restored_at`；`path, existed, too_large, before_content, after_hash`                                          | 按 turn 记录 `write`/`edit` 写前快照与写后哈希，支持安全回退（K-140） |
@@ -175,6 +177,18 @@ M3.5 已完成。文件工具的路径边界已实现（K-133）。
 | P5  | 插件机制保留（进程插件、RPC、hooks）；办公类插件（文档、浏览器和桌面控制、定时任务）仍要做，但是可选、非内置的插件，能开启和关闭，关闭时不进入 LLM 上下文                                                                                                                                                                                                                     |
 | P6  | Web 客户端保留，用途是远程访问自己的 kithd；Web 鉴权保留，改为单 owner                                                                                                                                                                                                                                                                                                        |
 | P7  | 两个工作模式：编码模式（默认）和办公模式。模式是共享能力之上的过滤器：共享核心（基础工具、MCP、skills）两种模式都用，每个模式再打开自己的附加项；MCP 和 skills 有自己的开关，不绑定模式；用户可在模式之上单独开关插件；模式按会话选择，项目可设默认；会话内切换保留历史和共享状态。代码命名 `WorkMode`，与权限模式 `PermissionMode` 区分。**设计待详细讨论后再动手**（K-158） |
+
+### 2026-12-11（Johnny，K-158 工作模式与插件开关）
+
+| #   | 决定                                                                                          |
+| --- | --------------------------------------------------------------------------------------------- |
+| D1  | 插件生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认，三态；不做会话级覆盖                             |
+| D2  | 办公模式不去掉任何内置工具；模式只影响插件默认开关和 system prompt                            |
+| D3  | 插件进程在 turn 开始时按需启动，只启动对该会话生效的插件；启动失败不让 turn 失败，发可见通知  |
+| D4  | skills 开关存数据库 `skill_overrides`，第二批做                                               |
+| D5  | 按需加载这次一起做：先给模型插件清单，用 `plugin_load` 加载完整工具定义                       |
+| D6  | 切换模式写一条 `work_mode_change` 记录和 `WorkModeChanged` 事件，下一个 turn 给模型加一行说明 |
+| D7  | 项目声明的 MCP server 等永不自动启动；开发期 schema 原地改，不做旧库迁移                      |
 
 ### 旧决定项的去向
 

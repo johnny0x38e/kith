@@ -439,25 +439,21 @@ stateDiagram-v2
 
 > **现状（K-084）**：`kithd::plugins` 已实现 `notify` 目录监听（带防抖与目录指纹比对）、turn 起始快照与租约排空、以及空闲与调用期崩溃检测和指数退避自动重启（`RestartPolicy` / `PluginLifecycleEvent`）；按项目开关与工作模式过滤由 K-158 实现。
 
-### 9.5 工作模式与插件开关（2026-12-09 提出，设计待详细讨论）
+### 9.5 工作模式与插件开关（K-158，2026-12-11 设计已定）
 
-> **状态：设计待详细讨论后再动手。** 下面是方向，不是最终设计。对应任务 K-158。
+> **状态**：Johnny 于 2026-12-11 确认 D1–D6，分 K-158a–f 实现；skills 开关（`skill_overrides`）是第二批 K-158g。
 
-- **两个工作模式**：编码模式（coding）和办公模式（office）。代码层面的类型建议叫 `WorkMode`（取值 `coding | office`），与权限模式 `PermissionMode`（Manual / Auto / Plan …）**区分命名，不能混用**。CLI 已有 `--mode` 表示权限模式，工作模式的参数要用别的名字，例如 `--work-mode coding|office`。
-- **模式是共享能力之上的过滤器，不是两套独立的栈。** 一套共享核心能力两种模式都用，每个模式再打开一组自己的附加项：
-    - **共享核心**：基础工具（如 read、glob、grep、`ask_user`、`todo`、`web_fetch`，bash 大概率也在内）、MCP server、skills，以及会话历史和记忆。
-    - **编码模式的附加项**：编辑类工具（write / edit，以及以后的 patch）和 diff 相关的能力。**编码模式是默认。**
-    - **办公模式的附加项**：办公插件（文档、浏览器和桌面控制、定时任务）和对应的提示词段。办公模式下，编码专用的附加内容在合适的地方裁掉。
-    - 有些工具两种模式都用，所以「共享」和「模式专属」的划分要逐个工具确定，见下面「待讨论」。
-- **MCP server 和 skills 有自己的开关**：可以按全局或按项目开启、关闭。工作模式可以给它们设默认值，但它们不绑定某个模式，两种模式都能加载，切换模式时保持不变。
-- **单独开关**：用户可以在模式之上单独开启或关闭某个插件。生效状态 = 共享核心 + 模式附加项 + 单独开关的覆盖。
-- **作用范围**：模式按**会话**选择，项目可以设**默认工作模式**。插件、MCP server 和 skills 的开关可按**全局**和**项目**保存，项目覆盖全局。
-- **入口**：桌面端和 Web 端显示当前工作模式并可切换；CLI 也能指定。
-- **会话内切换模式**：保留会话的历史和共享状态（历史消息、记忆、MCP 连接、已加载的 skills）。切换只改变从那以后发给模型的工具 schema 和提示词段。
-- **零上下文开销**：关闭的插件（无论是模式没启用还是被单独关掉）不向 LLM 上下文加入任何工具 schema、提示词或 skills，也不被启动。办公插件是**可选、非内置**的插件，不是核心。
-- **生效时机**：切换模式或开关后从下一个 turn 起生效，尽量不重启 kithd；进行中的 turn 保持开始时的快照。
-- **按需加载**（可选）：可以先只给模型一份简短的插件清单，用到时再加载完整定义，进一步减轻上下文压力。
-- **待讨论**：哪些工具属于共享核心、哪些属于某个模式（bash 是否共享）；模式与单独开关的优先级和存储；办公模式下裁掉哪些编码附加内容；工作模式和权限模式在界面上怎么区分显示。
+- **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话缺省用项目默认（`projects.default_work_mode`，缺省 `coding`）。子会话继承父会话的模式。
+- **模式只影响两件事（D2）**：① 插件的默认开关（manifest `work_modes`，缺省两种模式都开）；② system prompt 里的一小段模式说明。**办公模式不去掉任何内置工具**，write / edit / bash 两种模式都有。
+- **生效规则（D1，三态覆盖）**：`effective = 项目覆盖 ?? 全局覆盖 ?? manifest.work_modes 含当前模式`。每层都是「开 / 关 / 不设置」，不做会话级覆盖。内置记忆插件 `builtin.memory` 不进这套开关（由 `config.toml` 的 `[memory] enabled` 控制）。
+- **按需启动（D3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
+- **快照**：插件快照按插件分片（带 plugin id），turn 开始时只为生效的分片取租约，再并进这个 turn 的 `Agent`。进行中的 turn 保持开始时的快照；开关、模式和项目覆盖的改动从下一个 turn 起生效，不用重启 kithd。
+- **零上下文开销**：不生效的插件不贡献工具 schema、提示词段、skills 或 hooks，也不被启动（集成测试用请求体断言验证）。
+- **按需加载（D5）**：插件缺省 `load = "on_demand"`：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。
+- **切换模式（D6）**：`PUT /v1/sessions/{id}/work-mode` 写 `sessions.work_mode`，追加 `work_mode_change` entry，发持久事件 `WorkModeChanged`；下一个 turn 开始时向上下文追加一行说明。历史完整保留；历史里已不可用的工具调用照原样回放，模型再调用会得到配对的 `unknown tool` 结果。
+- **项目声明的插件**：项目目录里声明的 MCP server 等（K-087 以后）永不自动启动，必须 owner 显式开启（项目覆盖为开）。
+- **入口**：`kith run|chat --work-mode`、`kith chat` 的 `/work-mode`、`kith plugin list|enable|disable|reset [--project]`、`kith project mode`；桌面和 Web 的会话头部模式切换、设置页插件分区；`GET /v1/sessions/{id}/context` 返回下一个 turn 会发给模型的工具、提示词段、skills 和粗略 token 数。
+- **存储**：`plugins.enabled` 可空（NULL = 跟随模式默认）；`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置。开发期直接改 `0001_init.sql`，不提供旧库迁移，本地开发库要删掉重建。
 
 ### 9.6 MCP
 
@@ -558,7 +554,7 @@ erDiagram
 | `tool_calls`                       | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | **每次工具调用一行**（含被拒绝的）；追加式，完成一次后不可改；取代原来的 `audit_log` |
 | `usage_records`                    | `session_id, project_id, model, input/output/cache_read/cache_write/reasoning_tokens, cost`                                                                    | 已接入运行时；按会话 / 项目 / 总体汇总                                               |
 | `memories` + `memories_fts`        | `scope('global','project'), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                           | FTS5 trigram；`CHECK` 保证 scope 与 `project_id` 一致                                |
-| `plugins` / `plugin_kv`            | manifest、已授予能力、全局是否启用、插件私有 KV；另有按项目的开关覆盖（表名待定，K-158）                                                                       | 没有按 workspace / user 的启用作用域                                                 |
+| `plugins` / `plugin_kv`            | manifest、已授予能力、全局开关（`enabled` 可空，NULL 跟随模式默认）、插件私有 KV；按项目的开关覆盖在 `project_plugin_overrides`（K-158）                       | 没有按 workspace / user 的启用作用域                                                 |
 | `credentials`                      | `kind('password','device'), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，供口令登录和设备令牌用（K-079、K-145）                                       |
 | `checkpoints` + `checkpoint_files` | `id, session_id, turn, entry_id, prompt_preview, restored_at`；`path, existed, too_large, before_content, after_hash`                                          | 按 turn 记录 `write`/`edit` 写前快照与写后哈希，支持无冲突文件回退（K-140）          |
 | `schema_migrations`                | `version`                                                                                                                                                      |                                                                                      |
@@ -848,7 +844,7 @@ crates/kith-i18n/
 | Subagent              | §5        | `kith_core::subagent`、`kith_core::extensions`                                        | 深度 1、并发、结构化返回、`agents/*.md` 自定义 agent 与子会话持久化已实现（K-141）                                | 返回检查与 resume                                                          | K-028、K-090、K-108、K-141                                                |
 | 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现；Auto 降级为 Manual                                                            | Auto 分类器（K-088）                                                       | K-020、K-062、K-132、K-133、K-138、K-088                                  |
 | 工具                  | §8        | `kith-tools`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`                  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护与按 turn 检查点撤销已实现                   | 保持不变                                                                   | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142                      |
-| 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | 未实现                                                                                                            | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                     |
+| 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | 设计已定（2026-12-11），实现中                                                                                    | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                     |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 enable / disable 未持久化 | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149      |
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                  | 未实现                                                                                                            | MCP server 作为 Process 插件，有自己的开关                                 | K-087、K-156                                                              |
 | Skills                | §9.7      | `kith_core::extensions`、`kith_protocol::extensions`、`kithd`、`kith`、`kith-ui`      | 全局与项目（`.kith` / `.agents` / `.claude`）加载、`skill` 工具按需读全文与斜杠命令展开已实现（K-141）            | 按全局和按项目的开关                                                       | K-141、K-158                                                              |
