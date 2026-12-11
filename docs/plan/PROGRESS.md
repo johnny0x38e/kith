@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-140：文件改动检查点与撤销
+### K-140：文件改动检查点与撤销（`c0198e4`）
 
 - **设计确认（Johnny，2026-12-11）**：采用工具写前快照（只捕获 `write` / `edit` 改到的文件，不追踪 `bash` 副作用）；回退只恢复磁盘文件、保留对话历史；回退前检测到用户外部改动时整次中止并列出冲突文件，不覆盖。
 - `kith-protocol` 新增 `CheckpointId` 与 `checkpoint` 线上传输类型；`kith-core::checkpoint` 实现 `CheckpointStore`、`TurnCheckpointRecorder`、`plan_restore` 与 `apply_restore`，在 `Agent` 执行 `write` / `edit` 之前记录 turn 内首次改动前的原文件（上限 10 MiB）与写后 SHA-256，并在同一 turn 的 subagent 写操作中共享记录器。
