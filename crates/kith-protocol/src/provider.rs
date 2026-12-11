@@ -11,6 +11,8 @@ pub fn is_valid_model_id(model: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelInfo {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
     pub context_window: u32,
     pub max_output: u32,
     pub supports_tools: bool,

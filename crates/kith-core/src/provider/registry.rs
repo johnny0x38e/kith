@@ -4,6 +4,7 @@
 //! environment variables holding API keys (`api_key_env`). Raw keys are read from the process
 //! environment at startup and are never written to SQLite or formatted in `Debug` output.
 
+use super::aggregator::{self, AggregatorProvider, ModelProtocol};
 use super::anthropic::{self, AnthropicProvider};
 use super::deepseek;
 use super::openai_compat::{CompatConfig, OpenAiCompatProvider, Quirks};
@@ -11,6 +12,7 @@ use super::{ChatRequest, ModelInfo, Provider, ProviderError, ProviderStream};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 pub const OPENAI_PROVIDER_ID: &str = "openai";
@@ -27,6 +29,12 @@ pub enum ProviderKind {
     Anthropic,
     Deepseek,
     OpenaiCompat,
+    Aggregator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOverride {
+    pub protocol: ModelProtocol,
 }
 
 fn default_require_api_key() -> bool {
@@ -37,6 +45,10 @@ fn default_require_api_key() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderEntryConfig {
     pub kind: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, ModelOverride>,
     /// Optional base URL override (required for custom OpenAI-compatible servers such as Ollama/vLLM).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -87,6 +99,8 @@ impl ProvidersConfig {
                 anthropic::PROVIDER_ID.into(),
                 ProviderEntryConfig {
                     kind: ProviderKind::Anthropic,
+                    preset: None,
+                    models: BTreeMap::new(),
                     base_url: non_empty(anthropic::BASE_URL_ENV),
                     api_key_env: Some(anthropic::API_KEY_ENV.into()),
                     default_model: Some(anthropic::MODEL_SONNET.into()),
@@ -103,6 +117,8 @@ impl ProvidersConfig {
                 deepseek::PROVIDER_ID.into(),
                 ProviderEntryConfig {
                     kind: ProviderKind::Deepseek,
+                    preset: None,
+                    models: BTreeMap::new(),
                     base_url: non_empty(deepseek::BASE_URL_ENV),
                     api_key_env: Some(deepseek::API_KEY_ENV.into()),
                     default_model: Some(deepseek::MODEL_FLASH.into()),
@@ -119,6 +135,8 @@ impl ProvidersConfig {
                 OPENAI_PROVIDER_ID.into(),
                 ProviderEntryConfig {
                     kind: ProviderKind::OpenaiCompat,
+                    preset: None,
+                    models: BTreeMap::new(),
                     base_url: Some(non_empty(OPENAI_BASE_URL_ENV).unwrap_or_else(|| OPENAI_BASE_URL.into())),
                     api_key_env: Some(OPENAI_API_KEY_ENV.into()),
                     default_model: Some(OPENAI_DEFAULT_MODEL.into()),
@@ -204,13 +222,24 @@ impl ProviderRegistry {
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::from_config_with_env_and_cache(cfg, env, None)
+    }
+
+    pub fn from_config_with_env_and_cache<F>(
+        cfg: &ProvidersConfig,
+        env: F,
+        cache: Option<&Path>,
+    ) -> Result<Self, ProviderError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         if cfg.providers.is_empty() {
             return Ok(Self::unconfigured());
         }
 
         let mut providers: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
         for (name, entry) in &cfg.providers {
-            let provider = build_provider(name, entry, &env)?;
+            let provider = build_provider(name, entry, &env, cache)?;
             providers.insert(name.clone(), provider);
         }
 
@@ -289,10 +318,16 @@ fn default_model_for_kind(kind: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => anthropic::MODEL_SONNET,
         ProviderKind::Deepseek => deepseek::MODEL_FLASH,
         ProviderKind::OpenaiCompat => OPENAI_DEFAULT_MODEL,
+        ProviderKind::Aggregator => aggregator::COMMANDCODE_DEFAULT_MODEL,
     }
 }
 
-fn build_provider<F>(name: &str, entry: &ProviderEntryConfig, env: &F) -> Result<Arc<dyn Provider>, ProviderError>
+fn build_provider<F>(
+    name: &str,
+    entry: &ProviderEntryConfig,
+    env: &F,
+    cache: Option<&Path>,
+) -> Result<Arc<dyn Provider>, ProviderError>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -300,6 +335,7 @@ where
         ProviderKind::Anthropic => anthropic::API_KEY_ENV,
         ProviderKind::Deepseek => deepseek::API_KEY_ENV,
         ProviderKind::OpenaiCompat => OPENAI_API_KEY_ENV,
+        ProviderKind::Aggregator => aggregator::COMMANDCODE_API_KEY_ENV,
     });
     let api_key = env(key_env).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     if entry.require_api_key && api_key.is_none() {
@@ -324,6 +360,25 @@ where
                 CompatConfig { id: name.to_string(), base_url, api_key, models: Vec::new(), quirks: Quirks::generic() };
             Ok(Arc::new(OpenAiCompatProvider::new(cfg)))
         }
+        ProviderKind::Aggregator => {
+            let preset = entry
+                .preset
+                .as_deref()
+                .and_then(aggregator::preset)
+                .ok_or_else(|| ProviderError::Other(format!("unknown aggregator preset for provider `{name}`")))?;
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(ProviderError::Other(format!("invalid provider id `{name}`")));
+            }
+            let base = entry.base_url.clone().unwrap_or_else(|| preset.base_url.into());
+            let overrides = entry.models.iter().map(|(id, entry)| (id.clone(), entry.protocol)).collect();
+            let cache_path = cache.map(|path| path.join(format!("models-{name}.json")));
+            let headers = preset.extra_headers.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
+            Ok(Arc::new(
+                AggregatorProvider::new(name.into(), base, api_key.unwrap_or_default(), overrides, cache_path)
+                    .with_headers(headers)
+                    .with_messages_bearer_auth(preset.messages_bearer_auth),
+            ))
+        }
     }
 }
 
@@ -339,6 +394,25 @@ mod tests {
             (Some("commandcode"), "deepseek/deepseek-v4-flash")
         );
         assert_eq!(parse_model_spec("deepseek-v4-flash"), (None, "deepseek-v4-flash"));
+    }
+
+    #[test]
+    fn aggregator_config_reads_preset_and_model_overrides() {
+        let cfg = ProvidersConfig::from_toml(
+            r#"
+            default = "commandcode/claude-model"
+            [providers.commandcode]
+            kind = "aggregator"
+            preset = "commandcode"
+            [providers.commandcode.models."claude-model"]
+            protocol = "messages"
+        "#,
+        )
+        .unwrap();
+        let provider = &cfg.providers["commandcode"];
+        assert_eq!(provider.preset.as_deref(), Some("commandcode"));
+        assert_eq!(provider.models["claude-model"].protocol, ModelProtocol::Messages);
+        assert!(ProviderRegistry::from_config_with_env(&cfg, |_| Some("test-key".into())).is_ok());
     }
     #[test]
     fn env_discovery_picks_deepseek_and_openai_without_leaking_keys() {

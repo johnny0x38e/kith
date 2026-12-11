@@ -140,6 +140,10 @@ impl FetchSse {
         self.json("GET", "/v1/providers", None).await
     }
 
+    pub async fn refresh_provider_models(&self, provider: &str) -> Result<ProviderSettings, ClientError> {
+        self.json("POST", "/v1/providers/models/refresh", Some(serde_json::json!({"provider": provider}))).await
+    }
+
     pub async fn save_provider(&self, request: &SaveProviderRequest) -> Result<ProviderSettings, ClientError> {
         let body = serde_json::to_value(request).map_err(|err| ClientError::Transport(err.to_string()))?;
         self.json("PUT", "/v1/providers", Some(body)).await

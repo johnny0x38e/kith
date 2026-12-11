@@ -72,6 +72,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
   config.toml                              owner 配置
   providers.toml                           provider 配置
   api_keys.toml                            API key（0600，不进版本控制）
+  cache/models-<provider_id>.json          聚合 provider 模型列表缓存（K-161）
   memory/MEMORY.md                         全局记忆镜像
   projects/<project_id>/
     memory/MEMORY.md                       项目记忆镜像
