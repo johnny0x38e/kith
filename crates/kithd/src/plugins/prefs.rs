@@ -163,6 +163,7 @@ mod tests {
             description: String::new(),
             work_modes: modes,
             load: Default::default(),
+            prompt: String::new(),
         }
     }
 

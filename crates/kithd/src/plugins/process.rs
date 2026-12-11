@@ -439,6 +439,7 @@ impl Plugin for ProcessPlugin {
             }
         }
 
+        let prompt = init_res.prompt.clone().filter(|p| !p.trim().is_empty());
         let mut hooks: Vec<Arc<dyn Hook>> = Vec::new();
         if ctx.granted.contains(&Capability::Hooks) && !init_res.hooks.is_empty() {
             hooks.push(Arc::new(ProcessHook {
@@ -462,7 +463,7 @@ impl Plugin for ProcessPlugin {
             }
         }
 
-        Ok(Contributions { tools, hooks, memory: None })
+        Ok(Contributions { tools, hooks, memory: None, prompt })
     }
 
     async fn deactivate(&self) -> Result<(), PluginError> {

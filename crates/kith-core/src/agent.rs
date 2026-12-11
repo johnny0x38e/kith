@@ -251,6 +251,8 @@ pub struct Agent {
     /// Their tools stay registered in `tools` but are left out of requests until loaded.
     pub plugin_catalog: Arc<Vec<PluginCatalogEntry>>,
     plugin_catalog_block: String,
+    /// Prompt sections of effective eager plugins, placed after the work-mode section (K-158).
+    pub plugin_prompt: String,
 }
 
 impl Agent {
@@ -282,6 +284,7 @@ impl Agent {
             turn_notes: Vec::new(),
             plugin_catalog: Arc::new(Vec::new()),
             plugin_catalog_block: String::new(),
+            plugin_prompt: String::new(),
         }
     }
 
@@ -756,6 +759,7 @@ impl Agent {
         let sections = [
             ("base", self.config.system_prompt.as_str()),
             ("work_mode", self.work_mode_prompt.as_str()),
+            ("plugin_prompts", self.plugin_prompt.as_str()),
             ("instructions", session.instructions.rendered()),
             ("skills", session.skills_block.as_str()),
             ("plugins", self.plugin_catalog_block.as_str()),

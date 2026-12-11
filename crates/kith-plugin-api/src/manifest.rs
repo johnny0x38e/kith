@@ -54,6 +54,10 @@ pub struct PluginManifest {
     /// `plugin_load` (default), or sent in full every turn (K-158 D5).
     #[serde(default)]
     pub load: PluginLoad,
+    /// Prompt section added while the plugin is effective: in the system prompt for eager plugins,
+    /// in the `plugin_load` result for on-demand ones (K-158).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +106,7 @@ mod tests {
             description: String::new(),
             work_modes: Vec::new(),
             load: PluginLoad::default(),
+            prompt: String::new(),
         };
         assert!(m.validate().is_ok());
         m.api_version = 99;

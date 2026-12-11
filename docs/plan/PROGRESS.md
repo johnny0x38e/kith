@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 116、doing 1、todo 27、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 117、doing 1、todo 26、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,14 @@
 ---
 
 ## 2026-12-11
+
+### K-158e：插件提示词段
+
+- `kith-plugin-api`：manifest 新增 `prompt`；`InitializeResult.prompt`、`Contributions.prompt`（有就覆盖 manifest）。
+- `kithd`：分片快照的 `PluginSlice.prompt`（去首尾空白，单个插件上限 16 KiB，超出截断并标注）；turn 开始时，on-demand 且有工具的插件把提示词段放进清单项，随 `plugin_load` 结果返回；eager 插件和没有工具的插件拼成 `## Plugin <id>` 段，放进 `Agent.plugin_prompt`（system prompt 里排在模式段之后，上下文视图里叫 `plugin_prompts`）。不生效的插件不出现。
+- **范围调整**：插件自带的 skills 目录没做。skills 注册表现在在会话加载时建一次，要支持插件 skills 得改成每个 turn 按生效插件重建索引，改动不小，挪到 K-158g（和 skills 开关一起做）。
+- 测试：`plugin_prompt` 优先级与截断单元测试；`process_plugin.rs` 端到端（eager 插件的 manifest 提示词进 system prompt；on-demand 插件 `initialize` 给的提示词只在 `plugin_load` 结果里出现；两者全局关闭后，新会话请求的 system 和 tools 里没有插件 id、提示词、`plugin_load` 或清单）。
+- 下一步：K-158d（桌面和 Web 界面）。
 
 ### K-158f：按需加载（插件清单与 `plugin_load`）（`2f288bf`）
 

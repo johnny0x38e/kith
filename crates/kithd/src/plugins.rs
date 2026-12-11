@@ -191,6 +191,23 @@ pub struct PluginSlice {
     pub manifest: PluginManifest,
     pub tools: Vec<Arc<dyn Tool>>,
     pub hooks: Vec<Arc<dyn Hook>>,
+    /// Prompt section (`initialize` result, else manifest `prompt`), capped; empty when none.
+    pub prompt: String,
+}
+
+/// Upper bound for one plugin's prompt section.
+pub const MAX_PLUGIN_PROMPT_BYTES: usize = 16 * 1024;
+
+fn plugin_prompt(manifest: &PluginManifest, contrib: &Contributions) -> String {
+    let raw = contrib.prompt.as_deref().unwrap_or(manifest.prompt.as_str()).trim();
+    if raw.len() <= MAX_PLUGIN_PROMPT_BYTES {
+        return raw.to_owned();
+    }
+    let mut end = MAX_PLUGIN_PROMPT_BYTES;
+    while !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[plugin prompt truncated]", &raw[..end])
 }
 
 struct SnapshotSlot {
@@ -653,6 +670,7 @@ impl PluginManagerInner {
                         manifest: entry.manifest.clone(),
                         tools: contrib.tools.clone(),
                         hooks: contrib.hooks.clone(),
+                        prompt: plugin_prompt(&entry.manifest, contrib),
                     },
                     counter: entry.lease_counter.clone(),
                 });
@@ -1558,5 +1576,32 @@ impl PluginHost for PluginManager {
         self.inner.refresh_from_dir().await;
         let guard = self.inner.entries.lock().await;
         guard.values().map(|e| (e.manifest.clone(), e.state)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(prompt: &str) -> PluginManifest {
+        serde_json::from_value(serde_json::json!({
+            "id": "acme", "name": "Acme", "version": "0.1.0", "api_version": 1,
+            "runtime": {"kind": "builtin"}, "capabilities": [], "description": "", "prompt": prompt
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn initialize_prompt_overrides_manifest_and_long_prompts_are_capped() {
+        let none = Contributions::default();
+        assert_eq!(plugin_prompt(&manifest("  from manifest \n"), &none), "from manifest");
+        let init = Contributions { prompt: Some("from initialize".into()), ..Contributions::default() };
+        assert_eq!(plugin_prompt(&manifest("from manifest"), &init), "from initialize");
+        assert_eq!(plugin_prompt(&manifest(""), &none), "");
+
+        let long = "界".repeat(MAX_PLUGIN_PROMPT_BYTES);
+        let capped = plugin_prompt(&manifest(&long), &none);
+        assert!(capped.ends_with("[plugin prompt truncated]"));
+        assert!(capped.len() <= MAX_PLUGIN_PROMPT_BYTES + 32);
     }
 }

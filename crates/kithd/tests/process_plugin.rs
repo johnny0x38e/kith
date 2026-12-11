@@ -55,6 +55,7 @@ fn main() {
         test_turns_start_only_effective_plugins_per_mode_and_project().await;
         test_toggle_api_context_view_and_zero_overhead_when_disabled().await;
         test_on_demand_plugin_is_listed_then_loaded_with_plugin_load().await;
+        test_plugin_prompt_sections_follow_load_mode_and_toggles().await;
     });
 }
 
@@ -81,6 +82,7 @@ fn run_test_plugin_server(mode: &str, extra: &[String]) {
                     name: Some("Acme Test".into()),
                     version: Some(mode.into()),
                     hooks: vec!["pre_tool_use".into()],
+                    prompt: (mode == "prompt-init").then(|| "INIT-PROMPT: call echo politely.".to_owned()),
                 })
                 .unwrap(),
             ),
@@ -237,8 +239,6 @@ fn write_plugin_manifest_with(
     load: PluginLoad,
     description: &str,
 ) {
-    let dir = plugins_dir.join(id);
-    std::fs::create_dir_all(&dir).unwrap();
     let manifest = PluginManifest {
         id: PluginId::new(id),
         name: format!("Plugin {id}"),
@@ -249,9 +249,34 @@ fn write_plugin_manifest_with(
         description: description.into(),
         work_modes,
         load,
+        prompt: String::new(),
     };
-    let text = toml::to_string(&manifest).unwrap();
+    write_manifest_file(plugins_dir, &manifest);
+}
+
+fn write_manifest_file(plugins_dir: &Path, manifest: &PluginManifest) {
+    let dir = plugins_dir.join(manifest.id.as_str());
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = toml::to_string(manifest).unwrap();
     std::fs::write(dir.join("plugin.toml"), text).unwrap();
+}
+
+fn test_manifest(id: &str, exe: &str, mode: &str, load: PluginLoad, prompt: &str) -> PluginManifest {
+    PluginManifest {
+        id: PluginId::new(id),
+        name: format!("Plugin {id}"),
+        version: "0.1.0".into(),
+        api_version: PLUGIN_API_VERSION,
+        runtime: PluginRuntime::Process {
+            command: exe.into(),
+            args: vec!["--kith-test-plugin-server".into(), mode.into()],
+        },
+        capabilities: vec![Capability::ProvideTools, Capability::Hooks],
+        description: format!("{id} plugin"),
+        work_modes: Vec::new(),
+        load,
+        prompt: prompt.into(),
+    }
 }
 
 async fn wait_for_event<F>(
@@ -1026,6 +1051,65 @@ async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
     let lazy = ctx.plugins.iter().find(|p| p.id.as_str() == "lazy").unwrap();
     assert!(lazy.running && lazy.on_demand && lazy.loaded);
     assert!(ctx.prompt_segments.iter().any(|s| s.name == "plugins"));
+
+    server.abort();
+    sessions.plugins().shutdown().await;
+}
+
+/// K-158e: an eager plugin's prompt goes into the system prompt, an on-demand plugin's prompt
+/// (here from `initialize`) comes back with `plugin_load`, and a disabled plugin adds neither.
+async fn test_plugin_prompt_sections_follow_load_mode_and_toggles() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    let dir = layout.plugins_dir();
+    write_manifest_file(&dir, &test_manifest("guide", &exe, "v1", PluginLoad::Eager, "MANIFEST-PROMPT: be brief."));
+    write_manifest_file(&dir, &test_manifest("helper", &exe, "prompt-init", PluginLoad::OnDemand, "ignored"));
+    let store = open_and_reconcile_store(tmp.path()).unwrap();
+    let token = load_or_create_token(tmp.path()).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("c1", "plugin_load", json!({"name": "helper"})),
+        FakeOutcome::text("loaded"),
+        FakeOutcome::text("after disable"),
+    ]));
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+
+    let s1 = client.create_session(kith_client::CreateSessionOpts::default()).await.unwrap();
+    let mut sub = client.subscribe_events(&s1.id, None).await.unwrap();
+    client.send_message(&s1.id, "go").await.unwrap();
+    collect_turn(&mut sub).await;
+    let reqs = provider.requests();
+    assert!(reqs[0].system.contains("## Plugin guide\nMANIFEST-PROMPT: be brief."));
+    assert!(!reqs[0].system.contains("INIT-PROMPT") && !reqs[0].system.contains("ignored"));
+    assert!(reqs[1].messages.last().unwrap().content.iter().any(|b| matches!(
+        b,
+        ContentBlock::ToolResult { content, is_error: false, .. } if content.ends_with("INIT-PROMPT: call echo politely.")
+    )));
+    let ctx = client.session_context(&s1.id).await.unwrap();
+    assert!(ctx.prompt_segments.iter().any(|s| s.name == "plugin_prompts" && s.text.contains("MANIFEST-PROMPT")));
+
+    // Disabled: no prompt section, no catalog entry, no tools.
+    client.set_plugin_global("guide", Some(false)).await.unwrap();
+    client.set_plugin_global("helper", Some(false)).await.unwrap();
+    let s2 = client.create_session(kith_client::CreateSessionOpts::default()).await.unwrap();
+    let mut sub2 = client.subscribe_events(&s2.id, None).await.unwrap();
+    client.send_message(&s2.id, "plain").await.unwrap();
+    collect_turn(&mut sub2).await;
+    let req = &provider.requests()[2];
+    let body = format!("{}\n{}", req.system, serde_json::to_string(&req.tools).unwrap());
+    for marker in ["MANIFEST-PROMPT", "guide", "helper", "plugin_load", "Available Plugins"] {
+        assert!(!body.contains(marker), "{marker} leaked: {body}");
+    }
 
     server.abort();
     sessions.plugins().shutdown().await;

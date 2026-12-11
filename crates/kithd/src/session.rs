@@ -471,6 +471,7 @@ impl LiveSession {
         }
         state.work_mode = mode;
         let mut catalog = Vec::new();
+        let mut prompts = Vec::new();
         for slice in &plugin_snap.plugins {
             for tool in &slice.tools {
                 agent.tools.register(Arc::clone(tool));
@@ -481,11 +482,14 @@ impl LiveSession {
                     id: slice.manifest.id.to_string(),
                     description: slice.manifest.description.clone(),
                     tools: slice.tools.iter().map(|t| t.spec().name).collect(),
-                    prompt: String::new(),
+                    prompt: slice.prompt.clone(),
                 });
+            } else if !slice.prompt.is_empty() {
+                prompts.push(format!("## Plugin {}\n{}", slice.manifest.id, slice.prompt));
             }
         }
         agent.set_plugin_catalog(catalog);
+        agent.plugin_prompt = prompts.join("\n\n");
         if let Some(hook) = &self.memory_pre_compact_hook {
             agent.hooks.push(Arc::clone(hook));
         }

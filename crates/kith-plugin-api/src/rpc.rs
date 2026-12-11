@@ -89,6 +89,9 @@ pub struct InitializeResult {
     /// Hook event suffixes the plugin wants to receive (e.g. `["pre_tool_use", "stop"]` or `["*"]`).
     #[serde(default)]
     pub hooks: Vec<String>,
+    /// Prompt section for the model; overrides the manifest `prompt` (K-158).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// Tool declaration returned by `tools.list`.

@@ -455,6 +455,7 @@ stateDiagram-v2
 - **按需启动（D3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知，下一个 turn 再试一次。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
 - **快照**：插件快照按插件分片（带 plugin id），turn 开始时只为生效的分片取租约，再并进这个 turn 的 `Agent`。进行中的 turn 保持开始时的快照；开关、模式和项目覆盖的改动从下一个 turn 起生效，不用重启 kithd。
 - **零上下文开销**：不生效的插件不贡献工具 schema、提示词段、skills 或 hooks，也不被启动（集成测试用请求体断言验证）。
+- **插件提示词段（K-158e）**：manifest 的 `prompt`，或 `initialize` 结果里的 `prompt`（有就覆盖 manifest），单个插件上限 16 KiB（超出截断并标注）。eager 插件和没有工具的插件放在 system prompt 的模式段之后（`## Plugin <id>`），on-demand 插件随 `plugin_load` 结果返回。插件自带的 skills 目录还没做：skills 注册表目前在会话加载时建一次，要改成每个 turn 按生效插件合并，和 K-158g 的 skills 开关一起做。
 - **按需加载（D5）**：插件缺省 `load = "on_demand"`：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。清单只列有工具的插件；子 agent 只列它的工具白名单里有的插件工具。历史里已不在 `tools` 里的工具调用照原样回放（Anthropic、OpenAI 兼容、DeepSeek 的请求构造有离线测试；Anthropic 要求带 tool_use 的请求必须有 `tools`，Agent 总会带内置工具，所以不会为空）。
 - **切换模式（D6）**：`PUT /v1/sessions/{id}/work-mode` 写 `sessions.work_mode`，追加 `work_mode_change` entry，发持久事件 `WorkModeChanged`；下一个 turn 开始时向上下文追加一行说明。历史完整保留；历史里已不可用的工具调用照原样回放，模型再调用会得到配对的 `unknown tool` 结果。
 - **项目声明的插件**：项目目录里声明的 MCP server 等（K-087 以后）永不自动启动，必须 owner 显式开启（项目覆盖为开）。

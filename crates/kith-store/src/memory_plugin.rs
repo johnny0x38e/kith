@@ -268,6 +268,7 @@ impl BuiltinMemoryPlugin {
             capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools, Capability::Hooks],
             work_modes: Vec::new(),
             load: kith_plugin_api::manifest::PluginLoad::Eager,
+            prompt: String::new(),
         };
         Self { manifest, provider }
     }
@@ -365,6 +366,7 @@ impl Plugin for BuiltinMemoryPlugin {
             tools: Vec::new(),
             hooks: Vec::new(),
             memory: Some(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>),
+            prompt: None,
         })
     }
 

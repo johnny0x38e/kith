@@ -37,6 +37,8 @@ pub struct Contributions {
     pub tools: Vec<Arc<dyn Tool>>,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub memory: Option<Arc<dyn MemoryProvider>>,
+    /// Prompt section for the model, overriding the manifest's `prompt` when set (K-158).
+    pub prompt: Option<String>,
 }
 
 /// Host services a plugin may call (all gated by granted [`Capability`]s).
