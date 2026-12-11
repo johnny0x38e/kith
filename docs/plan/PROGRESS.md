@@ -10,7 +10,7 @@
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
 - **任务数**：共 183 个，done 124、doing 1、todo 36、暂缓（blocked）11、已取消 11。
-- **K-087 进行中**：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，`just ci` 通过；实现提交 `51ac93f`、`b6724ae` 在 `feat/k-087-mcp`，等待合入后标记 `done`。
+- **K-087 进行中**：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入；实现提交 `51ac93f`、`b6724ae` 在 `feat/k-087-mcp`。PR 的 macOS 和 Ubuntu CI 已通过，Windows 测试因路径格式比较失败；已修正测试，等待重新验证。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -47,6 +47,7 @@
 - 全局插件 manifest 增加 `mcp_stdio` 运行时：MCP 握手、通知、工具分页、命名空间及调用结果转换；工具至少为 R2。mock 子进程测试覆盖握手、分页、通知、调用、错误和停用。取消调用时终止当前连接，避免剩余响应与下一次调用混淆。
 - 远程 HTTP 在独立适配器子进程中运行；Streamable HTTP 使用 MCP Rust SDK，旧式 HTTP+SSE 检查服务端给出的 POST 地址与原 URL 同源。header 和进程环境变量从环境或 `api_keys.toml` 读取，HTTP 禁止跟随重定向。
 - 项目声明按项目隔离，只接受所属项目的显式开关；全局启用或重载不能绕过。桌面和 Web 对项目声明只显示项目开关。
+- PR 的 Windows CI 在项目 MCP 工作目录测试失败：实际路径为普通格式，预期路径经过规范化后带 `\\?\` 前缀；测试改为分别规范化两边的路径后再比较。macOS 和 Ubuntu CI 通过，修复后的 Windows CI 待验证。
 - 验证：`just ci` 通过；模拟测试覆盖本地进程、两种 HTTP 传输、header、跨来源地址与重定向、项目授权和禁用后的模型请求。尚未连接真实 Context7 或其他远程 MCP 服务。
 - 下一步：合入 K-087 后，按顺序做 Command Code provider（K-160、K-161）。
 

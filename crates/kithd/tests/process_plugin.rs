@@ -465,7 +465,7 @@ async fn test_project_mcp_requires_explicit_enable() {
     client.send_message(&session.id, "on").await.unwrap();
     collect_turn(&mut events).await;
     assert!(marker.exists());
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), root.canonicalize().unwrap().to_string_lossy());
+    assert_eq!(std::fs::canonicalize(std::fs::read_to_string(&marker).unwrap()).unwrap(), root.canonicalize().unwrap());
     assert!(provider.requests()[1].tools.iter().any(|tool| tool.name == format!("{plugin_id}.echo")));
     client.set_project_plugin(&project, &plugin_id, Some(false)).await.unwrap();
     std::fs::remove_file(&marker).unwrap();
