@@ -9,8 +9,9 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 186 个，done 127、doing 1、todo 36、暂缓（blocked）11、已取消 11。
+- **任务数**：共 186 个，done 128、doing 0、todo 36、暂缓（blocked）11、已取消 11。
 - **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
+- **K-088 已完成**（`100ff9a`）：Auto 分类器支持独立模型与跨 provider；PR #7 三平台 CI 通过并已合入，真实模型验收待做。
 - **K-160 已完成**（`df71aac`）：模型 ID 支持内含 `/`，三平台 CI 通过并已合入 main。
 - **K-161 已完成**（`5ecaa31`）：Command Code 聚合 provider、动态模型列表和设置界面已接入；PR #5 三平台 CI 通过并已合入，Johnny 反馈试用没有问题。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
@@ -26,7 +27,7 @@
 
 **下一步**（2026-12-11 Johnny 定了顺序，见 [ROADMAP §2.5](ROADMAP.md#25-2026-12-11-johnny-的决定)）
 
-1. **K-088 Auto 分类器**，同时做 **OS 沙箱**（K-097–K-099，Q7 由 M5 提前到 M4）；改 core 行为前先确认设计。
+1. **OS 沙箱**（K-097–K-099，Q7 由 M5 提前到 M4）；K-088 已合入，真实模型验收待做。
 2. **交互优化批次** K-170–K-177（侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关、思考模式设置）。K-176 记忆开关和 K-177 思考模式的设计先和 Johnny 确认再动手。
 3. K-163 OpenRouter、K-164 OpenCode Zen / Go；然后是解除暂缓的 K-150 图片附件、K-154 完成通知，再往后是其余暂缓任务。
 4. K-158g（skills 开关）是 K-158 的第二批，顺序未定；M3 剩 K-061 内置终端（以后作为 K-171 的终端标签）和 K-070 UDS 监听（P2），排期靠后。
@@ -40,10 +41,10 @@
 
 ## 2026-12-11
 
-### K-088：Auto 分类器（进行中）
+### K-088：Auto 分类器（`100ff9a`）
 
 - 分类器可独立指定 `provider/model`，也可使用不同 provider；留空时使用当前会话的主模型。分类请求与对话隔离，仅包含用户消息和工具调用。
-- 调研 Claude Code、Codex、OpenCode 和 Gemini CLI 的审批方式，见 [auto-permissions.md](../research/auto-permissions.md)。离线测试和本地 `just ci` 通过，真实模型验收与 OS 沙箱仍待完成。
+- 调研 Claude Code、Codex、OpenCode 和 Gemini CLI 的审批方式，见 [auto-permissions.md](../research/auto-permissions.md)。离线测试、本地 `just ci` 和 PR #7 三平台 CI 通过并已合入；真实模型验收与 OS 沙箱仍待完成。
 
 ### K-161 合入收尾
 
