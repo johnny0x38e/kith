@@ -1,7 +1,7 @@
 # Kith 开发指南（AGENTS.md）
 
-> 给任何开发的人或工具：先读完本文件，再看 `docs/plan/PROGRESS.md` 的最新一条，就能接上进度。
-> 注意：运行任何构建、测试、lint 以及提交和推送的规则见 `AGENTS.local.md`（未纳入版本控制）。
+> - 给任何开发的人或工具：先读完本文件，再看 `docs/plan/PROGRESS.md` 的最新一条，就能接上进度。
+> - 注意：运行任何构建、测试、lint 以及提交和推送的规则见 `AGENTS.local.md`（未纳入版本控制）。
 
 ## 1. 项目简介
 
