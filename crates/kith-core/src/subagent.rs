@@ -96,6 +96,27 @@ pub fn tighten(parent: PermissionMode, requested: Option<PermissionMode>) -> Per
 }
 
 pub fn task_tool_spec() -> ToolSpec {
+    task_tool_spec_with_agents(&[])
+}
+
+pub fn task_tool_spec_with_agents(custom_agents: &[(String, String)]) -> ToolSpec {
+    let agent_desc = if custom_agents.is_empty() {
+        "explore | general | <custom>".to_owned()
+    } else {
+        let mut names = vec!["explore".to_owned(), "general".to_owned()];
+        let mut details = Vec::new();
+        for (name, desc) in custom_agents {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
+            }
+            if desc.is_empty() {
+                details.push(name.clone());
+            } else {
+                details.push(format!("{name} ({desc})"));
+            }
+        }
+        format!("{} — custom: {}", names.join(" | "), details.join("; "))
+    };
     ToolSpec {
         name: TASK_TOOL.into(),
         description: "Delegate a self-contained task to a sub-agent with its own context; returns its final summary."
@@ -103,7 +124,7 @@ pub fn task_tool_spec() -> ToolSpec {
         input_schema: json!({
             "type": "object",
             "properties": {
-                "agent": {"type": "string", "description": "explore | general | <custom>"},
+                "agent": {"type": "string", "description": agent_desc},
                 "prompt": {"type": "string"}
             },
             "required": ["prompt"]

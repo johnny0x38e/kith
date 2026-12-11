@@ -1505,3 +1505,130 @@ async fn checkpoints_capture_multi_turn_edits_block_on_external_conflict_and_res
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert!(snap.messages.iter().any(|m| m.text() == "turn 2 done"));
 }
+
+#[tokio::test]
+async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
+    use kith_protocol::extensions::{ExtensionScope, SessionExtensions};
+    use kith_store::layout::DataLayout;
+
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+
+    // Global skill (outside project_root), global agent (overridden by project), global command
+    std::fs::create_dir_all(home.path().join("skills/release")).unwrap();
+    std::fs::write(
+        home.path().join("skills/release/SKILL.md"),
+        "---\nname: release\ndescription: Global release checklist\n---\nRun cargo publish checklist\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/auditor.md"),
+        "---\ndescription: Global auditor\nmode: plan\ntools: [read]\n---\nGlobal auditor prompt\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("commands")).unwrap();
+    std::fs::write(
+        home.path().join("commands/review.md"),
+        "---\ndescription: Global review\n---\nGlobal review of $ARGUMENTS\n",
+    )
+    .unwrap();
+
+    // Project overrides under .kith/ and compat skill under .agents/skills/
+    std::fs::create_dir_all(work.path().join(".agents/skills/style")).unwrap();
+    std::fs::write(
+        work.path().join(".agents/skills/style/SKILL.md"),
+        "---\ndescription: Repo style guide\n---\nKeep functions small.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".kith/agents")).unwrap();
+    std::fs::write(
+        work.path().join(".kith/agents/auditor.md"),
+        "---\ndescription: Project security auditor\nmode: plan\ntools: [read, grep]\n---\nYou are the project auditor.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.path().join(".kith/commands")).unwrap();
+    std::fs::write(
+        work.path().join(".kith/commands/review.md"),
+        "---\ndescription: Project review\n---\nAudit $ARGUMENTS carefully\n",
+    )
+    .unwrap();
+
+    let provider = Arc::new(FakeProvider::new(vec![
+        // Main session step 1: invoke global skill (R0, no approval) + custom project subagent.
+        FakeOutcome::tools(vec![
+            ("s1".into(), "skill".into(), json!({"name": "release"})),
+            ("t1".into(), "task".into(), json!({"agent": "auditor", "prompt": "check lib"})),
+        ]),
+        // Custom subagent `auditor` turn
+        FakeOutcome::text("auditor found zero issues"),
+        // Main session step 2: final answer
+        FakeOutcome::text("review complete"),
+    ]));
+
+    let store = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.default_cwd = work.path().to_path_buf();
+    cfg.data_layout = Some(DataLayout::new(home.path()));
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+
+    let (status, body) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // 1. Inspect discovered extensions via HTTP and confirm precedence.
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}/extensions", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ext: SessionExtensions = serde_json::from_value(body).unwrap();
+    assert_eq!(ext.skills.len(), 2);
+    assert!(ext.skills.iter().any(|s| s.name == "release" && s.scope == ExtensionScope::Global));
+    assert!(ext.skills.iter().any(|s| s.name == "style" && s.source == ".agents/skills"));
+    assert_eq!(ext.agents.len(), 1);
+    assert_eq!(ext.agents[0].name, "auditor");
+    assert_eq!(ext.agents[0].description, "Project security auditor");
+    assert_eq!(ext.agents[0].scope, ExtensionScope::Project);
+    assert_eq!(ext.commands.len(), 1);
+    assert_eq!(ext.commands[0].name, "review");
+    assert_eq!(ext.commands[0].description, "Project review");
+    assert!(ext.commands[0].accepts_arguments);
+
+    // 2. Send `/review src/lib.rs` -> expanded server-side, loads global skill on demand, delegates to custom agent.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({ "text": "/review src/lib.rs" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&created.id).await;
+
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 3);
+
+    // Main request 0: compact skill index only (no full body), expanded slash command, `skill` + `task` tools present.
+    assert!(reqs[0].system.contains("# Available Skills"));
+    assert!(reqs[0].system.contains("Global release checklist"));
+    assert!(!reqs[0].system.contains("Run cargo publish checklist"));
+    assert_eq!(reqs[0].messages[0].text(), "Audit src/lib.rs carefully");
+    assert!(reqs[0].tools.iter().any(|t| t.name == "skill"));
+    let task_tool = reqs[0].tools.iter().find(|t| t.name == "task").unwrap();
+    assert!(task_tool.input_schema.to_string().contains("auditor"));
+
+    // Request 1 (subagent `auditor`): custom prompt and restricted tool allow-list (read, grep).
+    assert!(reqs[1].system.contains("You are the project auditor."));
+    let sub_tools: Vec<&str> = reqs[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(sub_tools.contains(&"read"));
+    assert!(sub_tools.contains(&"grep"));
+    assert!(!sub_tools.contains(&"write"));
+    assert!(!sub_tools.contains(&"bash"));
+
+    // Main request 2: received both the on-demand skill body and custom subagent summary.
+    let results = tool_results(&reqs[2].messages);
+    assert!(results.iter().any(|(err, text)| !err && text.contains("Run cargo publish checklist")));
+    assert!(results.iter().any(|(err, text)| !err && text.contains("auditor found zero issues")));
+}

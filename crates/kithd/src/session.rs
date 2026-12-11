@@ -11,6 +11,7 @@ use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
+use kith_core::extensions::ExtensionRegistry;
 use kith_core::permission::{Approver, PermissionEngine, Rule};
 use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
 use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
@@ -20,6 +21,7 @@ use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
+use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
@@ -399,6 +401,7 @@ struct TurnAgent {
 
 struct LiveSession {
     id: SessionId,
+    project_root: PathBuf,
     store: StoreHandle,
     hub: Arc<EventHub>,
     approvals: Arc<SessionApprover>,
@@ -891,11 +894,51 @@ impl SessionManager {
         });
     }
 
+    /// Discover skills, custom subagents, and custom slash commands visible to `session_id` (K-141).
+    pub async fn session_extensions(&self, session_id: &SessionId) -> Result<SessionExtensions, SessionError> {
+        let sid = session_id.clone();
+        let project_root = self
+            .inner
+            .store
+            .call(move |s| {
+                let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                let root = ProjectRepository::new(&s.conn)
+                    .get(&meta.project_id)?
+                    .map(|p| PathBuf::from(p.root_path))
+                    .or_else(|| meta.cwd.map(PathBuf::from));
+                Ok(root)
+            })
+            .await?
+            .unwrap_or_else(|| self.inner.config.default_cwd.clone());
+        let kith_home = self.home();
+        tokio::task::spawn_blocking(move || {
+            ExtensionRegistry::discover(kith_home.as_deref(), Some(&project_root)).summary()
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))
+    }
+
+    async fn expand_user_prompt(&self, live: &LiveSession, text: String) -> String {
+        if !text.trim_start().starts_with('/') {
+            return text;
+        }
+        let kith_home = self.home();
+        let project_root = live.project_root.clone();
+        let input = text.clone();
+        tokio::task::spawn_blocking(move || {
+            let reg = ExtensionRegistry::discover(kith_home.as_deref(), Some(&project_root));
+            reg.expand_slash_command(&input).map(|expanded| expanded.prompt).unwrap_or(input)
+        })
+        .await
+        .unwrap_or(text)
+    }
+
     /// Submit a user message. Starts a background turn immediately when the session is idle, or
     /// persists it in the follow-up queue when a turn is already running (L4).
     pub async fn send_message(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         self.maybe_generate_title(&live, &text).await;
+        let text = self.expand_user_prompt(&live, text).await;
 
         let started_now = {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -940,6 +983,7 @@ impl SessionManager {
     /// stranded.
     pub async fn steer(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
+        let text = self.expand_user_prompt(&live, text).await;
         let sid = session_id.clone();
         let now = now_ms();
         self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
@@ -965,6 +1009,7 @@ impl SessionManager {
     /// L4). If idle, starts a turn immediately.
     pub async fn send_now(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
+        let text = self.expand_user_prompt(&live, text).await;
         let sid = session_id.clone();
         let now = now_ms();
         self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
@@ -1626,7 +1671,8 @@ impl SessionManager {
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
         state.project_id = Some(meta.project_id.clone());
-        state.project_root = Some(project_root);
+        state.project_root = Some(project_root.clone());
+        state.kith_home = self.home();
         state.owner_config = config.clone();
         state.messages = messages;
         state.leaf = meta.leaf_entry_id.clone();
@@ -1648,6 +1694,7 @@ impl SessionManager {
 
         Arc::new(LiveSession {
             id: meta.id.clone(),
+            project_root,
             store: self.inner.store.clone(),
             hub,
             approvals,

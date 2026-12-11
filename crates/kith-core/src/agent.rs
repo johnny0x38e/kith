@@ -13,11 +13,13 @@ use crate::checkpoint::{
 use crate::compaction::{
     CompactionPolicy, SummarizeError, Summarizer, UNKNOWN_CONTEXT_WINDOW, compact, compact_at, strip_thinking,
 };
+use crate::extensions::{SKILL_TOOL, SkillTool};
 use crate::permission::{Approver, AutoApprover, ClassifierVerdict, Rule, Verdict};
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStop, RetryPolicy};
 use crate::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use crate::subagent::{
-    MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_DEPTH, SubagentResult, SubagentSpec, TASK_TOOL, task_tool_spec, tighten,
+    MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_DEPTH, SubagentResult, SubagentSpec, TASK_TOOL, task_tool_spec_with_agents,
+    tighten,
 };
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -341,6 +343,9 @@ impl Agent {
         session.turn_usage = Usage::default();
         session.turn_cost_usd = 0.0;
         session.refresh_instructions();
+        if session.depth == 0 {
+            session.refresh_extensions();
+        }
         self.refresh_memory_block(session).await;
         let turn_start = tokio::time::Instant::now();
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
@@ -666,10 +671,34 @@ impl Agent {
         Ok(())
     }
 
+    fn resolve_tool(&self, name: &str, session: &SessionState) -> Option<Arc<dyn Tool>> {
+        if let Some(tool) = self.tools.get(name) {
+            return Some(tool);
+        }
+        if name == SKILL_TOOL
+            && session.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner).has_skills()
+        {
+            return Some(Arc::new(SkillTool::new(Arc::clone(&session.extensions))));
+        }
+        None
+    }
+
     fn step_tools(&self, session: &SessionState) -> Vec<ToolSpec> {
         let mut tools = self.tools.specs();
+        let (has_skills, mut custom_agents) = {
+            let guard = session.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (guard.has_skills(), guard.custom_agent_descriptions())
+        };
+        if has_skills && !tools.iter().any(|t| t.name == SKILL_TOOL) {
+            tools.push(SkillTool::tool_spec());
+        }
+        for spec in &self.subagents {
+            if !custom_agents.iter().any(|(name, _)| name.eq_ignore_ascii_case(&spec.name)) {
+                custom_agents.push((spec.name.clone(), String::new()));
+            }
+        }
         if session.depth < MAX_SUBAGENT_DEPTH {
-            tools.push(task_tool_spec());
+            tools.push(task_tool_spec_with_agents(&custom_agents));
         }
         tools
     }
@@ -697,6 +726,9 @@ impl Agent {
         let instructions = session.instructions.rendered();
         if !instructions.is_empty() {
             sections.push(instructions);
+        }
+        if !session.skills_block.is_empty() {
+            sections.push(session.skills_block.as_str());
         }
         if !session.memory_block.is_empty() {
             sections.push(session.memory_block.as_str());
@@ -1055,7 +1087,7 @@ impl Agent {
                     return ClassifiedCall::Concurrent(ConcurrentItem::Subagent { index, id, input });
                 }
                 if name != TASK_TOOL
-                    && let Some(tool) = self.tools.get(&name)
+                    && let Some(tool) = self.resolve_tool(&name, session)
                     && tool.spec().read_only
                 {
                     let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
@@ -1485,7 +1517,10 @@ impl Agent {
                                             task: sub.prompt.clone(),
                                         },
                                     });
-                                    let run_res = sub.child.run_turn(&mut sub.session, sub.prompt, cancel).await;
+                                    let run_res = match ensure_persisted_child(&sub).await {
+                                        Ok(()) => sub.child.run_turn(&mut sub.session, sub.prompt, cancel).await,
+                                        Err(err) => Err(AgentError::Store(err)),
+                                    };
                                     let summary = sub
                                         .session
                                         .messages
@@ -1641,7 +1676,7 @@ impl Agent {
                 Err(e) => (e, true, false),
             };
         }
-        let Some(tool) = self.tools.get(name) else {
+        let Some(tool) = self.resolve_tool(name, session) else {
             return (format!("unknown tool `{name}`"), true, false);
         };
         let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
@@ -1862,11 +1897,14 @@ impl Agent {
     ) -> Result<PreparedSubagent, String> {
         let prompt = input.get("prompt").and_then(Value::as_str).ok_or("task: missing `prompt`")?.to_string();
         let wanted = input.get("agent").and_then(Value::as_str).unwrap_or("general");
+        let discovered_agents =
+            parent.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner).subagent_specs();
         let spec = [SubagentSpec::explore(), SubagentSpec::general()]
             .into_iter()
+            .chain(discovered_agents)
             .chain(self.subagents.iter().cloned())
             .rev() // user-defined specs override built-ins of the same name
-            .find(|s| s.name == wanted)
+            .find(|s| s.name.eq_ignore_ascii_case(wanted))
             .ok_or_else(|| format!("unknown subagent `{wanted}`"))?;
 
         let mut tools = ToolRegistry::new();
@@ -1910,6 +1948,9 @@ impl Agent {
         cs.subagent = Some(spec.name.clone());
         cs.project_id = parent.project_id.clone();
         cs.project_root = parent.project_root.clone();
+        cs.kith_home = parent.kith_home.clone();
+        cs.extensions = Arc::clone(&parent.extensions);
+        cs.skills_block = parent.skills_block.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.owner_config = parent.owner_config.clone();
         cs.active_checkpoint = parent.active_checkpoint.clone();
@@ -1944,7 +1985,10 @@ impl Agent {
                     task: sub.prompt.clone(),
                 },
             });
-            let result = sub.child.run_turn(&mut sub.session, sub.prompt, cancel.clone()).await;
+            let result = match ensure_persisted_child(&sub).await {
+                Ok(()) => sub.child.run_turn(&mut sub.session, sub.prompt, cancel.clone()).await,
+                Err(err) => Err(AgentError::Store(err)),
+            };
             parent.turn_usage.add(&sub.session.turn_usage);
             parent.session_usage.add(&sub.session.turn_usage);
             parent.turn_cost_usd += sub.session.turn_cost_usd;
@@ -2123,6 +2167,25 @@ enum ConcurrentOutcome {
         summary: String,
         run_res: Result<StopReason, AgentError>,
     },
+}
+
+async fn ensure_persisted_child(sub: &PreparedSubagent) -> Result<(), String> {
+    let (Some(store), Some(parent_id), Some(project_id)) =
+        (&sub.child.store, &sub.session.parent, &sub.session.project_id)
+    else {
+        return Ok(());
+    };
+    store
+        .ensure_child_session(crate::session::ChildSessionMeta {
+            child_id: &sub.session.id,
+            parent_id,
+            project_id,
+            subagent: &sub.spec_name,
+            cwd: &sub.session.cwd,
+            model: &sub.child.config.model,
+            mode: sub.session.permissions.mode(),
+        })
+        .await
 }
 
 async fn invoke_tool(

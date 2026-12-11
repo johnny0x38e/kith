@@ -371,3 +371,52 @@ async fn kith_chat_lists_checkpoints_rewinds_and_aborts_on_external_conflict() {
     assert!(err2_text.contains("Rewind aborted"), "{err2_text}");
     assert_eq!(std::fs::read_to_string(&note2).unwrap(), "agent + manual edit");
 }
+
+#[tokio::test]
+async fn kith_chat_lists_and_invokes_custom_extensions() {
+    let daemon = TestDaemon::start(vec![FakeOutcome::text("Greeted Johnny.")]).await;
+    std::fs::create_dir_all(daemon.work_dir.join(".kith/skills/ship")).unwrap();
+    std::fs::write(
+        daemon.work_dir.join(".kith/skills/ship/SKILL.md"),
+        "---\ndescription: Shipping checklist\n---\nCheck CI before shipping.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(daemon.work_dir.join(".kith/agents")).unwrap();
+    std::fs::write(
+        daemon.work_dir.join(".kith/agents/qa.md"),
+        "---\ndescription: QA checker\nmode: plan\n---\nVerify test coverage.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(daemon.work_dir.join(".kith/commands")).unwrap();
+    std::fs::write(
+        daemon.work_dir.join(".kith/commands/greet.md"),
+        "---\ndescription: Warm greeting\n---\nSay hello warmly to $ARGUMENTS.\n",
+    )
+    .unwrap();
+
+    let script = concat!("/skills\n", "/agents\n", "/commands\n", "/greet Johnny\n", "/exit\n");
+    let mut input = BufReader::new(Cursor::new(script.as_bytes().to_vec()));
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+
+    execute_chat(
+        &daemon.client,
+        ChatOptions { cwd: Some(daemon.work_dir.to_string_lossy().into_owned()), ..ChatOptions::default() },
+        "en",
+        &mut input,
+        &mut out,
+        &mut err,
+    )
+    .await
+    .unwrap();
+
+    let stdout_text = String::from_utf8(out).unwrap();
+    let stderr_text = String::from_utf8(err).unwrap();
+    assert!(stderr_text.contains("ship"), "{stderr_text}");
+    assert!(stderr_text.contains("Shipping checklist"), "{stderr_text}");
+    assert!(stderr_text.contains("qa"), "{stderr_text}");
+    assert!(stderr_text.contains("QA checker"), "{stderr_text}");
+    assert!(stderr_text.contains("/greet"), "{stderr_text}");
+    assert!(stderr_text.contains("Warm greeting"), "{stderr_text}");
+    assert!(stdout_text.contains("Greeted Johnny."), "{stdout_text}");
+}

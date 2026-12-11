@@ -256,7 +256,7 @@ sequenceDiagram
 实现（`kith_core::subagent` + `Agent::run_subagent`）：
 
 - 触发：模型调用 loop 内置工具 `task { agent, prompt }`（由 loop 拦截，不是普通 `Tool`）。
-- `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep，`Plan` 模式，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，从 `KITH_HOME` 和项目目录加载。**现状**：自定义 agent 还没有实现（K-141）。
+- `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep，`Plan` 模式，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，从 `KITH_HOME/agents/` 与项目 `.kith/agents/`（兼容 `.claude/agents/`）加载（K-141 已实现）。
 - **权限只能收紧**：子 mode = `tighten(parent, requested)`（严格度 Plan < DontAsk < Manual < AcceptEdits < Auto 中取更严者）；规则集继承父的全部 deny；子不能获得父没有的工具。
 - **深度**：MVP 限 1（`MAX_SUBAGENT_DEPTH = 1`，subagent 不能再起 subagent，与 Goose 一致；OpenCode 为可配深度）。放开需先解决预算与审批归属问题。
 - **审批冒泡**：子 session 的 `PermissionRequested` 事件转发给父会话的客户端，并带 `subagent` 名字做归属；不转发子的文本流（只发 `SubagentStarted/Finished`，UI 可展开查看子会话）。
@@ -470,12 +470,13 @@ stateDiagram-v2
 
 ### 9.7 Skills
 
-> 现状：没有 skills 代码。计划：M4 K-141（skills、自定义 subagent 与斜杠命令）。
+> **现状（K-141）**：`kith-core::extensions`、`kithd`、`kith chat` 与 `kith-ui` 命令面板已实现 skills（按需加载全文）、`agents/*.md` 自定义 subagent 与 `commands/*.md` 斜杠命令；全局 / 项目开关归入 K-158。
 
-- **定义**：skill 是一份带 frontmatter（名称、描述、适用场景）的 Markdown 说明，告诉模型怎样完成某类工作（例如某个项目的发布流程、某种文档的写法）。它不是代码，也不带来新的执行能力；模型需要时再读全文。
-- **位置**：从 `KITH_HOME`（全局）和项目目录（项目级）加载；同名时项目级覆盖全局。具体目录名在 K-141 设计时定。
-- **进入上下文的方式**：平时只把名称和一句描述放进 system prompt 的 skill 描述段（§4.3），模型决定用到时再加载全文（按需加载）。
-- **开关**：skills 有自己的启用状态，可按全局和按项目开启、关闭，不绑定某个工作模式（§9.5）。关闭的 skill 连名称和描述都不进上下文。
+- **定义**：skill 是一份带 frontmatter（名称、描述、适用场景）的 Markdown 说明，告诉模型怎样完成某类工作（例如某个项目的发布流程、某种文档的写法）。它不是代码，也不带来新的执行能力；模型需要时通过内置只读工具 `skill` 读取全文。
+- **位置**：全局从 `<KITH_HOME>/{skills,agents,commands}` 加载，项目级从 `<project>/.kith/{skills,agents,commands}` 加载并只读兼容 `.agents/skills` 与 `.claude/{skills,agents,commands}`；同名优先级 `.kith > .agents/.claude > KITH_HOME`。
+- **进入上下文的方式**：平时只把名称和一句描述放进 system prompt 的 `# Available Skills` 段（§4.3），模型决定用到时调用 R0 只读工具 `skill({ name })` 按需加载全文（不触发项目外路径审批）。
+- **斜杠命令**：`commands/*.md` 由 `kithd` 在 `send_message` 服务端统一展开（支持 `$ARGUMENTS` 占位符），`kith chat`、桌面与 Web 输入框及命令面板共用同一展开逻辑。
+- **开关**：skills 有自己的启用状态，可按全局和按项目开启、关闭，不绑定某个工作模式（§9.5，K-158）。关闭的 skill 连名称和描述都不进上下文。
 - **与记忆、项目指令的区别**：项目指令（`AGENTS.md` / `CLAUDE.md`）每次会话都加载；记忆是事实；skill 是可复用的做法，按需加载。
 
 ---
@@ -843,13 +844,13 @@ crates/kith-i18n/
 | 进程与客户端          | §2、§14   | `kithd`、`kith`、`kith-desktop`、`kith-web`、`kith-client`                            | kithd + CLI + 桌面 + Web 已连通，内置 TLS 与设备令牌已实现                                                        | UDS（K-070）、PWA / 无障碍（K-078、K-117、K-118）                          | K-037–K-045、K-069–K-071、K-074–K-076、K-145                              |
 | Agent 主循环          | §4        | `kith_core::agent`、`kith_core::session`                                              | L1–L11 已实现                                                                                                     | 死循环防护（L12）暂缓                                                      | K-011–K-025、K-110、K-111                                                 |
 | 上下文压缩            | §6        | `kith_core::compaction`                                                               | 阶段式压缩、真实 usage、未知窗口 64k、手动压缩与会话分叉                                                          | 后台预摘要                                                                 | K-026、K-027、K-073、K-091、K-139                                         |
-| Subagent              | §5        | `kith_core::subagent`                                                                 | 深度 1、并发、结构化返回                                                                                          | 返回检查与 resume、自定义 agent                                            | K-028、K-090、K-108、K-141                                                |
+| Subagent              | §5        | `kith_core::subagent`、`kith_core::extensions`                                        | 深度 1、并发、结构化返回、`agents/*.md` 自定义 agent 与子会话持久化已实现（K-141）                                | 返回检查与 resume                                                          | K-028、K-090、K-108、K-141                                                |
 | 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现；Auto 降级为 Manual                                                            | Auto 分类器（K-088）                                                       | K-020、K-062、K-132、K-133、K-138、K-088                                  |
 | 工具                  | §8        | `kith-tools`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`                  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护与按 turn 检查点撤销已实现                   | 保持不变                                                                   | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142                      |
 | 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | 未实现                                                                                                            | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                     |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 enable / disable 未持久化 | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149      |
 | MCP                   | §9.6      | 计划：`kithd` 适配器                                                                  | 未实现                                                                                                            | MCP server 作为 Process 插件，有自己的开关                                 | K-087、K-156                                                              |
-| Skills                | §9.7      | 计划：`kith-core`                                                                     | 未实现                                                                                                            | 全局和项目两处加载、按需加载全文、有自己的开关                             | K-141、K-158                                                              |
+| Skills                | §9.7      | `kith_core::extensions`、`kith_protocol::extensions`、`kithd`、`kith`、`kith-ui`      | 全局与项目（`.kith` / `.agents` / `.claude`）加载、`skill` 工具按需读全文与斜杠命令展开已实现（K-141）            | 按全局和按项目的开关                                                       | K-141、K-158                                                              |
 | 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆与待审确认界面已实现                                                                           | 保持不变                                                                   | K-067、K-073、K-127、K-093                                                |
 | 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话、会话标题/归档/删除与用量记录已实现                                                           | 数据库备份与数据保留                                                       | K-004、K-015–K-018、K-120–K-123、K-128、K-135、K-136、K-151、K-155、K-159 |
 | i18n                  | §18       | `kith-i18n`、`kith_protocol::locale`、`kith_ui::i18n`                                 | 桌面、Web、CLI 与稳定错误码文案已接入；owner locale 已生效                                                        | 保持不变                                                                   | K-006、K-053、K-112、K-113、K-116、K-129、K-144                           |

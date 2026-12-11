@@ -41,6 +41,17 @@ impl AppView {
             })
             .unzip();
         let ids = Rc::new(ids);
+        let slash_commands = Rc::new(self.extensions.commands.clone());
+        let slash_group = (!slash_commands.is_empty()).then(|| {
+            CommandGroup::new().label(t("palette-slash-commands")).items(slash_commands.iter().map(|cmd| {
+                let label = if cmd.description.is_empty() {
+                    format!("/{}", cmd.name)
+                } else {
+                    format!("/{} · {}", cmd.name, cmd.description)
+                };
+                CommandItem::new().label(label)
+            }))
+        });
         let sessions = CommandGroup::new().label(t("sidebar-sessions")).items(items);
         let commands = CommandGroup::new()
             .label(t("palette-commands"))
@@ -50,14 +61,18 @@ impl AppView {
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let ids = ids.clone();
+            let slash_commands = slash_commands.clone();
             let view = view.clone();
-            let command = Command::new(&state)
+            let mut command = Command::new(&state)
                 .placeholder(t("palette-search"))
                 .aria_label(t("toolbar-search"))
                 .group(commands.clone())
-                .group(sessions.clone())
-                .empty(|_, _, _| div().p_3().child(t("palette-empty")))
-                .on_confirm(move |path, window, cx| {
+                .group(sessions.clone());
+            if let Some(group) = &slash_group {
+                command = command.group(group.clone());
+            }
+            let command =
+                command.empty(|_, _, _| div().p_3().child(t("palette-empty"))).on_confirm(move |path, window, cx| {
                     let _ = view.update(cx, |view, cx| {
                         if !view.transcript.pending.is_empty() {
                             return;
@@ -72,6 +87,15 @@ impl AppView {
                             1 => {
                                 if let Some(id) = ids.get(path.row) {
                                     view.open_session(id.clone(), cx);
+                                }
+                            }
+                            2 => {
+                                if let Some(cmd) = slash_commands.get(path.row) {
+                                    if cmd.accepts_arguments {
+                                        view.prefill_composer(format!("/{} ", cmd.name), window, cx);
+                                    } else {
+                                        view.send_text(format!("/{}", cmd.name), cx);
+                                    }
                                 }
                             }
                             _ => {}

@@ -10,6 +10,7 @@ use kith_client::{
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::event::EventEnvelope;
+use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
@@ -68,6 +69,7 @@ pub(super) enum UiUpdate {
     SessionDeleted,
     Checkpoints(Vec<CheckpointSummary>),
     CheckpointRestore(Result<RestoreCheckpointResult, String>),
+    Extensions(SessionExtensions),
     Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
     Snapshot(SessionSnapshot),
@@ -137,6 +139,12 @@ async fn publish_memories(client: &FetchSse, session: &SessionId, out: &LinkOut)
     Ok(())
 }
 
+async fn publish_extensions(client: &FetchSse, session: &SessionId, out: &LinkOut) {
+    if let Ok(ext) = client.list_extensions(session).await {
+        out.send(UiUpdate::Extensions(ext));
+    }
+}
+
 async fn publish_providers(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::ProviderSettings(client.provider_settings().await?));
     Ok(())
@@ -198,6 +206,7 @@ async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> O
         Ok(snap) => {
             let seq = snap.last_event_seq;
             out.send(UiUpdate::Snapshot(snap));
+            publish_extensions(client, id, out).await;
             Some(seq)
         }
         Err(err) => {

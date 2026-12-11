@@ -1,5 +1,6 @@
 use crate::checkpoint::TurnCheckpointRecorder;
 use crate::compaction::{SUMMARY_PREFIX, estimate_tokens};
+use crate::extensions::ExtensionRegistry;
 use crate::instructions::{InstructionCache, InstructionRefresh};
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
@@ -11,7 +12,7 @@ use kith_protocol::owner::OwnerConfig;
 use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// In-memory working state of one session (what the loop mutates). Persistence is append-only via
 /// [`SessionStore`]; the in-memory `messages` is the *active branch*, post-compaction.
@@ -29,10 +30,16 @@ pub struct SessionState {
     pub cwd: PathBuf,
     /// Canonical project root used by file tools for path boundaries.
     pub project_root: Option<PathBuf>,
+    /// Optional `$KITH_HOME` directory used to discover global skills, agents, and commands (K-141).
+    pub kith_home: Option<PathBuf>,
     /// Session that owns usage records for this run (a subagent bills its parent).
     pub usage_session_id: Option<SessionId>,
     /// Project instruction files (`AGENTS.md` / `CLAUDE.md`) cached by content hash (K-072).
     pub instructions: InstructionCache,
+    /// Discovered skills, custom subagents, and slash commands for this session (K-141).
+    pub extensions: Arc<RwLock<ExtensionRegistry>>,
+    /// Rendered `# Available Skills` index injected into the system prompt (metadata only).
+    pub skills_block: String,
     /// Rendered memory block recalled from the active memory plugin for the system prompt (K-067).
     pub memory_block: String,
     /// Tracks files read (or created) in this session to enforce read-before-write.
@@ -70,8 +77,11 @@ impl SessionState {
             subagent: None,
             cwd: cwd.into(),
             project_root: None,
+            kith_home: None,
             usage_session_id: None,
             instructions: InstructionCache::default(),
+            extensions: Arc::new(RwLock::new(ExtensionRegistry::default())),
+            skills_block: String::new(),
             memory_block: String::new(),
             read_tracker: ReadTracker::new(),
             todo_list: TodoStore::new(),
@@ -107,6 +117,15 @@ impl SessionState {
         self.instructions.refresh(&self.cwd)
     }
 
+    /// Re-discover skills, custom subagents, and slash commands from `kith_home` and the project
+    /// root, updating the compact system-prompt skills index (K-141).
+    pub fn refresh_extensions(&mut self) {
+        let project_root = self.project_root.as_deref().unwrap_or(self.cwd.as_path());
+        let reg = ExtensionRegistry::discover(self.kith_home.as_deref(), Some(project_root));
+        self.skills_block = reg.render_skills_block();
+        *self.extensions.write().unwrap_or_else(std::sync::PoisonError::into_inner) = reg;
+    }
+
     /// Current context size in tokens: last provider-reported `input_tokens` plus an estimate of
     /// messages appended since that request, falling back to full-history estimation when no
     /// provider usage is anchored (L8).
@@ -139,6 +158,18 @@ pub enum EntryKind {
     ModeChange(kith_protocol::permission::PermissionMode),
 }
 
+/// Metadata required to persist a subagent child session row before writing its entries.
+#[derive(Debug, Clone)]
+pub struct ChildSessionMeta<'a> {
+    pub child_id: &'a SessionId,
+    pub parent_id: &'a SessionId,
+    pub project_id: &'a ProjectId,
+    pub subagent: &'a str,
+    pub cwd: &'a std::path::Path,
+    pub model: &'a str,
+    pub mode: kith_protocol::permission::PermissionMode,
+}
+
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String>;
@@ -154,6 +185,10 @@ pub trait SessionStore: Send + Sync {
         cost_usd: f64,
         now: i64,
     ) -> Result<(), String>;
+    /// Ensure a subagent child session row exists before appending child entries (docs §5).
+    async fn ensure_child_session(&self, _meta: ChildSessionMeta<'_>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

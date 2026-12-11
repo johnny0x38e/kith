@@ -36,6 +36,9 @@ pub enum SlashCommand {
     Fork(Option<EntryId>),
     Checkpoints,
     Rewind(Option<CheckpointId>),
+    Skills,
+    Agents,
+    Commands,
     ShowMode,
     SetMode(Result<PermissionMode, String>),
 }
@@ -80,6 +83,9 @@ pub fn parse_slash_command(line: &str) -> Option<SlashCommand> {
         "/fork" => Some(SlashCommand::Fork(parts.next().map(EntryId::new))),
         "/checkpoints" => Some(SlashCommand::Checkpoints),
         "/rewind" | "/undo" => Some(SlashCommand::Rewind(parts.next().map(CheckpointId::new))),
+        "/skills" => Some(SlashCommand::Skills),
+        "/agents" => Some(SlashCommand::Agents),
+        "/commands" => Some(SlashCommand::Commands),
         "/mode" => match parts.next() {
             None => Some(SlashCommand::ShowMode),
             Some(arg) => match parse_mode_name(arg) {
@@ -358,6 +364,37 @@ where
                     }
                     err.flush()?;
                 }
+                SlashCommand::Skills => {
+                    let ext = client.list_extensions(&session_id).await?;
+                    if ext.skills.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-skills-empty"))?;
+                    } else {
+                        for skill in &ext.skills {
+                            writeln!(err, "{}  [{}] {}", skill.name, skill.source, skill.description)?;
+                        }
+                    }
+                    err.flush()?;
+                }
+                SlashCommand::Agents => {
+                    let ext = client.list_extensions(&session_id).await?;
+                    writeln!(err, "explore  [builtin] read-only codebase explorer")?;
+                    writeln!(err, "general  [builtin] focused general subagent")?;
+                    for agent in &ext.agents {
+                        writeln!(err, "{}  [{}] {}", agent.name, agent.source, agent.description)?;
+                    }
+                    err.flush()?;
+                }
+                SlashCommand::Commands => {
+                    let ext = client.list_extensions(&session_id).await?;
+                    if ext.commands.is_empty() {
+                        writeln!(err, "{}", i18n.t(locale, "cli-chat-commands-empty"))?;
+                    } else {
+                        for cmd in &ext.commands {
+                            writeln!(err, "/{}  [{}] {}", cmd.name, cmd.source, cmd.description)?;
+                        }
+                    }
+                    err.flush()?;
+                }
                 SlashCommand::ShowMode => {
                     let snap = client.get_session(&session_id).await?;
                     writeln!(
@@ -434,6 +471,9 @@ mod tests {
             Some(SlashCommand::Rewind(Some(CheckpointId::new("cp-s1-1"))))
         );
         assert_eq!(parse_slash_command("/undo"), Some(SlashCommand::Rewind(None)));
+        assert_eq!(parse_slash_command("/skills"), Some(SlashCommand::Skills));
+        assert_eq!(parse_slash_command("/agents"), Some(SlashCommand::Agents));
+        assert_eq!(parse_slash_command("/commands"), Some(SlashCommand::Commands));
         assert_eq!(parse_slash_command("/mode"), Some(SlashCommand::ShowMode));
         assert_eq!(
             parse_slash_command("/mode accept-edits"),

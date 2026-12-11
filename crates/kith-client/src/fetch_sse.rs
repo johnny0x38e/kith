@@ -9,6 +9,7 @@ use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDev
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
+use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
@@ -329,6 +330,10 @@ impl FetchSse {
             Some(json!({ "dry_run": dry_run })),
         )
         .await
+    }
+
+    pub async fn list_extensions(&self, session: &SessionId) -> Result<SessionExtensions, ClientError> {
+        self.json("GET", &format!("/v1/sessions/{session}/extensions"), None).await
     }
 
     async fn request(

@@ -54,6 +54,7 @@ pub struct AppView {
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
     pub(super) pending_memories: Vec<MemoryRecord>,
+    pub(super) extensions: kith_protocol::extensions::SessionExtensions,
     pub(super) memory_edit: Entity<InputState>,
     pub(super) editing_memory: Option<String>,
     pub(super) memory_error: Option<String>,
@@ -121,6 +122,7 @@ impl AppView {
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
             pending_memories: Vec::new(),
+            extensions: kith_protocol::extensions::SessionExtensions::default(),
             memory_edit,
             editing_memory: None,
             memory_error: None,
@@ -327,10 +329,25 @@ impl AppView {
         if text.is_empty() {
             return;
         }
+        self.send_text(text, cx);
+        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    pub(super) fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.trim().is_empty() {
+            return;
+        }
         self.outgoing.push(text.clone());
         let _ = self.cmd_tx.unbounded_send(UiCmd::Send(text));
         self.stick_bottom = true;
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn prefill_composer(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.session_actions = None;
+        self.composer.update(cx, |state, cx| state.set_value(&text, window, cx));
+        self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -443,6 +460,9 @@ impl AppView {
                     }
                 }
             },
+            UiUpdate::Extensions(extensions) => {
+                self.extensions = extensions;
+            }
             UiUpdate::Memories(memories) => {
                 if let Some(id) = &self.editing_memory
                     && !memories.iter().any(|memory| &memory.id == id)

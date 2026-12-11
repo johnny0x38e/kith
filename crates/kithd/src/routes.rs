@@ -20,6 +20,7 @@ use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
+use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
 };
@@ -338,6 +339,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/fork", post(fork_session))
         .route("/v1/sessions/{id}/checkpoints", get(list_checkpoints))
         .route("/v1/sessions/{id}/checkpoints/{cid}/restore", post(restore_checkpoint))
+        .route("/v1/sessions/{id}/extensions", get(session_extensions))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
@@ -738,6 +740,14 @@ async fn restore_checkpoint(
     let dry_run = body.map(|Json(req)| req.dry_run).unwrap_or(false);
     let result = state.sessions.restore_checkpoint(&SessionId::new(id), &CheckpointId::new(cid), dry_run).await?;
     Ok(Json(result))
+}
+
+async fn session_extensions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<SessionExtensions>, ApiError> {
+    let extensions = state.sessions.session_extensions(&SessionId::new(id)).await?;
+    Ok(Json(extensions))
 }
 
 async fn set_session_mode(

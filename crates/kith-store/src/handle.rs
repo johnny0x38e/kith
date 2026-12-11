@@ -107,6 +107,36 @@ impl SessionStore for StoreHandle {
         .await
         .map_err(|err| err.to_string())
     }
+
+    async fn ensure_child_session(&self, meta: kith_core::session::ChildSessionMeta<'_>) -> Result<(), String> {
+        let child_id = meta.child_id.clone();
+        let parent_id = meta.parent_id.clone();
+        let project_id = meta.project_id.clone();
+        let subagent = meta.subagent.to_owned();
+        let cwd = meta.cwd.to_string_lossy().into_owned();
+        let model = meta.model.to_owned();
+        let mode = meta.mode;
+        let now = now_ms();
+        self.call(move |store| {
+            let repo = crate::owner_session_repo::OwnerSessionRepository::new(&store.conn);
+            if repo.get(&child_id)?.is_some() {
+                return Ok(());
+            }
+            repo.create(crate::owner_session_repo::NewOwnerSession {
+                id: &child_id,
+                project_id: &project_id,
+                parent_session_id: Some(&parent_id),
+                subagent: Some(&subagent),
+                cwd: Some(&cwd),
+                model: Some(&model),
+                permission_mode: mode,
+                owner_config: Default::default(),
+                created_at: now,
+            })
+        })
+        .await
+        .map_err(|err| err.to_string())
+    }
 }
 
 #[async_trait]

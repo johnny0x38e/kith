@@ -13,6 +13,7 @@ use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDev
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
 use kith_protocol::command::ClientCommand;
 use kith_protocol::event::EventEnvelope;
+use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -470,6 +471,16 @@ impl HttpSseTransport {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/checkpoints/{checkpoint}/restore"))))
             .json(&RestoreCheckpointRequest { dry_run })
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_extensions(&self, session: &SessionId) -> Result<SessionExtensions, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/extensions"))))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

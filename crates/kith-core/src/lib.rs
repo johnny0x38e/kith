@@ -6,6 +6,7 @@ pub mod agent;
 pub mod audit;
 pub mod checkpoint;
 pub mod compaction;
+pub mod extensions;
 pub mod instructions;
 pub mod permission;
 pub mod provider;
