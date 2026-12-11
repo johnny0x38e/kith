@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158d：工作模式与插件开关的界面
+### K-158d：工作模式与插件开关的界面（`98eb4b3`）
 
 - `kith-ui`：会话工具栏在权限模式标签旁加工作模式按钮，点一下在编码 / 办公之间切换（下一轮生效）；命令面板新增「切换工作模式」。设置页新增三块：当前会话工作模式、项目默认工作模式（用于新会话）、插件列表。插件列表按当前会话的项目和工作模式显示是否生效，每个可开关的插件有「全局」和「本项目」两组三态按钮（开 / 关 / 默认）；`builtin.memory` 显示「由配置文件控制」。
 - 桌面和 Web 的 `UiCmd` 新增 `SetWorkMode`、`SetProjectWorkMode`、`RefreshPlugins`、`SetPluginGlobal`、`SetProjectPlugin`，`UiUpdate` 新增 `WorkMode`、`Project`、`Plugins`；改开关后重新拉取插件列表，快照同步会话的 `work_mode`。
