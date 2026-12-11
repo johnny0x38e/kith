@@ -4,7 +4,7 @@ use crate::API_KEYS_FILE;
 use crate::PROVIDERS_CONFIG_FILE;
 use kith_core::provider::{
     ChatRequest, ModelInfo, Provider, ProviderEntryConfig, ProviderError, ProviderKind, ProviderRegistry,
-    ProvidersConfig, ThinkingMode, anthropic, deepseek, parse_model_spec, registry::OPENAI_DEFAULT_MODEL,
+    ProvidersConfig, ThinkingMode, aggregator, anthropic, deepseek, parse_model_spec, registry::OPENAI_DEFAULT_MODEL,
 };
 use kith_protocol::message::Message;
 use kith_protocol::provider::{
@@ -43,7 +43,7 @@ struct CatalogEntry {
     api_key_env: &'static str,
 }
 
-fn catalog() -> [CatalogEntry; 3] {
+fn catalog() -> [CatalogEntry; 4] {
     [
         CatalogEntry {
             id: deepseek::PROVIDER_ID,
@@ -63,6 +63,12 @@ fn catalog() -> [CatalogEntry; 3] {
             base_url: "https://api.openai.com/v1",
             api_key_env: "OPENAI_API_KEY",
         },
+        CatalogEntry {
+            id: "commandcode",
+            kind: ProviderKind::Aggregator,
+            base_url: aggregator::COMMANDCODE_BASE_URL,
+            api_key_env: aggregator::COMMANDCODE_API_KEY_ENV,
+        },
     ]
 }
 
@@ -75,12 +81,14 @@ fn kind_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => "anthropic",
         ProviderKind::Deepseek => "deepseek",
         ProviderKind::OpenaiCompat => "openai_compat",
+        ProviderKind::Aggregator => "aggregator",
     }
 }
 
 fn model_info(model: ModelInfo) -> ProviderModelInfo {
     ProviderModelInfo {
         id: model.id,
+        protocol: None,
         context_window: model.context_window,
         max_output: model.max_output,
         supports_tools: model.supports_tools,
@@ -95,13 +103,54 @@ fn models_for(kind: ProviderKind) -> Vec<ProviderModelInfo> {
         ProviderKind::Deepseek => deepseek::models().into_iter().map(model_info).collect(),
         ProviderKind::OpenaiCompat => vec![ProviderModelInfo {
             id: OPENAI_DEFAULT_MODEL.into(),
+            protocol: None,
             context_window: 128_000,
             max_output: 16_384,
             supports_tools: true,
             supports_images: true,
             supports_thinking: false,
         }],
+        ProviderKind::Aggregator => Vec::new(),
     }
+}
+
+fn models_for_entry(
+    home: &Path,
+    id: &str,
+    kind: ProviderKind,
+    entry: Option<&ProviderEntryConfig>,
+) -> Vec<ProviderModelInfo> {
+    if kind != ProviderKind::Aggregator {
+        return models_for(kind);
+    }
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Vec::new();
+    }
+    let models =
+        aggregator::read_model_cache(&home.join("cache").join(format!("models-{id}.json"))).unwrap_or_default();
+    let overrides =
+        entry.map(|e| e.models.iter().map(|(id, item)| (id.clone(), item.protocol)).collect()).unwrap_or_default();
+    models
+        .iter()
+        .map(|model| {
+            let protocol = aggregator::select_protocol(&model.id, &overrides, &models);
+            ProviderModelInfo {
+                id: model.id.clone(),
+                protocol: Some(
+                    match protocol {
+                        aggregator::ModelProtocol::Chat => "chat",
+                        aggregator::ModelProtocol::Messages => "messages",
+                    }
+                    .into(),
+                ),
+                context_window: model.context_length,
+                max_output: 0,
+                supports_tools: true,
+                supports_images: false,
+                supports_thinking: false,
+            }
+        })
+        .collect()
 }
 
 fn default_env(kind: ProviderKind) -> &'static str {
@@ -109,6 +158,7 @@ fn default_env(kind: ProviderKind) -> &'static str {
         ProviderKind::Anthropic => anthropic::API_KEY_ENV,
         ProviderKind::Deepseek => deepseek::API_KEY_ENV,
         ProviderKind::OpenaiCompat => "OPENAI_API_KEY",
+        ProviderKind::Aggregator => aggregator::COMMANDCODE_API_KEY_ENV,
     }
 }
 
@@ -148,13 +198,16 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
         if selected {
             selected_assigned = true;
         }
-        let models = models_for(catalog.kind);
+        let models = models_for_entry(home, catalog.id, catalog.kind, configured);
         let current_model = selected_default
             .as_ref()
             .filter(|(provider, _)| provider == catalog.id)
             .map(|(_, model)| model.clone())
             .or_else(|| configured.and_then(|entry| entry.default_model.clone()))
             .or_else(|| models.first().map(|model| model.id.clone()))
+            .or_else(|| {
+                (catalog.kind == ProviderKind::Aggregator).then(|| aggregator::COMMANDCODE_DEFAULT_MODEL.into())
+            })
             .unwrap_or_default();
         providers.push(ProviderOption {
             id: catalog.id.to_string(),
@@ -176,7 +229,7 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
         let env_name = entry.api_key_env.clone().unwrap_or_else(|| default_env(entry.kind).to_string());
         let key_ready = has_key(&keys, &env_name);
         let selected = selected_default.as_ref().is_some_and(|(provider, _)| provider == id);
-        let models = models_for(entry.kind);
+        let models = models_for_entry(home, id, entry.kind, Some(entry));
         let current_model = selected_default
             .as_ref()
             .filter(|(provider, _)| provider == id)
@@ -192,6 +245,7 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
                     ProviderKind::Anthropic => anthropic::BASE_URL,
                     ProviderKind::Deepseek => deepseek::BASE_URL,
                     ProviderKind::OpenaiCompat => "",
+                    ProviderKind::Aggregator => aggregator::COMMANDCODE_BASE_URL,
                 }
                 .into()
             }),
@@ -203,6 +257,32 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
         });
     }
     Ok(ProviderSettings { default, providers })
+}
+
+pub async fn refresh_models(home: &Path, id: &str) -> anyhow::Result<ProviderSettings> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || id.is_empty() {
+        anyhow::bail!("invalid provider id");
+    }
+    let cfg = load_editable_config(home)?;
+    let entry = cfg.providers.get(id);
+    let known = catalog_entry(id);
+    let kind = entry.map(|e| e.kind).or_else(|| known.as_ref().map(|c| c.kind));
+    if kind != Some(ProviderKind::Aggregator) || entry.is_some_and(|e| e.preset.as_deref() != Some("commandcode")) {
+        anyhow::bail!("provider does not support model discovery");
+    }
+    let base = entry.and_then(|e| e.base_url.clone()).unwrap_or_else(|| aggregator::COMMANDCODE_BASE_URL.into());
+    let provider = aggregator::AggregatorProvider::new(
+        id.into(),
+        base,
+        String::new(),
+        BTreeMap::new(),
+        Some(home.join("cache").join(format!("models-{id}.json"))),
+    );
+    let models = provider.refresh_models(true).await;
+    if models.is_empty() {
+        anyhow::bail!("could not load the model list");
+    }
+    provider_settings(home)
 }
 
 fn validate_model(model: &str) -> Result<(), String> {
@@ -244,6 +324,11 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
         request.provider.clone(),
         ProviderEntryConfig {
             kind,
+            preset: existing
+                .as_ref()
+                .and_then(|entry| entry.preset.clone())
+                .or_else(|| (kind == ProviderKind::Aggregator).then(|| "commandcode".into())),
+            models: existing.as_ref().map(|entry| entry.models.clone()).unwrap_or_default(),
             base_url,
             api_key_env: Some(api_key_env.clone()),
             default_model: Some(model.clone()),
@@ -292,6 +377,11 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
         request.provider.clone(),
         ProviderEntryConfig {
             kind,
+            preset: existing
+                .as_ref()
+                .and_then(|entry| entry.preset.clone())
+                .or_else(|| (kind == ProviderKind::Aggregator).then(|| "commandcode".into())),
+            models: existing.as_ref().map(|entry| entry.models.clone()).unwrap_or_default(),
             base_url,
             api_key_env: Some(api_key_env.clone()),
             default_model: Some(request.model.clone()),
@@ -301,14 +391,18 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
     cfg.default = Some(format!("{}/{}", request.provider, request.model));
     let stored = load_api_keys(home).map_err(|err| err.to_string())?;
     let override_key = request.api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_string);
-    let registry = ProviderRegistry::from_config_with_env(&cfg, move |name| {
-        if name == api_key_env
-            && let Some(key) = &override_key
-        {
-            return Some(key.clone());
-        }
-        std::env::var(name).ok().or_else(|| stored.get(name).cloned())
-    })
+    let registry = ProviderRegistry::from_config_with_env_and_cache(
+        &cfg,
+        move |name| {
+            if name == api_key_env
+                && let Some(key) = &override_key
+            {
+                return Some(key.clone());
+            }
+            std::env::var(name).ok().or_else(|| stored.get(name).cloned())
+        },
+        Some(&home.join("cache")),
+    )
     .map_err(|err| err.to_string())?;
     let (provider, model, _) =
         registry.resolve(Some(&format!("{}/{}", request.provider, request.model))).map_err(|err| err.to_string())?;
@@ -436,8 +530,39 @@ default_model = "test-model"
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
         let settings = provider_settings(home.path()).unwrap();
-        assert_eq!(settings.providers.len(), 3);
+        assert_eq!(settings.providers.len(), 4);
         assert!(settings.providers.iter().any(|provider| provider.id == "deepseek"));
         assert!(settings.providers.iter().any(|provider| provider.id == "anthropic"));
+        assert!(settings.providers.iter().any(|provider| provider.id == "commandcode"));
+    }
+
+    #[test]
+    fn saving_aggregator_preserves_model_overrides_and_keeps_key_private() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(PROVIDERS_CONFIG_FILE),
+            r#"
+            [providers.commandcode]
+            kind = "aggregator"
+            preset = "commandcode"
+            [providers.commandcode.models."vendor/model"]
+            protocol = "messages"
+        "#,
+        )
+        .unwrap();
+        save_provider(
+            home.path(),
+            SaveProviderRequest {
+                provider: "commandcode".into(),
+                model: "vendor/model".into(),
+                api_key: Some("private-test-key".into()),
+            },
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(home.path().join(PROVIDERS_CONFIG_FILE)).unwrap();
+        assert!(!text.contains("private-test-key"));
+        let cfg = ProvidersConfig::from_toml(&text).unwrap();
+        assert_eq!(cfg.providers["commandcode"].models["vendor/model"].protocol, aggregator::ModelProtocol::Messages);
+        assert!(crate::load_provider_registry(home.path()).is_ok());
     }
 }

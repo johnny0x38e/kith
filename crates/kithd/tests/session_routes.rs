@@ -999,6 +999,15 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
     let (status, _) = send_json(&app, Method::GET, "/v1/providers", None, Some(false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/providers/models/refresh",
+        Some(json!({"provider":"commandcode"})),
+        Some(false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, body) = send_json(&app, Method::GET, "/v1/providers", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body["providers"].as_array().unwrap().len() >= 3);

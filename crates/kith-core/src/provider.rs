@@ -3,6 +3,7 @@
 //! Adapters: [`openai_compat`] (generic OpenAI-style `/chat/completions`), [`deepseek`] (the same
 //! implementation plus DeepSeek quirks). Anthropic Messages / Gemini / Ollama are not written yet.
 
+pub mod aggregator;
 pub mod anthropic;
 pub mod cassette;
 pub mod deepseek;

@@ -556,14 +556,14 @@ pub trait Provider: Send + Sync {
 
 - `MockProvider`（已在骨架）用于单测与离线 demo。
 
-### 10.1 聚合 provider（计划，K-160–K-164，2026-12-11 决定）
+### 10.1 聚合 provider（K-160–K-164，2026-12-11 决定）
 
-> 现状：只有 OpenAI-compatible、DeepSeek、Anthropic 三个适配器和写死的 provider 目录；模型 ID 支持内含 `/`，适配器不能加自定义 header，也不会动态拉取模型列表。下面是计划。
+> 现状：K-161 正在接入 Command Code 预设、按模型选择协议和动态模型列表；OpenRouter 与 OpenCode Zen / Go 仍未实现。真实密钥调用待 owner 验收。
 
-- **为什么要做**：Command Code、OpenRouter、OpenCode Zen / Go 这类聚合服务用一个 key 提供很多模型，而且**按模型区分协议**。Command Code 的 12 个 Claude 模型只能走 `/provider/v1/messages`（Anthropic Messages），发到 chat completions 会返回 400；其余约 103 个模型走 `/provider/v1/chat/completions`。OpenRouter 的所有聊天模型都能走 chat completions。Zen 和 Go 的文档说其他协议也能用（由 Console 转换），尚未实测。（2026-12-11 调研，来源是各家文档和实际的 `GET /models` 响应。）
+- **为什么要做**：Command Code、OpenRouter、OpenCode Zen / Go 这类聚合服务用一个 key 提供很多模型，而且按模型区分协议。Command Code 的 Claude 模型走 `/provider/v1/messages`，其他模型通常支持 `/provider/v1/chat/completions`；部分模型同时支持两种接口。OpenRouter 的所有聊天模型都能走 chat completions。Zen 和 Go 的文档说其他协议也能用（由 Console 转换），尚未实测。（2026-12-11 调研，来源是各家文档和实际的 `GET /models` 响应。）
 - **预设表 `ProviderPreset`**（编译进二进制的常量表），一行一个聚合商：id、显示名、`api_key_env`、各协议的 base URL、模型列表地址和解析方式（Command Code 的 `supported_endpoints`、Zen / Go 的 `api` / `recommended_api`、OpenRouter 的 `endpoints`）、额外 header（OpenRouter 的应用标识、Go 的 `x-opencode-session`）、Messages 协议的鉴权头（`x-api-key` 或 Bearer）、路由方式（按模型选协议，或只走 chat）。
 - **配置**：`providers.toml` 里 `kind = "aggregator"` 加 `preset = "commandcode"`；可用 `[providers.x.models."id"] protocol = "messages"` 覆盖单个模型的协议。密钥仍只放 `api_keys.toml` 或环境变量。
-- **路由**：`AggregatorProvider` 实现 `Provider`，内部持有 `OpenAiCompatProvider` 和 `AnthropicProvider`，一个 key 供两个适配器用。按模型选协议的优先级：配置覆盖 > 动态模型列表里的协议信息 > 预设默认（chat）。模型标识仍是 `provider/model`，按第一个 `/` 切分，所以 `commandcode/deepseek/deepseek-v4-flash` 的模型部分是 `deepseek/deepseek-v4-flash`（K-160 放开 `/` 的校验）。
+- **路由**：`AggregatorProvider` 实现 `Provider`，内部持有 `OpenAiCompatProvider` 和 `AnthropicProvider`，一个 key 供两个适配器用。按模型选协议的优先级：配置覆盖 > 动态模型列表里的协议信息 > 预设默认（chat）；同时支持两种协议时选 chat。模型标识仍是 `provider/model`，按第一个 `/` 切分，所以 `commandcode/deepseek/deepseek-v4-flash` 的模型部分是 `deepseek/deepseek-v4-flash`（K-160 放开 `/` 的校验）。
 - **动态模型列表**：拉取预设的模型列表地址（Command Code 的 `GET /provider/v1/models` 不需要鉴权），缓存到 `$KITH_HOME/cache/models-<id>.json`，TTL 24 小时；拉取失败用缓存，再不行就允许手动输入模型 ID。设置页下拉显示模型并标出协议，可手动刷新。
 - **鉴权**：Command Code 所有路由接受 `Authorization: Bearer <key>`，`/messages` 另外接受 `x-api-key`；当前 Anthropic 适配器只发 `x-api-key`，要加 Bearer 选项。
 - **不做**：models.dev 依赖（各家自己的 `/models` 已带协议信息，少一个外部依赖）；Responses API 适配器（Command Code 的模型都能走 chat，Zen / Go 的转换是否可用要实测后才决定）；Zen / Go 的 Console device OAuth（只用 API key）；Command Code 的 ZDR 开关（以后可加 `zdr = true`，对应 `x-cmd-zdr: 1`）。

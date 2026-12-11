@@ -206,6 +206,16 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn refresh_provider_models(&self, provider: &str) -> Result<ProviderSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/providers/models/refresh")))
+            .json(&serde_json::json!({"provider": provider}))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
     pub async fn save_provider(&self, request: &SaveProviderRequest) -> Result<ProviderSettings, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url("/v1/providers")))

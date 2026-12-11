@@ -84,6 +84,7 @@ pub(super) enum UiCmd {
     },
     RevokeDevice(String),
     SaveProvider(SaveProviderRequest),
+    RefreshProviderModels(String),
     TestProvider(SaveProviderRequest),
     RenameSession {
         id: SessionId,
@@ -131,6 +132,7 @@ pub(super) enum UiUpdate {
     Devices(Vec<DeviceTokenSummary>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
+    ProviderModelsRefreshed(Result<ProviderSettings, String>),
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
@@ -581,6 +583,12 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                 CmdEffect::Stay
             }
         },
+        UiCmd::RefreshProviderModels(provider) => {
+            let result =
+                client.refresh_provider_models(&provider).await.map_err(|err| super::i18n::localize_client_error(&err));
+            out.send(UiUpdate::ProviderModelsRefreshed(result));
+            CmdEffect::Stay
+        }
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
                 Ok(settings) => {

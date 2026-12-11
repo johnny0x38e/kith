@@ -90,9 +90,11 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
         ProvidersConfig::from_env()
     };
     let keys = provider_config::load_api_keys(home)?;
-    match ProviderRegistry::from_config_with_env(&cfg, move |name| {
-        std::env::var(name).ok().or_else(|| keys.get(name).cloned())
-    }) {
+    match ProviderRegistry::from_config_with_env_and_cache(
+        &cfg,
+        move |name| std::env::var(name).ok().or_else(|| keys.get(name).cloned()),
+        Some(&home.join("cache")),
+    ) {
         Ok(registry) => Ok(registry),
         // Start so the settings page can store the missing key; turns explain the missing provider.
         Err(kith_core::provider::ProviderError::Auth(message)) => {

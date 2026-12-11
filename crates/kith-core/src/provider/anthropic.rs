@@ -59,6 +59,7 @@ pub struct AnthropicConfig {
     pub base_url: String,
     pub api_key: String,
     pub api_version: String,
+    pub bearer_auth: bool,
     pub models: Vec<ModelInfo>,
 }
 
@@ -69,6 +70,7 @@ impl fmt::Debug for AnthropicConfig {
             .field("base_url", &self.base_url)
             .field("api_key", &"<redacted>")
             .field("api_version", &self.api_version)
+            .field("bearer_auth", &self.bearer_auth)
             .field("models", &self.models)
             .finish()
     }
@@ -80,6 +82,7 @@ pub fn config(api_key: String, base_url: Option<String>) -> AnthropicConfig {
         base_url: base_url.unwrap_or_else(|| BASE_URL.into()),
         api_key,
         api_version: ANTHROPIC_VERSION.into(),
+        bearer_auth: false,
         models: models(),
     }
 }
@@ -99,15 +102,26 @@ pub fn from_values(api_key: Option<String>, base_url: Option<String>) -> Result<
 pub struct AnthropicProvider {
     cfg: AnthropicConfig,
     client: reqwest::Client,
+    headers: Vec<(String, String)>,
 }
 
 impl AnthropicProvider {
     pub fn new(cfg: AnthropicConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new() }
+        Self { cfg, client: reqwest::Client::new(), headers: Vec::new() }
     }
 
     pub fn with_client(cfg: AnthropicConfig, client: reqwest::Client) -> Self {
-        Self { cfg, client }
+        Self { cfg, client, headers: Vec::new() }
+    }
+
+    pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub fn with_bearer_auth(mut self, enabled: bool) -> Self {
+        self.cfg.bearer_auth = enabled;
+        self
     }
 
     fn endpoint(&self) -> String {
@@ -127,16 +141,21 @@ impl Provider for AnthropicProvider {
 
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
         let body = request::build_body(&req, &self.cfg.id);
-        let resp = self
+        let mut request = self
             .client
             .post(self.endpoint())
-            .header("x-api-key", &self.cfg.api_key)
             .header("anthropic-version", &self.cfg.api_version)
             .header(reqwest::header::ACCEPT, "text/event-stream")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Transport(e.to_string()))?;
+            .json(&body);
+        request = if self.cfg.bearer_auth {
+            request.bearer_auth(&self.cfg.api_key)
+        } else {
+            request.header("x-api-key", &self.cfg.api_key)
+        };
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        let resp = request.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
 
         let status = resp.status();
         if !status.is_success() {

@@ -370,6 +370,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/rules/{id}", delete(delete_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
         .route("/v1/providers/test", post(test_provider))
+        .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
         .route("/v1/memory/pending", get(pending_memories))
         .route("/v1/memory/{id}", patch(update_memory))
@@ -613,6 +614,20 @@ async fn test_provider(
 ) -> Result<Json<ProviderTestResult>, ApiError> {
     let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
     Ok(Json(crate::provider_config::test_provider(&home, request).await))
+}
+
+async fn refresh_provider_models(
+    State(state): State<AppState>,
+    Json(request): Json<serde_json::Value>,
+) -> Result<Json<ProviderSettings>, ApiError> {
+    let id = request
+        .get("provider")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ApiError::BadRequest("provider is required".into()))?;
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
+    let settings =
+        crate::provider_config::refresh_models(&home, id).await.map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    Ok(Json(settings))
 }
 
 async fn list_rules(State(state): State<AppState>) -> Result<Json<ListRulesResponse>, ApiError> {

@@ -17,6 +17,7 @@ pub(super) struct SettingsPage {
     mode: PermissionMode,
     provider: String,
     provider_model: Entity<InputState>,
+    models_open: bool,
     pub(super) api_key: Entity<InputState>,
     pub(super) provider_message: Option<String>,
     pub(super) device_label: Entity<InputState>,
@@ -147,6 +148,7 @@ impl AppView {
             .find(|provider| provider.selected)
             .or_else(|| self.providers.providers.first());
         let provider = selected.map(|provider| provider.id.clone()).unwrap_or_default();
+        let needs_models = selected.is_some_and(|provider| provider.kind == "aggregator" && provider.models.is_empty());
         let provider_model = selected.map(|provider| provider.current_model.clone()).unwrap_or_default();
         let provider_model =
             cx.new(|cx| InputState::new(window, cx).placeholder("model").default_value(provider_model));
@@ -158,6 +160,7 @@ impl AppView {
             mode,
             provider,
             provider_model,
+            models_open: false,
             api_key,
             provider_message: None,
             device_label,
@@ -165,6 +168,9 @@ impl AppView {
             error: None,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
+        if needs_models && let Some(page) = &self.settings {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(page.provider.clone()));
+        }
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
         self.refresh_plugins();
         cx.notify();
@@ -295,6 +301,7 @@ impl AppView {
         for (index, option) in self.providers.providers.iter().enumerate() {
             let id = option.id.clone();
             let model = option.current_model.clone();
+            let needs_models = option.kind == "aggregator" && option.models.is_empty();
             let key_status =
                 if option.has_key { t("settings-provider-key-set") } else { t("settings-provider-no-key") };
             provider_buttons = provider_buttons.child(
@@ -305,11 +312,63 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(page) = &mut this.settings {
                             page.provider = id.clone();
+                            page.models_open = false;
                             page.provider_model.update(cx, |state, cx| state.set_value(model.clone(), window, cx));
+                        }
+                        if needs_models {
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id.clone()));
                         }
                         cx.notify();
                     })),
             );
+        }
+
+        let selected_provider = self.providers.providers.iter().find(|option| option.id == page.provider);
+        let mut model_picker = v_flex().gap_1();
+        if let Some(option) = selected_provider
+            && option.kind == "aggregator"
+        {
+            let id = option.id.clone();
+            model_picker = model_picker.child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("model-picker").small().label(t("settings-model-picker")).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.models_open = !page.models_open;
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .child(Button::new("refresh-provider-models").small().label(t("settings-model-refresh")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id.clone())).is_err()
+                                && let Some(page) = &mut this.settings
+                            {
+                                page.provider_message = Some(t("settings-link-closed").to_string());
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            );
+            if page.models_open {
+                let mut list = v_flex().gap_1();
+                for (index, model) in option.models.iter().enumerate() {
+                    let id = model.id.clone();
+                    let label = format!("{} · {}", model.id, model.protocol.as_deref().unwrap_or("chat"));
+                    list = list.child(Button::new(("model-choice", index)).small().label(label).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.provider_model.update(cx, |state, cx| state.set_value(id.clone(), window, cx));
+                                page.models_open = false;
+                            }
+                            cx.notify();
+                        },
+                    )));
+                }
+                model_picker =
+                    model_picker.child(div().id("provider-model-list").max_h(px(240.)).overflow_y_scroll().child(list));
+            }
         }
 
         let mut body = v_flex()
@@ -328,6 +387,7 @@ impl AppView {
             .child(provider_buttons)
             .child(t("settings-provider-model"))
             .child(Input::new(&page.provider_model))
+            .child(model_picker)
             .child(t("settings-api-key"))
             .child(Input::new(&page.api_key))
             .when_some(page.provider_message.as_ref(), |el, message| el.child(div().text_xs().child(message.clone())))
