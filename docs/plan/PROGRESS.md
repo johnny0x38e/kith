@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 184 个，done 127、doing 0、todo 35、暂缓（blocked）11、已取消 11。
+- **任务数**：共 186 个，done 127、doing 0、todo 37、暂缓（blocked）11、已取消 11。
 - **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
 - **K-160 已完成**（`df71aac`）：模型 ID 支持内含 `/`，三平台 CI 通过并已合入 main。
 - **K-161 已完成**（`5ecaa31`）：Command Code 聚合 provider、动态模型列表和设置界面已接入；PR #5 三平台 CI 通过并已合入，Johnny 反馈试用没有问题。
@@ -44,6 +44,12 @@
 
 - PR #5 的 Ubuntu、macOS、Windows CI 全部通过，Command Code 聚合 provider 已合入 main（实现 `5ecaa31`）；Johnny 反馈试用没有问题。
 - K-161 标记为完成，下一步按计划设计 K-088 Auto 分类器，并推进 OS 沙箱 K-097–K-099。
+
+### 新增工具任务：`web_search` 与后台 shell（只改文档）
+
+- Johnny 决定把调研市面 Agent（Claude Code、OpenCode、Gemini CLI、Codex、Zed）工具清单得到的两个工具列进内置工具计划：**`web_search`（K-178）**，补上「从问题到 URL」的信息获取缺口；**后台 shell（K-179）**，解决长任务阻塞 `bash` 的问题，也契合 kithd「客户端断开后会话继续跑」。**LSP 语义导航暂不加**（Johnny：难度比较大）。
+- 两个任务放 M4，状态 `todo`、P2、排期未定；搜索服务提供方和后台 shell 的交互形态动手前先和 Johnny 确认。K-179 与 K-061 内置终端的边界已写进两边备注：K-061 面向人（交互式 PTY），K-179 面向 agent（后台长任务与输出订阅），互不依赖。
+- 同步了 TASKS（K-178、K-179 与统计）、ROADMAP（§2.5 决定 11、M4 范围与任务列表、§7 对照表）、architecture（§8 内置工具集、§20 工具组件）。下一步是 PROGRESS「下一步」里的 K-088 与 OS 沙箱。
 
 ### 思考模式设置缺口
 
