@@ -1633,3 +1633,98 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     assert!(results.iter().any(|(err, text)| !err && text.contains("Run cargo publish checklist")));
     assert!(results.iter().any(|(err, text)| !err && text.contains("auditor found zero issues")));
 }
+
+/// Local OpenAI-compatible endpoint that answers every chat request with one text reply and
+/// records the requested model names.
+async fn start_mock_llm(requests: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+    let app = Router::new().route(
+        "/{*path}",
+        axum::routing::post(move |body: String| {
+            let requests = Arc::clone(&requests);
+            async move {
+                let model = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v["model"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                requests.lock().unwrap().push(model);
+                let sse = concat!(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n",
+                );
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}/v1")
+}
+
+#[tokio::test]
+async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let base_url = start_mock_llm(Arc::clone(&requests)).await;
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        temp.path().join("providers.toml"),
+        format!(
+            "default = \"deepseek/deepseek-flash\"\n\n[providers.deepseek]\nkind = \"deepseek\"\nbase_url = \"{base_url}\"\napi_key_env = \"KITH_TEST_RELOAD_KEY_424242\"\ndefault_model = \"deepseek-flash\"\n"
+        ),
+    )
+    .unwrap();
+    // Started without a key: the registry is unconfigured.
+    let registry = kithd::load_provider_registry(temp.path()).unwrap();
+    assert_eq!(registry.default_spec(), "unconfigured/unconfigured");
+    let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::with_providers(registry);
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    cfg.default_cwd = work;
+    let sessions = SessionManager::new(handle, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
+
+    let (status, created) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sid = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["model"], "unconfigured/unconfigured");
+    // Load the live session while it is still unconfigured.
+    send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/providers",
+        Some(json!({"provider":"deepseek","model":"deepseek-flash","api_key":"reload-secret"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["default"], "deepseek/deepseek-flash");
+    assert_eq!(sessions.default_model_spec(), "deepseek/deepseek-flash");
+
+    // The session created before the key existed shows and uses the new default.
+    let (status, list) = send_json(&app, Method::GET, "/v1/sessions", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["sessions"][0]["model"], "deepseek/deepseek-flash", "{list}");
+    let (_, snap) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+    assert_eq!(snap["model"], "deepseek/deepseek-flash", "{snap}");
+
+    let (status, _) =
+        send_json(&app, Method::POST, &format!("/v1/sessions/{sid}/messages"), Some(json!({"text": "hi"})), None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sessions.wait_idle(&SessionId::new(sid.clone())).await;
+    let (_, snap) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
+    let texts: Vec<String> = snap["messages"].as_array().unwrap().iter().map(|m| m.to_string()).collect();
+    assert!(texts.iter().any(|t| t.contains("hello")), "{snap}");
+    assert!(requests.lock().unwrap().iter().any(|m| m == "deepseek-flash"), "{:?}", requests.lock().unwrap());
+
+    // A session created after saving uses the configured default too.
+    let (status, created) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["model"], "deepseek/deepseek-flash");
+}

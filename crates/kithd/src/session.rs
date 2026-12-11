@@ -14,7 +14,9 @@ use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderS
 use kith_core::extensions::ExtensionRegistry;
 use kith_core::permission::{Approver, PermissionEngine, Rule};
 use kith_core::plugin_catalog::{PluginCatalogEntry, loaded_plugins};
-use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
+use kith_core::provider::{
+    ChatRequest, ModelInfo, Provider, ProviderError, ProviderRegistry, ProviderStream, ThinkingMode,
+};
 use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::manifest::PluginLoad;
@@ -43,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::{Notify, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -578,6 +580,55 @@ async fn record_mode_entry(live: &LiveSession, kind: EntryKind) -> Result<(), Se
     Ok(())
 }
 
+/// Provider handle stored by a live session. It resolves `spec` against the manager's current
+/// registry on every call, so provider settings saved while kithd runs (a new API key, another
+/// default model) apply to sessions that are already loaded, without a restart.
+///
+/// `fallback` is the adapter resolved when the session was loaded; it is only used if the spec no
+/// longer resolves (for example the provider was removed from the configuration).
+struct RegistryProvider {
+    registry: Arc<ManagerInner>,
+    /// `provider/model` this handle follows. The `unconfigured/...` sentinel resolves to the
+    /// current default once a real provider is configured.
+    spec: String,
+    fallback: Arc<dyn Provider>,
+}
+
+impl RegistryProvider {
+    fn current(&self) -> Option<(Arc<dyn Provider>, String)> {
+        let registry = self.registry.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        registry.resolve(Some(&self.spec)).ok().map(|(provider, model, _)| (provider, model))
+    }
+
+    fn sentinel(&self) -> bool {
+        let provider = self.spec.split_once('/').map(|(name, _)| name).unwrap_or(self.spec.as_str());
+        provider == "unconfigured"
+    }
+}
+
+#[async_trait]
+impl Provider for RegistryProvider {
+    fn id(&self) -> &str {
+        // The id is only informational; report the adapter chosen when the session was loaded.
+        self.fallback.id()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.current().map(|(provider, _)| provider.models()).unwrap_or_else(|| self.fallback.models())
+    }
+
+    async fn stream(&self, mut req: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        let Some((provider, model)) = self.current() else {
+            return self.fallback.stream(req).await;
+        };
+        // A session loaded before any provider existed still sends the sentinel model name.
+        if self.sentinel() && req.model == "unconfigured" {
+            req.model = model;
+        }
+        provider.stream(req).await
+    }
+}
+
 /// Shared runtime configuration for [`SessionManager`].
 #[derive(Clone)]
 pub struct SessionManagerConfig {
@@ -619,6 +670,9 @@ impl SessionManagerConfig {
 struct ManagerInner {
     store: StoreHandle,
     config: SessionManagerConfig,
+    /// Current provider registry. Replaced after provider settings are saved so new turns and
+    /// sessions created before any key existed pick up the new configuration without a restart.
+    providers: RwLock<ProviderRegistry>,
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
@@ -635,6 +689,27 @@ pub struct SessionManager {
 impl SessionManager {
     pub fn home(&self) -> Option<std::path::PathBuf> {
         self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
+    }
+
+    /// Snapshot of the current provider registry.
+    fn providers(&self) -> ProviderRegistry {
+        self.inner.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Replace the provider registry used by new sessions and by every loaded session from its
+    /// next provider call on.
+    pub fn set_providers(&self, providers: ProviderRegistry) {
+        tracing::info!(
+            default_model = %providers.default_spec(),
+            providers = ?providers.provider_ids(),
+            "reloaded provider registry"
+        );
+        *self.inner.providers.write().unwrap_or_else(std::sync::PoisonError::into_inner) = providers;
+    }
+
+    /// Current default provider/model spec (unconfigured/unconfigured when no key is set).
+    pub fn default_model_spec(&self) -> String {
+        self.providers().default_spec()
     }
 
     pub async fn usage_report(
@@ -716,6 +791,7 @@ impl SessionManager {
         Self {
             inner: Arc::new(ManagerInner {
                 store,
+                providers: RwLock::new(config.providers.clone()),
                 config,
                 memory_plugin,
                 plugins,
@@ -781,9 +857,7 @@ impl SessionManager {
             if permission_mode == PermissionMode::Auto { PermissionMode::Manual } else { permission_mode };
         let requested_model = params.model.or_else(|| config.model.default.clone());
         let (provider, bare_model, canonical_model) = self
-            .inner
-            .config
-            .providers
+            .providers()
             .resolve(requested_model.as_deref())
             .map_err(|err| SessionError::Invalid(err.to_string()))?;
         let root_str =
@@ -1681,7 +1755,7 @@ impl SessionManager {
         if provider != "unconfigured" {
             return Ok(());
         }
-        let spec = self.inner.config.providers.default_spec();
+        let spec = self.providers().default_spec();
         let current = spec.split_once('/').map(|(name, _)| name).unwrap_or(spec.as_str());
         if current == "unconfigured" || spec == stored {
             return Ok(());
@@ -1728,12 +1802,8 @@ impl SessionManager {
             .await?;
         let config = meta.owner_config.clone();
 
-        let (provider, bare_model, _) = self
-            .inner
-            .config
-            .providers
-            .resolve(meta.model.as_deref())
-            .map_err(|e| SessionError::Invalid(e.to_string()))?;
+        let (provider, bare_model, _) =
+            self.providers().resolve(meta.model.as_deref()).map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
         let rules = self.load_rules(&meta.project_id, &meta.id).await?;
         let project_id = meta.project_id.clone();
@@ -1767,8 +1837,15 @@ impl SessionManager {
         let Some(spec) = config.model.compaction_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             return (fallback_provider, fallback_model.to_owned());
         };
-        match self.inner.config.providers.resolve(Some(spec)) {
-            Ok((provider, model, _)) => (provider, model),
+        match self.providers().resolve(Some(spec)) {
+            Ok((provider, model, canonical)) => {
+                let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
+                    registry: Arc::clone(&self.inner),
+                    spec: canonical,
+                    fallback: provider,
+                });
+                (bound, model)
+            }
             Err(err) => {
                 tracing::warn!(
                     compaction_model = spec,
@@ -1798,6 +1875,10 @@ impl SessionManager {
         let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
         let questions = Arc::new(SessionQuestionBroker::new());
+
+        let session_spec = meta.model.clone().unwrap_or_else(|| format!("{}/{bare_model}", provider.id()));
+        let provider: Arc<dyn Provider> =
+            Arc::new(RegistryProvider { registry: Arc::clone(&self.inner), spec: session_spec, fallback: provider });
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
@@ -1848,8 +1929,15 @@ impl SessionManager {
             .model
             .title_model
             .as_deref()
-            .and_then(|spec| self.inner.config.providers.resolve(Some(spec)).ok())
-            .map(|(provider, model, _)| (Some(provider), model))
+            .and_then(|spec| self.providers().resolve(Some(spec)).ok().map(|resolved| (spec, resolved)))
+            .map(|(spec, (provider, model, canonical))| {
+                let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
+                    registry: Arc::clone(&self.inner),
+                    spec: if spec.contains('/') { canonical } else { model.clone() },
+                    fallback: provider,
+                });
+                (Some(bound), model)
+            })
             .unwrap_or((None, String::new()));
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
         agent.question_broker = Some(questions.clone());

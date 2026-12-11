@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 119、doing 0、todo 25、暂缓（blocked）13、已取消 9。
+- **任务数**：共 168 个，done 120、doing 0、todo 27、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,14 @@
 ---
 
 ## 2026-12-11
+
+### K-165：保存 provider 设置后立即生效
+
+- 问题：`kithd` 只在启动时构建一次 provider 注册表；设置页保存 API key 后文件已写入，但运行中的注册表仍是 `unconfigured`，界面显示 `unconfigured/unconfigured`，对话报 `auth: no LLM provider configured`，要重启才生效。
+- 修复：`PUT /v1/providers` 保存成功后用 `load_provider_registry` 从磁盘重建注册表，替换 `SessionManager` 里 `RwLock` 保护的当前注册表。已加载的会话不直接持有 provider，而是持有 `RegistryProvider`，每次调用时按会话的 `provider/model` 从当前注册表解析；`unconfigured` 会话仍发 `unconfigured` 模型名时改用当前默认模型。压缩模型和标题模型同样跟随当前注册表。
+- 桌面和 Web 保存 provider 后重新拉取会话列表，输入框旁的模型名随之更新。
+- 测试：路由级测试启动一个本地 OpenAI 兼容的模拟服务，无 key 启动、创建会话、保存 key，然后会话列表、快照和新会话都显示 `deepseek/deepseek-flash`，已加载会话的一轮对话到达模拟服务。
+- 新增任务 K-165（本条）和 K-166（启动时检查数据库 schema 是否过旧）。K-160–K-164 预留给中转 provider 接入。
 
 ### K-158d：工作模式与插件开关的界面（`98eb4b3`）
 

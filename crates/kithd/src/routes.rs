@@ -592,10 +592,18 @@ async fn save_provider(
     Json(request): Json<SaveProviderRequest>,
 ) -> Result<Json<ProviderSettings>, ApiError> {
     let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
-    let settings = tokio::task::spawn_blocking(move || crate::provider_config::save_provider(&home, request))
-        .await
-        .map_err(|err| ApiError::BadRequest(err.to_string()))?
-        .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    let reload_home = home.clone();
+    let settings = tokio::task::spawn_blocking(move || {
+        let settings = crate::provider_config::save_provider(&home, request)?;
+        // Rebuild the registry so the saved key or default model is used without restarting kithd.
+        let registry = crate::load_provider_registry(&reload_home)?;
+        Ok::<_, anyhow::Error>((settings, registry))
+    })
+    .await
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    let (settings, registry) = settings;
+    state.sessions.set_providers(registry);
     Ok(Json(settings))
 }
 

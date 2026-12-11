@@ -591,7 +591,12 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         },
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
-                Ok(settings) => out.send(UiUpdate::ProviderSaved(Ok(settings))),
+                Ok(settings) => {
+                    out.send(UiUpdate::ProviderSaved(Ok(settings)));
+                    // Sessions created before any key existed adopt the new default model; refresh
+                    // the list so the composer shows it without reopening the session.
+                    let _ = publish_sessions(client, out).await;
+                }
                 Err(err) => out.send(UiUpdate::ProviderSaved(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
