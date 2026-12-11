@@ -449,6 +449,9 @@ impl LiveSession {
     /// Build the agent for one turn (`announce = true`) or for a manual compaction.
     async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
         let mode = current_work_mode(self);
+        if let Some(project) = state.project_id.as_ref() {
+            self.plugins.discover_project(project, &self.project_root).await;
+        }
         let effective = self.plugins.effective_ids(state.project_id.as_ref(), mode).await;
         if announce {
             // D3: start effective plugins on demand; a failed start only drops that plugin.

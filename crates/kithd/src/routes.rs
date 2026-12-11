@@ -944,6 +944,9 @@ async fn list_plugins(
         Some(id) => Some(project_or_404(&state, ProjectId::new(id)).await?),
         None => None,
     };
+    if let Some(project) = &project {
+        state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
+    }
     let mode = query.work_mode.or(project.as_ref().map(|p| p.default_work_mode)).unwrap_or_default();
     let plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
     Ok(Json(ListPluginsResponse { plugins }))
@@ -1004,6 +1007,7 @@ async fn set_project_plugin(
     let pid = PluginId::new(id);
     reject_builtin_toggle(&pid)?;
     let project = project_or_404(&state, ProjectId::new(project_id)).await?;
+    state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     state.sessions.plugins().set_project_override(&project.id, &pid, req.enabled).await?;
     toggle_state_of(&state, Some(&project), &pid).await
 }

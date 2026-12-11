@@ -283,6 +283,8 @@ pub struct PluginSummary {
     #[serde(default)]
     pub toggleable: bool,
     #[serde(default)]
+    pub project_only: bool,
+    #[serde(default)]
     pub work_modes: Vec<WorkMode>,
     #[serde(default)]
     pub global: Option<bool>,

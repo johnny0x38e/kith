@@ -12,8 +12,37 @@ pub enum PluginRuntime {
     Builtin,
     /// Child process speaking JSON-RPC over stdio (`kith-plugin-api` schema; MCP adapter planned).
     Process { command: String, args: Vec<String> },
+    /// Child process speaking the MCP stdio protocol.
+    McpStdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        /// Child environment variable names mapped to names in the daemon's environment.
+        #[serde(default)]
+        env: std::collections::BTreeMap<String, String>,
+    },
+    /// Remote MCP server using Streamable HTTP.
+    McpHttp {
+        url: String,
+        #[serde(default)]
+        transport: McpHttpTransport,
+        /// HTTP header names mapped to credential names in the environment or api_keys.toml.
+        #[serde(default)]
+        headers: std::collections::BTreeMap<String, String>,
+        /// Non-secret fixed header values.
+        #[serde(default)]
+        static_headers: std::collections::BTreeMap<String, String>,
+    },
     /// WASM component (WIT world `kith:plugin`), run in wasmtime. Planned for M3.
     Wasm { component: String },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpHttpTransport {
+    #[default]
+    Streamable,
+    Sse,
 }
 
 /// Least-privilege permissions requested by a plugin; the workspace admin/user grants a subset.

@@ -113,6 +113,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 - **工作模式** `WorkMode`（`coding` 编码模式 / `office` 办公模式）与权限模式 `PermissionMode` 是两个不同的概念，命名区分开。会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`），新会话缺省用项目默认，子会话继承父会话。
 - **模式只决定插件默认开关和 system prompt 的模式段**（D2）：不去掉任何内置工具。插件 manifest 用 `work_modes` 声明在哪些模式下默认开启，缺省两种模式都开。
 - **开关三态覆盖**（D1）：`生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认`。全局开关存 `plugins.enabled`（可空：NULL = 不设置，0 / 1 = 显式关 / 开）；项目覆盖存 `project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。`builtin.memory` 不进这套开关。
+- **项目声明的 MCP server**（K-087）：发现 `<project>/.kith/mcp/` 下的 manifest 时，以 `project_mcp.<project-id>.<manifest-id>` 登记插件；只有所属项目的覆盖为开时生效，不继承全局或模式默认。声明本身留在项目目录，开关仍存 `project_plugin_overrides`。
 - **会话内切换模式**（D6）：写 `sessions.work_mode`，追加 `work_mode_change` entry（payload `{"mode": ...}`），发 `WorkModeChanged` 事件；历史和共享状态保留，下一个 turn 起工具、提示词段按新模式算，并给模型加一行说明。
 - **skills 开关**（D4）：第二批（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，本轮不建表。
 - **迁移**：开发期直接改 `0001_init.sql`，不提供旧库迁移；本地开发库删掉重建。kithd 启动时比较数据库的表和列与当前 schema，发现旧的预发布 schema 就退出并提示数据库版本与当前 kithd 不一致（带路径和缺失的表或列，不给删除指引，K-166）。

@@ -39,7 +39,9 @@ fn tri(value: Option<bool>) -> &'static str {
 }
 
 pub fn format_plugin_line(p: &PluginSummary) -> String {
-    let toggles = if p.toggleable {
+    let toggles = if p.toggleable && p.project_only {
+        format!("\tproject={} effective={}", tri(p.project), if p.effective.unwrap_or(false) { "on" } else { "off" })
+    } else if p.toggleable {
         format!(
             "\tglobal={} project={} effective={}",
             tri(p.global),

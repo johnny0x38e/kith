@@ -1,6 +1,7 @@
 //! Child-process plugin runtime (stdio JSON-RPC 2.0) with exit monitoring and in-flight call
 //! draining (K-068, K-084).
 
+use super::mcp_http::HttpConnection;
 use async_trait::async_trait;
 use kith_plugin_api::hooks::{Hook, HookDecision, HookEvent};
 use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
@@ -49,6 +50,13 @@ struct RpcIo {
 }
 
 impl RpcIo {
+    async fn notify(&mut self, method: &str) -> Result<(), PluginError> {
+        let mut line = json!({"jsonrpc": "2.0", "method": method}).to_string();
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).await.map_err(|e| PluginError::Unavailable(e.to_string()))?;
+        self.stdin.flush().await.map_err(|e| PluginError::Unavailable(e.to_string()))
+    }
+
     async fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, PluginError> {
         self.next_id += 1;
         let id = self.next_id;
@@ -63,17 +71,35 @@ impl RpcIo {
                 .map_err(|e| PluginError::Unavailable(format!("write stdin failed: {e}")))?;
             self.stdin.flush().await.map_err(|e| PluginError::Unavailable(format!("flush stdin failed: {e}")))?;
 
-            let Some(resp_line) = self
-                .stdout
-                .next_line()
-                .await
-                .map_err(|e| PluginError::Unavailable(format!("read stdout failed: {e}")))?
-            else {
-                return Err(PluginError::Unavailable("plugin closed stdout unexpectedly".into()));
+            let resp = loop {
+                let Some(resp_line) = self
+                    .stdout
+                    .next_line()
+                    .await
+                    .map_err(|e| PluginError::Unavailable(format!("read stdout failed: {e}")))?
+                else {
+                    return Err(PluginError::Unavailable("plugin closed stdout unexpectedly".into()));
+                };
+                let value: Value = serde_json::from_str(&resp_line)
+                    .map_err(|e| PluginError::Unavailable(format!("invalid JSON-RPC response: {e}")))?;
+                if value.get("method").is_some() {
+                    if let Some(request_id) = value.get("id") {
+                        let mut response = json!({"jsonrpc": "2.0", "id": request_id, "error": {
+                            "code": -32601, "message": "Method not supported"
+                        }})
+                        .to_string();
+                        response.push('\n');
+                        self.stdin
+                            .write_all(response.as_bytes())
+                            .await
+                            .map_err(|e| PluginError::Unavailable(e.to_string()))?;
+                        self.stdin.flush().await.map_err(|e| PluginError::Unavailable(e.to_string()))?;
+                    }
+                    continue;
+                }
+                break serde_json::from_value::<JsonRpcResponse>(value)
+                    .map_err(|e| PluginError::Unavailable(format!("invalid JSON-RPC response: {e}")))?;
             };
-
-            let resp: JsonRpcResponse = serde_json::from_str(&resp_line)
-                .map_err(|e| PluginError::Unavailable(format!("invalid JSON-RPC response: {e}")))?;
             if resp.id != id {
                 return Err(PluginError::Unavailable(format!(
                     "mismatched JSON-RPC response id (expected {id}, got {})",
@@ -126,6 +152,7 @@ struct ProcessTransport {
     exited_notify: Arc<Notify>,
     kill_trigger: CancellationToken,
     crash_sink: Option<CrashSink>,
+    mcp: bool,
 }
 
 struct TransportSpawnConfig {
@@ -134,6 +161,7 @@ struct TransportSpawnConfig {
     rpc_timeout: Duration,
     drain_timeout: Duration,
     crash_sink: Option<CrashSink>,
+    mcp: bool,
 }
 
 impl ProcessTransport {
@@ -143,7 +171,7 @@ impl ProcessTransport {
         stdin: ChildStdin,
         stdout: ChildStdout,
     ) -> Arc<Self> {
-        let TransportSpawnConfig { plugin_id, instance_id, rpc_timeout, drain_timeout, crash_sink } = cfg;
+        let TransportSpawnConfig { plugin_id, instance_id, rpc_timeout, drain_timeout, crash_sink, mcp } = cfg;
         let intentional_shutdown = Arc::new(AtomicBool::new(false));
         let armed = Arc::new(AtomicBool::new(false));
         let crash_reported = Arc::new(AtomicBool::new(false));
@@ -203,6 +231,7 @@ impl ProcessTransport {
             exited_notify,
             kill_trigger,
             crash_sink,
+            mcp,
         })
     }
 
@@ -244,6 +273,24 @@ impl ProcessTransport {
         res
     }
 
+    async fn notify(&self, method: &str) -> Result<(), PluginError> {
+        let mut guard = self.io.lock().await;
+        let Some(io) = guard.as_mut() else {
+            return Err(PluginError::Unavailable(format!("plugin `{}` is stopped", self.plugin_id)));
+        };
+        tokio::time::timeout(self.rpc_timeout, io.notify(method))
+            .await
+            .map_err(|_| PluginError::Unavailable(format!("plugin notification `{method}` timed out")))?
+    }
+
+    async fn cancel_call(&self) {
+        let mut guard = self.io.lock().await;
+        if guard.take().is_some() {
+            self.kill_trigger.cancel();
+            self.report_crash("plugin call cancelled".into());
+        }
+    }
+
     async fn close(&self) {
         self.intentional_shutdown.store(true, Ordering::Release);
 
@@ -267,7 +314,9 @@ impl ProcessTransport {
         if let Ok(mut guard) = tokio::time::timeout(SHUTDOWN_TIMEOUT, self.io.lock()).await
             && let Some(mut io) = guard.take()
         {
-            let _ = io.call(METHOD_SHUTDOWN, json!({}), SHUTDOWN_TIMEOUT).await;
+            if !self.mcp {
+                let _ = io.call(METHOD_SHUTDOWN, json!({}), SHUTDOWN_TIMEOUT).await;
+            }
             drop(io);
         }
 
@@ -299,37 +348,153 @@ fn namespaced_tool_name(plugin_id: &PluginId, raw_name: &str) -> String {
     if raw_name.starts_with(&prefix) { raw_name.to_owned() } else { format!("{prefix}{raw_name}") }
 }
 
+async fn mcp_initialize(transport: &ProcessTransport) -> Result<(), PluginError> {
+    let result = transport
+        .call(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "kith", "version": env!("CARGO_PKG_VERSION")}
+            }),
+        )
+        .await?;
+    let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
+    if !matches!(version, "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25") {
+        return Err(PluginError::Unavailable(format!("unsupported MCP protocol version `{version}`")));
+    }
+    transport.notify("notifications/initialized").await
+}
+
+async fn mcp_list_tools(transport: &ProcessTransport) -> Result<Vec<ProcessToolSpec>, PluginError> {
+    let mut tools = Vec::new();
+    let mut cursors = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({"cursor": c}));
+        let page = transport.call("tools/list", params).await?;
+        let entries = page
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| PluginError::Unavailable("invalid MCP tools/list result".into()))?;
+        for entry in entries {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| PluginError::Unavailable("MCP tool has no name".into()))?;
+            let input_schema = entry
+                .get("inputSchema")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| PluginError::Unavailable("MCP tool has invalid inputSchema".into()))?;
+            tools.push(ProcessToolSpec {
+                name: name.to_owned(),
+                description: entry.get("description").and_then(Value::as_str).unwrap_or("").to_owned(),
+                input_schema: input_schema.clone(),
+                read_only: false,
+                action: None,
+                risk: None,
+            });
+        }
+        let Some(next) = page.get("nextCursor").and_then(Value::as_str) else { break };
+        if !cursors.insert(next.to_owned()) || cursors.len() > 1000 {
+            return Err(PluginError::Unavailable("invalid MCP tools/list pagination".into()));
+        }
+        cursor = Some(next.to_owned());
+    }
+    Ok(tools)
+}
+
+pub(super) fn mcp_tool_result(value: Value) -> Result<ToolOutput, String> {
+    let content =
+        value.get("content").and_then(Value::as_array).ok_or_else(|| "invalid MCP tools/call result".to_owned())?;
+    let mut parts: Vec<String> = content
+        .iter()
+        .map(|item| {
+            if item.get("type").and_then(Value::as_str) == Some("text") {
+                item.get("text").and_then(Value::as_str).unwrap_or("").to_owned()
+            } else {
+                item.to_string()
+            }
+        })
+        .collect();
+    if let Some(structured) = value.get("structuredContent") {
+        parts.push(structured.to_string());
+    }
+    Ok(ToolOutput {
+        content: parts.join("\n"),
+        is_error: value.get("isError").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
 /// Child-process plugin speaking line-delimited JSON-RPC 2.0 over stdio.
 pub struct ProcessPlugin {
     manifest: PluginManifest,
     plugin_dir: PathBuf,
+    working_dir: Option<PathBuf>,
+    data_home: Option<PathBuf>,
     rpc_timeout: Duration,
     drain_timeout: Duration,
     instance_id: u64,
     crash_sink: Option<CrashSink>,
     active: AsyncMutex<Option<Arc<ProcessTransport>>>,
+    http_active: AsyncMutex<Option<Arc<HttpConnection>>>,
 }
 
 impl ProcessPlugin {
     pub fn new(manifest: PluginManifest, plugin_dir: impl Into<PathBuf>) -> Result<Self, PluginError> {
         manifest.validate()?;
-        if !matches!(manifest.runtime, PluginRuntime::Process { .. }) {
+        if !matches!(
+            manifest.runtime,
+            PluginRuntime::Process { .. } | PluginRuntime::McpStdio { .. } | PluginRuntime::McpHttp { .. }
+        ) {
             return Err(PluginError::Manifest(format!("plugin `{}` is not a process runtime plugin", manifest.id)));
         }
         Ok(Self {
             manifest,
             plugin_dir: plugin_dir.into(),
+            working_dir: None,
+            data_home: None,
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             instance_id: 0,
             crash_sink: None,
             active: AsyncMutex::new(None),
+            http_active: AsyncMutex::new(None),
         })
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.rpc_timeout = timeout;
         self
+    }
+
+    pub(crate) fn with_data_home(mut self, home: Option<PathBuf>) -> Self {
+        self.data_home = home;
+        self
+    }
+
+    pub(crate) fn from_project_manifest_file(
+        path: &Path,
+        project: &kith_protocol::ids::ProjectId,
+    ) -> Result<Self, PluginError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| PluginError::Manifest(format!("cannot read {}: {e}", path.display())))?;
+        let mut manifest: PluginManifest = toml::from_str(&text)
+            .map_err(|e| PluginError::Manifest(format!("invalid TOML in {}: {e}", path.display())))?;
+        manifest.validate()?;
+        if !matches!(manifest.runtime, PluginRuntime::McpStdio { .. } | PluginRuntime::McpHttp { .. }) {
+            return Err(PluginError::Manifest("project MCP declarations must use an MCP runtime".into()));
+        }
+        manifest.id = PluginId::new(format!("project_mcp.{}.{}", project.as_str(), manifest.id.as_str()));
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let root = dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .ok_or_else(|| PluginError::Manifest("project MCP manifest has no project root".into()))?;
+        let mut plugin = Self::new(manifest, dir)?;
+        plugin.working_dir = Some(root.to_path_buf());
+        Ok(plugin)
     }
 
     pub fn with_drain_timeout(mut self, timeout: Duration) -> Self {
@@ -360,13 +525,49 @@ impl Plugin for ProcessPlugin {
     }
 
     async fn activate(&self, ctx: PluginContext) -> Result<Contributions, PluginError> {
-        let PluginRuntime::Process { command, args } = &self.manifest.runtime else {
-            return Err(PluginError::Manifest("expected process runtime".into()));
+        if matches!(&self.manifest.runtime, PluginRuntime::McpHttp { .. }) {
+            let (connection, mut contributions) = HttpConnection::connect(
+                &self.manifest,
+                &self.plugin_dir,
+                self.data_home.as_deref(),
+                self.rpc_timeout,
+                self.instance_id,
+                self.crash_sink.clone(),
+            )
+            .await?;
+            if !ctx.granted.contains(&Capability::ProvideTools) {
+                contributions.tools.clear();
+            }
+            if let Some(old) = self.http_active.lock().await.replace(connection) {
+                old.close().await;
+            }
+            return Ok(contributions);
+        }
+        let (command, args, env, mcp) = match &self.manifest.runtime {
+            PluginRuntime::Process { command, args } => (command, args, None, false),
+            PluginRuntime::McpStdio { command, args, env } => (command, args, Some(env), true),
+            _ => return Err(PluginError::Manifest("expected process runtime".into())),
         };
         let resolved_cmd = resolve_command_path(command, &self.plugin_dir);
-        let mut child = Command::new(&resolved_cmd)
+        let mut command_builder = Command::new(&resolved_cmd);
+        if let Some(env) = env {
+            let home = self.data_home.as_deref().or_else(|| self.plugin_dir.parent().and_then(Path::parent));
+            let keys = match home {
+                Some(home) => crate::provider_config::load_api_keys(home)
+                    .map_err(|_| PluginError::Unavailable("cannot read MCP credentials".into()))?,
+                None => Default::default(),
+            };
+            for (name, source) in env {
+                let value = std::env::var(source)
+                    .ok()
+                    .or_else(|| keys.get(source).cloned())
+                    .ok_or_else(|| PluginError::Unavailable(format!("missing MCP credential `{source}`")))?;
+                command_builder.env(name, value);
+            }
+        }
+        let mut child = command_builder
             .args(args)
-            .current_dir(&self.plugin_dir)
+            .current_dir(self.working_dir.as_deref().unwrap_or(&self.plugin_dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -390,6 +591,7 @@ impl Plugin for ProcessPlugin {
                 rpc_timeout: self.rpc_timeout,
                 drain_timeout: self.drain_timeout,
                 crash_sink: self.crash_sink.clone(),
+                mcp,
             },
             child,
             stdin,
@@ -403,7 +605,12 @@ impl Plugin for ProcessPlugin {
         })
         .map_err(|e| PluginError::Other(e.to_string()))?;
 
-        let init_val = match transport.call(METHOD_INITIALIZE, init_params).await {
+        let initialized = if mcp {
+            mcp_initialize(&transport).await.map(|()| Value::Null)
+        } else {
+            transport.call(METHOD_INITIALIZE, init_params).await
+        };
+        let init_val = match initialized {
             Ok(v) => v,
             Err(err) => {
                 transport.close().await;
@@ -414,27 +621,31 @@ impl Plugin for ProcessPlugin {
 
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         if ctx.granted.contains(&Capability::ProvideTools) {
-            let list_val = match transport.call(METHOD_TOOLS_LIST, json!({})).await {
+            let list = if mcp {
+                mcp_list_tools(&transport).await
+            } else {
+                match transport.call(METHOD_TOOLS_LIST, json!({})).await {
+                    Ok(value) => serde_json::from_value::<ToolsListResult>(value)
+                        .map(|list| list.tools)
+                        .map_err(|e| PluginError::Unavailable(format!("invalid tools.list result: {e}"))),
+                    Err(err) => Err(err),
+                }
+            };
+            let list = match list {
                 Ok(v) => v,
                 Err(err) => {
                     transport.close().await;
                     return Err(err);
                 }
             };
-            let list: ToolsListResult = match serde_json::from_value(list_val) {
-                Ok(l) => l,
-                Err(e) => {
-                    transport.close().await;
-                    return Err(PluginError::Unavailable(format!("invalid tools.list result: {e}")));
-                }
-            };
-            for spec in list.tools {
+            for spec in list {
                 let exposed_name = namespaced_tool_name(&self.manifest.id, &spec.name);
                 tools.push(Arc::new(ProcessTool {
                     exposed_name,
                     raw_name: spec.name.clone(),
                     spec,
                     transport: Arc::clone(&transport),
+                    mcp,
                 }));
             }
         }
@@ -467,6 +678,9 @@ impl Plugin for ProcessPlugin {
     }
 
     async fn deactivate(&self) -> Result<(), PluginError> {
+        if let Some(transport) = self.http_active.lock().await.take() {
+            transport.close().await;
+        }
         let taken = self.active.lock().await.take();
         if let Some(transport) = taken {
             transport.close().await;
@@ -480,6 +694,7 @@ struct ProcessTool {
     raw_name: String,
     spec: ProcessToolSpec,
     transport: Arc<ProcessTransport>,
+    mcp: bool,
 }
 
 #[async_trait]
@@ -511,19 +726,32 @@ impl Tool for ProcessTool {
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let params = serde_json::to_value(ToolsCallParams {
-            name: self.raw_name.clone(),
-            input,
-            session_id: ctx.session_id.as_str().into(),
-            cwd: ctx.cwd.to_string_lossy().into_owned(),
-        })
-        .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+        if ctx.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let params = if self.mcp {
+            json!({"name": self.raw_name, "arguments": input})
+        } else {
+            serde_json::to_value(ToolsCallParams {
+                name: self.raw_name.clone(),
+                input,
+                session_id: ctx.session_id.as_str().into(),
+                cwd: ctx.cwd.to_string_lossy().into_owned(),
+            })
+            .map_err(|e| ToolError::InvalidInput(e.to_string()))?
+        };
 
         let res = tokio::select! {
-            () = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-            res = self.transport.call(METHOD_TOOLS_CALL, params) => res,
+            () = ctx.cancel.cancelled() => {
+                if self.mcp {
+                    self.transport.cancel_call().await;
+                }
+                return Err(ToolError::Cancelled);
+            },
+            res = self.transport.call(if self.mcp { "tools/call" } else { METHOD_TOOLS_CALL }, params) => res,
         };
         match res {
+            Ok(val) if self.mcp => Ok(mcp_tool_result(val).unwrap_or_else(ToolOutput::err)),
             Ok(val) => match serde_json::from_value::<ToolsCallResult>(val) {
                 Ok(parsed) => Ok(ToolOutput { content: parsed.content, is_error: parsed.is_error }),
                 Err(e) => Ok(ToolOutput::err(format!("invalid tools.call result: {e}"))),

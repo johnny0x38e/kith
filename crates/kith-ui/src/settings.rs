@@ -530,7 +530,7 @@ impl AppView {
                         })),
                 );
             }
-            body = body.child(item.child(global).child(scoped));
+            body = body.child(item.when(!plugin.project_only, |item| item.child(global)).child(scoped));
         }
         body.into_any_element()
     }

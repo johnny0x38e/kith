@@ -70,7 +70,7 @@ flowchart LR
 要点：
 
 - **kithd 是唯一有状态进程**；`kith` / desktop / web 都不跑 agent loop。嵌入模式（直接嵌入 `kith-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）只在 `kith-client` 的模块注释里提到，CLI 没有 `--in-process` 参数，也没有对应任务；所有客户端都经 HTTP + SSE 连 kithd。
-- 进程插件与内置插件：MCP / 第三方插件和办公插件（文档、浏览器 / 桌面控制、定时任务）都是进程插件，走 stdio JSON-RPC；只有记忆插件是内置（进程内 trait）。办公插件是可选、非内置的，受工作模式和插件开关控制（§9.5）。
+- 进程插件与内置插件：第三方和办公插件（文档、浏览器 / 桌面控制、定时任务）走进程插件的 stdio JSON-RPC；本地 MCP server 是子进程，远程 MCP 由宿主内适配器连接，两者均使用插件开关。只有记忆插件是内置（进程内 trait）。办公插件是可选、非内置的，受工作模式和插件开关控制（§9.5）。
 - 桌面端首次启动：探测 `kithd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
 - 工具在 **kithd 所在机器** 上执行（read/write/bash 作用于 kithd 主机的文件系统）。Web 端因此只能操作 kithd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.3）。
 
@@ -417,7 +417,7 @@ pub trait Tool: Send + Sync {
 ### 9.3 推荐：同一 `Plugin` trait 下的三种 runtime，按阶段落地
 
 1. **`Builtin`（M1，官方插件）**：编进 kithd 的 Rust crate，走与第三方完全相同的 `Plugin` trait / manifest / 权限路径（吃自己的狗粮）。记忆走这种（已实现，K-067），避免过早引入 IPC。定时任务是可选的办公插件，按 Johnny 的决定**不能做成内置插件**，走进程插件（K-086）。
-2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `kith-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。附带一个 **MCP 适配器**（把 MCP server 当作 `Process` 插件接入），拿到现成生态（Q1）。
+2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `kith-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。MCP 适配器复用插件生命周期：本地 server 是子进程，远程 server 由宿主内的 HTTP 客户端连接（§9.6）。
 3. **`Wasm`（M5，沙箱化的纯逻辑插件，K-096）**：wasmtime + WIT world `kith:plugin`，默认零权限，能力由 manifest 授权并映射到宿主导入。适合第三方不可信代码、纯计算/文本处理类插件。
 
 **不选动态库**：无稳定 ABI、无法安全卸载（与「热插拔」目标相冲）、无隔离、与 macOS 签名/公证冲突。
@@ -464,13 +464,49 @@ stateDiagram-v2
 
 ### 9.6 MCP
 
-> 现状：没有 MCP 代码。计划：M4 K-087（MCP 适配器，Q1 已决定选 B，2026-12-11）。**范围**：本地 stdio MCP server，加远程 HTTP MCP（Streamable HTTP / SSE），远程服务支持静态 header 或 API key（例如 Context7）；只有 OAuth 授权暂缓（K-156）。
+> 现状：K-087 进行中，本地 stdio、Streamable HTTP 和旧式 HTTP+SSE MCP server 已接入插件宿主；支持全局配置和须显式开启的项目声明。OAuth 授权暂缓（K-156）。
 
-- **定位**：MCP 只作为**可选适配**，不是内部协议（§1.2）。内部插件协议由 `kith-plugin-api` 定义（能表达 hooks、记忆和能力声明）；MCP server 经适配器当作 `Process` 插件接入，工具在 registry 里按 §8 的规则加命名空间。
+- **定位**：MCP 只作为**可选适配**，不是内部协议（§1.2）。内部插件协议由 `kith-plugin-api` 定义（能表达 hooks、记忆和能力声明）；本地 MCP server 运行在子进程，远程 server 由宿主内的 HTTP 适配器连接，两者共用插件生命周期和开关，工具按 §8 的规则加命名空间。
 - **用途**：让 Kith 直接用现成的 MCP server 生态（编码相关的代码索引、Git、数据库，以及办公相关的各种服务），不必为每个服务写插件。
 - **开关**：每个 MCP server 有自己的启用状态，可按全局和按项目开启、关闭，不绑定某个工作模式（§9.5）。关闭的 MCP server 不被启动，它的工具 schema 不进 LLM 上下文。
-- **权限**：MCP 工具同样经过 `assess` 和权限引擎；默认风险不低于 R2（外部进程、可能联网），除非 manifest 或配置声明。
-- **配置**：本地 server 配启动命令、参数和环境变量；远程 server 配 URL 和静态 header（例如 `Authorization`）。配置放在 owner 配置或插件目录里，具体位置设计时定；header 里的密钥和环境变量里的密钥一样，只从环境变量或 `api_keys.toml` 取，不写进配置文件（§10）。
+- **权限**：MCP 工具同样经过 `assess` 和权限引擎；风险不低于 R2（外部进程、可能联网）。
+- **配置**：全局 manifest 放在 `<KITH_HOME>/plugins/<id>/plugin.toml`；项目声明放在 `<project>/.kith/mcp/<目录>/plugin.toml`，在插件列表中使用 `project_mcp.<project-id>.<manifest-id>` 标识。项目声明只在所属项目可见，必须通过本项目开关显式开启，全局启用或重载不能绕过此要求；修改或删除声明后下次扫描替换或移除实例，已开始的 turn 保留原快照。项目 stdio server 的工作目录是项目根。
+- **传输与凭据**：stdio 使用 `runtime.kind = "mcp_stdio"`、`command`、`args` 和可选的 `env`；HTTP 使用 `runtime.kind = "mcp_http"`、`url`、`headers`、`static_headers` 和 `transport`（`streamable` 或 `sse`，缺省 `streamable`）。`env` 或 `headers` 的值是凭据名称，先从 kithd 环境变量读取，再从 `api_keys.toml` 的 `[keys]` 查找；`static_headers` 用于不含凭据的固定值，凭据值不写入插件配置。HTTP 不跟随重定向；旧式 SSE server 给出的 POST 地址须与配置的 URL 同源。manifest 须声明 `provide_tools` 能力。
+- **权限与恢复**：工具经插件开关和权限引擎，至少为 R2；服务端的只读提示不降低风险。本地进程退出或远程连接在工具调用时发现已关闭后，由插件监督机制尝试恢复。远程调用超时不会自动重放，以免重复执行有副作用的操作。
+
+本地 server 配置示例（`SERVER_TOKEN` 的值从运行 kithd 的环境或 `api_keys.toml` 读取）：
+
+```toml
+id = "example.mcp"
+name = "Example MCP"
+version = "1.0.0"
+api_version = 1
+description = "Example MCP server"
+capabilities = [{ cap = "provide_tools" }]
+
+[runtime]
+kind = "mcp_stdio"
+command = "example-mcp-server"
+args = []
+
+[runtime.env]
+SERVER_TOKEN = "SERVER_TOKEN"
+```
+
+远程 server 的 `runtime` 示例（`MCP_API_KEY` 是凭据名称）：
+
+```toml
+[runtime]
+kind = "mcp_http"
+url = "https://example.com/mcp"
+transport = "streamable"
+
+[runtime.headers]
+x-api-key = "MCP_API_KEY"
+
+[runtime.static_headers]
+x-client-name = "kith"
+```
 
 ### 9.7 Skills
 
@@ -879,7 +915,7 @@ crates/kith-i18n/
 | 工具                  | §8        | `kith-tools`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`                  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护与按 turn 检查点撤销已实现                                                                                        | 保持不变                                                                                  | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142                                             |
 | 工作模式              | §9.5      | 计划：`kith_protocol`（`WorkMode`）、`kithd`、客户端                                  | `WorkMode`、会话 / 项目字段、切换记录与模式段已实现（K-158a）；CLI、桌面和 Web 可切换（K-158c、K-158d）                                                                                | 编码 / 办公两种模式，共享能力之上的过滤器                                                 | K-158                                                                                            |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 / 项目三态开关持久化、按需启动、`plugin_load` 按需加载、提示词段和设置页开关已实现（K-158b–f） | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime                | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149                             |
-| MCP                   | §9.6      | 计划：`kithd` 适配器（K-087）                                                         | 未实现                                                                                                                                                                                 | MCP server（本地 stdio + 远程 HTTP）作为 Process 插件，有自己的开关；OAuth 暂缓           | K-087、K-156                                                                                     |
+| MCP                   | §9.6      | `kithd` 适配器（K-087）                                                               | 进行中：stdio、Streamable HTTP、旧式 SSE 和项目声明已接入，完整回归通过                                                                                                                | MCP server 有全局与项目开关，项目声明须显式开启；OAuth 暂缓                               | K-087、K-156                                                                                     |
 | Skills                | §9.7      | `kith_core::extensions`、`kith_protocol::extensions`、`kithd`、`kith`、`kith-ui`      | 全局与项目（`.kith` / `.agents` / `.claude`）加载、`skill` 工具按需读全文与斜杠命令展开已实现（K-141）                                                                                 | 按全局和按项目的开关                                                                      | K-141、K-158                                                                                     |
 | 两层记忆              | §12       | `kith_store::memory_plugin`、`kith_store::memory_markdown`、`kith_plugin_api::memory` | 全局 / 项目两层记忆与待审确认界面已实现                                                                                                                                                | 全局 / 项目开关分开管理（K-176，设计待确认）                                              | K-067、K-073、K-127、K-093、K-176                                                                |
 | 存储与数据模型        | §11       | `kith-store`、`kith-protocol::{model,ids}`                                            | owner + 项目 + 会话、会话标题/归档/删除与用量记录已实现                                                                                                                                | 数据库备份与数据保留                                                                      | K-004、K-015–K-018、K-120–K-123、K-128、K-135、K-136、K-151、K-155、K-159                        |

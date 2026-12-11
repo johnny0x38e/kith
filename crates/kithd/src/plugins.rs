@@ -4,6 +4,8 @@
 //! Process plugins live under `<home>/plugins/<id>/plugin.toml` and speak line-delimited JSON-RPC
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
+mod mcp_http;
+mod mcp_sse;
 mod prefs;
 mod process;
 mod watcher;
@@ -89,6 +91,8 @@ pub struct PluginToggleState {
     pub summary: PluginSummary,
     /// False for `builtin.memory`, which follows `[memory] enabled` in config.toml.
     pub toggleable: bool,
+    /// Project-declared servers can only be enabled in their own project.
+    pub project_only: bool,
     /// Modes the plugin is on by default in; empty means every mode.
     #[serde(default)]
     pub work_modes: Vec<WorkMode>,
@@ -102,6 +106,8 @@ fn runtime_kind_label(runtime: &PluginRuntime) -> &'static str {
     match runtime {
         PluginRuntime::Builtin => "builtin",
         PluginRuntime::Process { .. } => "process",
+        PluginRuntime::McpStdio { .. } => "mcp_stdio",
+        PluginRuntime::McpHttp { .. } => "mcp_http",
         PluginRuntime::Wasm { .. } => "wasm",
     }
 }
@@ -248,6 +254,7 @@ struct ManagedPlugin {
     plugin: Arc<dyn Plugin>,
     plugin_dir: Option<PathBuf>,
     subdir_name: Option<String>,
+    project_scope: Option<ProjectId>,
     state: PluginState,
     contributions: Option<Arc<Contributions>>,
     last_error: Option<String>,
@@ -284,6 +291,7 @@ pub(crate) struct PluginManagerInner {
     plugins_dir: Option<PathBuf>,
     config: PluginManagerConfig,
     entries: AsyncMutex<BTreeMap<PluginId, ManagedPlugin>>,
+    project_ops: AsyncMutex<()>,
     snapshot: RwLock<SnapshotTemplate>,
     generation: AtomicU64,
     next_instance_id: AtomicU64,
@@ -320,6 +328,7 @@ impl PluginManager {
             plugins_dir,
             config,
             entries: AsyncMutex::new(BTreeMap::new()),
+            project_ops: AsyncMutex::new(()),
             snapshot: RwLock::new(SnapshotTemplate::default()),
             generation: AtomicU64::new(0),
             next_instance_id: AtomicU64::new(1),
@@ -400,6 +409,7 @@ impl PluginManager {
                     plugin,
                     plugin_dir: None,
                     subdir_name: None,
+                    project_scope: None,
                     state: PluginState::Active,
                     contributions: None,
                     last_error: None,
@@ -429,6 +439,7 @@ impl PluginManager {
                     plugin: Arc::new(plugin),
                     plugin_dir: Some(pdir),
                     subdir_name: Some(subdir),
+                    project_scope: None,
                     state: PluginState::Installed,
                     contributions: None,
                     last_error: None,
@@ -447,6 +458,96 @@ impl PluginManager {
     /// Scan `plugins_dir` asynchronously and register newly dropped plugin directories as `Installed`.
     pub async fn refresh_from_dir(&self) {
         self.inner.refresh_from_dir().await;
+    }
+
+    /// Discover MCP manifests in this project without starting them.
+    pub async fn discover_project(&self, project: &ProjectId, root: &Path) {
+        let _operation = self.inner.project_ops.lock().await;
+        let directory = root.join(".kith").join("mcp");
+        let mut found = BTreeMap::new();
+        let mut duplicates = BTreeSet::new();
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                match ProcessPlugin::from_project_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE), project) {
+                    Ok(plugin) => {
+                        let id = plugin.manifest().id.clone();
+                        if duplicates.contains(&id) {
+                            continue;
+                        }
+                        if found.insert(id.clone(), dir).is_some() {
+                            tracing::warn!(plugin = %id, "duplicate project MCP id; skipping it");
+                            found.remove(&id);
+                            duplicates.insert(id);
+                        }
+                    }
+                    Err(err) => tracing::warn!(error = %err, "skipping invalid project MCP manifest"),
+                }
+            }
+        }
+        let mut drain = Vec::new();
+        {
+            let mut guard = self.inner.entries.lock().await;
+            let existing: Vec<_> = guard
+                .iter()
+                .filter(|(_, entry)| entry.project_scope.as_ref() == Some(project))
+                .filter_map(|(id, entry)| {
+                    let unchanged = found.get(id).is_some_and(|dir| {
+                        entry.plugin_dir.as_ref() == Some(dir) && entry.last_fingerprint == compute_dir_fingerprint(dir)
+                    });
+                    (!unchanged).then(|| id.clone())
+                })
+                .collect();
+            for id in existing {
+                if let Some(mut entry) = guard.remove(&id) {
+                    entry.cancel_pending_restart();
+                    drain.push((entry.plugin, entry.lease_counter));
+                }
+            }
+            for (id, dir) in found {
+                if guard.contains_key(&id) {
+                    continue;
+                }
+                let instance_id = self.inner.alloc_instance_id();
+                let Ok((plugin, manifest)) = self.inner.build_process_candidate(&dir, instance_id, Some(project))
+                else {
+                    continue;
+                };
+                guard.insert(
+                    id,
+                    ManagedPlugin {
+                        manifest,
+                        plugin,
+                        plugin_dir: Some(dir.clone()),
+                        subdir_name: None,
+                        project_scope: Some(project.clone()),
+                        state: PluginState::Installed,
+                        contributions: None,
+                        last_error: None,
+                        instance_id: 0,
+                        lease_counter: None,
+                        last_fingerprint: compute_dir_fingerprint(&dir),
+                        activated_at: None,
+                        consecutive_restarts: 0,
+                        restart_cancel: None,
+                        op_gen: instance_id,
+                    },
+                );
+            }
+            if !drain.is_empty() {
+                self.inner.rebuild_snapshot(&guard);
+            }
+        }
+        for (plugin, lease) in drain {
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                inner.drain_and_deactivate(plugin, lease).await;
+            });
+        }
+        self.sync_registry().await;
     }
 
     /// Return an atomic snapshot of every active plugin's tools and hooks with turn-lifetime leases.
@@ -515,7 +616,13 @@ impl PluginManager {
         let guard = self.inner.entries.lock().await;
         guard
             .values()
-            .filter(|e| is_toggleable(&e.manifest.id) && view.effective(&e.manifest, mode))
+            .filter(|e| {
+                is_toggleable(&e.manifest.id)
+                    && match &e.project_scope {
+                        Some(owner) => project == Some(owner) && view.project.get(&e.manifest.id) == Some(&true),
+                        None => view.effective(&e.manifest, mode),
+                    }
+            })
             .map(|e| e.manifest.id.clone())
             .collect()
     }
@@ -523,9 +630,22 @@ impl PluginManager {
     /// Start `id` if it is not running yet (on-demand start at turn begin, D3). Does not touch
     /// preferences.
     pub async fn ensure_active(&self, id: &PluginId) -> Result<(), PluginError> {
+        let _operation = self.inner.project_ops.lock().await;
         {
             let guard = self.inner.entries.lock().await;
             match guard.get(id) {
+                Some(entry) if entry.project_scope.is_some() => {
+                    let project = entry.project_scope.clone();
+                    let active = entry.state == PluginState::Active;
+                    drop(guard);
+                    let view = self.prefs_view(project.as_ref()).await?;
+                    if view.project.get(id) != Some(&true) {
+                        return Err(PluginError::Other("project MCP server has not been explicitly enabled".into()));
+                    }
+                    if active {
+                        return Ok(());
+                    }
+                }
                 Some(entry) if entry.state == PluginState::Active => return Ok(()),
                 Some(_) => {}
                 None => return Err(PluginError::Other(format!("plugin `{id}` not found"))),
@@ -542,21 +662,27 @@ impl PluginManager {
     ) -> Result<Vec<PluginToggleState>, PluginError> {
         let summaries = self.list_summaries().await;
         let view = self.prefs_view(project).await?;
-        let manifests: BTreeMap<PluginId, PluginManifest> = {
+        let manifests: BTreeMap<PluginId, (PluginManifest, Option<ProjectId>)> = {
             let guard = self.inner.entries.lock().await;
-            guard.iter().map(|(id, e)| (id.clone(), e.manifest.clone())).collect()
+            guard.iter().map(|(id, e)| (id.clone(), (e.manifest.clone(), e.project_scope.clone()))).collect()
         };
         Ok(summaries
             .into_iter()
             .filter_map(|summary| {
-                let manifest = manifests.get(&summary.id)?;
+                let (manifest, scope) = manifests.get(&summary.id)?;
+                if scope.as_ref().is_some_and(|owner| Some(owner) != project) {
+                    return None;
+                }
                 let toggleable = is_toggleable(&summary.id);
                 Some(PluginToggleState {
                     toggleable,
+                    project_only: scope.is_some(),
                     work_modes: manifest.work_modes.clone(),
                     global: view.global.get(&summary.id).copied(),
                     project: view.project.get(&summary.id).copied(),
-                    effective: if toggleable {
+                    effective: if scope.is_some() {
+                        view.project.get(&summary.id) == Some(&true)
+                    } else if toggleable {
                         view.effective(manifest, mode)
                     } else {
                         summary.state == PluginState::Active
@@ -576,6 +702,9 @@ impl PluginManager {
         }
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
+        }
+        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
+            return Err(PluginError::Other("project MCP servers require a project override".into()));
         }
         self.prefs().set_global(id, enabled).await?;
         if enabled == Some(false) {
@@ -598,13 +727,22 @@ impl PluginManager {
         id: &PluginId,
         enabled: Option<bool>,
     ) -> Result<(), PluginError> {
+        let _operation = self.inner.project_ops.lock().await;
         if !is_toggleable(id) {
             return Err(not_toggleable(id));
         }
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
-        self.prefs().set_project(project, id, enabled).await
+        let scope = self.inner.entries.lock().await.get(id).and_then(|entry| entry.project_scope.clone());
+        if scope.as_ref().is_some_and(|owner| owner != project) {
+            return Err(PluginError::Other("project MCP server belongs to another project".into()));
+        }
+        self.prefs().set_project(project, id, enabled).await?;
+        if scope.is_some() && enabled != Some(true) {
+            self.inner.disable_internal(id).await?;
+        }
+        Ok(())
     }
 
     /// Return serializable summaries of all known plugins (refreshing directory discovery first).
@@ -686,11 +824,17 @@ impl PluginManagerInner {
         &self,
         dir: &Path,
         instance_id: u64,
+        project: Option<&ProjectId>,
     ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
-        let plugin = ProcessPlugin::from_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE))?
-            .with_timeout(self.config.rpc_timeout)
-            .with_drain_timeout(self.config.drain_timeout)
-            .with_crash_monitoring(instance_id, self.crash_tx.clone());
+        let path = dir.join(PLUGIN_MANIFEST_FILE);
+        let plugin = match project {
+            Some(project) => ProcessPlugin::from_project_manifest_file(&path, project),
+            None => ProcessPlugin::from_manifest_file(&path),
+        }?
+        .with_data_home(self.plugins_dir.as_ref().and_then(|path| path.parent()).map(Path::to_path_buf))
+        .with_timeout(self.config.rpc_timeout)
+        .with_drain_timeout(self.config.drain_timeout)
+        .with_crash_monitoring(instance_id, self.crash_tx.clone());
         let manifest = plugin.manifest().clone();
         Ok((Arc::new(plugin), manifest))
     }
@@ -712,6 +856,7 @@ impl PluginManagerInner {
                         plugin: Arc::new(plugin),
                         plugin_dir: Some(pdir),
                         subdir_name: Some(subdir),
+                        project_scope: None,
                         state: PluginState::Installed,
                         contributions: None,
                         last_error: None,
@@ -844,6 +989,7 @@ impl PluginManagerInner {
                                     plugin: Arc::new(plugin),
                                     plugin_dir: Some(dir.clone()),
                                     subdir_name: Some(subdir.to_owned()),
+                                    project_scope: None,
                                     state: PluginState::Installed,
                                     contributions: None,
                                     last_error: None,
@@ -889,6 +1035,7 @@ impl PluginManagerInner {
                                                         ),
                                                         plugin_dir: Some(dir.clone()),
                                                         subdir_name: Some(subdir.to_owned()),
+                                                        project_scope: None,
                                                         state: prev_state,
                                                         contributions: None,
                                                         last_error: None,
@@ -946,7 +1093,8 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) = self.build_process_candidate(dir, instance_id)?;
+                let (plugin, manifest) =
+                    self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref())?;
                 if manifest.id != *id {
                     return Err(PluginError::Manifest(format!("manifest id changed from `{id}` to `{}`", manifest.id)));
                 }
@@ -1044,16 +1192,17 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) = match self.build_process_candidate(dir, instance_id) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        entry.last_error = Some(err.to_string());
-                        let err_msg = err.to_string();
-                        drop(guard);
-                        self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
-                        return Err(err);
-                    }
-                };
+                let (plugin, manifest) =
+                    match self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref()) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            entry.last_error = Some(err.to_string());
+                            let err_msg = err.to_string();
+                            drop(guard);
+                            self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                            return Err(err);
+                        }
+                    };
                 if manifest.id != *id {
                     let err = PluginError::Manifest(format!(
                         "manifest id changed from `{id}` to `{}` during reload",
@@ -1316,8 +1465,14 @@ impl PluginManagerInner {
             }
             let instance_id = self.alloc_instance_id();
             if let Some(dir) = &entry.plugin_dir {
-                match self.build_process_candidate(dir, instance_id) {
+                match self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref()) {
                     Ok((plugin, manifest)) => {
+                        if manifest.id != *id {
+                            return RestartStep::RetryableError(format!(
+                                "manifest id changed from `{id}` to `{}` during restart",
+                                manifest.id
+                            ));
+                        }
                         let fp = compute_dir_fingerprint(dir);
                         (plugin, manifest, instance_id, fp)
                     }
@@ -1522,6 +1677,7 @@ impl PluginHost for PluginManager {
                 plugin,
                 plugin_dir: None,
                 subdir_name: None,
+                project_scope: None,
                 state: PluginState::Installed,
                 contributions: None,
                 last_error: None,
@@ -1548,6 +1704,9 @@ impl PluginHost for PluginManager {
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
+        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
+            return Err(PluginError::Other("project MCP servers require a project override".into()));
+        }
         self.prefs().set_global(id, Some(true)).await?;
         self.inner.enable_internal(id).await
     }
@@ -1560,11 +1719,17 @@ impl PluginHost for PluginManager {
         if self.summary(id).await.is_none() {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
+        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
+            return Err(PluginError::Other("project MCP servers require a project override".into()));
+        }
         self.prefs().set_global(id, Some(false)).await?;
         self.inner.disable_internal(id).await
     }
 
     async fn reload(&self, id: &PluginId) -> Result<(), PluginError> {
+        if self.inner.entries.lock().await.get(id).is_some_and(|entry| entry.project_scope.is_some()) {
+            return Err(PluginError::Other("project MCP servers reload when their project is scanned".into()));
+        }
         self.inner.reload_internal(id).await
     }
 
