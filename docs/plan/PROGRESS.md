@@ -12,7 +12,7 @@
 - **任务数**：共 184 个，done 126、doing 1、todo 35、暂缓（blocked）11、已取消 11。
 - **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
 - **K-160 已完成**（`df71aac`）：模型 ID 支持内含 `/`，三平台 CI 通过并已合入 main。
-- **K-161 进行中**：Command Code 聚合 provider、动态模型列表和设置界面已实现，本地及三平台 CI 通过；Johnny 反馈试用没有问题。PR #4 正在更新基底，重新运行 CI 后合入。
+- **K-161 进行中**：Command Code 聚合 provider、动态模型列表和设置界面已实现，本地及三平台 CI 通过；Johnny 反馈试用没有问题。新 PR 基于 main，重新运行 CI 后合入。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -53,7 +53,7 @@
 
 - 接入预设和模型协议覆盖：模型列表只支持 Messages 时使用 Messages，同时支持 chat 时使用 chat；配置覆盖优先。两种协议均可使用 Bearer 鉴权和额外 header。
 - 设置页可刷新和选择模型，列表按 provider 缓存 24 小时；刷新失败使用已有缓存。真实模型列表样本、协议路由、本地 HTTP 往返和工具调用录制回放已加入测试。
-- 验证：本地 `just ci` 与 PR 三平台 CI 通过，Johnny 反馈试用没有问题。K-160 合入后 main 包含合并提交，PR #4 更新基底后需重新通过 CI。
+- 验证：本地 `just ci` 与原 PR 三平台 CI 通过，Johnny 反馈试用没有问题。K-160 合入后 main 包含合并提交，基于 main 的新 PR 需重新通过 CI。
 
 ### K-160：模型 ID 支持斜杠（`df71aac`）
 
