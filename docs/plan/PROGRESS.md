@@ -35,7 +35,7 @@
 
 ## 2026-12-11
 
-### K-141：Skills、自定义 subagent 与斜杠命令
+### K-141：Skills、自定义 subagent 与斜杠命令（`42ad7d9`）
 
 - **设计确认（Johnny，2026-12-11）**：同时扫描 `KITH_HOME/{skills,agents,commands}` 与项目 `.kith/`，并只读兼容 `.agents/skills` 与 `.claude/{skills,agents,commands}`（优先级 `.kith > .agents/.claude > KITH_HOME`）；增加内置只读 R0 工具 `skill({ name })` 按需读取全文；在 `kithd` 的 `send_message` / `steer` / `send_now` 服务端统一展开自定义 `/<cmd> [args]`（支持 `$ARGUMENTS`）。
 - `kith-protocol` 新增 `extensions` 线上传输类型；`kith-core::extensions` 实现轻量 YAML frontmatter 解析、多目录发现与优先级覆盖、`# Available Skills` 紧凑索引、`SkillTool`、`agents/*.md` 转为 `SubagentSpec`（仍走 `tighten` 权限收紧）以及斜杠命令模板展开；同时修复 SQLite 下 subagent 子会话缺少 `sessions` 行导致外键失败的问题（`SessionStore::ensure_child_session`）。
