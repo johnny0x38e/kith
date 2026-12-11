@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-084：插件热插拔（目录监听与崩溃自动重启）
+### K-084：插件热插拔（目录监听与崩溃自动重启）（`2f21d66`）
 
 - `kith-plugin-api` 新增 `RestartPolicy`（默认最多连续重启 5 次、1s–30s 指数退避、60s 稳定运行后重置计数）与 `PluginLifecycleEvent` 生命周期事件。
 - `kithd::plugins` 拆分为 `plugins.rs`、`plugins/process.rs`、`plugins/watcher.rs`：使用 `notify` 监听 `<KITH_HOME>/plugins/` 并防抖与指纹比对，自动发现新插件、对运行中插件做原子热重载（配置损坏时保留旧实例）、移除目录时卸载；`ActivePluginSnapshot` 携带实例租约，旧实例等待所有持有它的 turn 结束或排空超时后再执行 `deactivate`。
