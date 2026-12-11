@@ -70,7 +70,7 @@ flowchart LR
 要点：
 
 - **kithd 是唯一有状态进程**；`kith` / desktop / web 都不跑 agent loop。嵌入模式（直接嵌入 `kith-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）只在 `kith-client` 的模块注释里提到，CLI 没有 `--in-process` 参数，也没有对应任务；所有客户端都经 HTTP + SSE 连 kithd。
-- 进程插件与内置插件：第三方和办公插件（文档、浏览器 / 桌面控制、定时任务）走进程插件的 stdio JSON-RPC；本地 MCP server 是子进程，远程 MCP 由宿主内适配器连接，两者均使用插件开关。只有记忆插件是内置（进程内 trait）。办公插件是可选、非内置的，受工作模式和插件开关控制（§9.5）。
+- 进程插件与内置插件：第三方和办公插件（文档、浏览器 / 桌面控制、定时任务）走进程插件的 stdio JSON-RPC；本地 MCP server 是子进程，远程 MCP 由独立的适配器子进程连接，两者均使用插件开关。只有记忆插件是内置（进程内 trait）。办公插件是可选、非内置的，受工作模式和插件开关控制（§9.5）。
 - 桌面端首次启动：探测 `kithd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
 - 工具在 **kithd 所在机器** 上执行（read/write/bash 作用于 kithd 主机的文件系统）。Web 端因此只能操作 kithd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.3）。
 
@@ -417,7 +417,7 @@ pub trait Tool: Send + Sync {
 ### 9.3 推荐：同一 `Plugin` trait 下的三种 runtime，按阶段落地
 
 1. **`Builtin`（M1，官方插件）**：编进 kithd 的 Rust crate，走与第三方完全相同的 `Plugin` trait / manifest / 权限路径（吃自己的狗粮）。记忆走这种（已实现，K-067），避免过早引入 IPC。定时任务是可选的办公插件，按 Johnny 的决定**不能做成内置插件**，走进程插件（K-086）。
-2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `kith-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。MCP 适配器复用插件生命周期：本地 server 是子进程，远程 server 由宿主内的 HTTP 客户端连接（§9.6）。
+2. **`Process`（M1–M2，主推第三方 & 需要系统能力的插件）**：stdio 上的 JSON-RPC（schema 由 `kith-plugin-api` 定义，方法 `initialize / tools.list / tools.call / hook.* / shutdown`）。**浏览器/桌面控制必须是进程插件**（要用 OS API）；文档处理（docx/pdf/xlsx）也先走进程插件，因为相关 Rust 库多半无法编到 wasm。MCP 适配器复用插件生命周期：本地 server 是子进程，远程 server 由独立适配器子进程中的 HTTP 客户端连接（§9.6）。
 3. **`Wasm`（M5，沙箱化的纯逻辑插件，K-096）**：wasmtime + WIT world `kith:plugin`，默认零权限，能力由 manifest 授权并映射到宿主导入。适合第三方不可信代码、纯计算/文本处理类插件。
 
 **不选动态库**：无稳定 ABI、无法安全卸载（与「热插拔」目标相冲）、无隔离、与 macOS 签名/公证冲突。
@@ -466,7 +466,7 @@ stateDiagram-v2
 
 > 现状：K-087 进行中，本地 stdio、Streamable HTTP 和旧式 HTTP+SSE MCP server 已接入插件宿主；支持全局配置和须显式开启的项目声明。OAuth 授权暂缓（K-156）。
 
-- **定位**：MCP 只作为**可选适配**，不是内部协议（§1.2）。内部插件协议由 `kith-plugin-api` 定义（能表达 hooks、记忆和能力声明）；本地 MCP server 运行在子进程，远程 server 由宿主内的 HTTP 适配器连接，两者共用插件生命周期和开关，工具按 §8 的规则加命名空间。
+- **定位**：MCP 只作为**可选适配**，不是内部协议（§1.2）。内部插件协议由 `kith-plugin-api` 定义（能表达 hooks、记忆和能力声明）；本地 MCP server 运行在子进程，远程 server 由适配器子进程中的 HTTP 客户端连接，两者共用插件生命周期和开关，工具按 §8 的规则加命名空间。
 - **用途**：让 Kith 直接用现成的 MCP server 生态（编码相关的代码索引、Git、数据库，以及办公相关的各种服务），不必为每个服务写插件。
 - **开关**：每个 MCP server 有自己的启用状态，可按全局和按项目开启、关闭，不绑定某个工作模式（§9.5）。关闭的 MCP server 不被启动，它的工具 schema 不进 LLM 上下文。
 - **权限**：MCP 工具同样经过 `assess` 和权限引擎；风险不低于 R2（外部进程、可能联网）。

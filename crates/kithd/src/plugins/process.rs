@@ -1,7 +1,7 @@
 //! Child-process plugin runtime (stdio JSON-RPC 2.0) with exit monitoring and in-flight call
 //! draining (K-068, K-084).
 
-use super::mcp_http::HttpConnection;
+use super::mcp_bridge::{BridgeInit, MCP_HTTP_BRIDGE_ARG};
 use async_trait::async_trait;
 use kith_plugin_api::hooks::{Hook, HookDecision, HookEvent};
 use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
@@ -437,7 +437,6 @@ pub struct ProcessPlugin {
     instance_id: u64,
     crash_sink: Option<CrashSink>,
     active: AsyncMutex<Option<Arc<ProcessTransport>>>,
-    http_active: AsyncMutex<Option<Arc<HttpConnection>>>,
 }
 
 impl ProcessPlugin {
@@ -459,7 +458,6 @@ impl ProcessPlugin {
             instance_id: 0,
             crash_sink: None,
             active: AsyncMutex::new(None),
-            http_active: AsyncMutex::new(None),
         })
     }
 
@@ -525,30 +523,23 @@ impl Plugin for ProcessPlugin {
     }
 
     async fn activate(&self, ctx: PluginContext) -> Result<Contributions, PluginError> {
-        if matches!(&self.manifest.runtime, PluginRuntime::McpHttp { .. }) {
-            let (connection, mut contributions) = HttpConnection::connect(
-                &self.manifest,
-                &self.plugin_dir,
-                self.data_home.as_deref(),
-                self.rpc_timeout,
-                self.instance_id,
-                self.crash_sink.clone(),
-            )
-            .await?;
-            if !ctx.granted.contains(&Capability::ProvideTools) {
-                contributions.tools.clear();
+        let (resolved_cmd, args, env, mcp, http) = match &self.manifest.runtime {
+            PluginRuntime::Process { command, args } => {
+                (resolve_command_path(command, &self.plugin_dir), args.clone(), None, false, false)
             }
-            if let Some(old) = self.http_active.lock().await.replace(connection) {
-                old.close().await;
+            PluginRuntime::McpStdio { command, args, env } => {
+                (resolve_command_path(command, &self.plugin_dir), args.clone(), Some(env), true, false)
             }
-            return Ok(contributions);
-        }
-        let (command, args, env, mcp) = match &self.manifest.runtime {
-            PluginRuntime::Process { command, args } => (command, args, None, false),
-            PluginRuntime::McpStdio { command, args, env } => (command, args, Some(env), true),
+            PluginRuntime::McpHttp { .. } => (
+                std::env::current_exe()
+                    .map_err(|_| PluginError::Unavailable("cannot locate MCP adapter executable".into()))?,
+                vec![MCP_HTTP_BRIDGE_ARG.to_owned()],
+                None,
+                false,
+                true,
+            ),
             _ => return Err(PluginError::Manifest("expected process runtime".into())),
         };
-        let resolved_cmd = resolve_command_path(command, &self.plugin_dir);
         let mut command_builder = Command::new(&resolved_cmd);
         if let Some(env) = env {
             let home = self.data_home.as_deref().or_else(|| self.plugin_dir.parent().and_then(Path::parent));
@@ -598,11 +589,20 @@ impl Plugin for ProcessPlugin {
             stdout,
         );
 
-        let init_params = serde_json::to_value(InitializeParams {
-            api_version: PLUGIN_API_VERSION,
-            plugin_id: self.manifest.id.as_str().into(),
-            granted_capabilities: ctx.granted.clone(),
-        })
+        let init_params = if http {
+            serde_json::to_value(BridgeInit {
+                manifest: self.manifest.clone(),
+                plugin_dir: self.plugin_dir.clone(),
+                data_home: self.data_home.clone(),
+                timeout_ms: u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX),
+            })
+        } else {
+            serde_json::to_value(InitializeParams {
+                api_version: PLUGIN_API_VERSION,
+                plugin_id: self.manifest.id.as_str().into(),
+                granted_capabilities: ctx.granted.clone(),
+            })
+        }
         .map_err(|e| PluginError::Other(e.to_string()))?;
 
         let initialized = if mcp {
@@ -646,6 +646,7 @@ impl Plugin for ProcessPlugin {
                     spec,
                     transport: Arc::clone(&transport),
                     mcp,
+                    cancel_on_interrupt: mcp || http,
                 }));
             }
         }
@@ -678,9 +679,6 @@ impl Plugin for ProcessPlugin {
     }
 
     async fn deactivate(&self) -> Result<(), PluginError> {
-        if let Some(transport) = self.http_active.lock().await.take() {
-            transport.close().await;
-        }
         let taken = self.active.lock().await.take();
         if let Some(transport) = taken {
             transport.close().await;
@@ -695,6 +693,7 @@ struct ProcessTool {
     spec: ProcessToolSpec,
     transport: Arc<ProcessTransport>,
     mcp: bool,
+    cancel_on_interrupt: bool,
 }
 
 #[async_trait]
@@ -743,7 +742,7 @@ impl Tool for ProcessTool {
 
         let res = tokio::select! {
             () = ctx.cancel.cancelled() => {
-                if self.mcp {
+                if self.cancel_on_interrupt {
                     self.transport.cancel_call().await;
                 }
                 return Err(ToolError::Cancelled);

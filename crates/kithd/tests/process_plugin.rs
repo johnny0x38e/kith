@@ -37,6 +37,11 @@ use tokio::sync::broadcast;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(kithd::plugins::MCP_HTTP_BRIDGE_ARG) {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        rt.block_on(kithd::plugins::run_mcp_http_bridge()).unwrap();
+        return;
+    }
     if args.iter().any(|a| a == "--kith-test-mcp-server") {
         run_test_mcp_server();
         return;
@@ -52,6 +57,7 @@ fn main() {
     rt.block_on(async {
         test_mcp_stdio_lifecycle_and_tools().await;
         test_mcp_http_lifecycle_and_headers().await;
+        test_mcp_adapter_binary_entry().await;
         test_mcp_legacy_sse_and_origin_validation().await;
         test_project_mcp_requires_explicit_enable().await;
         test_process_plugin_lifecycle_tools_hooks_and_reload().await;
@@ -66,6 +72,30 @@ fn main() {
         test_on_demand_plugin_is_listed_then_loaded_with_plugin_load().await;
         test_plugin_prompt_sections_follow_load_mode_and_toggles().await;
     });
+}
+
+async fn test_mcp_adapter_binary_entry() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kithd"))
+        .arg(kithd::plugins::MCP_HTTP_BRIDGE_ARG)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\",\"params\":{}}\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    let line = tokio::time::timeout(Duration::from_secs(5), BufReader::new(stdout).lines().next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let response: JsonRpcResponse = serde_json::from_str(&line).unwrap();
+    assert_eq!(response.id, 1);
+    assert!(response.error.is_none());
+    assert!(child.wait().await.unwrap().success());
 }
 
 async fn test_mcp_legacy_sse_and_origin_validation() {

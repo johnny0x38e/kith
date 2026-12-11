@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use kith_plugin_api::manifest::{McpHttpTransport, PluginManifest, PluginRuntime};
 use kith_plugin_api::rpc::ProcessToolSpec;
 use kith_plugin_api::{Contributions, PluginError};
-use kith_protocol::ids::PluginId;
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
 use reqwest_mcp::header::{HeaderMap, HeaderName, HeaderValue};
 use rmcp::ServiceExt;
@@ -15,7 +14,6 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -23,10 +21,6 @@ pub(super) struct HttpConnection {
     service: Mutex<Option<RunningService<RoleClient, ClientConfig>>>,
     peer: Peer<RoleClient>,
     timeout: Duration,
-    plugin_id: PluginId,
-    instance_id: u64,
-    crash_sink: Option<super::process::CrashSink>,
-    reported: AtomicBool,
 }
 
 impl HttpConnection {
@@ -35,8 +29,6 @@ impl HttpConnection {
         plugin_dir: &Path,
         data_home: Option<&Path>,
         timeout: Duration,
-        instance_id: u64,
-        crash_sink: Option<super::process::CrashSink>,
     ) -> Result<(Arc<Self>, Contributions), PluginError> {
         let PluginRuntime::McpHttp { url, headers, static_headers, transport } = &manifest.runtime else {
             return Err(PluginError::Manifest("expected MCP HTTP runtime".into()));
@@ -115,15 +107,7 @@ impl HttpConnection {
             .await
             .map_err(|_| PluginError::Unavailable("MCP HTTP tools/list timed out".into()))?
             .map_err(|_| PluginError::Unavailable("MCP HTTP tools/list failed".into()))?;
-        let connection = Arc::new(Self {
-            service: Mutex::new(Some(service)),
-            peer,
-            timeout,
-            plugin_id: manifest.id.clone(),
-            instance_id,
-            crash_sink,
-            reported: AtomicBool::new(false),
-        });
+        let connection = Arc::new(Self { service: Mutex::new(Some(service)), peer, timeout });
         let tools: Vec<Arc<dyn Tool>> = tools
             .into_iter()
             .map(|tool| {
@@ -150,17 +134,8 @@ impl HttpConnection {
         }
     }
 
-    fn report_closed(&self) {
-        if self.peer.is_transport_closed()
-            && !self.reported.swap(true, Ordering::AcqRel)
-            && let Some(sink) = &self.crash_sink
-        {
-            let _ = sink.send(super::process::CrashNotice {
-                plugin_id: self.plugin_id.clone(),
-                instance_id: self.instance_id,
-                reason: "MCP HTTP connection closed".into(),
-            });
-        }
+    pub(super) fn is_closed(&self) -> bool {
+        self.peer.is_transport_closed()
     }
 }
 
@@ -224,10 +199,7 @@ impl Tool for HttpTool {
                     serde_json::to_value(result).map_err(|_| ToolError::InvalidInput("invalid MCP result".into()))?;
                 Ok(super::process::mcp_tool_result(value).unwrap_or_else(ToolOutput::err))
             }
-            Ok(Err(_)) => {
-                self.connection.report_closed();
-                Ok(ToolOutput::err("MCP HTTP tool call failed"))
-            }
+            Ok(Err(_)) => Ok(ToolOutput::err("MCP HTTP tool call failed")),
             Err(_) => Ok(ToolOutput::err("MCP HTTP tool call timed out")),
         }
     }

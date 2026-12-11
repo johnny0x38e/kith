@@ -4,12 +4,14 @@
 //! Process plugins live under `<home>/plugins/<id>/plugin.toml` and speak line-delimited JSON-RPC
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
+mod mcp_bridge;
 mod mcp_http;
 mod mcp_sse;
 mod prefs;
 mod process;
 mod watcher;
 
+pub use mcp_bridge::{MCP_HTTP_BRIDGE_ARG, run_mcp_http_bridge};
 pub use prefs::{MemoryPluginPrefs, PluginPrefs, PluginPrefsView, effective};
 pub use process::{DEFAULT_DRAIN_TIMEOUT, DEFAULT_RPC_TIMEOUT, ProcessPlugin};
 
