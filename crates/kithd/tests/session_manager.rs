@@ -616,6 +616,45 @@ async fn owner_memory_setting_controls_tools_and_prompt_injection() {
 }
 
 #[tokio::test]
+async fn auto_classifier_uses_configured_provider_or_session_model() {
+    use kith_core::provider::ProviderRegistry;
+
+    for independent in [false, true] {
+        let env = TestEnv::new();
+        let config = if independent { "[model]\nclassifier_model = \"cheap/reviewer\"\n" } else { "" };
+        std::fs::write(env._tmp.path().join("config.toml"), config).unwrap();
+        let mut main_script = vec![FakeOutcome::tool("c1", "write", json!({"path":"result.txt","content":"ok"}))];
+        if !independent {
+            main_script.push(FakeOutcome::text("ALLOW"));
+        }
+        main_script.push(FakeOutcome::text("done"));
+        let main = Arc::new(FakeProvider::new(main_script));
+        let cheap = Arc::new(FakeProvider::new(vec![FakeOutcome::text("ALLOW")]));
+        let registry = ProviderRegistry::single(main.clone(), "main-model").with_provider("cheap", cheap.clone());
+        let mut config = SessionManagerConfig::with_providers(registry);
+        config.default_cwd = env.work_dir.clone();
+        config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
+        let manager = SessionManager::new(env.store.clone(), config);
+        let session = manager
+            .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Auto), ..Default::default() })
+            .await
+            .unwrap();
+        manager.send_message(&session.id, "write result.txt".into()).await.unwrap();
+        manager.wait_idle(&session.id).await;
+        assert_eq!(std::fs::read_to_string(env.work_dir.join("result.txt")).unwrap(), "ok");
+        if independent {
+            assert_eq!(cheap.requests().len(), 1);
+            assert_eq!(cheap.requests()[0].model, "reviewer");
+            assert_eq!(main.requests().len(), 2);
+        } else {
+            assert!(cheap.requests().is_empty());
+            assert_eq!(main.requests().len(), 3);
+            assert_eq!(main.requests()[1].model, "main-model");
+        }
+    }
+}
+
+#[tokio::test]
 async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_memory() {
     use kith_core::compaction::CompactionPolicy;
     use kith_core::provider::ProviderRegistry;

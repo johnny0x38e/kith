@@ -12,6 +12,9 @@ use kith_protocol::message::Message;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use std::sync::{Arc, Mutex};
 
+mod auto;
+pub use auto::ProviderAutoApprover;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub effect: Effect,

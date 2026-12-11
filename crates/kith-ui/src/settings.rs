@@ -14,6 +14,7 @@ use kith_protocol::usage::UsageSummary;
 
 pub(super) struct SettingsPage {
     model: Entity<InputState>,
+    classifier_model: Entity<InputState>,
     mode: PermissionMode,
     provider: String,
     provider_model: Entity<InputState>,
@@ -49,8 +50,13 @@ fn scope_key(scope: RuleScope) -> &'static str {
     }
 }
 
-const MODES: [PermissionMode; 4] =
-    [PermissionMode::Manual, PermissionMode::Plan, PermissionMode::AcceptEdits, PermissionMode::DontAsk];
+const MODES: [PermissionMode; 5] = [
+    PermissionMode::Manual,
+    PermissionMode::Plan,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
+    PermissionMode::DontAsk,
+];
 
 fn provider_request(
     settings: &kith_protocol::provider::ProviderSettings,
@@ -140,6 +146,9 @@ impl AppView {
         }
         let model = self.owner_config.model.default.clone().unwrap_or_default();
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
+        let classifier = self.owner_config.model.classifier_model.clone().unwrap_or_default();
+        let classifier_model =
+            cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(classifier));
         let mode = self.owner_config.permissions.mode;
         let selected = self
             .providers
@@ -157,6 +166,7 @@ impl AppView {
         self.session_actions = None;
         self.settings = Some(SettingsPage {
             model,
+            classifier_model,
             mode,
             provider,
             provider_model,
@@ -195,15 +205,19 @@ impl AppView {
         let Some(page) = &mut self.settings else { return };
         let input = page.model.read(cx).value();
         let spec: &str = input.as_ref();
-        if !spec.is_empty()
-            && !spec.split_once('/').is_some_and(|(p, m)| {
-                !p.is_empty() && !p.contains(char::is_whitespace) && kith_protocol::provider::is_valid_model_id(m)
-            })
-        {
+        let classifier_input = page.classifier_model.read(cx).value();
+        let classifier: &str = classifier_input.as_ref();
+        if [spec, classifier].into_iter().any(|value| {
+            !value.is_empty()
+                && !value.split_once('/').is_some_and(|(p, m)| {
+                    !p.is_empty() && !p.contains(char::is_whitespace) && kith_protocol::provider::is_valid_model_id(m)
+                })
+        }) {
             page.error = Some(t("settings-invalid-model").to_string());
         } else {
-            let config =
+            let mut config =
                 updated_config(self.owner_config.clone(), (!spec.is_empty()).then(|| spec.to_owned()), page.mode);
+            config.model.classifier_model = (!classifier.is_empty()).then(|| classifier.to_owned());
             if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(config)).is_err() {
                 page.error = Some(t("settings-link-closed").to_string());
             }
@@ -411,6 +425,8 @@ impl AppView {
             .child(div().font_semibold().child(t("settings-new")))
             .child(t("settings-model"))
             .child(Input::new(&page.model))
+            .child(t("settings-classifier-model"))
+            .child(Input::new(&page.classifier_model))
             .child(t("settings-default-mode"))
             .child(modes)
             .child(div().font_semibold().child(t("settings-rules")))

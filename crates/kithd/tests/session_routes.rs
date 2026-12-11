@@ -851,8 +851,8 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
             .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    // Auto is unavailable, so the request becomes Manual, which is stricter than the parent.
-    assert_eq!(switched.permission_mode, PermissionMode::Manual);
+    // The child cannot use Auto when the parent is in AcceptEdits mode.
+    assert_eq!(switched.permission_mode, PermissionMode::AcceptEdits);
 
     let (status, body) =
         send_json(&app, Method::PUT, &format!("/v1/sessions/{child_id}/mode"), Some(json!({ "mode": "plan" })), None)
@@ -1029,20 +1029,20 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
 }
 
 #[tokio::test]
-async fn auto_mode_requests_fall_back_to_manual() {
+async fn auto_mode_can_be_selected_for_a_session() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();
     let (status, body) =
         send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"auto"})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(created.permission_mode, PermissionMode::Manual);
+    assert_eq!(created.permission_mode, PermissionMode::Auto);
     let (status, body) =
         send_json(&app, Method::PUT, &format!("/v1/sessions/{}/mode", created.id), Some(json!({"mode":"auto"})), None)
             .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::Manual);
+    assert_eq!(switched.permission_mode, PermissionMode::Auto);
 }
 
 #[tokio::test]

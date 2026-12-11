@@ -213,7 +213,7 @@ pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Manual => "mode-manual",
         PermissionMode::AcceptEdits => "mode-accept-edits",
-        PermissionMode::Auto => "mode-auto-unavailable",
+        PermissionMode::Auto => "mode-auto",
         PermissionMode::Plan => "mode-plan",
         PermissionMode::DontAsk => "mode-dont-ask",
     }

@@ -38,6 +38,9 @@ pub struct ModelPrefs {
     /// user sentence when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_model: Option<String>,
+    /// Optional classifier `provider/model`. When absent, use the session's model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classifier_model: Option<String>,
     #[serde(default)]
     pub thinking: ThinkingSetting,
 }

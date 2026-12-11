@@ -50,6 +50,7 @@ pub struct SessionState {
     /// Tip entry id of the active branch in [`SessionStore`], if persisted.
     pub leaf: Option<EntryId>,
     pub permissions: PermissionEngine,
+    pub(crate) classifier_rejections: u8,
     /// Work mode the current (or most recent) turn ran under (K-158).
     pub work_mode: kith_protocol::work_mode::WorkMode,
     pub turn: u32,
@@ -90,6 +91,7 @@ impl SessionState {
             messages: Vec::new(),
             leaf: None,
             permissions,
+            classifier_rejections: 0,
             work_mode: kith_protocol::work_mode::WorkMode::default(),
             turn: 0,
             last_turn_steps: 0,

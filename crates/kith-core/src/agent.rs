@@ -1871,30 +1871,49 @@ impl Agent {
             Verdict::Ask => self.ask_human(session, req, cancel).await,
             Verdict::Classify => match &self.auto {
                 None => self.ask_human(session, req, cancel).await,
-                Some(auto) => match auto.review(&req, &session.messages).await {
-                    ClassifierVerdict::Allow => {
-                        self.sink.emit(AgentEvent::PermissionResolved {
-                            request_id: req.id,
-                            allowed: true,
-                            by: ResolvedBy::Classifier,
-                        });
-                        Ok(ResolvedBy::Classifier)
+                Some(auto) => {
+                    if session.messages.iter().any(|message| {
+                        message.role == Role::User && message.text().starts_with(crate::compaction::SUMMARY_PREFIX)
+                    }) {
+                        return self.ask_human(session, req, cancel).await;
                     }
-                    ClassifierVerdict::Block(reason) => {
-                        self.sink.emit(AgentEvent::PermissionResolved {
-                            request_id: req.id,
-                            allowed: false,
-                            by: ResolvedBy::Classifier,
-                        });
-                        Err(AuthDenied {
-                            message: format!("blocked by auto-review: {reason}"),
-                            by: ResolvedBy::Classifier,
-                            stop_turn: false,
-                        })
+                    let transcript = classifier_transcript(&session.messages);
+                    match tokio::select! {
+                        _ = cancel.cancelled() => ClassifierVerdict::Unsure,
+                        verdict = auto.review(&req, &transcript) => verdict,
+                    } {
+                        ClassifierVerdict::Allow => {
+                            session.classifier_rejections = 0;
+                            self.sink.emit(AgentEvent::PermissionResolved {
+                                request_id: req.id,
+                                allowed: true,
+                                by: ResolvedBy::Classifier,
+                            });
+                            Ok(ResolvedBy::Classifier)
+                        }
+                        ClassifierVerdict::Block(reason) => {
+                            session.classifier_rejections = session.classifier_rejections.saturating_add(1);
+                            if session.classifier_rejections >= 3 {
+                                session.classifier_rejections = 0;
+                                return self.ask_human(session, req, cancel).await;
+                            }
+                            self.sink.emit(AgentEvent::PermissionResolved {
+                                request_id: req.id,
+                                allowed: false,
+                                by: ResolvedBy::Classifier,
+                            });
+                            Err(AuthDenied {
+                                message: format!("blocked by auto-review: {reason}"),
+                                by: ResolvedBy::Classifier,
+                                stop_turn: false,
+                            })
+                        }
+                        ClassifierVerdict::Unsure => {
+                            session.classifier_rejections = 0;
+                            self.ask_human(session, req, cancel).await
+                        }
                     }
-                    // TODO(M2): after N consecutive blocks/unsure, escalate to the human.
-                    ClassifierVerdict::Unsure => self.ask_human(session, req, cancel).await,
-                },
+                }
             },
         }
     }
@@ -2070,6 +2089,26 @@ impl Agent {
             serde_json::to_string(&payload).map_err(|e| e.to_string())
         })
     }
+}
+
+fn classifier_transcript(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let content: Vec<_> = message
+                .content
+                .iter()
+                .filter(|block| {
+                    matches!(
+                        (message.role, block),
+                        (Role::User, ContentBlock::Text { .. }) | (Role::Assistant, ContentBlock::ToolUse { .. })
+                    )
+                })
+                .cloned()
+                .collect();
+            (!content.is_empty()).then_some(Message { role: message.role, content })
+        })
+        .collect()
 }
 
 struct EventEmittingQuestionBroker {
@@ -2327,6 +2366,62 @@ mod tests {
             sink.clone(),
         );
         (a, sink)
+    }
+
+    #[tokio::test]
+    async fn repeated_classifier_blocks_escalate_and_critical_actions_always_ask() {
+        use kith_protocol::ids::{PermissionRequestId, ToolCallId};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Blocker(AtomicUsize);
+        #[async_trait::async_trait]
+        impl AutoApprover for Blocker {
+            async fn review(&self, _: &PermissionRequest, _: &[Message]) -> ClassifierVerdict {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ClassifierVerdict::Block("blocked".into())
+            }
+        }
+        struct Human(AtomicUsize);
+        #[async_trait::async_trait]
+        impl Approver for Human {
+            async fn ask(&self, _: PermissionRequest) -> PermissionReply {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                PermissionReply::AllowOnce
+            }
+        }
+        let (mut agent, _) = agent(vec![]);
+        let classifier = Arc::new(Blocker(AtomicUsize::new(0)));
+        let human = Arc::new(Human(AtomicUsize::new(0)));
+        agent.auto = Some(classifier.clone());
+        agent.approver = human.clone();
+        let mut session =
+            SessionState::new("s", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Auto, vec![]));
+        let request = |risk| PermissionRequest {
+            id: PermissionRequestId::new("p"),
+            session_id: session.id.clone(),
+            tool_call_id: ToolCallId::new("t"),
+            tool: "bash".into(),
+            action: "bash.exec".into(),
+            resource: "cmd".into(),
+            risk,
+            summary: String::new(),
+            subagent: None,
+        };
+        let ordinary = request(Risk::Exec);
+        let critical = request(Risk::Critical);
+        let cancel = CancellationToken::new();
+        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_err());
+        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_err());
+        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_ok());
+        assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
+        assert_eq!(human.0.load(Ordering::SeqCst), 1);
+        assert!(agent.authorize(&mut session, critical, &cancel).await.is_ok());
+        assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
+        assert_eq!(human.0.load(Ordering::SeqCst), 2);
+        session.messages.push(Message::user_text(format!("{}summary", crate::compaction::SUMMARY_PREFIX)));
+        assert!(agent.authorize(&mut session, ordinary, &cancel).await.is_ok());
+        assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
+        assert_eq!(human.0.load(Ordering::SeqCst), 3);
     }
 
     #[test]

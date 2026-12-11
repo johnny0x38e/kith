@@ -274,10 +274,6 @@ async fn main() -> ExitCode {
         None
     };
     let locale = resolve_cli_locale(cli.locale.as_deref(), owner_locale.as_deref());
-    if matches!(&cli.cmd, Cmd::Run { mode: Some(CliMode::Auto), .. } | Cmd::Chat { mode: Some(CliMode::Auto), .. }) {
-        eprintln!("{}", kith_i18n::I18n::global().t(locale, "cli-auto-unavailable"));
-    }
-
     match cli.cmd {
         Cmd::Run { prompt, session, project, model, cwd, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);

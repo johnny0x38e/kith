@@ -55,7 +55,7 @@ pub fn parse_mode_name(raw: &str) -> Option<PermissionMode> {
         "plan" => Some(PermissionMode::Plan),
         "manual" => Some(PermissionMode::Manual),
         "accept-edits" | "accept_edits" => Some(PermissionMode::AcceptEdits),
-
+        "auto" => Some(PermissionMode::Auto),
         "dont-ask" | "dont_ask" => Some(PermissionMode::DontAsk),
         _ => None,
     }
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(parse_slash_command("/work-mode office"), Some(SlashCommand::SetWorkMode(Ok(WorkMode::Office))));
         assert_eq!(parse_slash_command("/work-mode nope"), Some(SlashCommand::SetWorkMode(Err("nope".into()))));
         assert_eq!(parse_slash_command("/context"), Some(SlashCommand::Context));
-        assert_eq!(parse_mode_name("auto"), None);
+        assert_eq!(parse_mode_name("auto"), Some(PermissionMode::Auto));
         assert_eq!(parse_slash_command("hello world"), None);
         assert_eq!(parse_slash_command("/unknown"), None);
     }

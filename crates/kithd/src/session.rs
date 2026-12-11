@@ -855,9 +855,6 @@ impl SessionManager {
         config.locale =
             Some(kith_protocol::locale::content_locale(params.locale.as_deref(), config.locale.as_deref()).to_owned());
         let permission_mode = params.permission_mode.unwrap_or(config.permissions.mode);
-        // Auto classification ships with K-088; until then the runtime treats Auto as Manual.
-        let permission_mode =
-            if permission_mode == PermissionMode::Auto { PermissionMode::Manual } else { permission_mode };
         let requested_model = params.model.or_else(|| config.model.default.clone());
         let (provider, bare_model, canonical_model) = self
             .providers()
@@ -1537,7 +1534,6 @@ impl SessionManager {
         session_id: &SessionId,
         requested: PermissionMode,
     ) -> Result<PermissionMode, SessionError> {
-        let requested = if requested == PermissionMode::Auto { PermissionMode::Manual } else { requested };
         let live = self.get_or_load(session_id).await?;
         let effective = self.effective_mode(session_id, requested).await?;
         let current = current_mode(&live);
@@ -1942,7 +1938,28 @@ impl SessionManager {
                 (Some(bound), model)
             })
             .unwrap_or((None, String::new()));
+        let classifier = match config.model.classifier_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => Some((Arc::clone(&provider), agent_cfg.model.clone())),
+            Some(spec) => match self.providers().resolve(Some(spec)) {
+                Ok((resolved, model, canonical)) => {
+                    let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
+                        registry: Arc::clone(&self.inner),
+                        spec: canonical,
+                        fallback: resolved,
+                    });
+                    Some((bound, model))
+                }
+                Err(err) => {
+                    tracing::warn!(classifier_model = spec, error = %err, "classifier model unavailable; asking the user");
+                    None
+                }
+            },
+        };
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
+        agent.auto = classifier.map(|(provider, model)| {
+            Arc::new(kith_core::permission::ProviderAutoApprover::new(provider, model))
+                as Arc<dyn kith_core::permission::AutoApprover>
+        });
         agent.question_broker = Some(questions.clone());
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc.clone());
