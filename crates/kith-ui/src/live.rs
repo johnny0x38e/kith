@@ -25,31 +25,93 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Send(String),
-    SetMode { id: SessionId, mode: kith_protocol::permission::PermissionMode },
-    NewSession { epoch: u64, project: Option<Project> },
-    Open { id: SessionId, epoch: u64 },
-    Resolve { session: SessionId, id: PermissionRequestId, reply: PermissionReply },
-    AnswerQuestion { session: SessionId, id: QuestionId, answer: String },
-    CancelQuestion { session: SessionId, id: QuestionId },
+    SetMode {
+        id: SessionId,
+        mode: kith_protocol::permission::PermissionMode,
+    },
+    SetWorkMode {
+        id: SessionId,
+        mode: kith_client::WorkMode,
+    },
+    SetProjectWorkMode {
+        project: kith_protocol::ids::ProjectId,
+        mode: kith_client::WorkMode,
+    },
+    RefreshPlugins {
+        project: Option<kith_protocol::ids::ProjectId>,
+        mode: Option<kith_client::WorkMode>,
+    },
+    SetPluginGlobal {
+        id: String,
+        enabled: Option<bool>,
+        project: Option<kith_protocol::ids::ProjectId>,
+        mode: Option<kith_client::WorkMode>,
+    },
+    SetProjectPlugin {
+        project: kith_protocol::ids::ProjectId,
+        id: String,
+        enabled: Option<bool>,
+        mode: Option<kith_client::WorkMode>,
+    },
+    NewSession {
+        epoch: u64,
+        project: Option<Project>,
+    },
+    Open {
+        id: SessionId,
+        epoch: u64,
+    },
+    Resolve {
+        session: SessionId,
+        id: PermissionRequestId,
+        reply: PermissionReply,
+    },
+    AnswerQuestion {
+        session: SessionId,
+        id: QuestionId,
+        answer: String,
+    },
+    CancelQuestion {
+        session: SessionId,
+        id: QuestionId,
+    },
     SaveConfig(OwnerConfig),
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
-    CreateDevice { label: String },
+    CreateDevice {
+        label: String,
+    },
     RevokeDevice(String),
     SaveProvider(SaveProviderRequest),
     TestProvider(SaveProviderRequest),
-    RenameSession { id: SessionId, title: String },
-    ArchiveSession { id: SessionId, archived: bool },
+    RenameSession {
+        id: SessionId,
+        title: String,
+    },
+    ArchiveSession {
+        id: SessionId,
+        archived: bool,
+    },
     DeleteSession(SessionId),
     CompactSession(SessionId),
-    ForkSession { id: SessionId, from_entry: Option<EntryId> },
+    ForkSession {
+        id: SessionId,
+        from_entry: Option<EntryId>,
+    },
     RefreshCheckpoints(SessionId),
-    RestoreCheckpoint { session: SessionId, checkpoint: CheckpointId, dry_run: bool },
+    RestoreCheckpoint {
+        session: SessionId,
+        checkpoint: CheckpointId,
+        dry_run: bool,
+    },
     RefreshMemory,
     ConfirmMemory(String),
     RejectMemory(String),
-    UpdateMemory { id: String, content: String },
+    UpdateMemory {
+        id: String,
+        content: String,
+    },
 }
 
 #[derive(Debug)]
@@ -57,6 +119,9 @@ pub(super) enum UiUpdate {
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
     Mode(kith_client::SetModeResult),
+    WorkMode(kith_client::SetWorkModeResult),
+    Project(Project),
+    Plugins(Vec<kith_client::PluginSummary>),
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
@@ -269,6 +334,49 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
         UiCmd::SetMode { id, mode } => {
             match client.set_mode(&id, mode).await {
                 Ok(result) => out.send(UiUpdate::Mode(result)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetWorkMode { id, mode } => {
+            match client.set_work_mode(&id, mode).await {
+                Ok(result) => out.send(UiUpdate::WorkMode(result)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectWorkMode { project, mode } => {
+            match client.set_project_work_mode(&project, mode).await {
+                Ok(project) => out.send(UiUpdate::Project(project)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshPlugins { project, mode } => {
+            match client.list_plugins_for(project.as_ref(), mode).await {
+                Ok(list) => out.send(UiUpdate::Plugins(list)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetPluginGlobal { id, enabled, project, mode } => {
+            let result = match client.set_plugin_global(&id, enabled).await {
+                Ok(_) => client.list_plugins_for(project.as_ref(), mode).await,
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(list) => out.send(UiUpdate::Plugins(list)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectPlugin { project, id, enabled, mode } => {
+            let result = match client.set_project_plugin(&project, &id, enabled).await {
+                Ok(_) => client.list_plugins_for(Some(&project), mode).await,
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(list) => out.send(UiUpdate::Plugins(list)),
                 Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay

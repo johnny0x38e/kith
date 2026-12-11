@@ -55,6 +55,16 @@ impl AppView {
             )
             .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
             .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
+            .when_some(self.current_session().map(|s| s.work_mode).filter(|_| self.settings.is_none()), |bar, work| {
+                bar.child(
+                    Button::new("work-mode")
+                        .ghost()
+                        .small()
+                        .label(t(work_mode_key(work)))
+                        .tooltip(t("toolbar-work-mode"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_work_mode(cx))),
+                )
+            })
             .when(self.settings.is_none() && self.current.is_some(), |bar| {
                 bar.child(
                     Button::new("session-actions")
@@ -190,6 +200,13 @@ fn user_message(text: &str) -> impl IntoElement {
     ChatBubble::new().alignment(MessageAlignment::End).content(
         MessageContent::new().bubble(Bubble::new().with_variant(BubbleVariant::Secondary).child(text.to_string())),
     )
+}
+
+pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
+    match mode {
+        kith_client::WorkMode::Coding => "work-mode-coding",
+        kith_client::WorkMode::Office => "work-mode-office",
+    }
 }
 
 pub(super) fn mode_key(mode: PermissionMode) -> &'static str {

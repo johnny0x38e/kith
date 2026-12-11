@@ -21,6 +21,7 @@ const COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
     RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
     RegisteredCommand { label: "palette-toggle-sidebar", run: |view, _, cx| view.toggle_sidebar(cx) },
+    RegisteredCommand { label: "palette-toggle-work-mode", run: |view, _, cx| view.toggle_work_mode(cx) },
 ];
 
 impl AppView {
@@ -145,6 +146,7 @@ mod tests {
                         cwd: None,
                         model: None,
                         permission_mode: Default::default(),
+                        work_mode: Default::default(),
                         status: "idle".into(),
                         last_event_seq: 0,
                         created_at: 0,

@@ -1,5 +1,5 @@
 use super::app::AppView;
-use super::chat::mode_key;
+use super::chat::{mode_key, work_mode_key};
 use super::i18n::{set_ui_locale, t, t_args, ui_locale};
 use super::live::UiCmd;
 use super::settings_config::updated_config;
@@ -22,6 +22,22 @@ pub(super) struct SettingsPage {
     pub(super) device_label: Entity<InputState>,
     pub(super) device_message: Option<String>,
     pub(super) error: Option<String>,
+}
+
+const WORK_MODES: [kith_client::WorkMode; 2] = [kith_client::WorkMode::Coding, kith_client::WorkMode::Office];
+
+/// Three-state toggle buttons: on, off, and inherit the next layer.
+const TOGGLES: [(Option<bool>, &str); 3] = [
+    (Some(true), "settings-plugin-enable"),
+    (Some(false), "settings-plugin-disable"),
+    (None, "settings-plugin-inherit"),
+];
+
+fn project_default(
+    projects: &[kith_protocol::model::Project],
+    id: &kith_protocol::ids::ProjectId,
+) -> kith_client::WorkMode {
+    projects.iter().find(|project| &project.id == id).map(|project| project.default_work_mode).unwrap_or_default()
 }
 
 fn scope_key(scope: RuleScope) -> &'static str {
@@ -150,6 +166,7 @@ impl AppView {
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+        self.refresh_plugins();
         cx.notify();
     }
 
@@ -400,11 +417,121 @@ impl AppView {
             }
             body = body.child(div().font_semibold().child(t("settings-current-mode"))).child(row);
         }
+        body = body.child(self.render_work_mode_and_plugins(cx));
         div()
             .id("settings-scroll")
             .size_full()
             .overflow_y_scroll()
             .child(body.when(!self.link.is_empty(), |el| el.child(self.link.clone())))
             .into_any_element()
+    }
+
+    /// Work mode for the session and project, then three-state plugin toggles (K-158).
+    fn render_work_mode_and_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = v_flex().gap_2();
+        let Some(session) = self.current_session() else {
+            return body.into_any_element();
+        };
+        let mut row = h_flex().gap_1().flex_wrap();
+        for (index, mode) in WORK_MODES.into_iter().enumerate() {
+            let id = session.id.clone();
+            row = row.child(
+                Button::new(("session-work-mode", index))
+                    .small()
+                    .selected(mode == session.work_mode)
+                    .label(t(work_mode_key(mode)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx))),
+            );
+        }
+        body = body.child(div().font_semibold().child(t("settings-work-mode"))).child(row);
+        let project_id = session.project_id.clone();
+        if let Some(project) = self.projects.iter().find(|project| project.id == project_id) {
+            let mut row = h_flex().gap_1().flex_wrap();
+            for (index, mode) in WORK_MODES.into_iter().enumerate() {
+                let project = project.id.clone();
+                row = row.child(
+                    Button::new(("project-work-mode", index))
+                        .small()
+                        .selected(mode == project_default(&self.projects, &project))
+                        .label(t(work_mode_key(mode)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cmd = UiCmd::SetProjectWorkMode { project: project.clone(), mode };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(div().font_semibold().child(t("settings-project-work-mode"))).child(row);
+        }
+        body = body.child(div().font_semibold().child(t("settings-plugins")));
+        if self.plugins.is_empty() {
+            body = body.child(div().text_color(cx.theme().muted_foreground).child(t("settings-plugins-empty")));
+        }
+        let mode = session.work_mode;
+        for (index, plugin) in self.plugins.iter().enumerate() {
+            let status =
+                if plugin.effective == Some(true) { t("settings-plugin-on") } else { t("settings-plugin-off") };
+            let mut item = v_flex()
+                .gap_1()
+                .child(h_flex().gap_2().child(div().font_semibold().child(plugin.id.clone())).child(status))
+                .when(!plugin.description.is_empty(), |el| {
+                    el.child(div().text_color(cx.theme().muted_foreground).child(plugin.description.clone()))
+                });
+            if !plugin.toggleable {
+                item = item.child(div().text_color(cx.theme().muted_foreground).child(t("settings-plugin-config")));
+                body = body.child(item);
+                continue;
+            }
+            let mut global = h_flex().gap_1().flex_wrap().child(t("settings-plugin-global"));
+            for (k, (value, key)) in TOGGLES.into_iter().enumerate() {
+                let id = plugin.id.clone();
+                let project = project_id.clone();
+                global = global.child(
+                    Button::new(("plugin-global", index * 3 + k))
+                        .small()
+                        .selected(plugin.global == value)
+                        .label(t(key))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cmd = UiCmd::SetPluginGlobal {
+                                id: id.clone(),
+                                enabled: value,
+                                project: Some(project.clone()),
+                                mode: Some(mode),
+                            };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            let mut scoped = h_flex().gap_1().flex_wrap().child(t("settings-plugin-project"));
+            for (k, (value, key)) in TOGGLES.into_iter().enumerate() {
+                let id = plugin.id.clone();
+                let project = project_id.clone();
+                scoped = scoped.child(
+                    Button::new(("plugin-project", index * 3 + k))
+                        .small()
+                        .selected(plugin.project == value)
+                        .label(t(key))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cmd = UiCmd::SetProjectPlugin {
+                                project: project.clone(),
+                                id: id.clone(),
+                                enabled: value,
+                                mode: Some(mode),
+                            };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(item.child(global).child(scoped));
+        }
+        body.into_any_element()
     }
 }

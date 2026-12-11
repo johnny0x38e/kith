@@ -258,3 +258,21 @@ cli-auth-device-empty = 当前没有已签发的设备令牌。
 cli-auth-device-revoked = 已撤销设备令牌 { $id }。
 cli-auth-device-active = 有效
 cli-auth-device-status-revoked = 已撤销
+
+# Work mode and plugin toggles (K-158)
+work-mode-coding = 编程
+work-mode-office = 办公
+toolbar-work-mode = 切换工作模式（下一轮生效）
+palette-toggle-work-mode = 切换工作模式（编程 / 办公）
+settings-work-mode = 当前会话工作模式（下一轮生效）
+settings-project-work-mode = 项目默认工作模式（用于新会话）
+settings-plugins = 插件
+settings-plugins-empty = 未安装插件
+settings-plugin-on = 已启用
+settings-plugin-off = 未启用
+settings-plugin-config = 由配置文件控制
+settings-plugin-global = 全局：
+settings-plugin-project = 本项目：
+settings-plugin-enable = 开
+settings-plugin-disable = 关
+settings-plugin-inherit = 默认

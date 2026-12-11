@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 117、doing 1、todo 26、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 119、doing 0、todo 25、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -24,7 +24,7 @@
 **下一步**
 
 1. M4 所有无待定阻塞的 P1 任务已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. **K-158 设计已定**（Johnny，2026-12-11），按 K-158a → b → c → f → e → d 的顺序实现；K-158g（skills 开关）是第二批。
+2. **K-158 主体已完成**（K-158a–f，2026-12-11）：工作模式、插件三态开关、按需加载、插件提示词段、CLI 和桌面 / Web 界面。K-158g（skills 开关和插件 skills 目录）是第二批，还没做。
 3. 待与 Johnny 对齐设计：Q1（K-087 MCP 适配器）、Q8（K-088 Auto 模式分类器与 K-090 Subagent 返回检查与 resume）。
 
 **此前已拍板**
@@ -35,6 +35,15 @@
 ---
 
 ## 2026-12-11
+
+### K-158d：工作模式与插件开关的界面
+
+- `kith-ui`：会话工具栏在权限模式标签旁加工作模式按钮，点一下在编码 / 办公之间切换（下一轮生效）；命令面板新增「切换工作模式」。设置页新增三块：当前会话工作模式、项目默认工作模式（用于新会话）、插件列表。插件列表按当前会话的项目和工作模式显示是否生效，每个可开关的插件有「全局」和「本项目」两组三态按钮（开 / 关 / 默认）；`builtin.memory` 显示「由配置文件控制」。
+- 桌面和 Web 的 `UiCmd` 新增 `SetWorkMode`、`SetProjectWorkMode`、`RefreshPlugins`、`SetPluginGlobal`、`SetProjectPlugin`，`UiUpdate` 新增 `WorkMode`、`Project`、`Plugins`；改开关后重新拉取插件列表，快照同步会话的 `work_mode`。
+- `kith-i18n`：中英文文案。
+- 顺带修好 `ui-tests` 特性下的测试代码（`SessionSnapshot` / `SessionSummary` 缺 `work_mode`，`Project.default_work_mode` 类型变了）。
+- 验证：`just ci` 通过，`cargo test -p kith-ui --features ui-tests` 通过；界面没有手动点测。
+- **K-158 主体完成**（K-158a–f）；K-158g（skills 开关和插件 skills 目录）是第二批。
 
 ### K-158e：插件提示词段（`84b277e`）
 

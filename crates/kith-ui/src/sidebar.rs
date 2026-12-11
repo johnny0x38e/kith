@@ -127,7 +127,7 @@ mod tests {
             id: ProjectId::new("project-a"),
             root_path: "/repo/a".into(),
             name: "a".into(),
-            default_work_mode: "coding".into(),
+            default_work_mode: Default::default(),
             created_at: 0,
             last_used_at: 0,
         };

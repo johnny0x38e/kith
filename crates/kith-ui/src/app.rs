@@ -50,6 +50,8 @@ pub struct AppView {
     pub(super) owner_config: OwnerConfig,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
+    /// Plugins with toggle layers for the current project and work mode (K-158).
+    pub(super) plugins: Vec<kith_client::PluginSummary>,
     pub(super) providers: ProviderSettings,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
@@ -118,6 +120,7 @@ impl AppView {
             owner_config: OwnerConfig::default(),
             rules: Vec::new(),
             devices: Vec::new(),
+            plugins: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
@@ -149,6 +152,36 @@ impl AppView {
         super::i18n::apply_owner_locale(config.locale.as_deref());
         self.owner_config = config;
         self.composer.update(cx, |state, cx| state.set_placeholder(t("chat-placeholder"), window, cx));
+    }
+
+    /// Switch the current session between coding and office mode; the next turn uses it (K-158).
+    pub(super) fn toggle_work_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.current_session() else { return };
+        let mode = match session.work_mode {
+            kith_client::WorkMode::Coding => kith_client::WorkMode::Office,
+            kith_client::WorkMode::Office => kith_client::WorkMode::Coding,
+        };
+        self.send_work_mode(session.id.clone(), mode, cx);
+    }
+
+    pub(super) fn send_work_mode(&mut self, id: SessionId, mode: kith_client::WorkMode, cx: &mut Context<Self>) {
+        if self.cmd_tx.unbounded_send(UiCmd::SetWorkMode { id, mode }).is_err() {
+            self.link = t("settings-link-closed").to_string();
+            cx.notify();
+        }
+    }
+
+    /// Reload plugin toggle rows for the current session's project and work mode.
+    pub(super) fn refresh_plugins(&mut self) {
+        let (project, mode) = self.plugin_scope();
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project, mode });
+    }
+
+    pub(super) fn plugin_scope(&self) -> (Option<kith_protocol::ids::ProjectId>, Option<kith_client::WorkMode>) {
+        match self.current_session() {
+            Some(session) => (Some(session.project_id.clone()), Some(session.work_mode)),
+            None => (None, None),
+        }
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -383,6 +416,21 @@ impl AppView {
                 self.link.clear();
             }
             UiUpdate::Link(message) => self.link = message,
+            UiUpdate::WorkMode(result) => {
+                if let Some(row) = self.sessions.iter_mut().find(|row| row.id == result.session_id) {
+                    row.work_mode = result.work_mode;
+                }
+                self.link.clear();
+                if self.settings.is_some() {
+                    self.refresh_plugins();
+                }
+            }
+            UiUpdate::Project(project) => {
+                if let Some(row) = self.projects.iter_mut().find(|row| row.id == project.id) {
+                    *row = project;
+                }
+            }
+            UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Projects(projects) => self.projects = projects,
             UiUpdate::Rules(rules) => self.rules = rules,
             UiUpdate::Devices(devices) => self.devices = devices,
@@ -525,6 +573,7 @@ impl AppView {
                     row.title.clone_from(&snap.title);
                     row.cwd.clone_from(&snap.cwd);
                     row.permission_mode = snap.permission_mode;
+                    row.work_mode = snap.work_mode;
                     row.status.clone_from(&snap.status);
                 }
                 self.current_usage = snap.usage.clone();

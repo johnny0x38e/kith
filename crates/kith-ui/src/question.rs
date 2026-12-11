@@ -161,6 +161,7 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 1,

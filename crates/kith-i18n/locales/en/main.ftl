@@ -264,3 +264,21 @@ cli-auth-device-empty = No device tokens issued.
 cli-auth-device-revoked = Revoked device token { $id }.
 cli-auth-device-active = active
 cli-auth-device-status-revoked = revoked
+
+# Work mode and plugin toggles (K-158)
+work-mode-coding = Coding
+work-mode-office = Office
+toolbar-work-mode = Switch work mode (applies from the next turn)
+palette-toggle-work-mode = Switch work mode (coding / office)
+settings-work-mode = Current session work mode (applies from the next turn)
+settings-project-work-mode = Project default work mode for new sessions
+settings-plugins = Plugins
+settings-plugins-empty = No plugins installed
+settings-plugin-on = enabled
+settings-plugin-off = disabled
+settings-plugin-config = Controlled by the config file
+settings-plugin-global = Global:
+settings-plugin-project = This project:
+settings-plugin-enable = On
+settings-plugin-disable = Off
+settings-plugin-inherit = Default
