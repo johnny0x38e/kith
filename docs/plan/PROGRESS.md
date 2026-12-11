@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158f：按需加载（插件清单与 `plugin_load`）
+### K-158f：按需加载（插件清单与 `plugin_load`）（`2f288bf`）
 
 - `kith-plugin-api`：manifest 新增 `load`（`eager` | `on_demand`，缺省 `on_demand`）；内置记忆插件标为 `eager`。
 - `kith-core` 新模块 `plugin_catalog`：`PluginCatalogEntry`、`render_catalog`（system prompt 的 `# Available Plugins`：插件 id、一句描述、工具名）、`loaded_plugins` / `hidden_tools`（从会话历史里成功的 `plugin_load` 调用推出已加载的插件，不另存）、内置 R0 工具 `PluginLoadTool`（返回工具列表和插件的提示词段，未知插件返回错误并列出可选项）。`Agent.plugin_catalog` + `set_plugin_catalog`；`step_tools` 去掉未加载插件的工具并加上 `plugin_load`；`resolve_tool` 认 `plugin_load`；直接调用未加载插件的工具仍可执行；子 agent 的清单按它的工具白名单过滤。清单段排在 skills 之后、memory 之前。
