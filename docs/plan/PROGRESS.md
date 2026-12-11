@@ -3,13 +3,13 @@
 > 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
 > 接手先读下面的「当前状态」，再看 [`TASKS.md`](TASKS.md)。时间用 Asia/Singapore（UTC+8）。
 
-## 当前状态（2026-12-10）
+## 当前状态（2026-12-11）
 
 **在哪里**
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 159 个，done 109、todo 28、暂缓（blocked）13、已取消 9。
+- **任务数**：共 159 个，done 110、todo 27、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -19,18 +19,30 @@
 - **K-130 已完成**：`GET/PUT /v1/config`、设置页写回 `config.toml`，新会话读取最新设置。
 - **K-131 已完成**：旧身份类型零残留，计划文档同步，完整回归通过。
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
-- **K-079、K-119、K-139、K-142、K-143、K-144、K-145、K-146 已完成**：owner 口令登录、TLS 与设备令牌、提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
+- **K-079、K-084、K-119、K-139、K-142、K-143、K-144、K-145、K-146 已完成**：owner 口令登录、TLS 与设备令牌、插件热插拔与崩溃自动重启、提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
 
 **下一步**
 
 1. M3 收口补缺已全部完成；M3 仅剩 K-061 内置 PTY 终端（排期靠后）和 K-070 UDS 监听（P2）。
-2. 继续推进 M4 无待定阻塞的 P1 任务：K-084 插件热插拔、K-140 检查点撤销、K-141 Skills / 自定义 subagent。
+2. 继续推进 M4 无待定阻塞的 P1 任务：K-140 检查点撤销、K-141 Skills / 自定义 subagent。
 3. K-158 的工作模式与插件开关设计，以及 Q1（MCP）、Q8（Auto 分类器）仍待与 Johnny 确认。
 
 **此前已拍板**
 
 - 2026-12-08：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 - 2026-12-09：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
+
+---
+
+## 2026-12-11
+
+### K-084：插件热插拔（目录监听与崩溃自动重启）
+
+- `kith-plugin-api` 新增 `RestartPolicy`（默认最多连续重启 5 次、1s–30s 指数退避、60s 稳定运行后重置计数）与 `PluginLifecycleEvent` 生命周期事件。
+- `kithd::plugins` 拆分为 `plugins.rs`、`plugins/process.rs`、`plugins/watcher.rs`：使用 `notify` 监听 `<KITH_HOME>/plugins/` 并防抖与指纹比对，自动发现新插件、对运行中插件做原子热重载（配置损坏时保留旧实例）、移除目录时卸载；`ActivePluginSnapshot` 携带实例租约，旧实例等待所有持有它的 turn 结束或排空超时后再执行 `deactivate`。
+- `ProcessTransport` 独立监控子进程退出，空闲崩溃与 RPC 中途崩溃均触发指数退避自动重启，达到重试上限后转 `Failed` 并发出通知；`SessionManager` 改为在每个 turn 开始前获取最新插件快照，保证运行中 turn 沿用起始快照、下一 turn 切换新版本；`kithd` 退出时调用 `PluginManager::shutdown()` 清理子进程。
+- `crates/kithd/tests/process_plugin.rs` 新增目录监听（发现 / 自动重载 / 损坏 manifest 保留旧实例 / 移除卸载）、turn 期间热重载与旧实例排空、RPC 中途与空闲崩溃自动重启、连续崩溃超上限转 `Failed` 及修复后监听恢复 4 组端到端测试；`just ci` 通过。
+- 下一步：推进 M4 剩余无阻塞 P1 任务（K-140 检查点撤销或 K-141 Skills / 自定义 subagent），或先讨论 K-158 / Q1 / Q8 设计。
 
 ---
 

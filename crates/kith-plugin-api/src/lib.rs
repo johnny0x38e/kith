@@ -15,7 +15,7 @@ use kith_tools::Tool;
 use std::sync::Arc;
 
 pub use hooks::{Hook, HookDecision, HookEvent};
-pub use host::{PluginHost, PluginState};
+pub use host::{PluginHost, PluginLifecycleEvent, PluginState, RestartPolicy};
 pub use manifest::{Capability, PluginManifest, PluginRuntime};
 pub use memory::MemoryProvider;
 

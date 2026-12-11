@@ -1,20 +1,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! End-to-end integration tests for the `Process` plugin runtime (stdio JSON-RPC 2.0) and
-//! `/v1/plugins/*` routes (K-068).
+//! End-to-end integration tests for the `Process` plugin runtime (stdio JSON-RPC 2.0),
+//! `/v1/plugins/*` routes (K-068), directory watching, turn-start snapshot isolation, and
+//! crash auto-restart recovery (K-084).
 //!
 //! Uses `harness = false` so this test binary can spawn itself with `--kith-test-plugin-server`
 //! as a pure-Rust, cross-platform stdio JSON-RPC child process with zero stdout pollution.
 
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kith_plugin_api::PluginState;
 use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
 use kith_plugin_api::rpc::{
     HookDecisionWire, HookEventPayload, InitializeResult, JsonRpcRequest, JsonRpcResponse, METHOD_INITIALIZE,
     METHOD_SHUTDOWN, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ProcessToolSpec, ToolsCallParams, ToolsCallResult,
     ToolsListResult,
 };
+use kith_plugin_api::{PluginHost, PluginLifecycleEvent, PluginState, RestartPolicy};
 use kith_protocol::event::AgentEvent;
 use kith_protocol::ids::PluginId;
 use kith_protocol::message::ContentBlock;
@@ -22,19 +23,23 @@ use kith_protocol::permission::{PermissionMode, Risk};
 use kith_store::layout::DataLayout;
 use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
+use kithd::plugins::{PluginManager, PluginManagerConfig};
 use kithd::routes::{AppState, api_router_with_auth};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use serde_json::json;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--kith-test-plugin-server") {
         let mode = args.get(pos + 1).map(String::as_str).unwrap_or("v1");
-        run_test_plugin_server(mode);
+        let extra = &args[pos + 2..];
+        run_test_plugin_server(mode, extra);
         return;
     }
 
@@ -42,12 +47,18 @@ fn main() {
     rt.block_on(async {
         test_process_plugin_lifecycle_tools_hooks_and_reload().await;
         test_process_plugin_crash_isolation().await;
+        test_directory_watcher_discover_auto_reload_broken_manifest_and_uninstall().await;
+        test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_plugin().await;
+        test_crash_auto_restart_mid_rpc_and_idle().await;
+        test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin().await;
     });
 }
 
-fn run_test_plugin_server(mode: &str) {
+fn run_test_plugin_server(mode: &str, extra: &[String]) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut tools_listed = false;
+
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             break;
@@ -69,36 +80,71 @@ fn run_test_plugin_server(mode: &str) {
                 })
                 .unwrap(),
             ),
-            METHOD_TOOLS_LIST => JsonRpcResponse::ok(
-                req.id,
-                serde_json::to_value(ToolsListResult {
-                    tools: vec![ProcessToolSpec {
-                        name: "echo".into(),
-                        description: "Echo input with plugin tag".into(),
-                        input_schema: json!({
-                            "type": "object",
-                            "properties": { "text": { "type": "string" } },
-                            "required": ["text"]
-                        }),
-                        read_only: true,
-                        action: Some("acme.echo".into()),
-                        risk: Some(Risk::ReadOnly),
-                    }],
-                })
-                .unwrap(),
-            ),
+            METHOD_TOOLS_LIST => {
+                tools_listed = true;
+                JsonRpcResponse::ok(
+                    req.id,
+                    serde_json::to_value(ToolsListResult {
+                        tools: vec![ProcessToolSpec {
+                            name: "echo".into(),
+                            description: "Echo input with plugin tag".into(),
+                            input_schema: json!({
+                                "type": "object",
+                                "properties": { "text": { "type": "string" } },
+                                "required": ["text"]
+                            }),
+                            read_only: true,
+                            action: Some("acme.echo".into()),
+                            risk: Some(Risk::ReadOnly),
+                        }],
+                    })
+                    .unwrap(),
+                )
+            }
             METHOD_TOOLS_CALL => {
                 if mode == "crash" {
                     // Exit immediately without responding to simulate a sudden child crash.
                     std::process::exit(42);
                 }
-                let params: ToolsCallParams = serde_json::from_value(req.params).unwrap();
-                let text = params.input.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                JsonRpcResponse::ok(
-                    req.id,
-                    serde_json::to_value(ToolsCallResult { content: format!("{mode}:{text}"), is_error: false })
-                        .unwrap(),
-                )
+                if mode == "crash-once" {
+                    let marker = Path::new(extra.first().map(String::as_str).unwrap());
+                    if !marker.exists() {
+                        let _ = std::fs::write(marker, "crashed");
+                        std::process::exit(42);
+                    }
+                    let params: ToolsCallParams = serde_json::from_value(req.params).unwrap();
+                    let text = params.input.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    JsonRpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(ToolsCallResult { content: format!("recovered:{text}"), is_error: false })
+                            .unwrap(),
+                    )
+                } else if mode == "gated-v1" {
+                    let started_file = Path::new(extra[0].as_str());
+                    let release_file = Path::new(extra[1].as_str());
+                    let params: ToolsCallParams = serde_json::from_value(req.params).unwrap();
+                    let text = params.input.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if text == "step1" {
+                        let _ = std::fs::write(started_file, "started");
+                        let start = std::time::Instant::now();
+                        while !release_file.exists() && start.elapsed() < Duration::from_secs(10) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    JsonRpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(ToolsCallResult { content: format!("v1:{text}"), is_error: false })
+                            .unwrap(),
+                    )
+                } else {
+                    let params: ToolsCallParams = serde_json::from_value(req.params).unwrap();
+                    let text = params.input.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    JsonRpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(ToolsCallResult { content: format!("{mode}:{text}"), is_error: false })
+                            .unwrap(),
+                    )
+                }
             }
             "hook.pre_tool_use" => {
                 let payload: HookEventPayload = serde_json::from_value(req.params).unwrap();
@@ -113,6 +159,11 @@ fn run_test_plugin_server(mode: &str) {
                 JsonRpcResponse::ok(req.id, serde_json::to_value(decision).unwrap())
             }
             METHOD_SHUTDOWN => {
+                if mode == "gated-v1"
+                    && let Some(shutdown_file) = extra.get(2)
+                {
+                    let _ = std::fs::write(shutdown_file, "shutdown");
+                }
                 let out = serde_json::to_string(&JsonRpcResponse::ok(req.id, json!({}))).unwrap();
                 let _ = writeln!(stdout, "{out}");
                 let _ = stdout.flush();
@@ -124,6 +175,25 @@ fn run_test_plugin_server(mode: &str) {
         let out = serde_json::to_string(&resp).unwrap();
         let _ = writeln!(stdout, "{out}");
         let _ = stdout.flush();
+
+        if tools_listed {
+            tools_listed = false;
+            if mode == "idle-crash-once" {
+                let marker = Path::new(extra.first().map(String::as_str).unwrap());
+                if !marker.exists() {
+                    let _ = std::fs::write(marker, "idle-crashed");
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(30));
+                        std::process::exit(43);
+                    });
+                }
+            } else if mode == "crash-loop" {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(25));
+                    std::process::exit(44);
+                });
+            }
+        }
     }
 }
 
@@ -141,6 +211,37 @@ fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str,
     };
     let text = toml::to_string(&manifest).unwrap();
     std::fs::write(dir.join("plugin.toml"), text).unwrap();
+}
+
+async fn wait_for_event<F>(
+    rx: &mut broadcast::Receiver<PluginLifecycleEvent>,
+    timeout: Duration,
+    mut predicate: F,
+) -> PluginLifecycleEvent
+where
+    F: FnMut(&PluginLifecycleEvent) -> bool,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Ok(ev)) => {
+                if predicate(&ev) {
+                    return ev;
+                }
+            }
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(broadcast::error::RecvError::Closed)) => panic!("plugin event channel closed unexpectedly"),
+            Err(_) => panic!("timed out waiting for expected plugin lifecycle event"),
+        }
+    }
+}
+
+async fn wait_for_file(path: &Path, timeout: Duration) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while !path.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {}", path.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
@@ -167,6 +268,7 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
     ]));
     let mut cfg = SessionManagerConfig::new(provider.clone());
     cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
 
@@ -260,9 +362,6 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
 }
 
 async fn test_process_plugin_crash_isolation() {
-    use kith_plugin_api::PluginHost;
-    use kithd::plugins::PluginManager;
-
     let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
     let tmp = tempfile::tempdir().unwrap();
     let plugins_dir = tmp.path().join("plugins");
@@ -285,6 +384,322 @@ async fn test_process_plugin_crash_isolation() {
     mgr.disable(&PluginId::new("crashy")).await.unwrap();
     let summary = mgr.summary(&PluginId::new("crashy")).await.unwrap();
     assert_eq!(summary.state, PluginState::Disabled);
+}
+
+async fn test_directory_watcher_discover_auto_reload_broken_manifest_and_uninstall() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+
+    let cfg = PluginManagerConfig { watch_debounce: Duration::from_millis(50), ..Default::default() };
+    let mgr = PluginManager::with_config(Some(plugins_dir.clone()), cfg);
+    let mut events = mgr.subscribe_events();
+    mgr.start_watching().unwrap();
+
+    // Give the OS watcher a brief moment to register its watch on the directory.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 1. Drop a new plugin into plugins_dir -> watcher discovers it as Installed (not auto-enabled).
+    write_plugin_manifest(&plugins_dir, "beta", "0.1.0", &exe, &["--kith-test-plugin-server", "v1"]);
+    wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::Discovered { id } if id.as_str() == "beta"),
+    )
+    .await;
+    assert_eq!(mgr.summary(&PluginId::new("beta")).await.unwrap().state, PluginState::Installed);
+
+    // 2. Enable beta and verify v1 works.
+    mgr.enable(&PluginId::new("beta")).await.unwrap();
+    let tctx = kith_tools::ToolContext::new(
+        kith_protocol::ids::SessionId::new("s-watch"),
+        tmp.path().to_path_buf(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let out1 = mgr.active_snapshot().tools[0].call(json!({"text": "hello"}), &tctx).await.unwrap();
+    assert!(!out1.is_error);
+    assert_eq!(out1.content, "v1:hello");
+
+    // 3. Edit plugin.toml on disk to v2 -> watcher automatically reloads and swaps snapshot.
+    write_plugin_manifest(&plugins_dir, "beta", "0.2.0", &exe, &["--kith-test-plugin-server", "v2"]);
+    wait_for_event(&mut events, Duration::from_secs(5), |ev| {
+        matches!(ev, PluginLifecycleEvent::Reloaded { id, version, .. } if id.as_str() == "beta" && version == "0.2.0")
+    })
+    .await;
+    let out2 = mgr.active_snapshot().tools[0].call(json!({"text": "hello"}), &tctx).await.unwrap();
+    assert!(!out2.is_error);
+    assert_eq!(out2.content, "v2:hello");
+
+    // 4. Write invalid TOML -> watcher emits ReloadFailed and preserves the active v2 instance.
+    std::fs::write(plugins_dir.join("beta").join("plugin.toml"), "this is = [broken toml").unwrap();
+    wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::ReloadFailed { id, .. } if id.as_str() == "beta"),
+    )
+    .await;
+    let summary = mgr.summary(&PluginId::new("beta")).await.unwrap();
+    assert_eq!(summary.state, PluginState::Active);
+    assert!(summary.error.is_some());
+    let out3 = mgr.active_snapshot().tools[0].call(json!({"text": "still-v2"}), &tctx).await.unwrap();
+    assert_eq!(out3.content, "v2:still-v2");
+
+    // 5. Remove the plugin directory -> watcher unloads it and clears the active snapshot.
+    std::fs::remove_dir_all(plugins_dir.join("beta")).unwrap();
+    wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::Uninstalled { id } if id.as_str() == "beta"),
+    )
+    .await;
+    assert!(mgr.summary(&PluginId::new("beta")).await.is_none());
+    assert!(mgr.active_snapshot().tools.is_empty());
+
+    mgr.shutdown().await;
+}
+
+async fn test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_plugin() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    let started_file = tmp.path().join("v1.started");
+    let release_file = tmp.path().join("v1.release");
+    let shutdown_file = tmp.path().join("v1.shutdown");
+
+    let started_s = started_file.to_string_lossy().into_owned();
+    let release_s = release_file.to_string_lossy().into_owned();
+    let shutdown_s = shutdown_file.to_string_lossy().into_owned();
+    write_plugin_manifest(
+        &layout.plugins_dir(),
+        "acme",
+        "0.1.0",
+        &exe,
+        &["--kith-test-plugin-server", "gated-v1", &started_s, &release_s, &shutdown_s],
+    );
+
+    let store = open_and_reconcile_store(tmp.path()).unwrap();
+    let token = load_or_create_token(tmp.path()).unwrap();
+
+    let provider = Arc::new(FakeProvider::new(vec![
+        // Turn 1, step 1: calls gated v1 tool (pauses until release_file is written).
+        FakeOutcome::tool("c1", "acme.echo", json!({"text": "step1"})),
+        // Turn 1, step 2 (same turn, after reload to v2): MUST still run against v1 snapshot!
+        FakeOutcome::tool("c2", "acme.echo", json!({"text": "step2"})),
+        FakeOutcome::text("turn 1 done"),
+        // Turn 2 on the SAME session: MUST pick up the reloaded v2 snapshot!
+        FakeOutcome::tool("c3", "acme.echo", json!({"text": "turn2"})),
+        FakeOutcome::text("turn 2 done"),
+    ]));
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+    client.enable_plugin("acme").await.unwrap();
+
+    let session = client
+        .create_session(kith_client::CreateSessionOpts {
+            permission_mode: Some(PermissionMode::Manual),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut sub = client.subscribe_events(&session.id, None).await.unwrap();
+
+    // Start Turn 1 and wait until v1 is actively handling step 1.
+    client.send_message(&session.id, "start turn 1").await.unwrap();
+    wait_for_file(&started_file, Duration::from_secs(5)).await;
+
+    // Hot-reload acme to v2 while Turn 1 is still running.
+    write_plugin_manifest(&layout.plugins_dir(), "acme", "0.2.0", &exe, &["--kith-test-plugin-server", "v2"]);
+    let reloaded = client.reload_plugin("acme").await.unwrap();
+    assert_eq!(reloaded.state, "active");
+    assert_eq!(reloaded.version, "0.2.0");
+
+    // Old v1 instance must NOT have shut down yet because Turn 1 holds its snapshot lease.
+    assert!(!shutdown_file.exists(), "v1 shut down before in-progress turn finished");
+
+    // Unblock step 1 and let Turn 1 complete both step 1 and step 2.
+    std::fs::write(&release_file, "go").unwrap();
+    drain_turn(&mut sub).await;
+
+    // Once Turn 1 completes and drops its snapshot lease, v1 drains and shuts down cleanly.
+    wait_for_file(&shutdown_file, Duration::from_secs(5)).await;
+
+    // Start Turn 2 on the exact same live session -> must use v2.
+    client.send_message(&session.id, "start turn 2").await.unwrap();
+    drain_turn(&mut sub).await;
+
+    let reqs = provider.requests();
+    let step1_results = &reqs[1].messages.last().unwrap().content;
+    assert!(
+        step1_results
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. } if content == "v1:step1")),
+        "expected step 1 to finish on v1: {step1_results:?}"
+    );
+    let step2_results = &reqs[2].messages.last().unwrap().content;
+    assert!(
+        step2_results
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. } if content == "v1:step2")),
+        "expected step 2 of the same turn to keep v1 turn-start snapshot: {step2_results:?}"
+    );
+    let turn2_results = &reqs[4].messages.last().unwrap().content;
+    assert!(
+        turn2_results
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. } if content == "v2:turn2")),
+        "expected turn 2 on the same session to use reloaded v2: {turn2_results:?}"
+    );
+
+    sessions.plugins().shutdown().await;
+    server.abort();
+}
+
+async fn test_crash_auto_restart_mid_rpc_and_idle() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+
+    let rpc_marker = tmp.path().join("rpc-crash.marker");
+    let rpc_marker_s = rpc_marker.to_string_lossy().into_owned();
+    write_plugin_manifest(
+        &plugins_dir,
+        "rpc_flaky",
+        "0.1.0",
+        &exe,
+        &["--kith-test-plugin-server", "crash-once", &rpc_marker_s],
+    );
+
+    let idle_marker = tmp.path().join("idle-crash.marker");
+    let idle_marker_s = idle_marker.to_string_lossy().into_owned();
+    write_plugin_manifest(
+        &plugins_dir,
+        "idle_flaky",
+        "0.1.0",
+        &exe,
+        &["--kith-test-plugin-server", "idle-crash-once", &idle_marker_s],
+    );
+
+    let cfg = PluginManagerConfig {
+        restart_policy: RestartPolicy {
+            max_restarts: 3,
+            initial_backoff: Duration::from_millis(30),
+            max_backoff: Duration::from_millis(120),
+            stable_reset_after: Duration::from_secs(60),
+        },
+        watch_dir: false,
+        ..Default::default()
+    };
+    let mgr = PluginManager::with_config(Some(plugins_dir), cfg);
+    let mut events = mgr.subscribe_events();
+
+    // Part 1: Mid-RPC crash triggers isolation + automatic backoff restart.
+    mgr.enable(&PluginId::new("rpc_flaky")).await.unwrap();
+    let tctx = kith_tools::ToolContext::new(
+        kith_protocol::ids::SessionId::new("s-recover"),
+        tmp.path().to_path_buf(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let snap = mgr.active_snapshot();
+    let err_out = snap.tools[0].call(json!({"text": "first"}), &tctx).await.unwrap();
+    assert!(err_out.is_error);
+
+    wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::Restarted { id, attempt: 1, .. } if id.as_str() == "rpc_flaky"),
+    )
+    .await;
+    let summary = mgr.summary(&PluginId::new("rpc_flaky")).await.unwrap();
+    assert_eq!(summary.state, PluginState::Active);
+    assert_eq!(summary.restart_count, 1);
+
+    let recovered_snap = mgr.active_snapshot();
+    let rpc_tool = recovered_snap.tools.iter().find(|t| t.spec().name == "rpc_flaky.echo").unwrap();
+    let ok_out = rpc_tool.call(json!({"text": "second"}), &tctx).await.unwrap();
+    assert!(!ok_out.is_error);
+    assert_eq!(ok_out.content, "recovered:second");
+
+    // Part 2: Idle crash (process exits between tool calls) is detected and restarted automatically.
+    mgr.enable(&PluginId::new("idle_flaky")).await.unwrap();
+    wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::Restarted { id, attempt: 1, .. } if id.as_str() == "idle_flaky"),
+    )
+    .await;
+    let idle_snap = mgr.active_snapshot();
+    let idle_tool = idle_snap.tools.iter().find(|t| t.spec().name == "idle_flaky.echo").unwrap();
+    let idle_out = idle_tool.call(json!({"text": "alive"}), &tctx).await.unwrap();
+    assert!(!idle_out.is_error);
+    assert_eq!(idle_out.content, "idle-crash-once:alive");
+
+    mgr.shutdown().await;
+}
+
+async fn test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let plugins_dir = tmp.path().join("plugins");
+
+    write_plugin_manifest(&plugins_dir, "looper", "0.1.0", &exe, &["--kith-test-plugin-server", "crash-loop"]);
+
+    let cfg = PluginManagerConfig {
+        restart_policy: RestartPolicy {
+            max_restarts: 2,
+            initial_backoff: Duration::from_millis(25),
+            max_backoff: Duration::from_millis(100),
+            stable_reset_after: Duration::from_secs(60),
+        },
+        watch_debounce: Duration::from_millis(50),
+        watch_dir: true,
+        ..Default::default()
+    };
+    let mgr = PluginManager::with_config(Some(plugins_dir.clone()), cfg);
+    mgr.discover_sync();
+    mgr.start_watching().unwrap();
+    let mut events = mgr.subscribe_events();
+
+    mgr.enable(&PluginId::new("looper")).await.unwrap();
+
+    // Wait for attempts 1 & 2 to restart and crash again, culminating in terminal Failed notification.
+    let failed_ev = wait_for_event(
+        &mut events,
+        Duration::from_secs(5),
+        |ev| matches!(ev, PluginLifecycleEvent::Failed { id, .. } if id.as_str() == "looper"),
+    )
+    .await;
+    assert!(matches!(failed_ev, PluginLifecycleEvent::Failed { .. }));
+
+    let summary = mgr.summary(&PluginId::new("looper")).await.unwrap();
+    assert_eq!(summary.state, PluginState::Failed);
+    assert_eq!(summary.restart_count, 2);
+    assert!(summary.error.is_some());
+    assert!(mgr.active_snapshot().tools.is_empty());
+
+    // Fixing plugin.toml on disk lets the directory watcher recover the Failed plugin to Active.
+    write_plugin_manifest(&plugins_dir, "looper", "0.2.0", &exe, &["--kith-test-plugin-server", "v2"]);
+    wait_for_event(&mut events, Duration::from_secs(5), |ev| {
+        matches!(ev, PluginLifecycleEvent::Reloaded { id, version, .. } if id.as_str() == "looper" && version == "0.2.0")
+    })
+    .await;
+
+    let recovered = mgr.summary(&PluginId::new("looper")).await.unwrap();
+    assert_eq!(recovered.state, PluginState::Active);
+    assert_eq!(recovered.restart_count, 0);
+    assert!(recovered.error.is_none());
+
+    mgr.shutdown().await;
 }
 
 async fn drain_turn(

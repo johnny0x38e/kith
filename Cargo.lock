@@ -4498,6 +4498,7 @@ dependencies = [
  "kith-protocol",
  "kith-store",
  "kith-tools",
+ "notify",
  "rcgen",
  "reqwest",
  "rusqlite",

@@ -1,39 +1,65 @@
-//! Process plugin runtime (stdio JSON-RPC 2.0) and `PluginManager` host for `kithd` (K-068).
+//! Process plugin runtime (stdio JSON-RPC 2.0), directory watcher, atomic snapshot swapping, and
+//! crash recovery supervisor for `kithd` (K-068, K-084).
 //!
 //! Process plugins live under `<home>/plugins/<id>/plugin.toml` and speak line-delimited JSON-RPC
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
+mod process;
+mod watcher;
+
+pub use process::{DEFAULT_DRAIN_TIMEOUT, DEFAULT_RPC_TIMEOUT, ProcessPlugin};
+
 use async_trait::async_trait;
-use kith_plugin_api::hooks::{Hook, HookDecision, HookEvent};
-use kith_plugin_api::host::{PluginHost, PluginState};
-use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, PluginRuntime};
-use kith_plugin_api::rpc::{
-    HookDecisionWire, HookEventPayload, InitializeParams, InitializeResult, JsonRpcRequest, JsonRpcResponse,
-    METHOD_INITIALIZE, METHOD_SHUTDOWN, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ProcessToolSpec, ToolsCallParams,
-    ToolsCallResult, ToolsListResult, hook_event_name,
-};
+use kith_plugin_api::hooks::Hook;
+use kith_plugin_api::host::{PluginHost, PluginLifecycleEvent, PluginState, RestartPolicy};
+use kith_plugin_api::manifest::{PluginManifest, PluginRuntime};
 use kith_plugin_api::{Contributions, HostApi, Plugin, PluginContext, PluginError};
 use kith_protocol::ids::{PluginId, SessionId};
-use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
+use kith_tools::Tool;
+use process::{CrashNotice, CrashSink};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex as AsyncMutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// Filename inside `<plugins_dir>/<id>/` describing one installed plugin.
 pub const PLUGIN_MANIFEST_FILE: &str = "plugin.toml";
 
-/// Default timeout for a single plugin JSON-RPC call (`initialize`, `tools.list`, `tools.call`, `hook.*`).
-pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default debounce delay for coalescing rapid filesystem events in `<home>/plugins/`.
+pub const DEFAULT_WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const EVENT_BROADCAST_CAPACITY: usize = 128;
+
+/// Runtime tuning knobs for [`PluginManager`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginManagerConfig {
+    pub restart_policy: RestartPolicy,
+    pub drain_timeout: Duration,
+    pub watch_debounce: Duration,
+    pub rpc_timeout: Duration,
+    pub watch_dir: bool,
+}
+
+impl Default for PluginManagerConfig {
+    fn default() -> Self {
+        Self {
+            restart_policy: RestartPolicy::default(),
+            drain_timeout: DEFAULT_DRAIN_TIMEOUT,
+            watch_debounce: DEFAULT_WATCH_DEBOUNCE,
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
+            watch_dir: true,
+        }
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 /// Serializable status summary for one plugin managed by [`PluginManager`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +74,8 @@ pub struct PluginSummary {
     pub tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub restart_count: u32,
 }
 
 fn runtime_kind_label(runtime: &PluginRuntime) -> &'static str {
@@ -55,338 +83,6 @@ fn runtime_kind_label(runtime: &PluginRuntime) -> &'static str {
         PluginRuntime::Builtin => "builtin",
         PluginRuntime::Process { .. } => "process",
         PluginRuntime::Wasm { .. } => "wasm",
-    }
-}
-
-struct RpcChannel {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: Lines<BufReader<ChildStdout>>,
-    next_id: u64,
-}
-
-impl RpcChannel {
-    async fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, PluginError> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let req = JsonRpcRequest::new(id, method, params);
-        let mut line = serde_json::to_string(&req).map_err(|e| PluginError::Other(e.to_string()))?;
-        line.push('\n');
-
-        let fut = async {
-            self.stdin
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|e| PluginError::Unavailable(format!("write stdin failed: {e}")))?;
-            self.stdin.flush().await.map_err(|e| PluginError::Unavailable(format!("flush stdin failed: {e}")))?;
-
-            let Some(resp_line) = self
-                .stdout
-                .next_line()
-                .await
-                .map_err(|e| PluginError::Unavailable(format!("read stdout failed: {e}")))?
-            else {
-                return Err(PluginError::Unavailable("plugin closed stdout unexpectedly".into()));
-            };
-
-            let resp: JsonRpcResponse = serde_json::from_str(&resp_line)
-                .map_err(|e| PluginError::Unavailable(format!("invalid JSON-RPC response: {e}")))?;
-            if resp.id != id {
-                return Err(PluginError::Unavailable(format!(
-                    "mismatched JSON-RPC response id (expected {id}, got {})",
-                    resp.id
-                )));
-            }
-            if let Some(err) = resp.error {
-                return Err(PluginError::Other(format!("plugin RPC error ({}): {}", err.code, err.message)));
-            }
-            Ok(resp.result.unwrap_or(Value::Null))
-        };
-
-        tokio::time::timeout(timeout, fut)
-            .await
-            .map_err(|_| PluginError::Unavailable(format!("plugin RPC `{method}` timed out")))?
-    }
-
-    async fn shutdown(mut self) {
-        let _ = self.call(METHOD_SHUTDOWN, json!({}), SHUTDOWN_TIMEOUT).await;
-        drop(self.stdin);
-        let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, self.child.wait()).await;
-        let _ = self.child.kill().await;
-    }
-}
-
-struct ProcessTransport {
-    plugin_id: PluginId,
-    channel: AsyncMutex<Option<RpcChannel>>,
-    rpc_timeout: Duration,
-}
-
-impl ProcessTransport {
-    fn new(plugin_id: PluginId, channel: RpcChannel, rpc_timeout: Duration) -> Self {
-        Self { plugin_id, channel: AsyncMutex::new(Some(channel)), rpc_timeout }
-    }
-
-    async fn call(&self, method: &str, params: Value) -> Result<Value, PluginError> {
-        let mut guard = self.channel.lock().await;
-        let Some(chan) = guard.as_mut() else {
-            return Err(PluginError::Unavailable(format!("plugin `{}` is stopped", self.plugin_id)));
-        };
-        let res = chan.call(method, params, self.rpc_timeout).await;
-        if matches!(res, Err(PluginError::Unavailable(_))) {
-            // Drop and kill the broken child process so callers immediately see Unavailable.
-            if let Some(mut dead) = guard.take() {
-                let _ = dead.child.kill().await;
-            }
-        }
-        res
-    }
-
-    async fn close(&self) {
-        let taken = self.channel.lock().await.take();
-        if let Some(chan) = taken {
-            chan.shutdown().await;
-        }
-    }
-}
-
-fn resolve_command_path(command: &str, plugin_dir: &Path) -> PathBuf {
-    let p = Path::new(command);
-    if p.is_absolute() || (!command.contains('/') && !command.contains('\\')) {
-        p.to_path_buf()
-    } else {
-        plugin_dir.join(p)
-    }
-}
-
-fn namespaced_tool_name(plugin_id: &PluginId, raw_name: &str) -> String {
-    let prefix = format!("{}.", plugin_id.as_str());
-    if raw_name.starts_with(&prefix) { raw_name.to_owned() } else { format!("{prefix}{raw_name}") }
-}
-
-/// Child-process plugin speaking line-delimited JSON-RPC 2.0 over stdio.
-pub struct ProcessPlugin {
-    manifest: PluginManifest,
-    plugin_dir: PathBuf,
-    rpc_timeout: Duration,
-    active: AsyncMutex<Option<Arc<ProcessTransport>>>,
-}
-
-impl ProcessPlugin {
-    pub fn new(manifest: PluginManifest, plugin_dir: impl Into<PathBuf>) -> Result<Self, PluginError> {
-        manifest.validate()?;
-        if !matches!(manifest.runtime, PluginRuntime::Process { .. }) {
-            return Err(PluginError::Manifest(format!("plugin `{}` is not a process runtime plugin", manifest.id)));
-        }
-        Ok(Self {
-            manifest,
-            plugin_dir: plugin_dir.into(),
-            rpc_timeout: DEFAULT_RPC_TIMEOUT,
-            active: AsyncMutex::new(None),
-        })
-    }
-
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.rpc_timeout = timeout;
-        self
-    }
-
-    pub fn from_manifest_file(path: &Path) -> Result<Self, PluginError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| PluginError::Manifest(format!("cannot read {}: {e}", path.display())))?;
-        let manifest: PluginManifest = toml::from_str(&text)
-            .map_err(|e| PluginError::Manifest(format!("invalid TOML in {}: {e}", path.display())))?;
-        let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        Self::new(manifest, dir)
-    }
-}
-
-#[async_trait]
-impl Plugin for ProcessPlugin {
-    fn manifest(&self) -> &PluginManifest {
-        &self.manifest
-    }
-
-    async fn activate(&self, ctx: PluginContext) -> Result<Contributions, PluginError> {
-        let PluginRuntime::Process { command, args } = &self.manifest.runtime else {
-            return Err(PluginError::Manifest("expected process runtime".into()));
-        };
-        let resolved_cmd = resolve_command_path(command, &self.plugin_dir);
-        let mut child = Command::new(&resolved_cmd)
-            .args(args)
-            .current_dir(&self.plugin_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| PluginError::Unavailable(format!("failed to spawn `{}`: {e}", resolved_cmd.display())))?;
-
-        let Some(stdin) = child.stdin.take() else {
-            let _ = child.kill().await;
-            return Err(PluginError::Unavailable("plugin child stdin unavailable".into()));
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill().await;
-            return Err(PluginError::Unavailable("plugin child stdout unavailable".into()));
-        };
-
-        let chan = RpcChannel { child, stdin, stdout: BufReader::new(stdout).lines(), next_id: 0 };
-        let transport = Arc::new(ProcessTransport::new(self.manifest.id.clone(), chan, self.rpc_timeout));
-
-        let init_params = serde_json::to_value(InitializeParams {
-            api_version: PLUGIN_API_VERSION,
-            plugin_id: self.manifest.id.as_str().into(),
-            granted_capabilities: ctx.granted.clone(),
-        })
-        .map_err(|e| PluginError::Other(e.to_string()))?;
-
-        let init_val = match transport.call(METHOD_INITIALIZE, init_params).await {
-            Ok(v) => v,
-            Err(err) => {
-                transport.close().await;
-                return Err(err);
-            }
-        };
-        let init_res: InitializeResult = serde_json::from_value(init_val).unwrap_or_default();
-
-        let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
-        if ctx.granted.contains(&Capability::ProvideTools) {
-            let list_val = match transport.call(METHOD_TOOLS_LIST, json!({})).await {
-                Ok(v) => v,
-                Err(err) => {
-                    transport.close().await;
-                    return Err(err);
-                }
-            };
-            let list: ToolsListResult = match serde_json::from_value(list_val) {
-                Ok(l) => l,
-                Err(e) => {
-                    transport.close().await;
-                    return Err(PluginError::Unavailable(format!("invalid tools.list result: {e}")));
-                }
-            };
-            for spec in list.tools {
-                let exposed_name = namespaced_tool_name(&self.manifest.id, &spec.name);
-                tools.push(Arc::new(ProcessTool {
-                    exposed_name,
-                    raw_name: spec.name.clone(),
-                    spec,
-                    transport: Arc::clone(&transport),
-                }));
-            }
-        }
-
-        let mut hooks: Vec<Arc<dyn Hook>> = Vec::new();
-        if ctx.granted.contains(&Capability::Hooks) && !init_res.hooks.is_empty() {
-            hooks.push(Arc::new(ProcessHook {
-                plugin_id: self.manifest.id.clone(),
-                subscribed: init_res.hooks,
-                transport: Arc::clone(&transport),
-            }));
-        }
-
-        let prev = self.active.lock().await.replace(transport);
-        if let Some(old) = prev {
-            old.close().await;
-        }
-
-        Ok(Contributions { tools, hooks, memory: None })
-    }
-
-    async fn deactivate(&self) -> Result<(), PluginError> {
-        let taken = self.active.lock().await.take();
-        if let Some(transport) = taken {
-            transport.close().await;
-        }
-        Ok(())
-    }
-}
-
-struct ProcessTool {
-    exposed_name: String,
-    raw_name: String,
-    spec: ProcessToolSpec,
-    transport: Arc<ProcessTransport>,
-}
-
-#[async_trait]
-impl Tool for ProcessTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.exposed_name.clone(),
-            description: self.spec.description.clone(),
-            input_schema: self.spec.input_schema.clone(),
-            read_only: self.spec.read_only,
-        }
-    }
-
-    fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let action = self.spec.action.clone().unwrap_or_else(|| self.exposed_name.clone());
-        let resource = input
-            .get("path")
-            .or_else(|| input.get("url"))
-            .or_else(|| input.get("resource"))
-            .and_then(Value::as_str)
-            .unwrap_or(&self.exposed_name)
-            .to_owned();
-        Ok(ActionAssessment {
-            action,
-            resource,
-            risk: self.spec.effective_risk(),
-            summary: format!("Run plugin tool `{}`", self.exposed_name),
-        })
-    }
-
-    async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let params = serde_json::to_value(ToolsCallParams {
-            name: self.raw_name.clone(),
-            input,
-            session_id: ctx.session_id.as_str().into(),
-            cwd: ctx.cwd.to_string_lossy().into_owned(),
-        })
-        .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-
-        let res = tokio::select! {
-            () = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
-            res = self.transport.call(METHOD_TOOLS_CALL, params) => res,
-        };
-        match res {
-            Ok(val) => match serde_json::from_value::<ToolsCallResult>(val) {
-                Ok(parsed) => Ok(ToolOutput { content: parsed.content, is_error: parsed.is_error }),
-                Err(e) => Ok(ToolOutput::err(format!("invalid tools.call result: {e}"))),
-            },
-            Err(err) => Ok(ToolOutput::err(err.to_string())),
-        }
-    }
-}
-
-struct ProcessHook {
-    plugin_id: PluginId,
-    subscribed: Vec<String>,
-    transport: Arc<ProcessTransport>,
-}
-
-#[async_trait]
-impl Hook for ProcessHook {
-    async fn on_event(&self, event: &HookEvent) -> HookDecision {
-        let suffix = hook_event_name(event);
-        if !self.subscribed.iter().any(|s| s == "*" || s == suffix) {
-            return HookDecision::Continue;
-        }
-        let Ok(params) = serde_json::to_value(HookEventPayload::from(event)) else {
-            return HookDecision::Continue;
-        };
-        let method = format!("hook.{suffix}");
-        match self.transport.call(&method, params).await {
-            Ok(val) => serde_json::from_value::<HookDecisionWire>(val)
-                .map(HookDecision::from)
-                .unwrap_or(HookDecision::Continue),
-            Err(err) => {
-                tracing::warn!(plugin = %self.plugin_id, method, error = %err, "process plugin hook failed");
-                HookDecision::Continue
-            }
-        }
     }
 }
 
@@ -417,55 +113,242 @@ impl HostApi for LocalHostApi {
     }
 }
 
-/// Immutable snapshot of active plugin tools and hooks captured at session creation time.
+/// Reference-counted lease tracking active turn snapshots using a specific plugin instance.
+struct LeaseCounter {
+    active: AtomicUsize,
+    zero: Notify,
+}
+
+impl LeaseCounter {
+    fn new() -> Self {
+        Self { active: AtomicUsize::new(0), zero: Notify::new() }
+    }
+
+    fn count(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
+    async fn wait_zero(&self) {
+        loop {
+            let notified = self.zero.notified();
+            if self.active.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+struct InstanceLease {
+    counter: Arc<LeaseCounter>,
+}
+
+impl InstanceLease {
+    fn acquire(counter: Arc<LeaseCounter>) -> Self {
+        counter.active.fetch_add(1, Ordering::AcqRel);
+        Self { counter }
+    }
+}
+
+impl Clone for InstanceLease {
+    fn clone(&self) -> Self {
+        Self::acquire(Arc::clone(&self.counter))
+    }
+}
+
+impl Drop for InstanceLease {
+    fn drop(&mut self) {
+        if self.counter.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.counter.zero.notify_waiters();
+        }
+    }
+}
+
+#[derive(Default)]
+struct SnapshotTemplate {
+    generation: u64,
+    tools: Vec<Arc<dyn Tool>>,
+    hooks: Vec<Arc<dyn Hook>>,
+    counters: Vec<Arc<LeaseCounter>>,
+}
+
+/// Immutable snapshot of active plugin tools and hooks captured at turn start.
+///
+/// Holding this snapshot keeps any replaced or disabled plugin instances alive until the turn
+/// finishes (or the drain timeout elapses).
 #[derive(Clone, Default)]
 pub struct ActivePluginSnapshot {
     pub generation: u64,
     pub tools: Vec<Arc<dyn Tool>>,
     pub hooks: Vec<Arc<dyn Hook>>,
+    _leases: Vec<InstanceLease>,
 }
 
 struct ManagedPlugin {
     manifest: PluginManifest,
     plugin: Arc<dyn Plugin>,
     plugin_dir: Option<PathBuf>,
+    subdir_name: Option<String>,
     state: PluginState,
     contributions: Option<Arc<Contributions>>,
     last_error: Option<String>,
+    instance_id: u64,
+    lease_counter: Option<Arc<LeaseCounter>>,
+    last_fingerprint: Option<[u8; 32]>,
+    activated_at: Option<Instant>,
+    consecutive_restarts: u32,
+    restart_cancel: Option<CancellationToken>,
+    /// Monotonic counter incremented on state-changing operations to reject stale async commits.
+    op_gen: u64,
 }
 
-/// Runtime plugin host owned by `kithd` (`PluginHost` + directory discovery + atomic snapshots).
-pub struct PluginManager {
+impl ManagedPlugin {
+    fn cancel_pending_restart(&mut self) {
+        if let Some(cancel) = self.restart_cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+struct DrainTarget {
+    plugin: Arc<dyn Plugin>,
+    lease: Option<Arc<LeaseCounter>>,
+}
+
+enum RestartStep {
+    Recovered { generation: u64 },
+    Cancelled,
+    RetryableError(String),
+}
+
+pub(crate) struct PluginManagerInner {
     plugins_dir: Option<PathBuf>,
+    config: PluginManagerConfig,
     entries: AsyncMutex<BTreeMap<PluginId, ManagedPlugin>>,
-    snapshot: RwLock<ActivePluginSnapshot>,
+    snapshot: RwLock<SnapshotTemplate>,
     generation: AtomicU64,
+    next_instance_id: AtomicU64,
     host_api: Arc<dyn HostApi>,
+    crash_tx: CrashSink,
+    crash_rx: Mutex<Option<mpsc::UnboundedReceiver<CrashNotice>>>,
+    watcher_started: AtomicBool,
+    events: broadcast::Sender<PluginLifecycleEvent>,
+    shutdown: CancellationToken,
+}
+
+/// Runtime plugin host owned by `kithd` (`PluginHost` + directory watching + atomic snapshots +
+/// crash recovery).
+pub struct PluginManager {
+    inner: Arc<PluginManagerInner>,
+}
+
+impl Drop for PluginManager {
+    fn drop(&mut self) {
+        self.inner.shutdown.cancel();
+    }
 }
 
 impl PluginManager {
     pub fn new(plugins_dir: Option<PathBuf>) -> Self {
-        Self {
+        Self::with_config(plugins_dir, PluginManagerConfig::default())
+    }
+
+    pub fn with_config(plugins_dir: Option<PathBuf>, config: PluginManagerConfig) -> Self {
+        let (crash_tx, crash_rx) = mpsc::unbounded_channel();
+        let (events, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let inner = Arc::new(PluginManagerInner {
             plugins_dir,
+            config,
             entries: AsyncMutex::new(BTreeMap::new()),
-            snapshot: RwLock::new(ActivePluginSnapshot::default()),
+            snapshot: RwLock::new(SnapshotTemplate::default()),
             generation: AtomicU64::new(0),
+            next_instance_id: AtomicU64::new(1),
             host_api: Arc::new(LocalHostApi::new()),
+            crash_tx,
+            crash_rx: Mutex::new(Some(crash_rx)),
+            watcher_started: AtomicBool::new(false),
+            events,
+            shutdown: CancellationToken::new(),
+        });
+        inner.ensure_supervisor_started();
+        Self { inner }
+    }
+
+    /// Subscribe to real-time plugin lifecycle events (discover, reload, crash, restart, failed).
+    pub fn subscribe_events(&self) -> broadcast::Receiver<PluginLifecycleEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// Start watching `plugins_dir` for new, edited, or removed plugins (idempotent).
+    pub fn start_watching(&self) -> Result<(), PluginError> {
+        self.inner.ensure_supervisor_started();
+        if !self.inner.config.watch_dir {
+            return Ok(());
+        }
+        let Some(dir) = self.inner.plugins_dir.clone() else {
+            return Ok(());
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Ok(());
+        }
+        if self.inner.watcher_started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if let Err(err) = watcher::spawn_directory_watcher(
+            dir,
+            self.inner.config.watch_debounce,
+            self.inner.shutdown.clone(),
+            Arc::downgrade(&self.inner),
+        ) {
+            self.inner.watcher_started.store(false, Ordering::Release);
+            return Err(PluginError::Other(format!("failed to watch plugins directory: {err}")));
+        }
+        Ok(())
+    }
+
+    /// Stop background watchers/supervisors and deactivate all running plugins cleanly.
+    pub async fn shutdown(&self) {
+        self.inner.shutdown.cancel();
+        let to_deactivate: Vec<Arc<dyn Plugin>> = {
+            let mut guard = self.inner.entries.lock().await;
+            let mut list = Vec::new();
+            for entry in guard.values_mut() {
+                entry.cancel_pending_restart();
+                if entry.state == PluginState::Active {
+                    entry.state = PluginState::Disabled;
+                    entry.contributions = None;
+                    entry.lease_counter = None;
+                    list.push(Arc::clone(&entry.plugin));
+                }
+            }
+            self.inner.rebuild_snapshot(&guard);
+            list
+        };
+        for plugin in to_deactivate {
+            let _ = plugin.deactivate().await;
         }
     }
 
     /// Register a first-party builtin plugin as already active (e.g. `builtin.memory`).
     pub fn register_builtin_active(&self, manifest: PluginManifest, plugin: Arc<dyn Plugin>) {
-        if let Ok(mut guard) = self.entries.try_lock() {
+        if let Ok(mut guard) = self.inner.entries.try_lock() {
             guard.insert(
                 manifest.id.clone(),
                 ManagedPlugin {
                     manifest,
                     plugin,
                     plugin_dir: None,
+                    subdir_name: None,
                     state: PluginState::Active,
                     contributions: None,
                     last_error: None,
+                    instance_id: self.inner.alloc_instance_id(),
+                    lease_counter: None,
+                    last_fingerprint: None,
+                    activated_at: Some(Instant::now()),
+                    consecutive_restarts: 0,
+                    restart_cancel: None,
+                    op_gen: 1,
                 },
             );
         }
@@ -473,20 +356,28 @@ impl PluginManager {
 
     /// Scan `plugins_dir` synchronously (used at startup) and install any new `plugin.toml` manifests.
     pub fn discover_sync(&self) {
-        let Some(dir) = &self.plugins_dir else {
+        let Some(dir) = &self.inner.plugins_dir else {
             return;
         };
-        let discovered = scan_plugin_dir(dir);
-        if let Ok(mut guard) = self.entries.try_lock() {
-            for (plugin, pdir) in discovered {
+        let discovered = scan_plugin_dir(dir, &self.inner.config);
+        if let Ok(mut guard) = self.inner.entries.try_lock() {
+            for (plugin, pdir, subdir, fingerprint) in discovered {
                 let manifest = plugin.manifest().clone();
                 guard.entry(manifest.id.clone()).or_insert_with(|| ManagedPlugin {
                     manifest,
                     plugin: Arc::new(plugin),
                     plugin_dir: Some(pdir),
+                    subdir_name: Some(subdir),
                     state: PluginState::Installed,
                     contributions: None,
                     last_error: None,
+                    instance_id: 0,
+                    lease_counter: None,
+                    last_fingerprint: fingerprint,
+                    activated_at: None,
+                    consecutive_restarts: 0,
+                    restart_cancel: None,
+                    op_gen: 0,
                 });
             }
         }
@@ -494,56 +385,816 @@ impl PluginManager {
 
     /// Scan `plugins_dir` asynchronously and register newly dropped plugin directories as `Installed`.
     pub async fn refresh_from_dir(&self) {
-        let Some(dir) = self.plugins_dir.clone() else {
-            return;
-        };
-        let discovered = scan_plugin_dir(&dir);
-        let mut guard = self.entries.lock().await;
-        for (plugin, pdir) in discovered {
-            let manifest = plugin.manifest().clone();
-            guard.entry(manifest.id.clone()).or_insert_with(|| ManagedPlugin {
-                manifest,
-                plugin: Arc::new(plugin),
-                plugin_dir: Some(pdir),
-                state: PluginState::Installed,
-                contributions: None,
-                last_error: None,
-            });
-        }
+        self.inner.refresh_from_dir().await;
     }
 
-    /// Return the current atomic snapshot of active plugin tools and hooks.
+    /// Return an atomic snapshot of active plugin tools and hooks with turn-lifetime leases.
     pub fn active_snapshot(&self) -> ActivePluginSnapshot {
-        self.snapshot.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        let tmpl = self.inner.snapshot.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let leases = tmpl.counters.iter().map(|c| InstanceLease::acquire(Arc::clone(c))).collect();
+        ActivePluginSnapshot {
+            generation: tmpl.generation,
+            tools: tmpl.tools.clone(),
+            hooks: tmpl.hooks.clone(),
+            _leases: leases,
+        }
     }
 
     /// Return serializable summaries of all known plugins (refreshing directory discovery first).
     pub async fn list_summaries(&self) -> Vec<PluginSummary> {
-        self.refresh_from_dir().await;
-        let guard = self.entries.lock().await;
+        self.inner.refresh_from_dir().await;
+        let guard = self.inner.entries.lock().await;
         guard.values().map(summarize_entry).collect()
     }
 
     /// Return the summary for one plugin id.
     pub async fn summary(&self, id: &PluginId) -> Option<PluginSummary> {
-        let guard = self.entries.lock().await;
+        let guard = self.inner.entries.lock().await;
         guard.get(id).map(summarize_entry)
     }
+}
 
-    fn rebuild_snapshot(&self, entries: &BTreeMap<PluginId, ManagedPlugin>) {
+impl PluginManagerInner {
+    fn alloc_instance_id(&self) -> u64 {
+        self.next_instance_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn emit_event(&self, event: PluginLifecycleEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn ensure_supervisor_started(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rx = self.crash_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let Some(mut rx) = rx else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    maybe_crash = rx.recv() => {
+                        let Some(notice) = maybe_crash else {
+                            break;
+                        };
+                        let Some(inner) = weak.upgrade() else {
+                            break;
+                        };
+                        inner.handle_crash_notice(notice).await;
+                    }
+                }
+            }
+        });
+    }
+
+    fn rebuild_snapshot(&self, entries: &BTreeMap<PluginId, ManagedPlugin>) -> u64 {
         let mut tools = Vec::new();
         let mut hooks = Vec::new();
+        let mut counters = Vec::new();
         for entry in entries.values() {
             if entry.state == PluginState::Active
                 && let Some(contrib) = &entry.contributions
             {
                 tools.extend(contrib.tools.iter().cloned());
                 hooks.extend(contrib.hooks.iter().cloned());
+                if let Some(counter) = &entry.lease_counter {
+                    counters.push(Arc::clone(counter));
+                }
             }
         }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         *self.snapshot.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            ActivePluginSnapshot { generation, tools, hooks };
+            SnapshotTemplate { generation, tools, hooks, counters };
+        generation
+    }
+
+    fn build_process_candidate(
+        &self,
+        dir: &Path,
+        instance_id: u64,
+    ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
+        let plugin = ProcessPlugin::from_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE))?
+            .with_timeout(self.config.rpc_timeout)
+            .with_drain_timeout(self.config.drain_timeout)
+            .with_crash_monitoring(instance_id, self.crash_tx.clone());
+        let manifest = plugin.manifest().clone();
+        Ok((Arc::new(plugin), manifest))
+    }
+
+    async fn refresh_from_dir(&self) {
+        let Some(dir) = self.plugins_dir.clone() else {
+            return;
+        };
+        let discovered = scan_plugin_dir(&dir, &self.config);
+        let mut newly_discovered = Vec::new();
+        {
+            let mut guard = self.entries.lock().await;
+            for (plugin, pdir, subdir, fingerprint) in discovered {
+                let manifest = plugin.manifest().clone();
+                let id = manifest.id.clone();
+                if let std::collections::btree_map::Entry::Vacant(slot) = guard.entry(id.clone()) {
+                    slot.insert(ManagedPlugin {
+                        manifest,
+                        plugin: Arc::new(plugin),
+                        plugin_dir: Some(pdir),
+                        subdir_name: Some(subdir),
+                        state: PluginState::Installed,
+                        contributions: None,
+                        last_error: None,
+                        instance_id: 0,
+                        lease_counter: None,
+                        last_fingerprint: fingerprint,
+                        activated_at: None,
+                        consecutive_restarts: 0,
+                        restart_cancel: None,
+                        op_gen: 0,
+                    });
+                    newly_discovered.push(id);
+                }
+            }
+        }
+        for id in newly_discovered {
+            self.emit_event(PluginLifecycleEvent::Discovered { id });
+        }
+    }
+
+    pub(crate) async fn reconcile_all_dirs(self: &Arc<Self>) {
+        let Some(plugins_dir) = self.plugins_dir.clone() else {
+            return;
+        };
+        let mut subdirs = std::collections::BTreeSet::new();
+        if let Ok(read_dir) = std::fs::read_dir(&plugins_dir) {
+            for entry in read_dir.flatten() {
+                if entry.path().is_dir()
+                    && let Some(name) = entry.file_name().to_str()
+                {
+                    subdirs.insert(name.to_owned());
+                }
+            }
+        }
+        {
+            let guard = self.entries.lock().await;
+            for entry in guard.values() {
+                if let Some(sub) = &entry.subdir_name {
+                    subdirs.insert(sub.clone());
+                }
+            }
+        }
+        for sub in subdirs {
+            self.reconcile_subdir(&sub).await;
+        }
+    }
+
+    pub(crate) async fn reconcile_subdir(self: &Arc<Self>, subdir: &str) {
+        let Some(plugins_dir) = self.plugins_dir.clone() else {
+            return;
+        };
+        let dir = plugins_dir.join(subdir);
+        let manifest_path = dir.join(PLUGIN_MANIFEST_FILE);
+
+        // Case 1: directory or plugin.toml removed from disk -> uninstall and drain old instance.
+        if !manifest_path.is_file() {
+            let removed = {
+                let mut guard = self.entries.lock().await;
+                let existing_id =
+                    guard.iter().find(|(_, e)| e.subdir_name.as_deref() == Some(subdir)).map(|(id, _)| id.clone());
+                if let Some(id) = existing_id {
+                    if let Some(mut entry) = guard.remove(&id) {
+                        entry.cancel_pending_restart();
+                        self.rebuild_snapshot(&guard);
+                        Some((id, entry.plugin, entry.lease_counter))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((id, old_plugin, old_lease)) = removed {
+                tracing::info!(plugin = %id, subdir, "plugin removed on disk; unloading");
+                self.emit_event(PluginLifecycleEvent::Uninstalled { id });
+                self.drain_and_deactivate(old_plugin, old_lease).await;
+            }
+            return;
+        }
+
+        // Case 2: manifest exists -> parse and compare against tracked state.
+        let fingerprint = compute_dir_fingerprint(&dir);
+        let parsed = ProcessPlugin::from_manifest_file(&manifest_path);
+        match parsed {
+            Err(err) => {
+                let active_id = {
+                    let mut guard = self.entries.lock().await;
+                    let existing = guard.values_mut().find(|e| e.subdir_name.as_deref() == Some(subdir));
+                    if let Some(entry) = existing {
+                        entry.last_error = Some(err.to_string());
+                        Some(entry.manifest.id.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(id) = active_id {
+                    tracing::warn!(plugin = %id, error = %err, "ignoring invalid plugin.toml update; keeping previous state");
+                    self.emit_event(PluginLifecycleEvent::ReloadFailed { id, error: err.to_string() });
+                } else {
+                    tracing::warn!(path = %manifest_path.display(), error = %err, "skipping invalid plugin manifest");
+                }
+            }
+            Ok(parsed_plugin) => {
+                let manifest = parsed_plugin.manifest().clone();
+                let new_id = manifest.id.clone();
+
+                enum Action {
+                    None,
+                    Discovered(PluginId),
+                    Reload(PluginId),
+                }
+
+                let action = {
+                    let mut guard = self.entries.lock().await;
+                    let existing_id = guard
+                        .iter()
+                        .find(|(_, e)| e.subdir_name.as_deref() == Some(subdir))
+                        .map(|(id, _)| id.clone())
+                        .or_else(|| guard.contains_key(&new_id).then(|| new_id.clone()));
+
+                    match existing_id {
+                        None => {
+                            let plugin = parsed_plugin
+                                .with_timeout(self.config.rpc_timeout)
+                                .with_drain_timeout(self.config.drain_timeout);
+                            guard.insert(
+                                new_id.clone(),
+                                ManagedPlugin {
+                                    manifest,
+                                    plugin: Arc::new(plugin),
+                                    plugin_dir: Some(dir.clone()),
+                                    subdir_name: Some(subdir.to_owned()),
+                                    state: PluginState::Installed,
+                                    contributions: None,
+                                    last_error: None,
+                                    instance_id: 0,
+                                    lease_counter: None,
+                                    last_fingerprint: fingerprint,
+                                    activated_at: None,
+                                    consecutive_restarts: 0,
+                                    restart_cancel: None,
+                                    op_gen: 0,
+                                },
+                            );
+                            Action::Discovered(new_id)
+                        }
+                        Some(id) => {
+                            if let Some(entry) = guard.get_mut(&id) {
+                                if entry.last_fingerprint == fingerprint {
+                                    Action::None
+                                } else {
+                                    match entry.state {
+                                        PluginState::Active | PluginState::Failed => Action::Reload(id),
+                                        PluginState::Installed | PluginState::Disabled => {
+                                            if id == new_id {
+                                                entry.manifest = manifest;
+                                                entry.plugin = Arc::new(
+                                                    parsed_plugin
+                                                        .with_timeout(self.config.rpc_timeout)
+                                                        .with_drain_timeout(self.config.drain_timeout),
+                                                );
+                                                entry.last_fingerprint = fingerprint;
+                                                entry.last_error = None;
+                                            } else {
+                                                let prev_state = entry.state;
+                                                guard.remove(&id);
+                                                guard.insert(
+                                                    new_id.clone(),
+                                                    ManagedPlugin {
+                                                        manifest,
+                                                        plugin: Arc::new(
+                                                            parsed_plugin
+                                                                .with_timeout(self.config.rpc_timeout)
+                                                                .with_drain_timeout(self.config.drain_timeout),
+                                                        ),
+                                                        plugin_dir: Some(dir.clone()),
+                                                        subdir_name: Some(subdir.to_owned()),
+                                                        state: prev_state,
+                                                        contributions: None,
+                                                        last_error: None,
+                                                        instance_id: 0,
+                                                        lease_counter: None,
+                                                        last_fingerprint: fingerprint,
+                                                        activated_at: None,
+                                                        consecutive_restarts: 0,
+                                                        restart_cancel: None,
+                                                        op_gen: 0,
+                                                    },
+                                                );
+                                            }
+                                            Action::None
+                                        }
+                                    }
+                                }
+                            } else {
+                                Action::None
+                            }
+                        }
+                    }
+                };
+
+                match action {
+                    Action::None => {}
+                    Action::Discovered(id) => {
+                        tracing::info!(plugin = %id, subdir, "discovered new plugin in plugins directory");
+                        self.emit_event(PluginLifecycleEvent::Discovered { id });
+                    }
+                    Action::Reload(id) => {
+                        if let Err(err) = self.reload_internal(&id).await {
+                            tracing::warn!(plugin = %id, error = %err, "auto-reload on directory change failed");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn enable_internal(self: &Arc<Self>, id: &PluginId) -> Result<(), PluginError> {
+        self.ensure_supervisor_started();
+        self.refresh_from_dir().await;
+
+        let (candidate_plugin, candidate_manifest, candidate_instance_id, fingerprint, expected_op_gen) = {
+            let mut guard = self.entries.lock().await;
+            let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            if entry.state == PluginState::Active {
+                return Ok(());
+            }
+            entry.cancel_pending_restart();
+            entry.consecutive_restarts = 0;
+            entry.op_gen += 1;
+            let expected_op_gen = entry.op_gen;
+            let instance_id = self.alloc_instance_id();
+
+            if let Some(dir) = &entry.plugin_dir {
+                let (plugin, manifest) = self.build_process_candidate(dir, instance_id)?;
+                if manifest.id != *id {
+                    return Err(PluginError::Manifest(format!("manifest id changed from `{id}` to `{}`", manifest.id)));
+                }
+                let fp = compute_dir_fingerprint(dir);
+                (plugin, manifest, instance_id, fp, expected_op_gen)
+            } else {
+                (
+                    Arc::clone(&entry.plugin),
+                    entry.manifest.clone(),
+                    instance_id,
+                    entry.last_fingerprint,
+                    expected_op_gen,
+                )
+            }
+        };
+
+        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: candidate_manifest.capabilities.clone() };
+        let res = candidate_plugin.activate(ctx).await;
+
+        match res {
+            Ok(contrib) => {
+                let version = candidate_manifest.version.clone();
+                let mut stale_candidate = None;
+                let mut generation = 0;
+                {
+                    let mut guard = self.entries.lock().await;
+                    if let Some(entry) = guard.get_mut(id)
+                        && entry.op_gen == expected_op_gen
+                    {
+                        entry.plugin = candidate_plugin;
+                        entry.manifest = candidate_manifest;
+                        entry.contributions = Some(Arc::new(contrib));
+                        entry.state = PluginState::Active;
+                        entry.last_error = None;
+                        entry.instance_id = candidate_instance_id;
+                        entry.lease_counter = Some(Arc::new(LeaseCounter::new()));
+                        entry.last_fingerprint = fingerprint;
+                        entry.activated_at = Some(Instant::now());
+                        entry.consecutive_restarts = 0;
+                        generation = self.rebuild_snapshot(&guard);
+                    } else {
+                        stale_candidate = Some(candidate_plugin);
+                    }
+                }
+                if let Some(stale) = stale_candidate {
+                    let _ = stale.deactivate().await;
+                    return Ok(());
+                }
+                self.emit_event(PluginLifecycleEvent::Activated { id: id.clone(), version, generation });
+                Ok(())
+            }
+            Err(err) => {
+                let mut guard = self.entries.lock().await;
+                if let Some(entry) = guard.get_mut(id)
+                    && entry.op_gen == expected_op_gen
+                {
+                    entry.state = PluginState::Failed;
+                    entry.last_error = Some(err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn disable_internal(&self, id: &PluginId) -> Result<(), PluginError> {
+        let (plugin, lease) = {
+            let mut guard = self.entries.lock().await;
+            let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            entry.cancel_pending_restart();
+            entry.consecutive_restarts = 0;
+            entry.op_gen += 1;
+            entry.contributions = None;
+            entry.state = PluginState::Disabled;
+            entry.last_error = None;
+            let lease = entry.lease_counter.take();
+            let plugin = Arc::clone(&entry.plugin);
+            self.rebuild_snapshot(&guard);
+            (plugin, lease)
+        };
+        self.emit_event(PluginLifecycleEvent::Disabled { id: id.clone() });
+        self.drain_and_deactivate(plugin, lease).await;
+        Ok(())
+    }
+
+    async fn reload_internal(self: &Arc<Self>, id: &PluginId) -> Result<(), PluginError> {
+        self.ensure_supervisor_started();
+        self.refresh_from_dir().await;
+
+        let (candidate_plugin, candidate_manifest, candidate_instance_id, fingerprint, expected_op_gen) = {
+            let mut guard = self.entries.lock().await;
+            let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            entry.cancel_pending_restart();
+            entry.op_gen += 1;
+            let expected_op_gen = entry.op_gen;
+            let instance_id = self.alloc_instance_id();
+
+            if let Some(dir) = &entry.plugin_dir {
+                let (plugin, manifest) = match self.build_process_candidate(dir, instance_id) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        entry.last_error = Some(err.to_string());
+                        let err_msg = err.to_string();
+                        drop(guard);
+                        self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                        return Err(err);
+                    }
+                };
+                if manifest.id != *id {
+                    let err = PluginError::Manifest(format!(
+                        "manifest id changed from `{id}` to `{}` during reload",
+                        manifest.id
+                    ));
+                    entry.last_error = Some(err.to_string());
+                    let err_msg = err.to_string();
+                    drop(guard);
+                    self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                    return Err(err);
+                }
+                let fp = compute_dir_fingerprint(dir);
+                (plugin, manifest, instance_id, fp, expected_op_gen)
+            } else {
+                (
+                    Arc::clone(&entry.plugin),
+                    entry.manifest.clone(),
+                    instance_id,
+                    entry.last_fingerprint,
+                    expected_op_gen,
+                )
+            }
+        };
+
+        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: candidate_manifest.capabilities.clone() };
+        match candidate_plugin.activate(ctx).await {
+            Ok(contrib) => {
+                let version = candidate_manifest.version.clone();
+                let mut old_to_drain: Option<DrainTarget> = None;
+                let mut stale_candidate = None;
+                let mut generation = 0;
+
+                {
+                    let mut guard = self.entries.lock().await;
+                    if let Some(entry) = guard.get_mut(id)
+                        && entry.op_gen == expected_op_gen
+                    {
+                        let old_lease = entry.lease_counter.replace(Arc::new(LeaseCounter::new()));
+                        let old_plugin = if Arc::ptr_eq(&entry.plugin, &candidate_plugin) {
+                            None
+                        } else {
+                            Some(std::mem::replace(&mut entry.plugin, candidate_plugin))
+                        };
+                        entry.manifest = candidate_manifest;
+                        entry.contributions = Some(Arc::new(contrib));
+                        entry.state = PluginState::Active;
+                        entry.last_error = None;
+                        entry.instance_id = candidate_instance_id;
+                        entry.last_fingerprint = fingerprint;
+                        entry.activated_at = Some(Instant::now());
+                        entry.consecutive_restarts = 0;
+                        generation = self.rebuild_snapshot(&guard);
+                        if let Some(old) = old_plugin {
+                            old_to_drain = Some(DrainTarget { plugin: old, lease: old_lease });
+                        }
+                    } else {
+                        stale_candidate = Some(candidate_plugin);
+                    }
+                }
+
+                if let Some(stale) = stale_candidate {
+                    let _ = stale.deactivate().await;
+                    return Ok(());
+                }
+                self.emit_event(PluginLifecycleEvent::Reloaded { id: id.clone(), version, generation });
+                if let Some(DrainTarget { plugin: old_plugin, lease: old_lease }) = old_to_drain {
+                    self.drain_and_deactivate(old_plugin, old_lease).await;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let err_msg = err.to_string();
+                {
+                    let mut guard = self.entries.lock().await;
+                    if let Some(entry) = guard.get_mut(id)
+                        && entry.op_gen == expected_op_gen
+                    {
+                        // Keep previously active contributions intact on reload failure.
+                        if entry.state != PluginState::Active {
+                            entry.state = PluginState::Failed;
+                        }
+                        entry.last_error = Some(err_msg.clone());
+                    }
+                }
+                self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                Err(err)
+            }
+        }
+    }
+
+    async fn uninstall_internal(&self, id: &PluginId) -> Result<(), PluginError> {
+        let (plugin, lease) = {
+            let mut guard = self.entries.lock().await;
+            let mut entry = guard.remove(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
+            entry.cancel_pending_restart();
+            self.rebuild_snapshot(&guard);
+            (entry.plugin, entry.lease_counter.take())
+        };
+        self.emit_event(PluginLifecycleEvent::Uninstalled { id: id.clone() });
+        self.drain_and_deactivate(plugin, lease).await;
+        Ok(())
+    }
+
+    /// Deactivate a replaced or disabled plugin once all active turn snapshots holding its lease
+    /// have finished (or `drain_timeout` expires).
+    async fn drain_and_deactivate(&self, plugin: Arc<dyn Plugin>, lease: Option<Arc<LeaseCounter>>) {
+        let Some(counter) = lease else {
+            let _ = plugin.deactivate().await;
+            return;
+        };
+        if counter.count() == 0 {
+            let _ = plugin.deactivate().await;
+            return;
+        }
+        let timeout = self.config.drain_timeout;
+        let plugin_id = plugin.manifest().id.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(timeout, counter.wait_zero()).await.is_err() {
+                tracing::warn!(
+                    plugin = %plugin_id,
+                    remaining_leases = counter.count(),
+                    "plugin snapshot drain timed out; forcing deactivate"
+                );
+            }
+            let _ = plugin.deactivate().await;
+        });
+    }
+
+    async fn handle_crash_notice(self: &Arc<Self>, notice: CrashNotice) {
+        let policy = self.config.restart_policy.clone();
+        let (start_attempt, restart_cancel, exhausted_err) = {
+            let mut guard = self.entries.lock().await;
+            let Some(entry) = guard.get_mut(&notice.plugin_id) else {
+                return;
+            };
+            // Ignore stale crash events from already-replaced, disabled, or recovering instances.
+            if entry.instance_id != notice.instance_id
+                || entry.state != PluginState::Active
+                || entry.restart_cancel.is_some()
+            {
+                return;
+            }
+
+            if entry.activated_at.is_some_and(|at| at.elapsed() >= policy.stable_reset_after) {
+                entry.consecutive_restarts = 0;
+            }
+
+            entry.state = PluginState::Failed;
+            entry.contributions = None;
+            entry.lease_counter = None;
+
+            let result = if policy.max_restarts == 0 || entry.consecutive_restarts >= policy.max_restarts {
+                let err = if policy.max_restarts == 0 {
+                    notice.reason.clone()
+                } else {
+                    format!(
+                        "plugin crashed repeatedly (exceeded max restarts {}): {}",
+                        policy.max_restarts, notice.reason
+                    )
+                };
+                entry.last_error = Some(err.clone());
+                (0, None, Some(err))
+            } else {
+                let next_attempt = entry.consecutive_restarts + 1;
+                entry.last_error = Some(notice.reason.clone());
+                let cancel = self.shutdown.child_token();
+                entry.restart_cancel = Some(cancel.clone());
+                (next_attempt, Some(cancel), None)
+            };
+            self.rebuild_snapshot(&guard);
+            result
+        };
+
+        if let Some(error) = exhausted_err {
+            tracing::error!(plugin = %notice.plugin_id, %error, "process plugin entered failed state");
+            self.emit_event(PluginLifecycleEvent::Failed { id: notice.plugin_id, error });
+            return;
+        }
+
+        let Some(restart_cancel) = restart_cancel else {
+            return;
+        };
+
+        let first_delay = policy.delay_for_attempt(start_attempt);
+        self.emit_event(PluginLifecycleEvent::Crashed {
+            id: notice.plugin_id.clone(),
+            attempt: start_attempt,
+            max_attempts: policy.max_restarts,
+            next_retry_ms: u64::try_from(first_delay.as_millis()).unwrap_or(u64::MAX),
+            error: notice.reason.clone(),
+        });
+
+        let weak = Arc::downgrade(self);
+        let id = notice.plugin_id;
+        let initial_reason = notice.reason;
+        tokio::spawn(async move {
+            let mut attempt = start_attempt;
+            let mut last_err = initial_reason;
+            loop {
+                let delay = policy.delay_for_attempt(attempt);
+                tracing::warn!(
+                    plugin = %id,
+                    attempt,
+                    max_restarts = policy.max_restarts,
+                    delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                    error = %last_err,
+                    "scheduling process plugin auto-restart"
+                );
+                tokio::select! {
+                    () = restart_cancel.cancelled() => return,
+                    () = tokio::time::sleep(delay) => {}
+                }
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                match inner.try_restart_once(&id, attempt, &restart_cancel).await {
+                    RestartStep::Recovered { generation } => {
+                        tracing::info!(plugin = %id, attempt, generation, "process plugin auto-restarted");
+                        inner.emit_event(PluginLifecycleEvent::Restarted { id: id.clone(), attempt, generation });
+                        return;
+                    }
+                    RestartStep::Cancelled => return,
+                    RestartStep::RetryableError(err) => {
+                        last_err = err;
+                        if attempt >= policy.max_restarts {
+                            inner.mark_restart_exhausted(&id, &restart_cancel, &last_err).await;
+                            return;
+                        }
+                        attempt += 1;
+                        let next_delay = policy.delay_for_attempt(attempt);
+                        inner.emit_event(PluginLifecycleEvent::Crashed {
+                            id: id.clone(),
+                            attempt,
+                            max_attempts: policy.max_restarts,
+                            next_retry_ms: u64::try_from(next_delay.as_millis()).unwrap_or(u64::MAX),
+                            error: last_err.clone(),
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    async fn try_restart_once(
+        self: &Arc<Self>,
+        id: &PluginId,
+        attempt: u32,
+        restart_cancel: &CancellationToken,
+    ) -> RestartStep {
+        let (candidate_plugin, candidate_manifest, candidate_instance_id, fingerprint) = {
+            let guard = self.entries.lock().await;
+            if restart_cancel.is_cancelled() {
+                return RestartStep::Cancelled;
+            }
+            let Some(entry) = guard.get(id) else {
+                return RestartStep::Cancelled;
+            };
+            if entry.state != PluginState::Failed {
+                return RestartStep::Cancelled;
+            }
+            let instance_id = self.alloc_instance_id();
+            if let Some(dir) = &entry.plugin_dir {
+                match self.build_process_candidate(dir, instance_id) {
+                    Ok((plugin, manifest)) => {
+                        let fp = compute_dir_fingerprint(dir);
+                        (plugin, manifest, instance_id, fp)
+                    }
+                    Err(err) => return RestartStep::RetryableError(err.to_string()),
+                }
+            } else {
+                (Arc::clone(&entry.plugin), entry.manifest.clone(), instance_id, entry.last_fingerprint)
+            }
+        };
+
+        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: candidate_manifest.capabilities.clone() };
+        let res = tokio::select! {
+            () = restart_cancel.cancelled() => {
+                return RestartStep::Cancelled;
+            }
+            res = candidate_plugin.activate(ctx) => res,
+        };
+
+        match res {
+            Ok(contrib) => {
+                let mut stale_candidate = None;
+                let mut generation = 0;
+                {
+                    let mut guard = self.entries.lock().await;
+                    if restart_cancel.is_cancelled() {
+                        stale_candidate = Some(candidate_plugin);
+                    } else if let Some(entry) = guard.get_mut(id)
+                        && entry.state == PluginState::Failed
+                    {
+                        entry.plugin = candidate_plugin;
+                        entry.manifest = candidate_manifest;
+                        entry.contributions = Some(Arc::new(contrib));
+                        entry.state = PluginState::Active;
+                        entry.last_error = None;
+                        entry.instance_id = candidate_instance_id;
+                        entry.lease_counter = Some(Arc::new(LeaseCounter::new()));
+                        entry.last_fingerprint = fingerprint;
+                        entry.activated_at = Some(Instant::now());
+                        entry.consecutive_restarts = attempt;
+                        entry.restart_cancel = None;
+                        generation = self.rebuild_snapshot(&guard);
+                    } else {
+                        stale_candidate = Some(candidate_plugin);
+                    }
+                }
+                if let Some(stale) = stale_candidate {
+                    let _ = stale.deactivate().await;
+                    return RestartStep::Cancelled;
+                }
+                RestartStep::Recovered { generation }
+            }
+            Err(err) => {
+                let mut guard = self.entries.lock().await;
+                if let Some(entry) = guard.get_mut(id)
+                    && !restart_cancel.is_cancelled()
+                    && entry.state == PluginState::Failed
+                {
+                    entry.consecutive_restarts = attempt;
+                    entry.last_error = Some(err.to_string());
+                }
+                RestartStep::RetryableError(err.to_string())
+            }
+        }
+    }
+
+    async fn mark_restart_exhausted(&self, id: &PluginId, restart_cancel: &CancellationToken, last_err: &str) {
+        let max_restarts = self.config.restart_policy.max_restarts;
+        let final_err = format!("plugin failed after {max_restarts} restart attempts: {last_err}");
+        let should_emit = {
+            let mut guard = self.entries.lock().await;
+            if restart_cancel.is_cancelled() {
+                false
+            } else if let Some(entry) = guard.get_mut(id)
+                && entry.state == PluginState::Failed
+            {
+                entry.restart_cancel = None;
+                entry.consecutive_restarts = max_restarts;
+                entry.last_error = Some(final_err.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if should_emit {
+            tracing::error!(plugin = %id, error = %final_err, "process plugin restart budget exhausted");
+            self.emit_event(PluginLifecycleEvent::Failed { id: id.clone(), error: final_err });
+        }
     }
 }
 
@@ -559,10 +1210,14 @@ fn summarize_entry(entry: &ManagedPlugin) -> PluginSummary {
         description: entry.manifest.description.clone(),
         tools,
         error: entry.last_error.clone(),
+        restart_count: entry.consecutive_restarts,
     }
 }
 
-fn scan_plugin_dir(plugins_dir: &Path) -> Vec<(ProcessPlugin, PathBuf)> {
+fn scan_plugin_dir(
+    plugins_dir: &Path,
+    config: &PluginManagerConfig,
+) -> Vec<(ProcessPlugin, PathBuf, String, Option<[u8; 32]>)> {
     let Ok(read_dir) = std::fs::read_dir(plugins_dir) else {
         return Vec::new();
     };
@@ -572,12 +1227,19 @@ fn scan_plugin_dir(plugins_dir: &Path) -> Vec<(ProcessPlugin, PathBuf)> {
         if !dir.is_dir() {
             continue;
         }
+        let Some(subdir) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
         let manifest_path = dir.join(PLUGIN_MANIFEST_FILE);
         if !manifest_path.is_file() {
             continue;
         }
         match ProcessPlugin::from_manifest_file(&manifest_path) {
-            Ok(plugin) => out.push((plugin, dir)),
+            Ok(plugin) => {
+                let fp = compute_dir_fingerprint(&dir);
+                let plugin = plugin.with_timeout(config.rpc_timeout).with_drain_timeout(config.drain_timeout);
+                out.push((plugin, dir, subdir, fp));
+            }
             Err(err) => {
                 tracing::warn!(path = %manifest_path.display(), error = %err, "skipping invalid plugin manifest");
             }
@@ -586,124 +1248,104 @@ fn scan_plugin_dir(plugins_dir: &Path) -> Vec<(ProcessPlugin, PathBuf)> {
     out
 }
 
+/// Compute a fast content + metadata fingerprint of a plugin directory so the filesystem watcher
+/// ignores spurious or duplicate OS events while catching both manifest edits and binary updates.
+fn compute_dir_fingerprint(dir: &Path) -> Option<[u8; 32]> {
+    let manifest_bytes = std::fs::read(dir.join(PLUGIN_MANIFEST_FILE)).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"manifest:");
+    hasher.update(manifest_bytes.len().to_le_bytes());
+    hasher.update(&manifest_bytes);
+
+    let mut files = Vec::new();
+    collect_dir_entries(dir, dir, 0, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, len, mtime_nanos) in files {
+        hasher.update(b"|file:");
+        hasher.update(rel.as_bytes());
+        hasher.update(len.to_le_bytes());
+        hasher.update(mtime_nanos.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    Some(out)
+}
+
+fn collect_dir_entries(root: &Path, current: &Path, depth: usize, out: &mut Vec<(String, u64, u128)>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(current) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|s| s.starts_with('.')) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_dir_entries(root, &path, depth + 1, out);
+        } else if meta.is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let mtime =
+                meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+            out.push((rel, meta.len(), mtime));
+        }
+    }
+}
+
 #[async_trait]
 impl PluginHost for PluginManager {
     async fn install(&self, plugin: Arc<dyn Plugin>) -> Result<(), PluginError> {
         let manifest = plugin.manifest().clone();
         manifest.validate()?;
-        let mut guard = self.entries.lock().await;
+        let mut guard = self.inner.entries.lock().await;
         guard.insert(
             manifest.id.clone(),
             ManagedPlugin {
                 manifest,
                 plugin,
                 plugin_dir: None,
+                subdir_name: None,
                 state: PluginState::Installed,
                 contributions: None,
                 last_error: None,
+                instance_id: 0,
+                lease_counter: None,
+                last_fingerprint: None,
+                activated_at: None,
+                consecutive_restarts: 0,
+                restart_cancel: None,
+                op_gen: 0,
             },
         );
         Ok(())
     }
 
     async fn enable(&self, id: &PluginId) -> Result<(), PluginError> {
-        self.refresh_from_dir().await;
-        let mut guard = self.entries.lock().await;
-        let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
-        if entry.state == PluginState::Active {
-            return Ok(());
-        }
-        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: entry.manifest.capabilities.clone() };
-        match entry.plugin.activate(ctx).await {
-            Ok(contrib) => {
-                entry.contributions = Some(Arc::new(contrib));
-                entry.state = PluginState::Active;
-                entry.last_error = None;
-                self.rebuild_snapshot(&guard);
-                Ok(())
-            }
-            Err(err) => {
-                entry.state = PluginState::Failed;
-                entry.last_error = Some(err.to_string());
-                Err(err)
-            }
-        }
+        self.inner.enable_internal(id).await
     }
 
     async fn disable(&self, id: &PluginId) -> Result<(), PluginError> {
-        let mut guard = self.entries.lock().await;
-        let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
-        entry.contributions = None;
-        entry.state = PluginState::Disabled;
-        entry.last_error = None;
-        let plugin = Arc::clone(&entry.plugin);
-        self.rebuild_snapshot(&guard);
-        drop(guard);
-        plugin.deactivate().await
+        self.inner.disable_internal(id).await
     }
 
     async fn reload(&self, id: &PluginId) -> Result<(), PluginError> {
-        self.refresh_from_dir().await;
-        let mut guard = self.entries.lock().await;
-        let entry = guard.get_mut(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
-
-        // Re-read plugin.toml from disk when directory-backed so manifest/binary updates apply.
-        let (candidate_plugin, candidate_manifest): (Arc<dyn Plugin>, PluginManifest) =
-            if let Some(dir) = &entry.plugin_dir {
-                let reloaded = ProcessPlugin::from_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE))?;
-                let manifest = reloaded.manifest().clone();
-                if manifest.id != *id {
-                    return Err(PluginError::Manifest(format!(
-                        "manifest id changed from `{id}` to `{}` during reload",
-                        manifest.id
-                    )));
-                }
-                (Arc::new(reloaded), manifest)
-            } else {
-                (Arc::clone(&entry.plugin), entry.manifest.clone())
-            };
-
-        let ctx = PluginContext { host: Arc::clone(&self.host_api), granted: candidate_manifest.capabilities.clone() };
-        match candidate_plugin.activate(ctx).await {
-            Ok(contrib) => {
-                let old_plugin = if Arc::ptr_eq(&entry.plugin, &candidate_plugin) {
-                    None
-                } else {
-                    Some(std::mem::replace(&mut entry.plugin, candidate_plugin))
-                };
-                entry.manifest = candidate_manifest;
-                entry.contributions = Some(Arc::new(contrib));
-                entry.state = PluginState::Active;
-                entry.last_error = None;
-                self.rebuild_snapshot(&guard);
-                drop(guard);
-                if let Some(old) = old_plugin {
-                    let _ = old.deactivate().await;
-                }
-                Ok(())
-            }
-            Err(err) => {
-                // Keep previously active contributions intact on reload failure.
-                if entry.state != PluginState::Active {
-                    entry.state = PluginState::Failed;
-                }
-                entry.last_error = Some(err.to_string());
-                Err(err)
-            }
-        }
+        self.inner.reload_internal(id).await
     }
 
     async fn uninstall(&self, id: &PluginId) -> Result<(), PluginError> {
-        let mut guard = self.entries.lock().await;
-        let entry = guard.remove(id).ok_or_else(|| PluginError::Other(format!("plugin `{id}` not found")))?;
-        self.rebuild_snapshot(&guard);
-        drop(guard);
-        entry.plugin.deactivate().await
+        self.inner.uninstall_internal(id).await
     }
 
     async fn list(&self) -> Vec<(PluginManifest, PluginState)> {
-        self.refresh_from_dir().await;
-        let guard = self.entries.lock().await;
+        self.inner.refresh_from_dir().await;
+        let guard = self.inner.entries.lock().await;
         guard.values().map(|e| (e.manifest.clone(), e.state)).collect()
     }
 }

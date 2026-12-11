@@ -4,15 +4,15 @@
 //! clients disconnect, persists durable events to SQLite while broadcasting all events to live
 //! subscribers, and bridges interactive permission prompts.
 
-use crate::plugins::PluginManager;
+use crate::plugins::{ActivePluginSnapshot, PluginManager, PluginManagerConfig};
 use async_trait::async_trait;
 use futures::StreamExt as _;
-use kith_core::agent::{Agent, AgentConfig, EventSink};
+use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::permission::{Approver, PermissionEngine, Rule};
 use kith_core::provider::{ChatRequest, Provider, ProviderRegistry, ThinkingMode};
-use kith_core::session::{Entry, EntryKind, SessionState, SessionStore};
+use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
@@ -387,13 +387,24 @@ struct LiveSessionInputs {
     rules: Vec<Rule>,
 }
 
+struct TurnAgent {
+    agent: Agent,
+    /// Keeps the turn-start plugin snapshot leases alive until the turn completes so replaced or
+    /// disabled plugin instances drain only after the turn finishes.
+    _plugin_snapshot: ActivePluginSnapshot,
+}
+
 struct LiveSession {
     id: SessionId,
     store: StoreHandle,
     hub: Arc<EventHub>,
     approvals: Arc<SessionApprover>,
     questions: Arc<SessionQuestionBroker>,
-    agent: Agent,
+    /// Base agent with built-in/memory tools and config hooks; dynamic plugin tools and hooks are
+    /// attached from a fresh turn-start [`ActivePluginSnapshot`] via [`Self::turn_agent`].
+    base_agent: Agent,
+    memory_pre_compact_hook: Option<Arc<dyn Hook>>,
+    plugins: Arc<PluginManager>,
     title_provider: Option<Arc<dyn Provider>>,
     title_model: String,
     title_started: AtomicBool,
@@ -406,6 +417,21 @@ struct LiveSession {
     pending_modes: Mutex<Vec<PermissionMode>>,
     mode_seq: AtomicU64,
     idle_notify: Notify,
+}
+
+impl LiveSession {
+    fn turn_agent(&self) -> TurnAgent {
+        let plugin_snap = self.plugins.active_snapshot();
+        let mut agent = self.base_agent.clone();
+        for tool in &plugin_snap.tools {
+            agent.tools.register(Arc::clone(tool));
+        }
+        agent.hooks.extend(plugin_snap.hooks.iter().cloned());
+        if let Some(hook) = &self.memory_pre_compact_hook {
+            agent.hooks.push(Arc::clone(hook));
+        }
+        TurnAgent { agent, _plugin_snapshot: plugin_snap }
+    }
 }
 
 fn current_mode(live: &LiveSession) -> PermissionMode {
@@ -469,6 +495,7 @@ pub struct SessionManagerConfig {
     pub hooks: Vec<Arc<dyn Hook>>,
     pub default_cwd: PathBuf,
     pub data_layout: Option<DataLayout>,
+    pub plugin_config: PluginManagerConfig,
     pub event_channel_capacity: usize,
 }
 
@@ -490,6 +517,7 @@ impl SessionManagerConfig {
             hooks: Vec::new(),
             default_cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             data_layout: None,
+            plugin_config: PluginManagerConfig::default(),
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
         }
     }
@@ -580,10 +608,13 @@ impl SessionManager {
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
         let memory_plugin = Arc::new(BuiltinMemoryPlugin::new(store.clone(), config.data_layout.clone()));
         let plugins_dir = config.data_layout.as_ref().map(DataLayout::plugins_dir);
-        let plugins = Arc::new(PluginManager::new(plugins_dir));
+        let plugins = Arc::new(PluginManager::with_config(plugins_dir, config.plugin_config.clone()));
         plugins
             .register_builtin_active(memory_plugin.manifest().clone(), Arc::clone(&memory_plugin) as Arc<dyn Plugin>);
         plugins.discover_sync();
+        if let Err(err) = plugins.start_watching() {
+            tracing::warn!(error = %err, "failed to start plugin directory watcher");
+        }
         Self {
             inner: Arc::new(ManagerInner {
                 store,
@@ -1126,7 +1157,8 @@ impl SessionManager {
         let _guard = CompactGuard(&live);
 
         let mut state = live.state.lock().await;
-        match live.agent.compact_now(&mut state).await {
+        let turn = live.turn_agent();
+        match turn.agent.compact_now(&mut state).await {
             Ok(Some((tokens_before, tokens_after))) => {
                 Ok(CompactOutcome { session_id: session_id.clone(), compacted: true, tokens_before, tokens_after })
             }
@@ -1429,15 +1461,11 @@ impl SessionManager {
         let memory_enabled = config.memory.enabled;
         let mem_ctx = memory_enabled
             .then(|| MemoryContext { project: meta.project_id.clone(), auto_adopt: config.memory.auto_adopt });
-        let plugin_snap = self.inner.plugins.active_snapshot();
         let mut tools = self.inner.config.tools.clone();
         if !config.web_fetch.allowed_domains.is_empty() && tools.get("web_fetch").is_some() {
             let policy =
                 kith_tools::builtin::WebFetchPolicy::with_allowed_domains(config.web_fetch.allowed_domains.clone());
             tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(policy)));
-        }
-        for tool in plugin_snap.tools {
-            tools.register(tool);
         }
         if let Some(ctx) = &mem_ctx {
             for tool in self.inner.memory_plugin.tools_for(ctx.clone()) {
@@ -1456,14 +1484,14 @@ impl SessionManager {
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc);
         agent.hooks = self.inner.config.hooks.clone();
-        agent.hooks.extend(plugin_snap.hooks);
         agent.summarizer =
             Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
+        let mut memory_pre_compact_hook = None;
         if let Some(ctx) = mem_ctx {
             agent.memory = Some(self.inner.memory_plugin.provider());
             agent.memory_recall_limit = (config.memory.recall_limit as usize).max(1);
             let extractor = Arc::new(ProviderMemoryExtractor::new(compaction_provider, compaction_model));
-            agent.hooks.push(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));
+            memory_pre_compact_hook = Some(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));
         }
         agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone())));
         agent.compaction = compaction;
@@ -1491,7 +1519,9 @@ impl SessionManager {
             hub,
             approvals,
             questions,
-            agent,
+            base_agent: agent,
+            memory_pre_compact_hook,
+            plugins: Arc::clone(&self.inner.plugins),
             title_provider,
             title_model,
             title_started: AtomicBool::new(false),
@@ -1566,6 +1596,46 @@ fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLim
     }
 }
 
+/// Execute an initial prompt (if present) and then drain any queued steer / follow-up turns,
+/// capturing a fresh [`ActivePluginSnapshot`] at the start of each turn so running turns stay
+/// isolated from mid-turn reloads while subsequent turns pick up updated plugins (K-084).
+async fn run_turns_with_plugin_snapshots(
+    live: &LiveSession,
+    state: &mut SessionState,
+    initial_prompt: Option<String>,
+    mut next_cancel: impl FnMut() -> CancellationToken,
+) -> Result<Vec<StopReason>, AgentError> {
+    let mut reasons = Vec::new();
+    if let Some(prompt) = initial_prompt {
+        let turn = live.turn_agent();
+        let first = turn.agent.run_turn(state, prompt, next_cancel()).await?;
+        drop(turn);
+        reasons.push(first);
+        if !matches!(first, StopReason::EndTurn | StopReason::Interrupted) {
+            return Ok(reasons);
+        }
+    }
+
+    loop {
+        let steers = live.store.drain_steer(&state.id).await.map_err(AgentError::Store)?;
+        let next_prompt = if !steers.is_empty() {
+            steers.join("\n\n")
+        } else if let Some(follow_up) = live.store.pop_follow_up(&state.id).await.map_err(AgentError::Store)? {
+            follow_up
+        } else {
+            break;
+        };
+        let turn = live.turn_agent();
+        let reason = turn.agent.run_turn(state, next_prompt, next_cancel()).await?;
+        drop(turn);
+        reasons.push(reason);
+        if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
+            break;
+        }
+    }
+    Ok(reasons)
+}
+
 fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>) {
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
@@ -1583,10 +1653,7 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
                 token
             };
 
-            let outcome = match initial_prompt.take() {
-                Some(prompt) => live.agent.run_turn_with_queue(&mut state, prompt, next_cancel).await,
-                None => live.agent.drain_queued_turns(&mut state, next_cancel).await,
-            };
+            let outcome = run_turns_with_plugin_snapshots(&live, &mut state, initial_prompt.take(), next_cancel).await;
 
             let (final_status, allow_redrain) = match outcome {
                 Ok(reasons) => {

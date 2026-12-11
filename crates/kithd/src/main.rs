@@ -159,19 +159,21 @@ async fn main() -> anyhow::Result<()> {
     let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
     let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
-    let app = api_router_with_web(AppState::new(sessions), auth, web_dir);
+    let app = api_router_with_web(AppState::new(sessions.clone()), auth, web_dir);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
-    if let Some(acceptor) = tls_acceptor {
+    let serve_res = if let Some(acceptor) = tls_acceptor {
         tracing::info!(%addr, pid = std::process::id(), tls = true, "kithd listening");
-        serve_tls(listener, acceptor, app, shutdown()).await?;
+        serve_tls(listener, acceptor, app, shutdown()).await
     } else {
         tracing::info!(%addr, pid = std::process::id(), tls = false, "kithd listening");
         axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(shutdown())
-            .await?;
-    }
+            .await
+    };
+    sessions.plugins().shutdown().await;
+    serve_res?;
     Ok(())
 }
 
