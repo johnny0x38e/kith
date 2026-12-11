@@ -209,6 +209,11 @@ pub enum AgentEvent {
     WorkModeChanged {
         mode: crate::work_mode::WorkMode,
     },
+    /// A plugin effective for this turn failed to start; the turn continues without it (K-158).
+    PluginUnavailable {
+        plugin_id: crate::ids::PluginId,
+        error: String,
+    },
     TurnFinished {
         reason: StopReason,
     },
@@ -234,6 +239,7 @@ impl AgentEvent {
             | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }
             | AgentEvent::WorkModeChanged { .. }
+            | AgentEvent::PluginUnavailable { .. }
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Error { .. } => EventDurability::Durable,
         }

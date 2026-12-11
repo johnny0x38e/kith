@@ -198,6 +198,7 @@ cli-tool-error = error
 cli-retrying = Retrying in { $seconds }s (attempt { $attempt }/{ $max })...
 cli-stopped = Stopped: { $reason }
 cli-error = Error: { $message }
+cli-plugin-unavailable = Plugin { $plugin } is unavailable this turn: { $error }
 cli-daemon-running = kithd is running (pid { $pid }, version { $version }, { $url })
 cli-daemon-running-no-pid = kithd is running (version { $version }, { $url })
 cli-daemon-stopped = kithd is not running ({ $url })

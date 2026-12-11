@@ -1,4 +1,5 @@
 use kith_protocol::ids::PluginId;
+use kith_protocol::work_mode::WorkMode;
 use serde::{Deserialize, Serialize};
 
 /// Version of the plugin<->host contract. Plugins declare the one they were built against.
@@ -46,9 +47,17 @@ pub struct PluginManifest {
     pub runtime: PluginRuntime,
     pub capabilities: Vec<Capability>,
     pub description: String,
+    /// Work modes this plugin is enabled in by default; empty means every mode (K-158).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_modes: Vec<WorkMode>,
 }
 
 impl PluginManifest {
+    /// Whether the plugin is on by default in `mode` when no override is set.
+    pub fn default_enabled_in(&self, mode: WorkMode) -> bool {
+        self.work_modes.is_empty() || self.work_modes.contains(&mode)
+    }
+
     pub fn validate(&self) -> Result<(), crate::PluginError> {
         if self.api_version != PLUGIN_API_VERSION {
             return Err(crate::PluginError::Manifest(format!(
@@ -79,9 +88,23 @@ mod tests {
             runtime: PluginRuntime::Builtin,
             capabilities: vec![Capability::ProvideMemory],
             description: String::new(),
+            work_modes: Vec::new(),
         };
         assert!(m.validate().is_ok());
         m.api_version = 99;
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn work_modes_default_to_every_mode() {
+        let value = serde_json::json!({
+            "id": "acme", "name": "Acme", "version": "0.1.0", "api_version": 1,
+            "runtime": {"kind": "builtin"}, "capabilities": [], "description": ""
+        });
+        let mut m: PluginManifest = serde_json::from_value(value).unwrap();
+        assert!(m.work_modes.is_empty());
+        assert!(m.default_enabled_in(WorkMode::Coding) && m.default_enabled_in(WorkMode::Office));
+        m.work_modes = vec![WorkMode::Office];
+        assert!(!m.default_enabled_in(WorkMode::Coding) && m.default_enabled_in(WorkMode::Office));
     }
 }

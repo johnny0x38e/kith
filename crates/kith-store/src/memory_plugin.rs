@@ -266,6 +266,7 @@ impl BuiltinMemoryPlugin {
             description: "Global and project memory with FTS5 search and Markdown mirrors.".into(),
             runtime: PluginRuntime::Builtin,
             capabilities: vec![Capability::ProvideMemory, Capability::ProvideTools, Capability::Hooks],
+            work_modes: Vec::new(),
         };
         Self { manifest, provider }
     }

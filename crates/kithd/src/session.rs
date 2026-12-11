@@ -440,7 +440,17 @@ impl LiveSession {
     /// Build the agent for one turn (`announce = true`) or for a manual compaction.
     async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
         let mode = current_work_mode(self);
-        let plugin_snap = self.plugins.active_snapshot();
+        let effective = self.plugins.effective_ids(state.project_id.as_ref(), mode).await;
+        if announce {
+            // D3: start effective plugins on demand; a failed start only drops that plugin.
+            for id in &effective {
+                if let Err(err) = self.plugins.ensure_active(id).await {
+                    tracing::warn!(session_id = %self.id, plugin = %id, error = %err, "plugin unavailable this turn");
+                    self.hub.emit(AgentEvent::PluginUnavailable { plugin_id: id.clone(), error: err.to_string() });
+                }
+            }
+        }
+        let plugin_snap = self.plugins.snapshot_for(&effective);
         let mut agent = self.base_agent.clone();
         agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
         if announce {
@@ -671,7 +681,12 @@ impl SessionManager {
         let plugins = Arc::new(PluginManager::with_config(plugins_dir, config.plugin_config.clone()));
         plugins
             .register_builtin_active(memory_plugin.manifest().clone(), Arc::clone(&memory_plugin) as Arc<dyn Plugin>);
+        plugins.set_prefs(Arc::new(store.clone()));
         plugins.discover_sync();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let registry = Arc::clone(&plugins);
+            tokio::spawn(async move { registry.sync_registry().await });
+        }
         if let Err(err) = plugins.start_watching() {
             tracing::warn!(error = %err, "failed to start plugin directory watcher");
         }

@@ -192,6 +192,7 @@ cli-tool-error = 失败
 cli-retrying = 将在 { $seconds } 秒后重试（第 { $attempt }/{ $max } 次）……
 cli-stopped = 已停止：{ $reason }
 cli-error = 错误：{ $message }
+cli-plugin-unavailable = 插件 { $plugin } 本轮不可用：{ $error }
 cli-daemon-running = kithd 正在运行（pid { $pid }，版本 { $version }，{ $url }）
 cli-daemon-running-no-pid = kithd 正在运行（版本 { $version }，{ $url }）
 cli-daemon-stopped = kithd 未运行（{ $url }）

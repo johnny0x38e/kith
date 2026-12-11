@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 113、doing 1、todo 30、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 114、doing 1、todo 29、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,15 @@
 ---
 
 ## 2026-12-11
+
+### K-158b：插件开关持久化、生效规则与按需启动
+
+- `kith-plugin-api`：manifest 新增 `work_modes`（缺省空 = 两种模式都开）和 `default_enabled_in(mode)`。
+- `kith-store`：`0001_init.sql` 原地把 `plugins.enabled` 改成可空（NULL = 跟随模式默认，旧开发库需删掉重建）；新增 `PluginPrefsRepository`（注册、全局三态、项目覆盖增删；项目覆盖行不存在 = 不设置）。
+- `kithd`：`PluginPrefs` trait（daemon 用 `StoreHandle`，单独的 `PluginManager` 用内存实现）和纯函数 `effective(project, global, manifest, mode)`；插件快照按插件分片，`snapshot_for(ids)` 只给生效的插件取租约；每个 turn 开始时算生效集合并 `ensure_active`，启动失败发持久事件 `AgentEvent::PluginUnavailable`，turn 照常跑（CLI 打一行提示）；上次启动失败的插件下个 turn 会再试一次。
+- `PluginHost::enable` / `disable` 现在写全局覆盖（开 / 关）再启停进程；新增 `reset_global`（清全局覆盖，不停进程）和 `set_project_override`（不启停进程，由下一个 turn 按需启动）。`builtin.memory` 不进开关，enable / disable 直接报错并指向 `[memory] enabled`。启动时和列插件时把已发现的插件登记进 `plugins` 表，保留已有覆盖。
+- 测试：`effective` 三层优先级、store 往返与清除、manifest `work_modes` 缺省；`process_plugin.rs` 新增端到端测试（turn 前不启动；编码模式只启动并暴露两模式插件；切到办公模式后办公插件加入；坏插件发 `PluginUnavailable` 但 turn 完成；项目覆盖关闭后工具消失；全局关闭坏插件后不再通知；`builtin.memory` 不能停用）；`kith/tests/plugin_cmd.rs` 改用一个进程插件测启停（原来拿 `builtin.memory` 测，现在会被拒绝）。
+- 下一步：K-158c（插件开关、上下文查看的 API、客户端与 CLI）。
 
 ### K-158a：工作模式类型、会话与项目字段、切换记录（`e42b14b`）
 

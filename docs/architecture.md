@@ -446,7 +446,7 @@ stateDiagram-v2
 - **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话缺省用项目默认（`projects.default_work_mode`，缺省 `coding`）。子会话继承父会话的模式。
 - **模式只影响两件事（D2）**：① 插件的默认开关（manifest `work_modes`，缺省两种模式都开）；② system prompt 里的一小段模式说明。**办公模式不去掉任何内置工具**，write / edit / bash 两种模式都有。
 - **生效规则（D1，三态覆盖）**：`effective = 项目覆盖 ?? 全局覆盖 ?? manifest.work_modes 含当前模式`。每层都是「开 / 关 / 不设置」，不做会话级覆盖。内置记忆插件 `builtin.memory` 不进这套开关（由 `config.toml` 的 `[memory] enabled` 控制）。
-- **按需启动（D3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
+- **按需启动（D3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知，下一个 turn 再试一次。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
 - **快照**：插件快照按插件分片（带 plugin id），turn 开始时只为生效的分片取租约，再并进这个 turn 的 `Agent`。进行中的 turn 保持开始时的快照；开关、模式和项目覆盖的改动从下一个 turn 起生效，不用重启 kithd。
 - **零上下文开销**：不生效的插件不贡献工具 schema、提示词段、skills 或 hooks，也不被启动（集成测试用请求体断言验证）。
 - **按需加载（D5）**：插件缺省 `load = "on_demand"`：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。

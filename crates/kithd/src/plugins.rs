@@ -4,9 +4,11 @@
 //! Process plugins live under `<home>/plugins/<id>/plugin.toml` and speak line-delimited JSON-RPC
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
+mod prefs;
 mod process;
 mod watcher;
 
+pub use prefs::{MemoryPluginPrefs, PluginPrefs, PluginPrefsView, effective};
 pub use process::{DEFAULT_DRAIN_TIMEOUT, DEFAULT_RPC_TIMEOUT, ProcessPlugin};
 
 use async_trait::async_trait;
@@ -14,12 +16,13 @@ use kith_plugin_api::hooks::Hook;
 use kith_plugin_api::host::{PluginHost, PluginLifecycleEvent, PluginState, RestartPolicy};
 use kith_plugin_api::manifest::{PluginManifest, PluginRuntime};
 use kith_plugin_api::{Contributions, HostApi, Plugin, PluginContext, PluginError};
-use kith_protocol::ids::{PluginId, SessionId};
+use kith_protocol::ids::{PluginId, ProjectId, SessionId};
+use kith_protocol::work_mode::WorkMode;
 use kith_tools::Tool;
 use process::{CrashNotice, CrashSink};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -164,24 +167,46 @@ impl Drop for InstanceLease {
     }
 }
 
+/// One active plugin's contributions, kept apart so a turn can lease only the plugins effective
+/// for its session (K-158).
+#[derive(Clone)]
+pub struct PluginSlice {
+    pub manifest: PluginManifest,
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub hooks: Vec<Arc<dyn Hook>>,
+}
+
+struct SnapshotSlot {
+    slice: PluginSlice,
+    counter: Option<Arc<LeaseCounter>>,
+}
+
 #[derive(Default)]
 struct SnapshotTemplate {
     generation: u64,
-    tools: Vec<Arc<dyn Tool>>,
-    hooks: Vec<Arc<dyn Hook>>,
-    counters: Vec<Arc<LeaseCounter>>,
+    slots: Vec<SnapshotSlot>,
 }
 
 /// Immutable snapshot of active plugin tools and hooks captured at turn start.
 ///
 /// Holding this snapshot keeps any replaced or disabled plugin instances alive until the turn
-/// finishes (or the drain timeout elapses).
+/// finishes (or the drain timeout elapses). Only the plugins included in the snapshot are leased.
 #[derive(Clone, Default)]
 pub struct ActivePluginSnapshot {
     pub generation: u64,
     pub tools: Vec<Arc<dyn Tool>>,
     pub hooks: Vec<Arc<dyn Hook>>,
+    pub plugins: Vec<PluginSlice>,
     _leases: Vec<InstanceLease>,
+}
+
+/// Whether a plugin is toggled through plugin preferences; builtin memory follows config.toml.
+fn is_toggleable(id: &PluginId) -> bool {
+    id.as_str() != kith_protocol::plugins::MEMORY
+}
+
+fn not_toggleable(id: &PluginId) -> PluginError {
+    PluginError::Other(format!("plugin `{id}` is controlled by `[memory] enabled` in config.toml"))
 }
 
 struct ManagedPlugin {
@@ -234,6 +259,7 @@ pub(crate) struct PluginManagerInner {
     watcher_started: AtomicBool,
     events: broadcast::Sender<PluginLifecycleEvent>,
     shutdown: CancellationToken,
+    prefs: RwLock<Arc<dyn PluginPrefs>>,
 }
 
 /// Runtime plugin host owned by `kithd` (`PluginHost` + directory watching + atomic snapshots +
@@ -269,6 +295,7 @@ impl PluginManager {
             watcher_started: AtomicBool::new(false),
             events,
             shutdown: CancellationToken::new(),
+            prefs: RwLock::new(Arc::new(MemoryPluginPrefs::default())),
         });
         inner.ensure_supervisor_started();
         Self { inner }
@@ -388,21 +415,121 @@ impl PluginManager {
         self.inner.refresh_from_dir().await;
     }
 
-    /// Return an atomic snapshot of active plugin tools and hooks with turn-lifetime leases.
+    /// Return an atomic snapshot of every active plugin's tools and hooks with turn-lifetime leases.
     pub fn active_snapshot(&self) -> ActivePluginSnapshot {
+        self.snapshot_filtered(|_| true)
+    }
+
+    /// Return a snapshot of the active plugins in `ids` only; other plugins are neither exposed nor
+    /// leased (K-158).
+    pub fn snapshot_for(&self, ids: &BTreeSet<PluginId>) -> ActivePluginSnapshot {
+        self.snapshot_filtered(|id| ids.contains(id))
+    }
+
+    fn snapshot_filtered(&self, keep: impl Fn(&PluginId) -> bool) -> ActivePluginSnapshot {
         let tmpl = self.inner.snapshot.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let leases = tmpl.counters.iter().map(|c| InstanceLease::acquire(Arc::clone(c))).collect();
-        ActivePluginSnapshot {
-            generation: tmpl.generation,
-            tools: tmpl.tools.clone(),
-            hooks: tmpl.hooks.clone(),
-            _leases: leases,
+        let mut snap = ActivePluginSnapshot { generation: tmpl.generation, ..ActivePluginSnapshot::default() };
+        for slot in tmpl.slots.iter().filter(|slot| keep(&slot.slice.manifest.id)) {
+            snap.tools.extend(slot.slice.tools.iter().cloned());
+            snap.hooks.extend(slot.slice.hooks.iter().cloned());
+            snap.plugins.push(slot.slice.clone());
+            if let Some(counter) = &slot.counter {
+                snap._leases.push(InstanceLease::acquire(Arc::clone(counter)));
+            }
         }
+        snap
+    }
+
+    /// Replace the preference store (the daemon attaches SQLite; the default keeps them in memory).
+    pub fn set_prefs(&self, prefs: Arc<dyn PluginPrefs>) {
+        *self.inner.prefs.write().unwrap_or_else(std::sync::PoisonError::into_inner) = prefs;
+    }
+
+    fn prefs(&self) -> Arc<dyn PluginPrefs> {
+        Arc::clone(&self.inner.prefs.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Overrides that apply in `project` (global rows plus that project's rows).
+    pub async fn prefs_view(&self, project: Option<&ProjectId>) -> Result<PluginPrefsView, PluginError> {
+        self.prefs().view(project).await
+    }
+
+    /// Record every discovered plugin in the preference registry (keeps existing overrides).
+    pub async fn sync_registry(&self) {
+        let manifests: Vec<PluginManifest> = {
+            let guard = self.inner.entries.lock().await;
+            guard.values().filter(|e| is_toggleable(&e.manifest.id)).map(|e| e.manifest.clone()).collect()
+        };
+        let prefs = self.prefs();
+        for manifest in manifests {
+            if let Err(err) = prefs.register(&manifest).await {
+                tracing::warn!(plugin = %manifest.id, error = %err, "failed to register plugin");
+            }
+        }
+    }
+
+    /// Plugins effective for a session in `project` running in `mode`:
+    /// project override ?? global override ?? manifest work-mode default (K-158 D1).
+    pub async fn effective_ids(&self, project: Option<&ProjectId>, mode: WorkMode) -> BTreeSet<PluginId> {
+        let view = match self.prefs_view(project).await {
+            Ok(view) => view,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to read plugin preferences; using defaults");
+                PluginPrefsView::default()
+            }
+        };
+        let guard = self.inner.entries.lock().await;
+        guard
+            .values()
+            .filter(|e| is_toggleable(&e.manifest.id) && view.effective(&e.manifest, mode))
+            .map(|e| e.manifest.id.clone())
+            .collect()
+    }
+
+    /// Start `id` if it is not running yet (on-demand start at turn begin, D3). Does not touch
+    /// preferences.
+    pub async fn ensure_active(&self, id: &PluginId) -> Result<(), PluginError> {
+        {
+            let guard = self.inner.entries.lock().await;
+            match guard.get(id) {
+                Some(entry) if entry.state == PluginState::Active => return Ok(()),
+                Some(_) => {}
+                None => return Err(PluginError::Other(format!("plugin `{id}` not found"))),
+            }
+        }
+        self.inner.enable_internal(id).await
+    }
+
+    /// Clear the global override so the plugin follows its work-mode default again. A running
+    /// instance keeps running until disabled or idle; turns only see it while it is effective.
+    pub async fn reset_global(&self, id: &PluginId) -> Result<(), PluginError> {
+        if !is_toggleable(id) {
+            return Err(not_toggleable(id));
+        }
+        self.prefs().set_global(id, None).await
+    }
+
+    /// Set (`Some`) or clear (`None`) a project override. The process is started on demand by
+    /// the next turn that needs it and is left running for other projects.
+    pub async fn set_project_override(
+        &self,
+        project: &ProjectId,
+        id: &PluginId,
+        enabled: Option<bool>,
+    ) -> Result<(), PluginError> {
+        if !is_toggleable(id) {
+            return Err(not_toggleable(id));
+        }
+        if self.summary(id).await.is_none() {
+            return Err(PluginError::Other(format!("plugin `{id}` not found")));
+        }
+        self.prefs().set_project(project, id, enabled).await
     }
 
     /// Return serializable summaries of all known plugins (refreshing directory discovery first).
     pub async fn list_summaries(&self) -> Vec<PluginSummary> {
         self.inner.refresh_from_dir().await;
+        self.sync_registry().await;
         let guard = self.inner.entries.lock().await;
         guard.values().map(summarize_entry).collect()
     }
@@ -452,23 +579,24 @@ impl PluginManagerInner {
     }
 
     fn rebuild_snapshot(&self, entries: &BTreeMap<PluginId, ManagedPlugin>) -> u64 {
-        let mut tools = Vec::new();
-        let mut hooks = Vec::new();
-        let mut counters = Vec::new();
+        let mut slots = Vec::new();
         for entry in entries.values() {
             if entry.state == PluginState::Active
                 && let Some(contrib) = &entry.contributions
             {
-                tools.extend(contrib.tools.iter().cloned());
-                hooks.extend(contrib.hooks.iter().cloned());
-                if let Some(counter) = &entry.lease_counter {
-                    counters.push(Arc::clone(counter));
-                }
+                slots.push(SnapshotSlot {
+                    slice: PluginSlice {
+                        manifest: entry.manifest.clone(),
+                        tools: contrib.tools.clone(),
+                        hooks: contrib.hooks.clone(),
+                    },
+                    counter: entry.lease_counter.clone(),
+                });
             }
         }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         *self.snapshot.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            SnapshotTemplate { generation, tools, hooks, counters };
+            SnapshotTemplate { generation, slots };
         generation
     }
 
@@ -1327,11 +1455,30 @@ impl PluginHost for PluginManager {
         Ok(())
     }
 
+    /// Turn the plugin on globally (persisted override) and start it now.
     async fn enable(&self, id: &PluginId) -> Result<(), PluginError> {
+        if !is_toggleable(id) {
+            return Err(not_toggleable(id));
+        }
+        if self.summary(id).await.is_none() {
+            self.inner.refresh_from_dir().await;
+        }
+        if self.summary(id).await.is_none() {
+            return Err(PluginError::Other(format!("plugin `{id}` not found")));
+        }
+        self.prefs().set_global(id, Some(true)).await?;
         self.inner.enable_internal(id).await
     }
 
+    /// Turn the plugin off globally (persisted override) and stop it.
     async fn disable(&self, id: &PluginId) -> Result<(), PluginError> {
+        if !is_toggleable(id) {
+            return Err(not_toggleable(id));
+        }
+        if self.summary(id).await.is_none() {
+            return Err(PluginError::Other(format!("plugin `{id}` not found")));
+        }
+        self.prefs().set_global(id, Some(false)).await?;
         self.inner.disable_internal(id).await
     }
 

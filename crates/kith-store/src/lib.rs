@@ -17,6 +17,7 @@ pub mod owner_memory_markdown;
 pub mod owner_memory_repo;
 pub mod owner_session_repo;
 pub mod permission_repo;
+pub mod plugin_prefs_repo;
 pub mod project_repo;
 pub mod session;
 pub mod usage_repo;

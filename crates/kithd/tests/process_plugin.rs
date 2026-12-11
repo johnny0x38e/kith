@@ -20,6 +20,7 @@ use kith_protocol::event::AgentEvent;
 use kith_protocol::ids::PluginId;
 use kith_protocol::message::ContentBlock;
 use kith_protocol::permission::{PermissionMode, Risk};
+use kith_protocol::work_mode::WorkMode;
 use kith_store::layout::DataLayout;
 use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
@@ -51,6 +52,7 @@ fn main() {
         test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_plugin().await;
         test_crash_auto_restart_mid_rpc_and_idle().await;
         test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin().await;
+        test_turns_start_only_effective_plugins_per_mode_and_project().await;
     });
 }
 
@@ -198,6 +200,17 @@ fn run_test_plugin_server(mode: &str, extra: &[String]) {
 }
 
 fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str, args: &[&str]) {
+    write_plugin_manifest_modes(plugins_dir, id, version, cmd, args, Vec::new());
+}
+
+fn write_plugin_manifest_modes(
+    plugins_dir: &Path,
+    id: &str,
+    version: &str,
+    cmd: &str,
+    args: &[&str],
+    work_modes: Vec<WorkMode>,
+) {
     let dir = plugins_dir.join(id);
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = PluginManifest {
@@ -208,6 +221,7 @@ fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str,
         runtime: PluginRuntime::Process { command: cmd.into(), args: args.iter().map(|s| (*s).to_owned()).collect() },
         capabilities: vec![Capability::ProvideTools, Capability::Hooks],
         description: "Test stdio JSON-RPC plugin".into(),
+        work_modes,
     };
     let text = toml::to_string(&manifest).unwrap();
     std::fs::write(dir.join("plugin.toml"), text).unwrap();
@@ -705,6 +719,125 @@ async fn test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin() 
     assert!(recovered.error.is_none());
 
     mgr.shutdown().await;
+}
+
+/// K-158b: each turn starts and exposes only the plugins effective for its project and work mode;
+/// a plugin that fails to start is reported and the turn still runs.
+async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    let server_args = ["--kith-test-plugin-server", "v1"];
+    write_plugin_manifest_modes(&layout.plugins_dir(), "both", "0.1.0", &exe, &server_args, Vec::new());
+    write_plugin_manifest_modes(&layout.plugins_dir(), "office", "0.1.0", &exe, &server_args, vec![WorkMode::Office]);
+    write_plugin_manifest_modes(
+        &layout.plugins_dir(),
+        "broken",
+        "0.1.0",
+        "/nonexistent-kith-plugin-bin",
+        &[],
+        Vec::new(),
+    );
+
+    let store = open_and_reconcile_store(tmp.path()).unwrap();
+    let token = load_or_create_token(tmp.path()).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("coding"),
+        FakeOutcome::text("office"),
+        FakeOutcome::text("project override"),
+    ]));
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let session = client
+        .create_session(kith_client::CreateSessionOpts {
+            cwd: Some(workdir.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut sub = client.subscribe_events(&session.id, None).await.unwrap();
+    let state = |id: &str| {
+        let mgr = Arc::clone(sessions.plugins());
+        let id = PluginId::new(id);
+        async move { mgr.summary(&id).await.unwrap().state }
+    };
+    let names = |i: usize| -> Vec<String> {
+        let mut v: Vec<String> = provider.requests()[i].tools.iter().map(|t| t.name.clone()).collect();
+        v.retain(|n| n.contains('.') && !n.starts_with("memory."));
+        v.sort();
+        v
+    };
+
+    // Nothing starts before a turn needs it.
+    assert_eq!(state("both").await, PluginState::Installed);
+    assert_eq!(state("office").await, PluginState::Installed);
+
+    // Coding turn: "both" starts on demand, office-only stays off, broken is reported.
+    client.send_message(&session.id, "coding").await.unwrap();
+    let events = collect_turn(&mut sub).await;
+    assert_eq!(names(0), vec!["both.echo"]);
+    assert_eq!(state("both").await, PluginState::Active);
+    assert_eq!(state("office").await, PluginState::Installed);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PluginUnavailable { plugin_id, .. } if plugin_id.as_str() == "broken"))
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished { .. })));
+
+    // Office turn: the office-only plugin joins.
+    sessions.set_work_mode(&session.id, WorkMode::Office).await.unwrap();
+    client.send_message(&session.id, "office").await.unwrap();
+    collect_turn(&mut sub).await;
+    assert_eq!(names(1), vec!["both.echo", "office.echo"]);
+
+    // A project override beats the default; a global disable silences the broken plugin.
+    let mgr = sessions.plugins();
+    mgr.set_project_override(&session.project_id, &PluginId::new("both"), Some(false)).await.unwrap();
+    mgr.disable(&PluginId::new("broken")).await.unwrap();
+    assert!(mgr.disable(&PluginId::new("builtin.memory")).await.is_err());
+    client.send_message(&session.id, "override").await.unwrap();
+    let events = collect_turn(&mut sub).await;
+    assert_eq!(names(2), vec!["office.echo"]);
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::PluginUnavailable { .. })));
+    let view = mgr.prefs_view(Some(&session.project_id)).await.unwrap();
+    assert_eq!(view.project.get(&PluginId::new("both")), Some(&false));
+    assert_eq!(view.global.get(&PluginId::new("broken")), Some(&false));
+
+    server.abort();
+    mgr.shutdown().await;
+}
+
+async fn collect_turn(
+    stream: &mut futures::stream::BoxStream<
+        'static,
+        Result<kith_protocol::event::EventEnvelope, kith_client::ClientError>,
+    >,
+) -> Vec<AgentEvent> {
+    use futures::StreamExt;
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(Some(item)) = tokio::time::timeout_at(deadline, stream.next()).await {
+        let event = item.unwrap().event;
+        let done = matches!(event, AgentEvent::TurnFinished { .. });
+        events.push(event);
+        if done {
+            return events;
+        }
+    }
+    panic!("turn did not finish: {events:?}");
 }
 
 async fn drain_turn(

@@ -404,6 +404,21 @@ where
                         )?;
                         err.flush()?;
                     }
+                    AgentEvent::PluginUnavailable { plugin_id, error } => {
+                        writeln!(
+                            err,
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-plugin-unavailable",
+                                &[
+                                    ("plugin", FluentValue::from(plugin_id.as_str())),
+                                    ("error", FluentValue::from(error.as_str())),
+                                ],
+                            )
+                        )?;
+                        err.flush()?;
+                    }
                     AgentEvent::Error { message } => {
                         writeln!(
                             err,

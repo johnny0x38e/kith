@@ -157,12 +157,13 @@ CREATE TABLE plugins (
   version       TEXT NOT NULL,
   manifest_json TEXT NOT NULL,
   granted_caps  TEXT NOT NULL DEFAULT '[]',
-  enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+  -- NULL follows the work-mode default; 0/1 is the global override (K-158).
+  enabled       INTEGER CHECK (enabled IN (0,1)),
   config_json   TEXT NOT NULL DEFAULT '{}',
   installed_at  INTEGER NOT NULL
 );
 
--- The project override representation remains subject to the K-158 design discussion.
+-- A row exists only while a project override is set (K-158); effective = project ?? global ?? mode default.
 CREATE TABLE project_plugin_overrides (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   plugin_id  TEXT NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,
