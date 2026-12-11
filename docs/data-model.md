@@ -132,6 +132,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
+- **计划（K-176，设计待与 Johnny 确认）**：`memory.enabled` 会被「全局记忆开关」取代，全局设置只管全局记忆；项目记忆的开关和「使用全局记忆」覆盖放在项目上（存放位置待定，倾向 `projects` 表字段）；`auto_adopt` 保留。插件页的记忆一项读写同一个设置。动手前先出方案确认。
 - 原来的模板（`daily_assistant`、`coding_assistant`、`office_assistant`、`kids_homework`）、`profiles.locked`、按 profile 的工具 allow-list（`ProfileConfig::allows_tool`）和 `plugin_for_builtin_tool` 映射全部删除。内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不再靠「插件开关」隐藏。
 
 ## 8. 表结构（目标）

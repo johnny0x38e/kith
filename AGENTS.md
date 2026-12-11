@@ -10,7 +10,7 @@ Kith 是一个**以编程为核心**的 agent，单用户：只服务 kithd 的 
 - **技术栈**：纯 Rust + GPUI Kit（[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)）。不用 Node，不用 Python。
 - **进程**：core 作为独立服务 `kithd`（axum，HTTP + SSE），命令行是 `kith`。会话在客户端断开后继续跑。
 - **客户端**：桌面端（GPUI）和 Web（GPUI WASM / PWA）。Web 端用于远程访问自己的 kithd。UI 层只依赖 `kith-client` 和 `kith-protocol`，不依赖 core。
-- **core 自己从零写**，不使用 ACP。MCP 只作为可选适配（待定，见 `docs/architecture.md` §16 Q1）。
+- **core 自己从零写**，不使用 ACP。MCP 只作为可选适配（Q1 已决定，K-087：本地 stdio + 远程 HTTP，见 `docs/architecture.md` §9.6）。
 - **插件热插拔**：core 只含主循环、上下文压缩、subagent、自动权限和常用编码工具；记忆是内置插件，机制（进程插件、RPC、hooks）保留。文档、浏览器/桌面控制、定时任务是可选的办公插件，不是核心，不是内置插件，可开启和关闭（K-158）。
 - **数据模型**：单一 owner → 项目 → 会话，没有 Workspace / User / Profile。详见 `docs/data-model.md`。
 - **记忆两层**：全局 / 项目，窄层覆盖宽层。
