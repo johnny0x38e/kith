@@ -149,7 +149,7 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     let store = Store::open(&db_path)?;
     if let Some(mismatch) = store.schema_mismatch()? {
         anyhow::bail!(
-            "database {} uses an outdated pre-release schema ({mismatch}). Pre-release schema changes are not migrated; stop kithd, delete this file (plus any -wal and -shm files next to it), and start kithd again to create a fresh database",
+            "数据库版本与当前 kithd 不一致（预发布版本的表结构已变更），无法启动。\nThe database does not match this kithd (the pre-release table layout has changed), so kithd cannot start.\nDatabase: {}\nDetail: {mismatch}",
             db_path.display()
         );
     }
@@ -238,8 +238,11 @@ mod stale_schema_tests {
         .unwrap();
         drop(conn);
         let err = open_and_reconcile_store(dir.path()).err().expect("stale database rejected").to_string();
-        assert!(err.contains("outdated pre-release schema"), "{err}");
-        assert!(err.contains("delete this file"), "{err}");
+        assert!(err.contains("数据库版本与当前 kithd 不一致"), "{err}");
+        assert!(err.contains("does not match this kithd"), "{err}");
+        assert!(err.contains("Detail: table ") && err.contains(" is missing"), "{err}");
+        let without_path = err.replace(&db.display().to_string(), "");
+        assert!(!without_path.to_lowercase().contains("delete") && !without_path.contains("删除"), "{err}");
         assert!(err.contains(&db.display().to_string()), "{err}");
 
         // A fresh home and a current database both start normally.

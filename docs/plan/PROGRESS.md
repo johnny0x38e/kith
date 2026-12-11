@@ -36,6 +36,13 @@
 
 ## 2026-12-11
 
+### K-166 补充：启动错误不再提示删除文件
+
+- Johnny 要求：schema 不一致的启动错误不能让用户去删数据库或任何文件。
+- `open_and_reconcile_store` 的错误改为中英双语的一句话：数据库版本与当前 kithd 不一致（预发布版本的表结构已变更），无法启动；后面附数据库路径和缺失的表或列，只用于排查，没有任何删除指引。
+- 测试：kithd 单测断言中英两句、路径和缺失的表都在，并且不含「delete」「删除」。
+- 同步 TASKS（K-166 验收标准）、architecture §11.1、data-model §7 里的说明。
+
 ### K-166：启动时检查数据库 schema 是否过旧（`94d9972`）
 
 - 问题：开发期原地改 `0001_init.sql`，旧库里 `schema_migrations` 已记录 `0001_init`，启动时不会重建表；旧库缺 `sessions.project_id` 等列时，kithd 照常启动，之后每个请求都报 `internal session error ... no such column`。

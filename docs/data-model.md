@@ -115,7 +115,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 - **开关三态覆盖**（D1）：`生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认`。全局开关存 `plugins.enabled`（可空：NULL = 不设置，0 / 1 = 显式关 / 开）；项目覆盖存 `project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。`builtin.memory` 不进这套开关。
 - **会话内切换模式**（D6）：写 `sessions.work_mode`，追加 `work_mode_change` entry（payload `{"mode": ...}`），发 `WorkModeChanged` 事件；历史和共享状态保留，下一个 turn 起工具、提示词段按新模式算，并给模型加一行说明。
 - **skills 开关**（D4）：第二批（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，本轮不建表。
-- **迁移**：开发期直接改 `0001_init.sql`，不提供旧库迁移；本地开发库删掉重建。kithd 启动时比较数据库的表和列与当前 schema，发现旧的预发布 schema 就退出并提示删除数据库文件（K-166）。
+- **迁移**：开发期直接改 `0001_init.sql`，不提供旧库迁移；本地开发库删掉重建。kithd 启动时比较数据库的表和列与当前 schema，发现旧的预发布 schema 就退出并提示数据库版本与当前 kithd 不一致（带路径和缺失的表或列，不给删除指引，K-166）。
 
 ## 7. owner 配置（`config.toml`，文件为准已确认）
 
