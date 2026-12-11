@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-166：启动时检查数据库 schema 是否过旧
+### K-166：启动时检查数据库 schema 是否过旧（`94d9972`）
 
 - 问题：开发期原地改 `0001_init.sql`，旧库里 `schema_migrations` 已记录 `0001_init`，启动时不会重建表；旧库缺 `sessions.project_id` 等列时，kithd 照常启动，之后每个请求都报 `internal session error ... no such column`。
 - 修复：`Store::schema_mismatch` 按 `MIGRATIONS` 在内存里新建一个库，逐表比较表是否存在、列是否齐全（`pragma_table_info`）。`open_and_reconcile_store` 发现差异就返回错误，kithd 启动失败并提示：数据库是过旧的预发布 schema，预发布阶段的 schema 变更不做迁移，请删除该文件（以及旁边的 `-wal`、`-shm`）后重新启动。多出来的表或列不算差异。
