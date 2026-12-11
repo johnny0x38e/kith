@@ -1,11 +1,11 @@
 # Kith 开发指南（AGENTS.md）
 
 > 给任何开发的人或工具：先读完本文件，再看 `docs/plan/PROGRESS.md` 的最新一条，就能接上进度。
-> 本地额外规则见 `AGENTS.local.md`（如存在，未纳入版本控制）。
+> 注意：运行任何构建、测试、lint 以及提交和推送的规则见 `AGENTS.local.md`（未纳入版本控制）。
 
 ## 1. 项目简介
 
-Kith 是一个**以编程为核心**的 agent，单用户：只服务 kithd 的 owner；**办公通过可开关的插件兼顾**。办公能力（文档、浏览器和桌面控制、定时任务）仍要做，但不是核心，也不能做成内置插件：插件能按全局和项目开启、关闭，关闭的插件不向 LLM 上下文加入工具、提示词或 skills，以减轻上下文压力。2026-12-09 起不做多用户、profile、家庭助手和小企业场景（见 `docs/plan/ROADMAP.md` §2.0）。
+Kith 是一个**以编程为核心**的 agent，**办公通过可开关的插件兼顾**。办公能力（文档、浏览器和桌面控制、定时任务）仍要做，但不是核心，也不能做成内置插件：插件能按全局和项目开启、关闭，关闭的插件不向 LLM 上下文加入工具、提示词或 skills，以减轻上下文压力。
 
 - **技术栈**：纯 Rust + GPUI Kit（[longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)）。不用 Node，不用 Python。
 - **进程**：core 作为独立服务 `kithd`（axum，HTTP + SSE），命令行是 `kith`。会话在客户端断开后继续跑。
