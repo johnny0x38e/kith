@@ -9,8 +9,9 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 183 个，done 124、doing 1、todo 36、暂缓（blocked）11、已取消 11。
-- **K-087 进行中**：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入；实现提交 `51ac93f`、`b6724ae` 在 `feat/k-087-mcp`。PR 的 macOS 和 Ubuntu CI 已通过，Windows 测试因路径格式比较失败；已修正测试，等待重新验证。
+- **任务数**：共 183 个，done 125、doing 1、todo 35、暂缓（blocked）11、已取消 11。
+- **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
+- **K-160 进行中**：`feat/k-160-model-ids` 已实现模型 ID 校验和解析测试，本地 `just ci` 通过，等待 PR 验证与合入。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -24,12 +25,11 @@
 
 **下一步**（2026-12-11 Johnny 定了顺序，见 [ROADMAP §2.5](ROADMAP.md#25-2026-12-11-johnny-的决定)）
 
-1. **K-087 MCP**：本地 stdio MCP server 加远程 HTTP MCP（Streamable HTTP / SSE，静态 header 或 API key，例如 Context7）；OAuth 留在 K-156，仍暂缓。
-2. **Command Code provider**：K-160（模型 ID 允许 `/`）、K-161（聚合 provider 基础加 Command Code 预设，含 Claude 和动态模型列表）。
-3. **K-088 Auto 分类器**，同时做 **OS 沙箱**（K-097–K-099，Q7 由 M5 提前到 M4）。
-4. **交互优化批次** K-170–K-176（侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关）。K-176 记忆开关的设计先和 Johnny 确认再动手。
-5. K-163 OpenRouter、K-164 OpenCode Zen / Go；然后是解除暂缓的 K-150 图片附件、K-154 完成通知，再往后是其余暂缓任务。
-6. K-158g（skills 开关）是 K-158 的第二批，顺序未定；M3 剩 K-061 内置终端（以后作为 K-171 的终端标签）和 K-070 UDS 监听（P2），排期靠后。
+1. **Command Code provider**：合入 K-160（模型 ID 允许 `/`），再做 K-161（聚合 provider 基础加 Command Code 预设，含 Claude 和动态模型列表）。
+2. **K-088 Auto 分类器**，同时做 **OS 沙箱**（K-097–K-099，Q7 由 M5 提前到 M4）。
+3. **交互优化批次** K-170–K-176（侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关）。K-176 记忆开关的设计先和 Johnny 确认再动手。
+4. K-163 OpenRouter、K-164 OpenCode Zen / Go；然后是解除暂缓的 K-150 图片附件、K-154 完成通知，再往后是其余暂缓任务。
+5. K-158g（skills 开关）是 K-158 的第二批，顺序未定；M3 剩 K-061 内置终端（以后作为 K-171 的终端标签）和 K-070 UDS 监听（P2），排期靠后。
 
 **此前已拍板**
 
@@ -40,16 +40,21 @@
 
 ## 2026-12-11
 
-### K-087：MCP 适配器实现（`51ac93f`、`b6724ae`，待合入）
+### K-160：模型 ID 支持斜杠（进行中）
+
+- provider 保存和设置页使用相同校验规则，允许模型 ID 内含 `/`，拒绝空白字符和首尾 `/`。模型规格仍按第一个 `/` 分隔 provider 和模型。
+- 验证：保存后重新加载和解析的测试通过，本地 `just ci` 通过。下一步提交 PR，合入后做 K-161。
+
+### K-087：MCP 适配器实现（`51ac93f`、`b6724ae`、`288eb35`）
 
 - 现有进程插件使用自有 JSON-RPC 方法，不能直接连接 MCP server；项目声明还需要在发现和启用时保持项目隔离。
 - 查阅 MCP Rust SDK 文档：当前 SDK 不再提供旧式双端点 HTTP+SSE 传输，需要单独处理。实施计划保留本地 stdio、Streamable HTTP、旧式 HTTP+SSE、项目显式开启和权限检查的验收。
 - 全局插件 manifest 增加 `mcp_stdio` 运行时：MCP 握手、通知、工具分页、命名空间及调用结果转换；工具至少为 R2。mock 子进程测试覆盖握手、分页、通知、调用、错误和停用。取消调用时终止当前连接，避免剩余响应与下一次调用混淆。
 - 远程 HTTP 在独立适配器子进程中运行；Streamable HTTP 使用 MCP Rust SDK，旧式 HTTP+SSE 检查服务端给出的 POST 地址与原 URL 同源。header 和进程环境变量从环境或 `api_keys.toml` 读取，HTTP 禁止跟随重定向。
 - 项目声明按项目隔离，只接受所属项目的显式开关；全局启用或重载不能绕过。桌面和 Web 对项目声明只显示项目开关。
-- PR 的 Windows CI 在项目 MCP 工作目录测试失败：实际路径为普通格式，预期路径经过规范化后带 `\\?\` 前缀；测试改为分别规范化两边的路径后再比较。macOS 和 Ubuntu CI 通过，修复后的 Windows CI 待验证。
+- PR 的 Windows CI 曾在项目 MCP 工作目录测试失败：实际路径为普通格式，预期路径经过规范化后带 `\\?\` 前缀；测试改为分别规范化两边的路径后再比较，修复后 Windows CI 通过。
 - 验证：`just ci` 通过；模拟测试覆盖本地进程、两种 HTTP 传输、header、跨来源地址与重定向、项目授权和禁用后的模型请求。尚未连接真实 Context7 或其他远程 MCP 服务。
-- 下一步：合入 K-087 后，按顺序做 Command Code provider（K-160、K-161）。
+- 已快进合入 main；接着做 Command Code provider（K-160、K-161）。
 
 ### 记录 Johnny 2026-12-11 的决定（只改文档，`332b3b0`）
 
