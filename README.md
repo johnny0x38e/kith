@@ -37,3 +37,7 @@ cargo test --workspace
 cargo run -p kithd            # 127.0.0.1:7433 ; curl localhost:7433/v1/version
 cargo check -p kith-desktop --features gpui   # 工具链固定 1.100.1；Linux 需图形系统库，见 docs §14.2
 ```
+
+## 许可证
+
+Apache-2.0，全文见 [`LICENSE`](LICENSE)。

@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 169 个，done 122、doing 0、todo 25、暂缓（blocked）13、已取消 9。
+- **任务数**：共 170 个，done 123、doing 0、todo 25、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,13 @@
 ---
 
 ## 2026-12-11
+
+### K-168：添加 Apache-2.0 许可证
+
+- Johnny 决定（Q13）：许可证用 Apache-2.0。仓库根目录新增 `LICENSE`，是 apache.org 的 Apache License 2.0 官方全文（11358 字节，SHA-256 `cfc7749b…`）。
+- workspace 的 `[workspace.package]` 早就写了 `license = "Apache-2.0"`，12 个 crate 全部 `license.workspace = true`，不用再改。
+- README 末尾加了许可证一节。仓库可见性不变，仍是私有。
+- ROADMAP §5.1 第 6 条、§5.2 和 architecture §16 的 Q13 标为已决定。
 
 ### K-167：「总是允许」默认作用域改为本项目
 
