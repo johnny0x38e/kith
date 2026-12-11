@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158a：工作模式类型、会话与项目字段、切换记录
+### K-158a：工作模式类型、会话与项目字段、切换记录（`e42b14b`）
 
 - `kith-protocol` 新增 `WorkMode`（`coding` / `office`，`work_mode` 模块），`Project.default_work_mode` 改用它；新增持久事件 `AgentEvent::WorkModeChanged`。
 - `kith-core`：`EntryKind::WorkModeChange`（不产生模型消息）；`SessionState.work_mode`，子会话继承父会话的模式并写进子会话行；`Agent.work_mode_prompt` 放在基础提示词之后，`Agent.turn_notes` 在用户消息之后提交为上下文消息。
