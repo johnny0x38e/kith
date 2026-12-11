@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158b：插件开关持久化、生效规则与按需启动
+### K-158b：插件开关持久化、生效规则与按需启动（`0841072`）
 
 - `kith-plugin-api`：manifest 新增 `work_modes`（缺省空 = 两种模式都开）和 `default_enabled_in(mode)`。
 - `kith-store`：`0001_init.sql` 原地把 `plugins.enabled` 改成可空（NULL = 跟随模式默认，旧开发库需删掉重建）；新增 `PluginPrefsRepository`（注册、全局三态、项目覆盖增删；项目覆盖行不存在 = 不设置）。
