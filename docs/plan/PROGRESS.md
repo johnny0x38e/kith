@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 170 个，done 123、doing 0、todo 25、暂缓（blocked）13、已取消 9。
+- **任务数**：共 171 个，done 124、doing 0、todo 25、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,13 @@
 ---
 
 ## 2026-12-11
+
+### K-169：README 加「从源码运行」
+
+- 新增「从源码运行 / Run from source」一节：先决条件（固定的 Rust 工具链、just、C 编译器、Linux 的 GPUI 系统库、Web 端的 `wasm-bindgen-cli` 0.2.130）、`just kithd` + `just desktop`、`kith` CLI 常用命令和审批快捷键、Web 端 `just web-build`、数据目录 `~/.kith` 与 `KITH_HOME`、在设置页或用环境变量配置 API key，并提到 `v0.1.0-alpha.1` 标签。
+- 核对方式：用临时数据目录启动 `kithd`，确认首次启动只生成 `kith.db`、`token`、`logs/`、`plugins/`，`config.toml`、`providers.toml`、`api_keys.toml` 要保存设置后才有；`kith project list`、`kith doctor` 能连上。Linux 系统库清单与 CI 和 architecture §14.2 一致。
+- Johnny 要求：README 不写「改了表结构就删数据库」之类的建议，只说明预发布阶段不迁移、版本不一致时 `kithd` 拒绝启动。
+- 没验证：macOS / Windows 上 C 编译器的具体要求是按 rusqlite 内置 SQLite 的常识写的，CI 没有单独检查。
 
 ### K-168：添加 Apache-2.0 许可证
 
