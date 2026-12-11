@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158e：插件提示词段
+### K-158e：插件提示词段（`84b277e`）
 
 - `kith-plugin-api`：manifest 新增 `prompt`；`InitializeResult.prompt`、`Contributions.prompt`（有就覆盖 manifest）。
 - `kithd`：分片快照的 `PluginSlice.prompt`（去首尾空白，单个插件上限 16 KiB，超出截断并标注）；turn 开始时，on-demand 且有工具的插件把提示词段放进清单项，随 `plugin_load` 结果返回；eager 插件和没有工具的插件拼成 `## Plugin <id>` 段，放进 `Agent.plugin_prompt`（system prompt 里排在模式段之后，上下文视图里叫 `plugin_prompts`）。不生效的插件不出现。
