@@ -36,7 +36,7 @@
 
 ## 2026-12-11
 
-### K-158c：开关 API、客户端与 CLI
+### K-158c：开关 API、客户端与 CLI（`457a560`）
 
 - `kithd` 路由：`GET /v1/plugins?project=&work_mode=` 每行加 `toggleable`、`work_modes`、`global`、`project`、`effective`、`work_mode`（模式缺省用项目默认，再缺省 `coding`）；`PUT /v1/plugins/{id}/global` 和 `PUT /v1/projects/{pid}/plugins/{id}`（`{ enabled: true | false | null }`，null 清除覆盖）；全局关会停进程，全局开只记偏好、由下一个 turn 按需启动；`builtin.memory` 返回 400，未知项目返回 404。`/v1/plugins/{id}/enable`、`disable` 保留（写全局覆盖并立即启停）。
 - `GET /v1/sessions/{id}/context`：返回下一个 turn 的提示词段（`base` / `work_mode` / `instructions` / `skills` / `memory`）、工具 schema 及来源（`builtin` 或插件 id）、skills、生效插件（是否已在运行）、消息数和粗略 token（字符数 / 4）。turn 进行中 500ms 拿不到会话锁返回 409。instructions 和 memory 是上一个 turn 刷新后的内容。类型放在 `kith-protocol::context`，客户端共用。`kith-core` 新增 `Agent::system_prompt_sections` 和 `Agent::request_tools`，`compose_system_prompt` 改为拼接这些段，输出不变。
