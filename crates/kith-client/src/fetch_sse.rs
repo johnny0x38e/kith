@@ -22,8 +22,10 @@ use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, Endpoint, InterruptResult,
-    MemoryUpdate, SendResult, SessionSnapshot, SessionSummary, SetModeResult, Transport,
+    MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
+    Transport, WorkMode,
 };
+use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_protocol::usage::UsageReport;
@@ -219,6 +221,44 @@ impl FetchSse {
 
     pub async fn set_mode(&self, session: &SessionId, mode: PermissionMode) -> Result<SetModeResult, ClientError> {
         self.json("PUT", &format!("/v1/sessions/{session}/mode"), Some(json!({ "mode": mode }))).await
+    }
+
+    pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
+        self.json("PUT", &format!("/v1/sessions/{session}/work-mode"), Some(json!({ "work_mode": mode }))).await
+    }
+
+    pub async fn set_project_work_mode(&self, project: &ProjectId, mode: WorkMode) -> Result<Project, ClientError> {
+        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "default_work_mode": mode }))).await
+    }
+
+    pub async fn session_context(&self, session: &SessionId) -> Result<SessionContext, ClientError> {
+        self.json("GET", &format!("/v1/sessions/{session}/context"), None).await
+    }
+
+    pub async fn list_plugins_for(
+        &self,
+        project: Option<&ProjectId>,
+        mode: Option<WorkMode>,
+    ) -> Result<Vec<PluginSummary>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            plugins: Vec<PluginSummary>,
+        }
+        let body: Body = self.json("GET", &crate::plugins_path(project, mode), None).await?;
+        Ok(body.plugins)
+    }
+
+    pub async fn set_plugin_global(&self, id: &str, enabled: Option<bool>) -> Result<PluginSummary, ClientError> {
+        self.json("PUT", &format!("/v1/plugins/{id}/global"), Some(json!({ "enabled": enabled }))).await
+    }
+
+    pub async fn set_project_plugin(
+        &self,
+        project: &ProjectId,
+        id: &str,
+        enabled: Option<bool>,
+    ) -> Result<PluginSummary, ClientError> {
+        self.json("PUT", &format!("/v1/projects/{project}/plugins/{id}"), Some(json!({ "enabled": enabled }))).await
     }
 
     pub async fn logout(&self) -> Result<(), ClientError> {

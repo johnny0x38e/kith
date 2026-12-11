@@ -5,9 +5,10 @@
 //! local slash commands (`/mode`, `/compact`, `/entries`, `/fork`, `/session`, `/help`, `/exit`).
 
 use crate::run::{AsyncLines, drive_turn, wait_for_interrupt};
-use kith_client::{CreateSessionOpts, HttpSseTransport};
+use kith_client::{CreateSessionOpts, HttpSseTransport, WorkMode};
 use kith_i18n::{FluentValue, I18n};
 use kith_protocol::checkpoint::CheckpointFileAction;
+use kith_protocol::context::SessionContext;
 use kith_protocol::ids::{CheckpointId, EntryId, ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::io::Write;
@@ -23,6 +24,8 @@ pub struct ChatOptions {
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<PermissionMode>,
+    /// Work mode for a new session, or a switch applied to the resumed one.
+    pub work_mode: Option<WorkMode>,
 }
 
 /// Local slash commands handled by the REPL without sending a prompt to the model.
@@ -41,6 +44,9 @@ pub enum SlashCommand {
     Commands,
     ShowMode,
     SetMode(Result<PermissionMode, String>),
+    ShowWorkMode,
+    SetWorkMode(Result<WorkMode, String>),
+    Context,
 }
 
 /// Parse a permission mode name accepted by `/mode <name>`.
@@ -93,8 +99,48 @@ pub fn parse_slash_command(line: &str) -> Option<SlashCommand> {
                 None => Some(SlashCommand::SetMode(Err(arg.to_owned()))),
             },
         },
+        "/work-mode" => match parts.next() {
+            None => Some(SlashCommand::ShowWorkMode),
+            Some(arg) => Some(SlashCommand::SetWorkMode(arg.parse().map_err(|_| arg.to_owned()))),
+        },
+        "/context" => Some(SlashCommand::Context),
         _ => None,
     }
+}
+
+/// Print what the next turn would send: token totals, prompt sections, tools by source, plugins.
+pub fn write_context<W: Write>(ctx: &SessionContext, locale: &str, out: &mut W) -> std::io::Result<()> {
+    let i18n = I18n::global();
+    let t = &ctx.approx_tokens;
+    writeln!(
+        out,
+        "{}",
+        i18n.t_args(
+            locale,
+            "cli-context-summary",
+            &[
+                ("mode", FluentValue::from(ctx.work_mode.as_str())),
+                ("total", FluentValue::from(t.total)),
+                ("system", FluentValue::from(t.system)),
+                ("tools", FluentValue::from(t.tools)),
+                ("messages", FluentValue::from(t.messages)),
+            ],
+        )
+    )?;
+    for seg in &ctx.prompt_segments {
+        writeln!(out, "  prompt {}\t~{}", seg.name, seg.approx_tokens)?;
+    }
+    for tool in &ctx.tools {
+        writeln!(out, "  tool {}\t{}\t~{}", tool.name, tool.source, tool.approx_tokens)?;
+    }
+    for plugin in &ctx.plugins {
+        let state = if plugin.running { "running" } else { "starts next turn" };
+        writeln!(out, "  plugin {}\t{state}", plugin.id)?;
+    }
+    if !ctx.skills.is_empty() {
+        writeln!(out, "  skills {}", ctx.skills.join(", "))?;
+    }
+    out.flush()
 }
 
 /// Run an interactive chat loop using process `Ctrl+C` for turn interruption.
@@ -134,6 +180,9 @@ where
     let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
     let (mut session_id, mut last_seq) = match opts.session {
         Some(id) => {
+            if let Some(mode) = opts.work_mode {
+                client.set_work_mode(&id, mode).await?;
+            }
             let snap = client.get_session(&id).await?;
             let count = snap.messages.len() as u64;
             writeln!(
@@ -156,6 +205,7 @@ where
                     permission_mode: opts.mode,
                     expected_project_id: opts.project.clone(),
                     locale: opts.locale,
+                    work_mode: opts.work_mode,
                 })
                 .await?;
             crate::check_session_project(opts.project.as_ref(), &created)?;
@@ -421,6 +471,44 @@ where
                     )?;
                     err.flush()?;
                 }
+                SlashCommand::ShowWorkMode => {
+                    let snap = client.get_session(&session_id).await?;
+                    writeln!(
+                        err,
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-chat-work-mode",
+                            &[("mode", FluentValue::from(snap.work_mode.as_str()))]
+                        )
+                    )?;
+                    err.flush()?;
+                }
+                SlashCommand::SetWorkMode(Ok(mode)) => {
+                    let res = client.set_work_mode(&session_id, mode).await?;
+                    writeln!(
+                        err,
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-chat-work-mode-set",
+                            &[("mode", FluentValue::from(res.work_mode.as_str()))],
+                        )
+                    )?;
+                    err.flush()?;
+                }
+                SlashCommand::SetWorkMode(Err(bad)) => {
+                    writeln!(
+                        err,
+                        "{}",
+                        i18n.t_args(locale, "cli-chat-invalid-work-mode", &[("mode", FluentValue::from(bad.as_str()))])
+                    )?;
+                    err.flush()?;
+                }
+                SlashCommand::Context => {
+                    let ctx = client.session_context(&session_id).await?;
+                    write_context(&ctx, locale, err)?;
+                }
                 SlashCommand::SetMode(Err(bad)) => {
                     writeln!(
                         err,
@@ -481,6 +569,10 @@ mod tests {
         );
         assert_eq!(parse_slash_command("/mode plan"), Some(SlashCommand::SetMode(Ok(PermissionMode::Plan))));
         assert_eq!(parse_slash_command("/mode nope"), Some(SlashCommand::SetMode(Err("nope".into()))));
+        assert_eq!(parse_slash_command("/work-mode"), Some(SlashCommand::ShowWorkMode));
+        assert_eq!(parse_slash_command("/work-mode office"), Some(SlashCommand::SetWorkMode(Ok(WorkMode::Office))));
+        assert_eq!(parse_slash_command("/work-mode nope"), Some(SlashCommand::SetWorkMode(Err("nope".into()))));
+        assert_eq!(parse_slash_command("/context"), Some(SlashCommand::Context));
         assert_eq!(parse_mode_name("auto"), None);
         assert_eq!(parse_slash_command("hello world"), None);
         assert_eq!(parse_slash_command("/unknown"), None);

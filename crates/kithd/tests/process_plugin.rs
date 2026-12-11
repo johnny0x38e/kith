@@ -53,6 +53,7 @@ fn main() {
         test_crash_auto_restart_mid_rpc_and_idle().await;
         test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin().await;
         test_turns_start_only_effective_plugins_per_mode_and_project().await;
+        test_toggle_api_context_view_and_zero_overhead_when_disabled().await;
     });
 }
 
@@ -818,6 +819,108 @@ async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
 
     server.abort();
     mgr.shutdown().await;
+}
+
+/// K-158c: toggle routes, the context view, and a disabled plugin adding nothing to the request.
+async fn test_toggle_api_context_view_and_zero_overhead_when_disabled() {
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(tmp.path());
+    write_plugin_manifest_modes(
+        &layout.plugins_dir(),
+        "zeta",
+        "0.1.0",
+        &exe,
+        &["--kith-test-plugin-server", "v1"],
+        vec![WorkMode::Office],
+    );
+
+    let store = open_and_reconcile_store(tmp.path()).unwrap();
+    let token = load_or_create_token(tmp.path()).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("on"), FakeOutcome::text("off")]));
+    let mut cfg = SessionManagerConfig::new(provider.clone());
+    cfg.data_layout = Some(layout.clone());
+    cfg.plugin_config.watch_dir = false;
+    let sessions = SessionManager::new(store, cfg);
+    let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local(token.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cwd = Some(workdir.to_string_lossy().into_owned());
+    let s1 =
+        client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
+    let project = s1.project_id.clone();
+
+    // Listing: office-only plugin is off in coding, on in office; builtin memory is not toggleable.
+    let find = |list: &[kith_client::PluginSummary], id: &str| list.iter().find(|p| p.id == id).cloned().unwrap();
+    let coding = client.list_plugins_for(Some(&project), None).await.unwrap();
+    let zeta = find(&coding, "zeta");
+    assert!(zeta.toggleable);
+    assert_eq!(zeta.work_modes, vec![WorkMode::Office]);
+    assert_eq!((zeta.global, zeta.project, zeta.effective), (None, None, Some(false)));
+    assert_eq!(zeta.work_mode, Some(WorkMode::Coding));
+    assert!(!find(&coding, "builtin.memory").toggleable);
+    let office = client.list_plugins_for(Some(&project), Some(WorkMode::Office)).await.unwrap();
+    assert_eq!(find(&office, "zeta").effective, Some(true));
+
+    // Project override turns it on in coding; unknown project is 404, builtin memory is 400.
+    let set = client.set_project_plugin(&project, "zeta", Some(true)).await.unwrap();
+    assert_eq!((set.project, set.effective), (Some(true), Some(true)));
+    let missing = kith_protocol::ids::ProjectId::new("nope");
+    let res = client.set_project_plugin(&missing, "zeta", Some(true)).await;
+    assert!(matches!(res, Err(kith_client::ClientError::NotFound(_))), "{res:?}");
+    assert!(matches!(
+        client.set_plugin_global("builtin.memory", Some(false)).await,
+        Err(kith_client::ClientError::Api { status: 400, .. })
+    ));
+
+    // Context before the first turn: effective but not running yet, so no tools from it.
+    let ctx = client.session_context(&s1.id).await.unwrap();
+    assert_eq!(ctx.plugins.len(), 1);
+    assert!(!ctx.plugins[0].running);
+    assert!(ctx.tools.iter().all(|t| t.source != "zeta"));
+    assert!(ctx.prompt_segments.iter().any(|s| s.name == "work_mode"));
+    assert!(ctx.approx_tokens.total >= ctx.approx_tokens.system + ctx.approx_tokens.tools);
+
+    let mut sub = client.subscribe_events(&s1.id, None).await.unwrap();
+    client.send_message(&s1.id, "first").await.unwrap();
+    collect_turn(&mut sub).await;
+    assert!(provider.requests()[0].tools.iter().any(|t| t.name == "zeta.echo"));
+    let ctx = client.session_context(&s1.id).await.unwrap();
+    assert!(ctx.plugins[0].running);
+    assert!(ctx.tools.iter().any(|t| t.name == "zeta.echo" && t.source == "zeta"));
+
+    // Global off loses to the project override; clearing the project override lets it apply.
+    let global = client.set_plugin_global("zeta", Some(false)).await.unwrap();
+    assert_eq!(global.global, Some(false));
+    client.set_project_plugin(&project, "zeta", None).await.unwrap();
+    let after = find(&client.list_plugins_for(Some(&project), Some(WorkMode::Office)).await.unwrap(), "zeta");
+    assert_eq!((after.global, after.project, after.effective), (Some(false), None, Some(false)));
+    assert_eq!(after.state, "disabled");
+
+    // Zero overhead: a fresh session's request mentions the plugin nowhere.
+    let s2 = client.create_session(kith_client::CreateSessionOpts { cwd, ..Default::default() }).await.unwrap();
+    let mut sub2 = client.subscribe_events(&s2.id, None).await.unwrap();
+    client.send_message(&s2.id, "second").await.unwrap();
+    collect_turn(&mut sub2).await;
+    let req = &provider.requests()[1];
+    let body = format!(
+        "{}\n{}\n{}",
+        req.system,
+        serde_json::to_string(&req.tools).unwrap(),
+        serde_json::to_string(&req.messages).unwrap()
+    );
+    assert!(!body.contains("zeta"), "disabled plugin leaked into the request: {body}");
+    assert!(client.session_context(&s2.id).await.unwrap().plugins.is_empty());
+
+    server.abort();
+    sessions.plugins().shutdown().await;
 }
 
 async fn collect_turn(

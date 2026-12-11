@@ -3,7 +3,7 @@
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use kith_client::{ClientError, CreateSessionOpts, HttpSseTransport};
+use kith_client::{ClientError, CreateSessionOpts, HttpSseTransport, WorkMode};
 use kith_i18n::{FluentValue, I18n};
 use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, StopReason, UserQuestion};
 use kith_protocol::ids::{ItemId, ProjectId, SessionId};
@@ -45,6 +45,8 @@ pub struct RunOptions {
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub mode: Option<PermissionMode>,
+    /// Work mode for a new session, or a switch applied before sending to an existing one.
+    pub work_mode: Option<WorkMode>,
 }
 
 /// Map a terminal [`StopReason`] to a process exit code.
@@ -485,7 +487,12 @@ where
 {
     let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
     let session_id = match opts.session {
-        Some(id) => id,
+        Some(id) => {
+            if let Some(mode) = opts.work_mode {
+                client.set_work_mode(&id, mode).await?;
+            }
+            id
+        }
         None => {
             let created = client
                 .create_session(CreateSessionOpts {
@@ -494,6 +501,7 @@ where
                     permission_mode: opts.mode,
                     expected_project_id: opts.project.clone(),
                     locale: opts.locale,
+                    work_mode: opts.work_mode,
                 })
                 .await?;
             crate::check_session_project(opts.project.as_ref(), &created)?;

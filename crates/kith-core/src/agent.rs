@@ -728,24 +728,25 @@ impl Agent {
         }
     }
 
+    /// Labelled, non-empty system prompt sections in request order (the context view, K-158).
+    pub fn system_prompt_sections<'a>(&'a self, session: &'a SessionState) -> Vec<(&'static str, &'a str)> {
+        let sections = [
+            ("base", self.config.system_prompt.as_str()),
+            ("work_mode", self.work_mode_prompt.as_str()),
+            ("instructions", session.instructions.rendered()),
+            ("skills", session.skills_block.as_str()),
+            ("memory", session.memory_block.as_str()),
+        ];
+        sections.into_iter().filter(|(_, text)| !text.is_empty()).collect()
+    }
+
+    /// Tool schemas the next request in `session` would carry.
+    pub fn request_tools(&self, session: &SessionState) -> Vec<ToolSpec> {
+        self.step_tools(session)
+    }
+
     fn compose_system_prompt(&self, session: &SessionState) -> String {
-        let mut sections = Vec::new();
-        if !self.config.system_prompt.is_empty() {
-            sections.push(self.config.system_prompt.as_str());
-        }
-        if !self.work_mode_prompt.is_empty() {
-            sections.push(self.work_mode_prompt.as_str());
-        }
-        let instructions = session.instructions.rendered();
-        if !instructions.is_empty() {
-            sections.push(instructions);
-        }
-        if !session.skills_block.is_empty() {
-            sections.push(session.skills_block.as_str());
-        }
-        if !session.memory_block.is_empty() {
-            sections.push(session.memory_block.as_str());
-        }
+        let sections: Vec<&str> = self.system_prompt_sections(session).into_iter().map(|(_, text)| text).collect();
         sections.join("\n\n")
     }
 

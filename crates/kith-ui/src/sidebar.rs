@@ -142,6 +142,7 @@ mod tests {
                     cwd: Some(project.root_path.clone()),
                     model: None,
                     permission_mode: Default::default(),
+                    work_mode: Default::default(),
                     status: "idle".into(),
                     last_event_seq: 0,
                     created_at: 0,

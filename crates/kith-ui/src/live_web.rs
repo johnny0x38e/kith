@@ -127,6 +127,7 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
         cwd: created.cwd,
         model: created.model,
         permission_mode: created.permission_mode,
+        work_mode: created.work_mode,
         status: created.status,
         last_event_seq: 0,
         created_at: created.created_at,

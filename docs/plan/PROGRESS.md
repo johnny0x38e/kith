@@ -9,7 +9,7 @@
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 166 个，done 114、doing 1、todo 29、暂缓（blocked）13、已取消 9。
+- **任务数**：共 166 个，done 115、doing 1、todo 28、暂缓（blocked）13、已取消 9。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
 - **K-121–K-124、K-127、K-159 已完成**：仓库、协议、会话、审计、鉴权和记忆切换到单 owner。`0001_init.sql` 直接使用单用户 schema；开发阶段不处理旧库迁移。
 - **K-128 已完成**：项目按 Git 根或工作目录登记，worktree 归主仓库；支持项目列表和按项目过滤会话。
@@ -35,6 +35,15 @@
 ---
 
 ## 2026-12-11
+
+### K-158c：开关 API、客户端与 CLI
+
+- `kithd` 路由：`GET /v1/plugins?project=&work_mode=` 每行加 `toggleable`、`work_modes`、`global`、`project`、`effective`、`work_mode`（模式缺省用项目默认，再缺省 `coding`）；`PUT /v1/plugins/{id}/global` 和 `PUT /v1/projects/{pid}/plugins/{id}`（`{ enabled: true | false | null }`，null 清除覆盖）；全局关会停进程，全局开只记偏好、由下一个 turn 按需启动；`builtin.memory` 返回 400，未知项目返回 404。`/v1/plugins/{id}/enable`、`disable` 保留（写全局覆盖并立即启停）。
+- `GET /v1/sessions/{id}/context`：返回下一个 turn 的提示词段（`base` / `work_mode` / `instructions` / `skills` / `memory`）、工具 schema 及来源（`builtin` 或插件 id）、skills、生效插件（是否已在运行）、消息数和粗略 token（字符数 / 4）。turn 进行中 500ms 拿不到会话锁返回 409。instructions 和 memory 是上一个 turn 刷新后的内容。类型放在 `kith-protocol::context`，客户端共用。`kith-core` 新增 `Agent::system_prompt_sections` 和 `Agent::request_tools`，`compose_system_prompt` 改为拼接这些段，输出不变。
+- `kith-client`（原生与 WASM）：`CreateSessionOpts.work_mode`；`CreatedSession`、`SessionSummary`、`SessionSnapshot` 带 `work_mode`；`PluginSummary` 带开关字段；新增 `set_work_mode`、`set_project_work_mode`、`list_plugins_for`、`set_plugin_global`、`set_project_plugin`、`session_context`。
+- CLI：`kith run|chat --work-mode coding|office`（新会话的模式；配合 `--session` 时先切换）；`kith chat` 的 `/work-mode [coding|office]` 和 `/context`；`kith plugin list [--project] [--work-mode]` 多一列 `global=… project=… effective=…`（`builtin.memory` 显示 `config.toml`）；`kith plugin enable|disable|reset <id> [--project]`；`kith project mode <id> [coding|office]`；中英文文案。
+- 测试：`process_plugin.rs` 新增开关 API 与上下文视图的端到端测试，包括**零开销断言**：全局关闭并清除项目覆盖后，新会话请求的 system、tools 和 messages 序列化后不含插件 id；`plugin_cmd.rs` 覆盖列表列、项目覆盖和全局 reset；`/work-mode`、`/context` 解析；`approx_tokens`。
+- 下一步：K-158f（按需加载：插件清单与 `plugin_load`）。
 
 ### K-158b：插件开关持久化、生效规则与按需启动（`0841072`）
 

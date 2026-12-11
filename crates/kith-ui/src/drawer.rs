@@ -511,6 +511,7 @@ mod tests {
             cwd: Some(cwd.display().to_string()),
             model: None,
             permission_mode: Default::default(),
+            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,

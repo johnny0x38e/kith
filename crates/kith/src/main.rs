@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use kith::{default_home, resolve_cli_locale, resolve_token};
-use kith_client::{Endpoint, HttpSseTransport};
+use kith_client::{Endpoint, HttpSseTransport, WorkMode};
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::path::PathBuf;
@@ -68,6 +68,9 @@ enum Cmd {
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
+        /// Work mode (coding or office) for a new session, or a switch for --session.
+        #[arg(long)]
+        work_mode: Option<WorkMode>,
     },
     /// Interactive chat in the terminal.
     Chat {
@@ -86,6 +89,9 @@ enum Cmd {
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
+        /// Work mode (coding or office) for a new session, or a switch for --session.
+        #[arg(long)]
+        work_mode: Option<WorkMode>,
     },
     /// List or manage sessions.
     Session {
@@ -150,10 +156,36 @@ enum DaemonCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    List,
-    Enable { id: String },
-    Disable { id: String },
-    Reload { id: String },
+    /// List plugins with global / project overrides and the effective state.
+    List {
+        /// Compute effective state for this project (project ID).
+        #[arg(long)]
+        project: Option<String>,
+        /// Compute effective state for this work mode (defaults to the project's default).
+        #[arg(long)]
+        work_mode: Option<WorkMode>,
+    },
+    /// Turn a plugin on globally (and start it), or in one project with --project.
+    Enable {
+        id: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Turn a plugin off globally (and stop it), or in one project with --project.
+    Disable {
+        id: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Clear the global override, or the project override with --project.
+    Reset {
+        id: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Reload {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -221,6 +253,11 @@ enum DeviceCmd {
 #[derive(Subcommand)]
 enum ProjectCmd {
     List,
+    /// Show or set the work mode new sessions in a project start in.
+    Mode {
+        id: String,
+        mode: Option<WorkMode>,
+    },
 }
 
 #[tokio::main]
@@ -242,7 +279,7 @@ async fn main() -> ExitCode {
     }
 
     match cli.cmd {
-        Cmd::Run { prompt, session, project, model, cwd, mode } => {
+        Cmd::Run { prompt, session, project, model, cwd, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::run::RunOptions {
                 prompt,
@@ -252,6 +289,7 @@ async fn main() -> ExitCode {
                 model,
                 cwd,
                 mode: mode.map(Into::into),
+                work_mode,
             };
             let stdin = std::io::stdin();
             let mut reader = stdin.lock();
@@ -271,7 +309,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat { session, project, model, cwd, mode } => {
+        Cmd::Chat { session, project, model, cwd, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
@@ -280,6 +318,7 @@ async fn main() -> ExitCode {
                 model,
                 cwd,
                 mode: mode.map(Into::into),
+                work_mode,
             };
             let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
             let mut stdout = std::io::stdout();
@@ -428,13 +467,63 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Project { action: ProjectCmd::Mode { id, mode } } => {
+            let client = HttpSseTransport::new(ep);
+            let project_id = ProjectId::new(id);
+            let result = match mode {
+                Some(mode) => client.set_project_work_mode(&project_id, mode).await.map(Some),
+                None => client.list_projects().await.map(|all| all.into_iter().find(|p| p.id == project_id)),
+            };
+            match result {
+                Ok(Some(project)) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-project-mode",
+                        &[
+                            ("project", kith_i18n::FluentValue::from(project.id.as_str())),
+                            ("mode", kith_i18n::FluentValue::from(project.default_work_mode.as_str())),
+                        ],
+                    );
+                    println!("{msg}");
+                    ExitCode::SUCCESS
+                }
+                Ok(None) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-project-not-found",
+                        &[("project", kith_i18n::FluentValue::from(project_id.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+                Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
         Cmd::Plugin { action } => {
             let client = HttpSseTransport::new(ep);
             let mapped = match action {
-                PluginCmd::List => kith::plugin::PluginAction::List,
-                PluginCmd::Enable { id } => kith::plugin::PluginAction::Enable(id),
-                PluginCmd::Disable { id } => kith::plugin::PluginAction::Disable(id),
+                PluginCmd::List { project, work_mode } => {
+                    kith::plugin::PluginAction::List { project: project.map(ProjectId::new), work_mode }
+                }
+                PluginCmd::Enable { id, project } => {
+                    kith::plugin::PluginAction::Enable { id, project: project.map(ProjectId::new) }
+                }
+                PluginCmd::Disable { id, project } => {
+                    kith::plugin::PluginAction::Disable { id, project: project.map(ProjectId::new) }
+                }
+                PluginCmd::Reset { id, project } => {
+                    kith::plugin::PluginAction::Reset { id, project: project.map(ProjectId::new) }
+                }
                 PluginCmd::Reload { id } => kith::plugin::PluginAction::Reload(id),
             };
             let mut stdout = std::io::stdout();

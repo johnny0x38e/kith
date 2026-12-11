@@ -52,7 +52,7 @@ args = []
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
 
     let mut out = Vec::new();
-    execute_plugin(&client, PluginAction::List, "en", &mut out).await.unwrap();
+    execute_plugin(&client, PluginAction::List { project: None, work_mode: None }, "en", &mut out).await.unwrap();
     let list_text = String::from_utf8(out).unwrap();
     assert!(list_text.contains("builtin.memory\tactive\tbuiltin"), "{list_text}");
 
@@ -60,15 +60,57 @@ args = []
 
     // builtin.memory follows `[memory] enabled` in config.toml, not plugin toggles.
     let mut out = Vec::new();
-    assert!(execute_plugin(&client, PluginAction::Disable("builtin.memory".into()), "en", &mut out).await.is_err());
+    assert!(
+        execute_plugin(&client, PluginAction::Disable { id: "builtin.memory".into(), project: None }, "en", &mut out)
+            .await
+            .is_err()
+    );
 
     let mut out = Vec::new();
-    execute_plugin(&client, PluginAction::Disable("acme".into()), "zh-CN", &mut out).await.unwrap();
+    execute_plugin(&client, PluginAction::Disable { id: "acme".into(), project: None }, "zh-CN", &mut out)
+        .await
+        .unwrap();
     assert!(String::from_utf8(out).unwrap().contains("已禁用插件 acme"));
 
     // Enabling persists the override and starts the process; a missing binary fails the call.
     let mut out = Vec::new();
-    assert!(execute_plugin(&client, PluginAction::Enable("acme".into()), "en", &mut out).await.is_err());
+    assert!(
+        execute_plugin(&client, PluginAction::Enable { id: "acme".into(), project: None }, "en", &mut out)
+            .await
+            .is_err()
+    );
+
+    let text = |out: Vec<u8>| String::from_utf8(out).unwrap();
+    let mut out = Vec::new();
+    execute_plugin(&client, PluginAction::List { project: None, work_mode: None }, "en", &mut out).await.unwrap();
+    let listed = text(out);
+    assert!(listed.contains("acme\tfailed\tprocess\t0.1.0\tglobal=on project=- effective=on"), "{listed}");
+    assert!(listed.contains("builtin.memory\tactive\tbuiltin\t") && listed.contains("\tconfig.toml"), "{listed}");
+
+    // Project overrides: the project comes from a session created in a work directory.
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let created = client
+        .create_session(kith_client::CreateSessionOpts {
+            cwd: Some(work.to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let project = Some(created.project_id.clone());
+    let mut out = Vec::new();
+    execute_plugin(&client, PluginAction::Disable { id: "acme".into(), project: project.clone() }, "en", &mut out)
+        .await
+        .unwrap();
+    assert!(text(out).contains("override off, effective off"));
+    let mut out = Vec::new();
+    execute_plugin(&client, PluginAction::Reset { id: "acme".into(), project: project.clone() }, "en", &mut out)
+        .await
+        .unwrap();
+    assert!(text(out).contains("override -, effective on"));
+    let mut out = Vec::new();
+    execute_plugin(&client, PluginAction::Reset { id: "acme".into(), project: None }, "en", &mut out).await.unwrap();
+    assert!(text(out).contains("Cleared the global override for acme; effective now: on."));
 
     let mut out = Vec::new();
     execute_plugin(&client, PluginAction::Reload("builtin.memory".into()), "zh-CN", &mut out).await.unwrap();

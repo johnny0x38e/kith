@@ -81,6 +81,23 @@ pub struct PluginSummary {
     pub restart_count: u32,
 }
 
+/// A plugin's toggle layers and the resulting effective state for one project and work mode
+/// (`GET /v1/plugins?project=&work_mode=`, K-158).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginToggleState {
+    #[serde(flatten)]
+    pub summary: PluginSummary,
+    /// False for `builtin.memory`, which follows `[memory] enabled` in config.toml.
+    pub toggleable: bool,
+    /// Modes the plugin is on by default in; empty means every mode.
+    #[serde(default)]
+    pub work_modes: Vec<WorkMode>,
+    pub global: Option<bool>,
+    pub project: Option<bool>,
+    pub effective: bool,
+    pub work_mode: WorkMode,
+}
+
 fn runtime_kind_label(runtime: &PluginRuntime) -> &'static str {
     match runtime {
         PluginRuntime::Builtin => "builtin",
@@ -500,13 +517,60 @@ impl PluginManager {
         self.inner.enable_internal(id).await
     }
 
-    /// Clear the global override so the plugin follows its work-mode default again. A running
-    /// instance keeps running until disabled or idle; turns only see it while it is effective.
-    pub async fn reset_global(&self, id: &PluginId) -> Result<(), PluginError> {
+    /// Toggle layers and effective state of every plugin for `project` in `mode`.
+    pub async fn toggle_states(
+        &self,
+        project: Option<&ProjectId>,
+        mode: WorkMode,
+    ) -> Result<Vec<PluginToggleState>, PluginError> {
+        let summaries = self.list_summaries().await;
+        let view = self.prefs_view(project).await?;
+        let manifests: BTreeMap<PluginId, PluginManifest> = {
+            let guard = self.inner.entries.lock().await;
+            guard.iter().map(|(id, e)| (id.clone(), e.manifest.clone())).collect()
+        };
+        Ok(summaries
+            .into_iter()
+            .filter_map(|summary| {
+                let manifest = manifests.get(&summary.id)?;
+                let toggleable = is_toggleable(&summary.id);
+                Some(PluginToggleState {
+                    toggleable,
+                    work_modes: manifest.work_modes.clone(),
+                    global: view.global.get(&summary.id).copied(),
+                    project: view.project.get(&summary.id).copied(),
+                    effective: if toggleable {
+                        view.effective(manifest, mode)
+                    } else {
+                        summary.state == PluginState::Active
+                    },
+                    work_mode: mode,
+                    summary,
+                })
+            })
+            .collect())
+    }
+
+    /// Set (`Some`) or clear (`None`) the global override without starting anything (the next
+    /// turn that needs the plugin starts it). Turning it off also stops a running instance.
+    pub async fn set_global(&self, id: &PluginId, enabled: Option<bool>) -> Result<(), PluginError> {
         if !is_toggleable(id) {
             return Err(not_toggleable(id));
         }
-        self.prefs().set_global(id, None).await
+        if self.summary(id).await.is_none() {
+            return Err(PluginError::Other(format!("plugin `{id}` not found")));
+        }
+        self.prefs().set_global(id, enabled).await?;
+        if enabled == Some(false) {
+            self.inner.disable_internal(id).await?;
+        }
+        Ok(())
+    }
+
+    /// Clear the global override so the plugin follows its work-mode default again. A running
+    /// instance keeps running until disabled or idle; turns only see it while it is effective.
+    pub async fn reset_global(&self, id: &PluginId) -> Result<(), PluginError> {
+        self.set_global(id, None).await
     }
 
     /// Set (`Some`) or clear (`None`) a project override. The process is started on demand by

@@ -20,6 +20,9 @@ use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::QueuedKind;
+use kith_protocol::context::{
+    ContextPlugin, ContextSegment, ContextTokens, ContextTool, SessionContext, approx_tokens,
+};
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
@@ -53,6 +56,8 @@ pub enum SessionError {
     NotFound(&'static str),
     #[error("invalid: {0}")]
     Invalid(String),
+    #[error("busy: {0}")]
+    Busy(&'static str),
 }
 
 /// Parameters for creating a new top-level session.
@@ -401,7 +406,7 @@ struct TurnAgent {
     agent: Agent,
     /// Keeps the turn-start plugin snapshot leases alive until the turn completes so replaced or
     /// disabled plugin instances drain only after the turn finishes.
-    _plugin_snapshot: ActivePluginSnapshot,
+    plugin_snapshot: ActivePluginSnapshot,
 }
 
 struct LiveSession {
@@ -470,7 +475,7 @@ impl LiveSession {
         if let Some(hook) = &self.memory_pre_compact_hook {
             agent.hooks.push(Arc::clone(hook));
         }
-        TurnAgent { agent, _plugin_snapshot: plugin_snap }
+        TurnAgent { agent, plugin_snapshot: plugin_snap }
     }
 }
 
@@ -1497,6 +1502,72 @@ impl SessionManager {
         Ok(project)
     }
 
+    /// What the next turn would send to the model: tool schemas, system prompt sections, skills,
+    /// effective plugins, and rough token counts (K-158). Plugins that are effective but not
+    /// running yet are listed with `running = false` and contribute nothing until a turn starts
+    /// them. Instructions and memory reflect the last turn's refresh.
+    pub async fn context(&self, session_id: &SessionId) -> Result<SessionContext, SessionError> {
+        let live = self.get_or_load(session_id).await?;
+        let Ok(mut state) = tokio::time::timeout(std::time::Duration::from_millis(500), live.state.lock()).await else {
+            return Err(SessionError::Busy("session is running a turn; retry when it is idle"));
+        };
+        let mode = current_work_mode(&live);
+        let effective = live.plugins.effective_ids(state.project_id.as_ref(), mode).await;
+        let turn = live.turn_agent(&mut state, false).await;
+        let agent = &turn.agent;
+
+        let prompt_segments: Vec<ContextSegment> = agent
+            .system_prompt_sections(&state)
+            .into_iter()
+            .map(|(name, text)| ContextSegment {
+                name: name.to_owned(),
+                text: text.to_owned(),
+                approx_tokens: approx_tokens(text),
+            })
+            .collect();
+        let mut plugin_tools: HashMap<String, String> = HashMap::new();
+        for slice in &turn.plugin_snapshot.plugins {
+            for tool in &slice.tools {
+                plugin_tools.insert(tool.spec().name, slice.manifest.id.to_string());
+            }
+        }
+        let tools: Vec<ContextTool> = agent
+            .request_tools(&state)
+            .into_iter()
+            .map(|spec| {
+                let json = serde_json::to_string(&spec).unwrap_or_default();
+                let source = plugin_tools.get(&spec.name).cloned().unwrap_or_else(|| "builtin".to_owned());
+                ContextTool { name: spec.name, source, approx_tokens: approx_tokens(&json) }
+            })
+            .collect();
+        let skills = {
+            let guard = state.extensions.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.skills().map(|s| s.name.clone()).collect()
+        };
+        let running: Vec<&kith_protocol::ids::PluginId> =
+            turn.plugin_snapshot.plugins.iter().map(|s| &s.manifest.id).collect();
+        let plugins =
+            effective.iter().map(|id| ContextPlugin { id: id.clone(), running: running.contains(&id) }).collect();
+        let messages = approx_tokens(&serde_json::to_string(&state.messages).unwrap_or_default());
+        let system = prompt_segments.iter().map(|s| s.approx_tokens).sum::<u64>();
+        let tool_tokens = tools.iter().map(|t| t.approx_tokens).sum::<u64>();
+        Ok(SessionContext {
+            session_id: session_id.clone(),
+            work_mode: mode,
+            prompt_segments,
+            tools,
+            skills,
+            plugins,
+            message_count: state.messages.len(),
+            approx_tokens: ContextTokens {
+                system,
+                tools: tool_tokens,
+                messages,
+                total: system + tool_tokens + messages,
+            },
+        })
+    }
+
     /// Child sessions take the stricter of the parent's current mode and the requested mode.
     async fn effective_mode(
         &self,
@@ -1889,7 +1960,7 @@ fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLim
 /// Execute an initial prompt (if present) and then drain any queued steer / follow-up turns,
 /// capturing a fresh [`ActivePluginSnapshot`] at the start of each turn so running turns stay
 /// isolated from mid-turn reloads while subsequent turns pick up updated plugins (K-084).
-async fn run_turns_with_plugin_snapshots(
+async fn run_turns_withplugin_snapshots(
     live: &LiveSession,
     state: &mut SessionState,
     initial_prompt: Option<String>,
@@ -1943,7 +2014,7 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>)
                 token
             };
 
-            let outcome = run_turns_with_plugin_snapshots(&live, &mut state, initial_prompt.take(), next_cancel).await;
+            let outcome = run_turns_withplugin_snapshots(&live, &mut state, initial_prompt.take(), next_cancel).await;
 
             let (final_status, allow_redrain) = match outcome {
                 Ok(reasons) => {

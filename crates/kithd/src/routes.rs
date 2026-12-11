@@ -5,7 +5,7 @@ use crate::auth::{
     issue_device, list_devices, revoke_device, security_and_auth_middleware, set_owner_password,
     web_security_middleware,
 };
-use crate::plugins::PluginSummary;
+use crate::plugins::{PluginSummary, PluginToggleState};
 use crate::session::{
     CompactOutcome, CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot,
     SubscriptionError,
@@ -247,7 +247,25 @@ pub struct EventsQuery {
 /// Response body for `GET /v1/plugins`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListPluginsResponse {
-    pub plugins: Vec<PluginSummary>,
+    pub plugins: Vec<PluginToggleState>,
+}
+
+/// Query for `GET /v1/plugins`: effective state is computed for this project and work mode
+/// (work mode defaults to the project's default, then `coding`).
+#[derive(Debug, Default, Deserialize)]
+pub struct ListPluginsQuery {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub work_mode: Option<WorkMode>,
+}
+
+/// Body for `PUT /v1/plugins/{id}/global` and `PUT /v1/projects/{pid}/plugins/{id}`;
+/// `null` (or a missing field) clears the override.
+#[derive(Debug, Default, Deserialize)]
+pub struct SetPluginToggleRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
 }
 
 /// Consistent JSON error response returned by HTTP handlers.
@@ -321,7 +339,7 @@ impl IntoResponse for ApiError {
                 SessionError::Invalid(_) | SessionError::Store(StoreError::Invalid(_)) => {
                     (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidRequest, err.to_string()))
                 }
-                SessionError::Store(StoreError::Conflict(_)) => {
+                SessionError::Store(StoreError::Conflict(_)) | SessionError::Busy(_) => {
                     (StatusCode::CONFLICT, ErrorPayload::new(ErrorCode::Conflict, err.to_string()))
                 }
                 other => {
@@ -373,7 +391,10 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
         .route("/v1/sessions/{id}/work-mode", put(set_session_work_mode))
+        .route("/v1/sessions/{id}/context", get(session_context))
         .route("/v1/plugins", get(list_plugins))
+        .route("/v1/plugins/{id}/global", put(set_plugin_global))
+        .route("/v1/projects/{pid}/plugins/{id}", put(set_project_plugin))
         .route("/v1/plugins/{id}/enable", post(enable_plugin))
         .route("/v1/plugins/{id}/disable", post(disable_plugin))
         .route("/v1/plugins/{id}/reload", post(reload_plugin))
@@ -907,9 +928,83 @@ async fn session_events(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
 }
 
-async fn list_plugins(State(state): State<AppState>) -> Result<Json<ListPluginsResponse>, ApiError> {
-    let plugins = state.sessions.plugins().list_summaries().await;
+async fn list_plugins(
+    State(state): State<AppState>,
+    Query(query): Query<ListPluginsQuery>,
+) -> Result<Json<ListPluginsResponse>, ApiError> {
+    let project = match query.project {
+        Some(id) => Some(project_or_404(&state, ProjectId::new(id)).await?),
+        None => None,
+    };
+    let mode = query.work_mode.or(project.as_ref().map(|p| p.default_work_mode)).unwrap_or_default();
+    let plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
     Ok(Json(ListPluginsResponse { plugins }))
+}
+
+async fn project_or_404(state: &AppState, id: ProjectId) -> Result<Project, ApiError> {
+    state
+        .sessions
+        .store()
+        .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).get(&id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("project not found".into()))
+}
+
+fn reject_builtin_toggle(id: &PluginId) -> Result<(), ApiError> {
+    if id.as_str() == kith_protocol::plugins::MEMORY {
+        return Err(ApiError::BadRequest(format!("plugin `{id}` is controlled by `[memory] enabled` in config.toml")));
+    }
+    Ok(())
+}
+
+async fn toggle_state_of(
+    state: &AppState,
+    project: Option<&Project>,
+    id: &PluginId,
+) -> Result<Json<PluginToggleState>, ApiError> {
+    let mode = project.map(|p| p.default_work_mode).unwrap_or_default();
+    state
+        .sessions
+        .plugins()
+        .toggle_states(project.map(|p| &p.id), mode)
+        .await?
+        .into_iter()
+        .find(|p| &p.summary.id == id)
+        .map(Json)
+        .ok_or_else(|| ApiError::NotFound(format!("plugin `{id}` not found")))
+}
+
+/// Set or clear the global override. Turning a plugin off stops it; turning it on only records
+/// the override, and the next turn that needs it starts it (K-158 D3).
+async fn set_plugin_global(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<SetPluginToggleRequest>,
+) -> Result<Json<PluginToggleState>, ApiError> {
+    let pid = PluginId::new(id);
+    reject_builtin_toggle(&pid)?;
+    state.sessions.plugins().set_global(&pid, req.enabled).await?;
+    toggle_state_of(&state, None, &pid).await
+}
+
+/// Set or clear a project override; effective state is reported for the project's default mode.
+async fn set_project_plugin(
+    State(state): State<AppState>,
+    Path((project_id, id)): Path<(String, String)>,
+    Json(req): Json<SetPluginToggleRequest>,
+) -> Result<Json<PluginToggleState>, ApiError> {
+    let pid = PluginId::new(id);
+    reject_builtin_toggle(&pid)?;
+    let project = project_or_404(&state, ProjectId::new(project_id)).await?;
+    state.sessions.plugins().set_project_override(&project.id, &pid, req.enabled).await?;
+    toggle_state_of(&state, Some(&project), &pid).await
+}
+
+async fn session_context(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<kith_protocol::context::SessionContext>, ApiError> {
+    Ok(Json(state.sessions.context(&SessionId::new(id)).await?))
 }
 
 async fn enable_plugin(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<PluginSummary>, ApiError> {

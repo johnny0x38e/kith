@@ -4,7 +4,7 @@ use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
     InterruptResult, MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
-    Transport,
+    SetWorkModeResult, Transport, WorkMode,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -12,6 +12,7 @@ use futures::stream::{self, BoxStream};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
 use kith_protocol::command::ClientCommand;
+use kith_protocol::context::SessionContext;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
@@ -532,12 +533,22 @@ impl HttpSseTransport {
     }
 
     pub async fn list_plugins(&self) -> Result<Vec<PluginSummary>, ClientError> {
+        self.list_plugins_for(None, None).await
+    }
+
+    /// List plugins with their toggle layers and the effective state for `project` in `mode`
+    /// (mode defaults to the project's default, then coding).
+    pub async fn list_plugins_for(
+        &self,
+        project: Option<&ProjectId>,
+        mode: Option<WorkMode>,
+    ) -> Result<Vec<PluginSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Body {
             plugins: Vec<PluginSummary>,
         }
         let resp = self
-            .with_auth(self.client.get(self.url("/v1/plugins")))
+            .with_auth(self.client.get(self.url(&crate::plugins_path(project, mode))))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
@@ -561,6 +572,60 @@ impl HttpSseTransport {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/plugins/{id}/disable"))))
             .json(&json!({}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    /// Set (`Some`) or clear (`None`) a plugin's global override.
+    pub async fn set_plugin_global(&self, id: &str, enabled: Option<bool>) -> Result<PluginSummary, ClientError> {
+        self.put_json(&format!("/v1/plugins/{id}/global"), json!({ "enabled": enabled })).await
+    }
+
+    /// Set (`Some`) or clear (`None`) a plugin's override in one project.
+    pub async fn set_project_plugin(
+        &self,
+        project: &ProjectId,
+        id: &str,
+        enabled: Option<bool>,
+    ) -> Result<PluginSummary, ClientError> {
+        self.put_json(&format!("/v1/projects/{project}/plugins/{id}"), json!({ "enabled": enabled })).await
+    }
+
+    /// Switch a session's work mode; the next turn uses it.
+    pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
+        self.put_json(&format!("/v1/sessions/{session}/work-mode"), json!({ "work_mode": mode })).await
+    }
+
+    /// Change the work mode new sessions in a project start in.
+    pub async fn set_project_work_mode(&self, project: &ProjectId, mode: WorkMode) -> Result<Project, ClientError> {
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/projects/{project}"))))
+            .json(&json!({ "default_work_mode": mode }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    /// What the next turn would send to the model (`GET /v1/sessions/{id}/context`).
+    pub async fn session_context(&self, session: &SessionId) -> Result<SessionContext, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/context"))))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    async fn put_json<T: serde::de::DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url(path)))
+            .json(&body)
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
@@ -640,6 +705,7 @@ impl Transport for HttpSseTransport {
                     permission_mode: None,
                     expected_project_id: None,
                     locale: None,
+                    work_mode: None,
                 })
                 .await?;
                 Ok(())

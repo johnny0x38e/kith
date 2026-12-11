@@ -98,6 +98,8 @@ flowchart LR
 GET    /healthz                               **
 GET    /v1/version                            **  { protocol, plugin_api, version }
 GET    /v1/projects                              项目列表，按最近使用排序
+PATCH  /v1/projects/{id}                         改项目默认工作模式（K-158）
+PUT    /v1/projects/{pid}/plugins/{id}           设置 / 清除项目插件覆盖 { enabled: bool|null }
 POST   /v1/sessions                           **  CreateSession（可指定 expected_project_id 校验目录归属）
 GET    /v1/sessions                               列表（可按 project 过滤）
 GET    /v1/sessions/{id}                      **  快照（active branch 消息 + 状态）
@@ -108,7 +110,11 @@ GET    /v1/sessions/{id}/events               **  SSE，Last-Event-ID = seq
 POST   /v1/sessions/{id}/steer                    Steer（下个安全点插入）
 POST   /v1/sessions/{id}/interrupt            **
 POST   /v1/sessions/{id}/permissions/{pid}    **  ResolvePermission
-PUT    /v1/sessions/{id}/mode                     SetMode
+PUT    /v1/sessions/{id}/mode                     SetMode（权限模式）
+PUT    /v1/sessions/{id}/work-mode                切换工作模式（K-158）
+GET    /v1/sessions/{id}/context                  下一个 turn 的工具、提示词段、skills、插件和粗略 token 数
+GET    /v1/plugins?project=&work_mode=            插件列表，带全局 / 项目覆盖和生效状态
+PUT    /v1/plugins/{id}/global                    设置 / 清除全局覆盖（关时停进程，开时由 turn 按需启动）
 POST   /v1/sessions/{id}/compact                  手动压缩
 POST   /v1/sessions/{id}/fork                     从某 entry 分叉
 GET/PUT /v1/config, /v1/rules, /v1/memory/*, /v1/plugins/*
