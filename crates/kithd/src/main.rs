@@ -103,6 +103,9 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if kith_sandbox::args_request_helper() {
+        std::process::exit(kith_sandbox::run_helper());
+    }
     if std::env::args().nth(1).as_deref() == Some(kithd::plugins::MCP_HTTP_BRIDGE_ARG) {
         return kithd::plugins::run_mcp_http_bridge().await;
     }

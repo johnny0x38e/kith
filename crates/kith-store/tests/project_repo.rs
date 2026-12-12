@@ -66,3 +66,18 @@ fn registering_existing_root_keeps_identity_and_refreshes_last_use() {
     assert_eq!(repo.list().unwrap().len(), 1);
     assert!(repo.register(&ProjectId::new("one"), "/different", "Other", 30).is_err());
 }
+
+#[test]
+fn project_sandbox_override_round_trips() {
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    repo.create(&ProjectId::new("one"), "/projects/one", "One", 10).unwrap();
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().sandbox, None);
+    assert!(repo.set_sandbox_override(&ProjectId::new("one"), Some(false)).unwrap());
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().sandbox, Some(false));
+    assert!(repo.set_sandbox_override(&ProjectId::new("one"), Some(true)).unwrap());
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().sandbox, Some(true));
+    assert!(repo.set_sandbox_override(&ProjectId::new("one"), None).unwrap());
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().sandbox, None);
+    assert!(!repo.set_sandbox_override(&ProjectId::new("missing"), Some(true)).unwrap());
+}

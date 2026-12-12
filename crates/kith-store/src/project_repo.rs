@@ -35,7 +35,7 @@ impl<'a> ProjectRepository<'a> {
     pub fn get(&self, id: &ProjectId) -> Result<Option<Project>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, root_path, name, default_work_mode, created_at, last_used_at FROM projects WHERE id = ?1",
+                "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects WHERE id = ?1",
                 [id.as_str()],
                 project_row,
             )
@@ -46,7 +46,7 @@ impl<'a> ProjectRepository<'a> {
     pub fn get_by_root(&self, root_path: &str) -> Result<Option<Project>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, root_path, name, default_work_mode, created_at, last_used_at FROM projects WHERE root_path = ?1",
+                "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects WHERE root_path = ?1",
                 [root_path],
                 project_row,
             )
@@ -56,7 +56,7 @@ impl<'a> ProjectRepository<'a> {
 
     pub fn list(&self) -> Result<Vec<Project>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, root_path, name, default_work_mode, created_at, last_used_at FROM projects ORDER BY last_used_at DESC, id",
+            "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects ORDER BY last_used_at DESC, id",
         )?;
         let projects = stmt.query_map([], project_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(projects)
@@ -67,6 +67,18 @@ impl<'a> ProjectRepository<'a> {
         let count = self
             .conn
             .execute("UPDATE projects SET default_work_mode = ?1 WHERE id = ?2", params![mode.as_str(), id.as_str()])?;
+        Ok(count != 0)
+    }
+
+    /// `None` clears the override so the project follows the global sandbox switch.
+    pub fn set_sandbox_override(&self, id: &ProjectId, value: Option<bool>) -> Result<bool, StoreError> {
+        let text = match value {
+            None => None,
+            Some(true) => Some("on"),
+            Some(false) => Some("off"),
+        };
+        let count =
+            self.conn.execute("UPDATE projects SET sandbox_override = ?1 WHERE id = ?2", params![text, id.as_str()])?;
         Ok(count != 0)
     }
 
@@ -88,7 +100,19 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
                 rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
             })?
         },
-        created_at: row.get(4)?,
-        last_used_at: row.get(5)?,
+        sandbox: match row.get::<_, Option<String>>(4)? {
+            None => None,
+            Some(text) if text == "on" => Some(true),
+            Some(text) if text == "off" => Some(false),
+            Some(text) => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    4,
+                    rusqlite::types::Type::Text,
+                    format!("invalid sandbox override {text}").into(),
+                ));
+            }
+        },
+        created_at: row.get(5)?,
+        last_used_at: row.get(6)?,
     })
 }

@@ -112,6 +112,11 @@ enum Cmd {
         #[command(subcommand)]
         action: ProjectCmd,
     },
+    /// Show or change the OS sandbox for shell commands.
+    Sandbox {
+        #[command(subcommand)]
+        action: Option<SandboxCmd>,
+    },
     /// Daemon lifecycle (`start` / `stop` / `status`).
     Daemon {
         #[command(subcommand)]
@@ -258,10 +263,65 @@ enum ProjectCmd {
         id: String,
         mode: Option<WorkMode>,
     },
+    /// Show or set this project's sandbox override.
+    Sandbox {
+        id: String,
+        /// `on`, `off`, or `inherit`. Omit to show the current override.
+        setting: Option<ProjectSandboxArg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ProjectSandboxArg {
+    On,
+    Off,
+    Inherit,
+}
+
+impl From<ProjectSandboxArg> for kith_protocol::owner::ProjectSandboxSetting {
+    fn from(value: ProjectSandboxArg) -> Self {
+        match value {
+            ProjectSandboxArg::On => Self::On,
+            ProjectSandboxArg::Off => Self::Off,
+            ProjectSandboxArg::Inherit => Self::Inherit,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SandboxNetworkArg {
+    Restricted,
+    Enabled,
+}
+
+impl From<SandboxNetworkArg> for kith_protocol::owner::SandboxNetwork {
+    fn from(value: SandboxNetworkArg) -> Self {
+        match value {
+            SandboxNetworkArg::Restricted => Self::Restricted,
+            SandboxNetworkArg::Enabled => Self::Enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SandboxSwitchArg {
+    On,
+    Off,
+}
+
+#[derive(Subcommand, Debug)]
+enum SandboxCmd {
+    /// Turn the global sandbox on or off.
+    Set { value: SandboxSwitchArg },
+    /// Set whether sandboxed commands may use the network.
+    Network { value: SandboxNetworkArg },
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if kith_sandbox::args_request_helper() {
+        std::process::exit(kith_sandbox::run_helper());
+    }
     let cli = Cli::parse();
     let home = cli.home.unwrap_or_else(default_home);
     let token = resolve_token(cli.token, &home);
@@ -504,6 +564,53 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Project { action: ProjectCmd::Sandbox { id, setting } } => {
+            let client = HttpSseTransport::new(ep);
+            let project_id = ProjectId::new(id);
+            let result = match setting {
+                Some(setting) => client.set_project_sandbox(&project_id, setting.into()).await.map(Some),
+                None => client.list_projects().await.map(|all| all.into_iter().find(|p| p.id == project_id)),
+            };
+            match result {
+                Ok(Some(project)) => {
+                    let label = match project.sandbox {
+                        None => "inherit",
+                        Some(true) => "on",
+                        Some(false) => "off",
+                    };
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-project-sandbox",
+                        &[
+                            ("project", kith_i18n::FluentValue::from(project.id.as_str())),
+                            ("setting", kith_i18n::FluentValue::from(label)),
+                        ],
+                    );
+                    println!("{msg}");
+                    ExitCode::SUCCESS
+                }
+                Ok(None) => {
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-project-not-found",
+                        &[("project", kith_i18n::FluentValue::from(project_id.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+                Err(err) => {
+                    let rendered = kith::localize_client_error(locale, &err);
+                    let msg = kith_i18n::I18n::global().t_args(
+                        locale,
+                        "cli-error",
+                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                    );
+                    eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Sandbox { action } => handle_sandbox(action, &home, &ep, locale).await,
         Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
         Cmd::Plugin { action } => {
             let client = HttpSseTransport::new(ep);
@@ -700,6 +807,86 @@ async fn main() -> ExitCode {
                 print!("{}", report.format_text());
             }
             if report.has_failures() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+        }
+    }
+}
+
+async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
+    let client = HttpSseTransport::new(ep.clone());
+    let config = match client.owner_config().await {
+        Ok(config) => config,
+        Err(err) => {
+            let rendered = kith::localize_client_error(locale, &err);
+            let msg = kith_i18n::I18n::global().t_args(
+                locale,
+                "cli-error",
+                &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+            );
+            eprintln!("{msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut config = config;
+    let (key, args): (&str, Vec<(&str, String)>) = match action {
+        None => (
+            "cli-sandbox-status",
+            vec![
+                ("enabled", if config.sandbox.enabled { "on" } else { "off" }.to_owned()),
+                ("network", config.sandbox.network.as_str().to_owned()),
+            ],
+        ),
+        Some(SandboxCmd::Set { value }) => {
+            config.sandbox.enabled = matches!(value, SandboxSwitchArg::On);
+            if let Err(code) = save_sandbox(&client, &config, locale).await {
+                return code;
+            }
+            ("cli-sandbox-set", vec![("enabled", if config.sandbox.enabled { "on" } else { "off" }.to_owned())])
+        }
+        Some(SandboxCmd::Network { value }) => {
+            config.sandbox.network = value.into();
+            if let Err(code) = save_sandbox(&client, &config, locale).await {
+                return code;
+            }
+            ("cli-sandbox-network", vec![("network", config.sandbox.network.as_str().to_owned())])
+        }
+    };
+    let fluent: Vec<(&str, kith_i18n::FluentValue)> =
+        args.iter().map(|(name, value)| (*name, kith_i18n::FluentValue::from(value.as_str()))).collect();
+    println!("{}", kith_i18n::I18n::global().t_args(locale, key, &fluent));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home.to_path_buf());
+    let runtime = kith_sandbox::SandboxRuntime::from_prefs(
+        config.sandbox,
+        None,
+        kith_sandbox::discover_helper(),
+        Some(home.to_path_buf()),
+    );
+    let plan = kith_sandbox::plan_shell(
+        &runtime,
+        &cwd,
+        &cwd,
+        std::ffi::OsStr::new("sh"),
+        &[std::ffi::OsString::from("-c"), std::ffi::OsString::from("true")],
+    );
+    println!("{}", plan.status_line);
+    ExitCode::SUCCESS
+}
+
+async fn save_sandbox(
+    client: &HttpSseTransport,
+    config: &kith_protocol::owner::OwnerConfig,
+    locale: &str,
+) -> Result<(), ExitCode> {
+    match client.save_owner_config(config).await {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let rendered = kith::localize_client_error(locale, &err);
+            let msg = kith_i18n::I18n::global().t_args(
+                locale,
+                "cli-error",
+                &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+            );
+            eprintln!("{msg}");
+            Err(ExitCode::from(1))
         }
     }
 }

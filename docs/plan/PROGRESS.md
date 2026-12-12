@@ -3,15 +3,16 @@
 > 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
 > 接手先读下面的「当前状态」，再看 [`TASKS.md`](TASKS.md)。时间用 Asia/Singapore（UTC+8）。
 
-## 当前状态（2026-12-11）
+## 当前状态（2026-12-12）
 
 **在哪里**
 
 - **方向已定**（Johnny，2026-12-09，不再改变）：Kith 以编程为核心，办公通过可开关的插件兼顾；单用户；数据模型是 owner + 项目 + 会话，记忆分全局 / 项目两层；两个工作模式（编码模式默认、办公模式）是共享能力之上的过滤器。产品目标见 [ROADMAP §0](ROADMAP.md#0-产品目标)。
 - **代码**：M0、M1、M2 已完成，M3 基本完成。单用户 schema、仓库、协议、core、kithd 与两层记忆已联合改造；桌面和 Web 侧栏已按项目分组。
-- **任务数**：共 186 个，done 128、doing 0、todo 36、暂缓（blocked）11、已取消 11。
+- **任务数**：共 188 个，done 131、doing 0、todo 35、暂缓（blocked）11、已取消 11。
 - **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
 - **K-088 已完成**（`100ff9a`）：Auto 分类器支持独立模型与跨 provider；PR #7 三平台 CI 通过并已合入，真实模型验收待做。
+- **K-097–K-099 已完成**（`COMMIT_SHA`）：bash 按 Codex 的结构做 OS 沙箱。macOS Seatbelt、Linux Landlock + seccomp（可用时再套 bubblewrap）、Windows restricted token。新安装默认开启；机制不可用时仍执行并标明 unavailable。全局开关、项目覆盖、设置页、CLI 和 `kith doctor` 都已接入。关掉沙箱不跳过权限模式和 Auto 分类器。插件进程（K-180）和 Windows 网络强制（K-181）未做。
 - **K-160 已完成**（`df71aac`）：模型 ID 支持内含 `/`，三平台 CI 通过并已合入 main。
 - **K-161 已完成**（`5ecaa31`）：Command Code 聚合 provider、动态模型列表和设置界面已接入；PR #5 三平台 CI 通过并已合入，Johnny 反馈试用没有问题。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
@@ -25,10 +26,10 @@
 - **K-132–K-138、K-093 已完成**：权限规则持久化、文件路径边界、provider 与 API key、会话标题与归档、用量与费用、Windows PowerShell 与三平台 CI、Auto 降级、待审记忆界面均已接入并通过。
 - **K-079、K-084、K-119、K-139、K-140、K-141、K-142、K-143、K-144、K-145、K-146 已完成**：owner 口令登录、TLS 与设备令牌、插件热插拔与崩溃自动重启、文件改动检查点与撤销、Skills / 自定义 subagent / 斜杠命令、提问界面、手动压缩与会话分叉、`web_fetch` SSRF 防护、Anthropic prompt caching、密钥脱敏、滚动日志 / `kith doctor` / 稳定错误码均已接入。
 
-**下一步**（2026-12-11 Johnny 定了顺序，见 [ROADMAP §2.5](ROADMAP.md#25-2026-12-11-johnny-的决定)）
+**下一步**（2026-12-11 Johnny 定了顺序，沙箱已在 2026-12-12 完成；见 [ROADMAP §2.5](ROADMAP.md#25-2026-12-11-johnny-的决定)）
 
-1. **OS 沙箱**（K-097–K-099，Q7 由 M5 提前到 M4）；K-088 已合入，真实模型验收待做。
-2. **交互优化批次** K-170–K-177（侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关、思考模式设置）。K-176 记忆开关和 K-177 思考模式的设计先和 Johnny 确认再动手。
+1. **交互优化批次** K-170–K-177（侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关、思考模式设置）。K-176 记忆开关和 K-177 思考模式的设计先和 Johnny 确认再动手。K-088 的真实模型验收仍待做。
+2. 沙箱的后续：插件与 MCP 子进程（K-180）、Windows 网络强制和重解析点（K-181）。后台 shell（K-179）要走同一套沙箱。
 3. K-163 OpenRouter、K-164 OpenCode Zen / Go；然后是解除暂缓的 K-150 图片附件、K-154 完成通知，再往后是其余暂缓任务。
 4. K-158g（skills 开关）是 K-158 的第二批，顺序未定；M3 剩 K-061 内置终端（以后作为 K-171 的终端标签）和 K-070 UDS 监听（P2），排期靠后。
 
@@ -36,6 +37,20 @@
 
 - 2026-12-08：界面抽到 `kith-ui`，桌面和浏览器共用；记忆默认待审（Q10）；不引入 `KITH.md`，只读 `AGENTS.md` 和 `CLAUDE.md`（Q12）；M3 桌面端包含 Windows。`gpui-kit` 已精确锁定 `=0.13.0`。
 - 2026-12-09：`K-061` 做完整交互式 PTY 终端，VT 仿真选 `libghostty-vt`（包一层薄 trait），用户终端与 Agent `bash` 工具解耦，排期往后放。
+- 2026-12-12：OS 沙箱以 Codex（`640a5d9`）为蓝本；用户可全局开关，项目可覆盖；新安装默认开启，平台机制不可用时标明 unavailable 后仍执行命令。
+
+---
+
+## 2026-12-12
+
+### K-097–K-099：OS 沙箱（`COMMIT_SHA`）
+
+- bash 在权限判定之后套上 OS 沙箱。macOS 用 Seatbelt，Linux 用 Landlock + seccomp（bubblewrap 可用时套在外面），Windows 用 write-restricted token，Job Object 只负责进程结束时清理。
+- 决定：新安装默认开启。关掉之后命令与以前一样执行，状态写 `[sandbox] off`，权限模式和 Auto 分类器照常。机制不可用时仍执行，状态写 unavailable。
+- 可写范围是项目目录和临时目录。凭据目录的拒绝只在 Seatbelt 和 bubblewrap 上生效；只有 Landlock 时状态写明 read-all write-limited。Windows 不声称限制了网络。
+- 全局开关在 `config.toml`、`GET/PUT /v1/config`、设置页和 `kith sandbox`。项目覆盖在 `projects.sandbox_override`，空值继承全局。
+- 未做：插件和 MCP 子进程（K-180）、Windows 网络强制和重解析点（K-181）。后台 shell（K-179）以后必须走同一套沙箱。
+- 下一步：交互优化批次 K-170–K-177。
 
 ---
 

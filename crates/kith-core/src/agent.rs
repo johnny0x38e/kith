@@ -253,6 +253,8 @@ pub struct Agent {
     plugin_catalog_block: String,
     /// Prompt sections of effective eager plugins, placed after the work-mode section (K-158).
     pub plugin_prompt: String,
+    /// OS sandbox copied into each bash invocation. Off until the service fills it from settings.
+    pub sandbox: Arc<Mutex<kith_tools::SandboxRuntime>>,
 }
 
 impl Agent {
@@ -285,7 +287,12 @@ impl Agent {
             plugin_catalog: Arc::new(Vec::new()),
             plugin_catalog_block: String::new(),
             plugin_prompt: String::new(),
+            sandbox: Arc::new(Mutex::new(kith_tools::SandboxRuntime::off())),
         }
+    }
+
+    fn sandbox_runtime(&self) -> kith_tools::SandboxRuntime {
+        self.sandbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Replace the on-demand plugin catalog and its system prompt section.
@@ -1135,7 +1142,8 @@ impl Agent {
                     let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
                         .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
                         .with_read_tracker(session.read_tracker.clone())
-                        .with_todo_list(session.todo_list.clone());
+                        .with_todo_list(session.todo_list.clone())
+                        .with_sandbox(self.sandbox_runtime());
                     if let Some(broker) = self.wrapped_question_broker() {
                         ctx = ctx.with_question_broker(broker);
                     }
@@ -1724,7 +1732,8 @@ impl Agent {
         let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
             .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
             .with_read_tracker(session.read_tracker.clone())
-            .with_todo_list(session.todo_list.clone());
+            .with_todo_list(session.todo_list.clone())
+            .with_sandbox(self.sandbox_runtime());
         if let Some(broker) = self.wrapped_question_broker() {
             ctx = ctx.with_question_broker(broker);
         }

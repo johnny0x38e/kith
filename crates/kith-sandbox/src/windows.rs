@@ -1,0 +1,358 @@
+//! Windows write-restricted token plus a job object.
+//!
+//! `WRITE_RESTRICTED` consults the restricting SIDs only for write access. The
+//! restricting SID is a synthetic capability SID, not the user and not Everyone,
+//! so a write succeeds only where that SID was granted an ACE. Reads still use
+//! the user's token. Network traffic is not filtered here; the status line says so.
+//!
+//! Granting the ACE updates the directory's DACL and is left in place. The SID is
+//! not a real account, so other logons do not gain access through it.
+
+use crate::policy::HelperPolicy;
+use crate::winquote::quote_windows_arg;
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Security::ACL;
+use windows_sys::Win32::Security::AdjustTokenPrivileges;
+use windows_sys::Win32::Security::AllocateAndInitializeSid;
+use windows_sys::Win32::Security::Authorization::EXPLICIT_ACCESS_W;
+use windows_sys::Win32::Security::Authorization::GRANT_ACCESS;
+use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
+use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+use windows_sys::Win32::Security::Authorization::SetEntriesInAclW;
+use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
+use windows_sys::Win32::Security::Authorization::TRUSTEE_IS_SID;
+use windows_sys::Win32::Security::Authorization::TRUSTEE_IS_UNKNOWN;
+use windows_sys::Win32::Security::Authorization::TRUSTEE_W;
+use windows_sys::Win32::Security::CONTAINER_INHERIT_ACE;
+use windows_sys::Win32::Security::CreateRestrictedToken;
+use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+use windows_sys::Win32::Security::DuplicateTokenEx;
+use windows_sys::Win32::Security::FreeSid;
+use windows_sys::Win32::Security::LookupPrivilegeValueW;
+use windows_sys::Win32::Security::OBJECT_INHERIT_ACE;
+use windows_sys::Win32::Security::PSID;
+use windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED;
+use windows_sys::Win32::Security::SECURITY_IMPERSONATION_LEVEL;
+use windows_sys::Win32::Security::SID_AND_ATTRIBUTES;
+use windows_sys::Win32::Security::SID_IDENTIFIER_AUTHORITY;
+use windows_sys::Win32::Security::SecurityImpersonation;
+use windows_sys::Win32::Security::TOKEN_ADJUST_DEFAULT;
+use windows_sys::Win32::Security::TOKEN_ADJUST_PRIVILEGES;
+use windows_sys::Win32::Security::TOKEN_ASSIGN_PRIMARY;
+use windows_sys::Win32::Security::TOKEN_DUPLICATE;
+use windows_sys::Win32::Security::TOKEN_PRIVILEGES;
+use windows_sys::Win32::Security::TOKEN_QUERY;
+use windows_sys::Win32::Security::TOKEN_TYPE;
+use windows_sys::Win32::Security::TokenPrimary;
+use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
+use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_EXECUTE;
+use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
+use windows_sys::Win32::System::Console::GetStdHandle;
+use windows_sys::Win32::System::Console::STD_ERROR_HANDLE;
+use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
+use windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
+use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
+use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
+use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+use windows_sys::Win32::System::Threading::CreateProcessAsUserW;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+use windows_sys::Win32::System::Threading::INFINITE;
+use windows_sys::Win32::System::Threading::OpenProcessToken;
+use windows_sys::Win32::System::Threading::PROCESS_INFORMATION;
+use windows_sys::Win32::System::Threading::ResumeThread;
+use windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
+use windows_sys::Win32::System::Threading::STARTUPINFOW;
+use windows_sys::Win32::System::Threading::TerminateProcess;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+const DISABLE_MAX_PRIVILEGE: u32 = 0x1;
+const LUA_TOKEN: u32 = 0x4;
+const WRITE_RESTRICTED: u32 = 0x8;
+const DELETE_ACCESS: u32 = 0x0001_0000;
+
+struct RestrictedToken {
+    handle: HANDLE,
+    sid: PSID,
+}
+
+pub fn probe() -> io::Result<()> {
+    let token = create_token()?;
+    close_token(token);
+    Ok(())
+}
+
+pub fn run(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
+    let token = create_token()?;
+    let result = (|| {
+        for root in &policy.writable_roots {
+            if root.exists() {
+                grant_write(token.sid, root)?;
+            }
+        }
+        let _ = grant_write(token.sid, Path::new(r"\\.\NUL"));
+        spawn_restricted(token.handle, command, &policy.cwd)
+    })();
+    close_token(token);
+    result
+}
+
+fn close_token(token: RestrictedToken) {
+    // SAFETY: both handles were allocated by the calls in `create_token` and are not used again.
+    unsafe {
+        CloseHandle(token.handle);
+        FreeSid(token.sid);
+    }
+}
+
+fn create_token() -> io::Result<RestrictedToken> {
+    // SAFETY: the Win32 calls use handles this function opens and closes on failure.
+    // Pointers passed to the APIs are live stack or heap allocations that outlive the call.
+    unsafe {
+        let mut process_token: HANDLE = ptr::null_mut();
+        let access = TOKEN_DUPLICATE | TOKEN_QUERY;
+        if OpenProcessToken(GetCurrentProcess(), access, &mut process_token) == 0 {
+            return Err(win_err("OpenProcessToken"));
+        }
+        let mut primary: HANDLE = ptr::null_mut();
+        let desired =
+            TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_PRIVILEGES;
+        if DuplicateTokenEx(
+            process_token,
+            desired,
+            ptr::null(),
+            SecurityImpersonation as SECURITY_IMPERSONATION_LEVEL,
+            TokenPrimary as TOKEN_TYPE,
+            &mut primary,
+        ) == 0
+        {
+            CloseHandle(process_token);
+            return Err(win_err("DuplicateTokenEx"));
+        }
+        CloseHandle(process_token);
+
+        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 15] };
+        let mut sid: PSID = ptr::null_mut();
+        // S-1-15-3-19841984-1. Not a real logon; only our ACEs grant it access.
+        if AllocateAndInitializeSid(&authority, 3, 3, 19_841_984, 1, 0, 0, 0, 0, 0, &mut sid) == 0 {
+            CloseHandle(primary);
+            return Err(win_err("AllocateAndInitializeSid"));
+        }
+        let restrict = SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 };
+        let mut restricted: HANDLE = ptr::null_mut();
+        let flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED;
+        if CreateRestrictedToken(primary, flags, 0, ptr::null(), 0, ptr::null(), 1, &restrict, &mut restricted) == 0 {
+            FreeSid(sid);
+            CloseHandle(primary);
+            return Err(win_err("CreateRestrictedToken"));
+        }
+        CloseHandle(primary);
+        if let Err(err) = enable_traverse(restricted) {
+            FreeSid(sid);
+            CloseHandle(restricted);
+            return Err(err);
+        }
+        Ok(RestrictedToken { handle: restricted, sid })
+    }
+}
+
+fn enable_traverse(token: HANDLE) -> io::Result<()> {
+    // SAFETY: `token` is a live restricted token. The privilege name is a null-terminated
+    // UTF-16 literal and the privilege struct is fully initialized.
+    unsafe {
+        let name: Vec<u16> = "SeChangeNotifyPrivilege\0".encode_utf16().collect();
+        let mut luid = windows_sys::Win32::Foundation::LUID { LowPart: 0, HighPart: 0 };
+        if LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &mut luid) == 0 {
+            return Err(win_err("LookupPrivilegeValueW"));
+        }
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [windows_sys::Win32::Security::LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        if AdjustTokenPrivileges(token, 0, &privileges, 0, ptr::null_mut(), ptr::null_mut()) == 0 {
+            return Err(win_err("AdjustTokenPrivileges"));
+        }
+        if GetLastError() != ERROR_SUCCESS {
+            return Err(win_err("AdjustTokenPrivileges"));
+        }
+        Ok(())
+    }
+}
+
+fn grant_write(sid: PSID, path: &Path) -> io::Result<()> {
+    let wide = wide_path(path);
+    let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE_ACCESS | FILE_DELETE_CHILD;
+    let mut entries = vec![explicit(sid, access, 0)];
+    if path.is_dir() {
+        entries.push(explicit(sid, access, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE));
+    }
+    // SAFETY: `wide` and `entries` outlive the security calls. The returned descriptor is
+    // freed with LocalFree before this function returns.
+    unsafe {
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut descriptor: *mut core::ffi::c_void = ptr::null_mut();
+        let query = GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        );
+        if query != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("GetNamedSecurityInfoW failed ({query}) for {}", path.display())));
+        }
+        let mut new_dacl: *mut ACL = ptr::null_mut();
+        let merged = SetEntriesInAclW(entries.len() as u32, entries.as_mut_ptr(), dacl, &mut new_dacl);
+        if merged != ERROR_SUCCESS {
+            if !descriptor.is_null() {
+                LocalFree(descriptor as *mut _);
+            }
+            return Err(io::Error::other(format!("SetEntriesInAclW failed ({merged})")));
+        }
+        let set = SetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            new_dacl,
+            ptr::null_mut(),
+        );
+        if !new_dacl.is_null() {
+            LocalFree(new_dacl as *mut _);
+        }
+        if !descriptor.is_null() {
+            LocalFree(descriptor as *mut _);
+        }
+        if set != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("SetNamedSecurityInfoW failed ({set}) for {}", path.display())));
+        }
+        Ok(())
+    }
+}
+
+fn explicit(sid: PSID, access: u32, inheritance: u32) -> EXPLICIT_ACCESS_W {
+    EXPLICIT_ACCESS_W {
+        grfAccessPermissions: access,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: inheritance,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: ptr::null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid as *mut u16,
+        },
+    }
+}
+
+fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Result<i32> {
+    let mut parts = Vec::with_capacity(command.len());
+    for arg in command {
+        let text = arg.to_str().ok_or_else(|| io::Error::other("command argument is not UTF-8"))?;
+        parts.push(quote_windows_arg(text));
+    }
+    let mut cmdline = wide(&parts.join(" "));
+    let cwd_wide = wide_path(cwd);
+    let mut desktop: Vec<u16> = wide("winsta0\\default");
+    // SAFETY: the command line, cwd, and desktop buffers outlive CreateProcessAsUserW.
+    // Zeroed STARTUPINFOW and PROCESS_INFORMATION are valid empty C structs.
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.lpDesktop = desktop.as_mut_ptr();
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let created = CreateProcessAsUserW(
+            token,
+            ptr::null(),
+            cmdline.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+            CREATE_SUSPENDED,
+            ptr::null(),
+            cwd_wide.as_ptr(),
+            &si,
+            &mut pi,
+        );
+        if created == 0 {
+            return Err(win_err("CreateProcessAsUserW"));
+        }
+        let mut job_to_close: HANDLE = ptr::null_mut();
+        let job = CreateJobObjectW(ptr::null(), ptr::null());
+        if !job.is_null() {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                std::mem::size_of_val(&limits) as u32,
+            );
+            // A process that is already in a job may refuse a second one. The token still
+            // confines writes in that case, so keep going.
+            if set != 0 && AssignProcessToJobObject(job, pi.hProcess) != 0 {
+                job_to_close = job;
+            } else {
+                CloseHandle(job);
+            }
+        }
+        if ResumeThread(pi.hThread) == u32::MAX {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return Err(win_err("ResumeThread"));
+        }
+        let waited = WaitForSingleObject(pi.hProcess, INFINITE);
+        let mut code = 1u32;
+        if waited == WAIT_OBJECT_0 {
+            GetExitCodeProcess(pi.hProcess, &mut code);
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if !job_to_close.is_null() {
+            CloseHandle(job_to_close);
+        }
+        Ok(code as i32)
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn win_err(step: &str) -> io::Error {
+    // SAFETY: GetLastError reads thread-local state and has no pointer arguments.
+    let code = unsafe { GetLastError() };
+    io::Error::other(format!("{step} failed ({code})"))
+}

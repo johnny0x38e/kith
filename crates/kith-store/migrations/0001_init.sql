@@ -5,6 +5,7 @@ CREATE TABLE projects (
   root_path         TEXT NOT NULL UNIQUE,
   name              TEXT NOT NULL,
   default_work_mode TEXT NOT NULL DEFAULT 'coding' CHECK (default_work_mode IN ('coding','office')),
+  sandbox_override  TEXT CHECK (sandbox_override IS NULL OR sandbox_override IN ('on', 'off')),
   created_at        INTEGER NOT NULL,
   last_used_at      INTEGER NOT NULL
 );

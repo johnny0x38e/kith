@@ -35,15 +35,17 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    // 1. Healthy environment: all 5 checks pass.
+    // 1. Healthy environment: the five service checks pass. Sandbox may warn when the
+    // platform mechanism is missing; it must not fail the report.
     let ok_ep = Endpoint { base_url: url.clone(), token: Some(token.clone()) };
     let report = run_doctor(tmp.path(), &ok_ep).await;
     assert!(!report.has_failures(), "expected healthy doctor report, got:\n{}", report.format_text());
     for name in ["kithd", "port", "token", "provider_key", "database"] {
         assert_eq!(report.get(name).unwrap().status, CheckStatus::Ok, "check `{name}` failed");
     }
+    assert_ne!(report.get("sandbox").unwrap().status, CheckStatus::Fail);
 
-    // CLI binary `kith doctor --json` succeeds and outputs all 5 checks.
+    // CLI binary `kith doctor --json` succeeds and outputs all 6 checks.
     let url_clone = url.clone();
     let token_clone = token.clone();
     let home_clone = tmp.path().to_path_buf();
@@ -66,7 +68,7 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
     .unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(parsed["checks"].as_array().unwrap().len(), 5);
+    assert_eq!(parsed["checks"].as_array().unwrap().len(), 6);
 
     // 2. Wrong token fails auth check.
     let bad_ep = Endpoint { base_url: url.clone(), token: Some("wrong-token".into()) };

@@ -1,0 +1,29 @@
+# OS 沙箱（K-097–K-099）
+
+日期：2026-12-12（Asia/Singapore）。实现以 Codex `codex-rs` 提交 `640a5d9` 为蓝本（Apache-2.0）。借用的文件见仓库根目录 `NOTICE`。
+
+## 为什么单独一个 crate
+
+沙箱要调用 Landlock、seccomp 和 Windows token，这些调用是 `unsafe`。工作区其余 crate 禁止 `unsafe`。`kith-sandbox` 不参与 wasm 构建。`kith-tools` 只负责把策略变成要启动的命令；真正的限制发生在 helper 进程里，避免限制粘在 kithd 上。
+
+## 三个平台
+
+| 平台 | 机制 | 选择原因 |
+| --- | --- | --- |
+| macOS | `/usr/bin/sandbox-exec` 加 Seatbelt profile | 与 Codex 相同。profile 默认拒绝，可写根显式允许，凭据目录和 `.git` 的拒绝写在最后（后匹配优先）。 |
+| Linux | Landlock ABI V5 + seccomp；bubblewrap 可用时套在外面 | Landlock 不能从已允许的读权限里挖掉路径，所以只有它时读 `/` 是放开的，状态写 `read-all write-limited`。bubblewrap 能用 tmpfs 藏起凭据目录，并把 `.git` 只读挂上。用户命名空间不可用时不依赖 bubblewrap。 |
+| Windows | `CreateRestrictedToken` 的 `WRITE_RESTRICTED`，外加尽力而为的 Job Object | 不把用户 SID 放进 restricting SID，否则写限制失效。只授予可写根的写入 ACE。不提升权限时做不到网络过滤，状态写 `network not enforced`。符号链接和 junction 逃逸记在 K-181。 |
+
+`NotEnforced` 的 Landlock 规则集视为失败，不用「尽力而为」把进程放成无限制。探测成功之后、真正启动失败，把错误返回，不改成无沙箱。探测阶段就没有机制时，命令照常执行，输出第一行标明 unavailable。
+
+## 和权限的关系
+
+沙箱不代替权限模式，也不代替 Auto 分类器。`Manual` 仍会询问，`Auto` 仍会分类。关掉沙箱只是回到原来的 `sh -c` 或 `powershell.exe`。
+
+新安装没有 `config.toml` 时 `sandbox.enabled = true`。项目列为空表示继承这个全局值。
+
+## 还没做
+
+- 插件和 MCP 拉起的子进程（K-180）。
+- Windows 的网络强制和重解析点加固（K-181）。
+- 后台 shell（K-179）尚未实现；实现时必须走同一套策略。

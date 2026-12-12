@@ -34,6 +34,10 @@ pub(super) enum UiCmd {
         project: kith_protocol::ids::ProjectId,
         mode: kith_client::WorkMode,
     },
+    SetProjectSandbox {
+        project: kith_protocol::ids::ProjectId,
+        enabled: Option<bool>,
+    },
     RefreshPlugins {
         project: Option<kith_protocol::ids::ProjectId>,
         mode: Option<kith_client::WorkMode>,
@@ -327,6 +331,18 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         }
         UiCmd::SetProjectWorkMode { project, mode } => {
             match client.set_project_work_mode(&project, mode).await {
+                Ok(project) => out.send(UiUpdate::Project(project)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectSandbox { project, enabled } => {
+            let setting = match enabled {
+                None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
+                Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
+                Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
+            };
+            match client.set_project_sandbox(&project, setting).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
                 Err(err) => report_error(out, err),
             }

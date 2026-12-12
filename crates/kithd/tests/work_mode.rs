@@ -169,3 +169,39 @@ async fn project_default_work_mode_applies_to_new_sessions() {
         send_json(&app, Method::PATCH, &format!("/v1/projects/{}", first.project_id), Some(json!({}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn fresh_config_enables_sandbox_and_project_override_round_trips() {
+    let env = env(Arc::new(FakeProvider::new(vec![FakeOutcome::text("ok")])));
+    let app = app(&env);
+    let (status, body) = send_json(&app, Method::GET, "/v1/config", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["sandbox"]["enabled"], json!(true));
+    assert_eq!(body["sandbox"]["network"], json!("restricted"));
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{}", created.project_id),
+        Some(json!({ "sandbox": "off" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let project: Project = serde_json::from_value(body).unwrap();
+    assert_eq!(project.sandbox, Some(false));
+
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{}", created.project_id),
+        Some(json!({ "sandbox": "inherit" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let project: Project = serde_json::from_value(body).unwrap();
+    assert_eq!(project.sandbox, None);
+}

@@ -1,0 +1,68 @@
+//! One-line status prefixed to shell output and shown by `kith doctor`.
+
+use super::policy::BackendChoice;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkReport {
+    Restricted,
+    Enabled,
+    /// The filesystem sandbox is active and the network policy could not be applied.
+    NotEnforced,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusKind {
+    Off,
+    Unavailable { reason: String },
+    Active { backend: BackendChoice, network: NetworkReport, read_limited: bool },
+}
+
+pub fn status_line(kind: &StatusKind) -> String {
+    match kind {
+        StatusKind::Off => "[sandbox] off".to_owned(),
+        StatusKind::Unavailable { reason } => {
+            format!("[sandbox] unavailable ({reason}); command ran without OS sandbox")
+        }
+        StatusKind::Active { backend, network, read_limited } => {
+            let backend = match backend {
+                BackendChoice::Seatbelt => "macos seatbelt",
+                BackendChoice::Bubblewrap => "linux bubblewrap+landlock+seccomp",
+                BackendChoice::Landlock if *read_limited => "linux landlock+seccomp",
+                BackendChoice::Landlock => "linux landlock+seccomp, read-all write-limited",
+                BackendChoice::RestrictedToken => "windows restricted token",
+                BackendChoice::Auto => "sandbox",
+            };
+            let network = match network {
+                NetworkReport::Restricted => "network restricted",
+                NetworkReport::Enabled => "network enabled",
+                NetworkReport::NotEnforced => "network not enforced",
+            };
+            format!("[sandbox] on ({backend}, {network})")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_lines_name_the_backend_and_do_not_claim_a_gap_is_enforced() {
+        assert_eq!(status_line(&StatusKind::Off), "[sandbox] off");
+        let unavailable = status_line(&StatusKind::Unavailable { reason: "no landlock".into() });
+        assert!(unavailable.contains("unavailable") && unavailable.contains("without OS sandbox"));
+        let windows = status_line(&StatusKind::Active {
+            backend: BackendChoice::RestrictedToken,
+            network: NetworkReport::NotEnforced,
+            read_limited: false,
+        });
+        assert!(windows.contains("windows restricted token") && windows.contains("network not enforced"));
+        assert!(!windows.contains("network restricted"));
+        let landlock = status_line(&StatusKind::Active {
+            backend: BackendChoice::Landlock,
+            network: NetworkReport::Restricted,
+            read_limited: false,
+        });
+        assert!(landlock.contains("read-all write-limited") && landlock.contains("network restricted"));
+    }
+}

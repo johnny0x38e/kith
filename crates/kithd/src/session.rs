@@ -404,6 +404,7 @@ struct LiveSessionInputs {
     resumed: bool,
     rules: Vec<Rule>,
     max_checkpoint_turn: u32,
+    sandbox_override: Option<bool>,
 }
 
 struct TurnAgent {
@@ -415,7 +416,9 @@ struct TurnAgent {
 
 struct LiveSession {
     id: SessionId,
+    project_id: ProjectId,
     project_root: PathBuf,
+    kith_home: Option<PathBuf>,
     store: StoreHandle,
     hub: Arc<EventHub>,
     approvals: Arc<SessionApprover>,
@@ -433,6 +436,8 @@ struct LiveSession {
     /// Shared with `state.permissions` so a mode switch applies on the next evaluation even while
     /// a turn holds `state`.
     mode_slot: Arc<Mutex<PermissionMode>>,
+    /// Shared with `base_agent.sandbox`. Refreshed at turn start and when settings change.
+    sandbox_slot: Arc<Mutex<kith_sandbox::SandboxRuntime>>,
     /// Permission or work mode changes still waiting for an entry because a turn held `state`.
     pending_modes: Mutex<Vec<EntryKind>>,
     /// Work mode the next turn runs under (K-158); a switch never affects a running turn.
@@ -446,8 +451,33 @@ struct LiveSession {
 }
 
 impl LiveSession {
+    async fn refresh_sandbox(&self) {
+        let prefs = match self.kith_home.as_deref() {
+            Some(home) => crate::load_owner_config(home).map(|config| config.sandbox).unwrap_or_default(),
+            None => kith_protocol::owner::SandboxPrefs::default(),
+        };
+        let project_id = self.project_id.clone();
+        let Ok(project_override) = self
+            .store
+            .call(move |store| {
+                Ok(ProjectRepository::new(&store.conn).get(&project_id)?.and_then(|project| project.sandbox))
+            })
+            .await
+        else {
+            return;
+        };
+        let runtime = kith_sandbox::SandboxRuntime::from_prefs(
+            prefs,
+            project_override,
+            kith_sandbox::discover_helper(),
+            self.kith_home.clone(),
+        );
+        *self.sandbox_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = runtime;
+    }
+
     /// Build the agent for one turn (`announce = true`) or for a manual compaction.
     async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
+        self.refresh_sandbox().await;
         let mode = current_work_mode(self);
         if let Some(project) = state.project_id.as_ref() {
             self.plugins.discover_project(project, &self.project_root).await;
@@ -773,7 +803,18 @@ impl SessionManager {
             .await
             .map_err(|err| SessionError::Invalid(err.to_string()))?
             .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        self.refresh_live_sandboxes().await;
         Ok(saved)
+    }
+
+    async fn refresh_live_sandboxes(&self) {
+        let sessions: Vec<Arc<LiveSession>> = {
+            let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.values().cloned().collect()
+        };
+        for live in sessions {
+            live.refresh_sandbox().await;
+        }
     }
 
     pub fn new(store: StoreHandle, config: SessionManagerConfig) -> Self {
@@ -871,7 +912,7 @@ impl SessionManager {
         let requested_work_mode = params.work_mode;
         let session_config = config.clone();
         let now = now_ms();
-        let meta = self
+        let (meta, sandbox_override) = self
             .inner
             .store
             .call(move |s| {
@@ -899,7 +940,7 @@ impl SessionManager {
                 })?;
                 let meta = repo.get(&sid_create)?.ok_or(StoreError::NotFound("session"))?;
                 tx.commit()?;
-                Ok(meta)
+                Ok((meta, project.sandbox))
             })
             .await?;
 
@@ -915,6 +956,7 @@ impl SessionManager {
                 resumed: false,
                 rules,
                 max_checkpoint_turn: 0,
+                sandbox_override,
             },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1593,6 +1635,29 @@ impl SessionManager {
         Ok(project)
     }
 
+    /// Set or clear a project's sandbox override. `Inherit` follows the global switch.
+    pub async fn set_project_sandbox(
+        &self,
+        project_id: &ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    ) -> Result<kith_protocol::model::Project, SessionError> {
+        let pid = project_id.clone();
+        let value = setting.override_value();
+        let project = self
+            .inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if !repo.set_sandbox_override(&pid, value)? {
+                    return Err(StoreError::NotFound("project"));
+                }
+                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
+            })
+            .await?;
+        self.refresh_live_sandboxes().await;
+        Ok(project)
+    }
+
     /// What the next turn would send to the model: tool schemas, system prompt sections, skills,
     /// effective plugins, and rough token counts (K-158). Plugins that are effective but not
     /// running yet are listed with `running = false` and contribute nothing until a turn starts
@@ -1806,14 +1871,13 @@ impl SessionManager {
         let resumed = meta.leaf_entry_id.is_some();
         let rules = self.load_rules(&meta.project_id, &meta.id).await?;
         let project_id = meta.project_id.clone();
-        let project_root = self
+        let (project_root, sandbox_override) = self
             .inner
             .store
             .call(move |store| {
-                ProjectRepository::new(&store.conn)
-                    .get(&project_id)?
-                    .map(|project| PathBuf::from(project.root_path))
-                    .ok_or(StoreError::NotFound("project"))
+                let project =
+                    ProjectRepository::new(&store.conn).get(&project_id)?.ok_or(StoreError::NotFound("project"))?;
+                Ok((PathBuf::from(project.root_path), project.sandbox))
             })
             .await?;
         let candidate = self.build_live_session(
@@ -1821,7 +1885,7 @@ impl SessionManager {
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn },
+            LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn, sandbox_override },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
@@ -1864,7 +1928,8 @@ impl SessionManager {
         bare_model: String,
         inputs: LiveSessionInputs,
     ) -> Arc<LiveSession> {
-        let LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn } = inputs;
+        let LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn, sandbox_override } =
+            inputs;
         let hub = Arc::new(EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
@@ -1955,7 +2020,15 @@ impl SessionManager {
                 }
             },
         };
+        let kith_home = self.home();
+        let sandbox_slot = Arc::new(std::sync::Mutex::new(kith_sandbox::SandboxRuntime::from_prefs(
+            config.sandbox,
+            sandbox_override,
+            kith_sandbox::discover_helper(),
+            kith_home.clone(),
+        )));
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
+        agent.sandbox = Arc::clone(&sandbox_slot);
         agent.auto = classifier.map(|(provider, model)| {
             Arc::new(kith_core::permission::ProviderAutoApprover::new(provider, model))
                 as Arc<dyn kith_core::permission::AutoApprover>
@@ -2007,7 +2080,9 @@ impl SessionManager {
 
         Arc::new(LiveSession {
             id: meta.id.clone(),
+            project_id: meta.project_id.clone(),
             project_root,
+            kith_home,
             store: self.inner.store.clone(),
             hub,
             approvals,
@@ -2021,6 +2096,7 @@ impl SessionManager {
             control,
             state: tokio::sync::Mutex::new(state),
             mode_slot,
+            sandbox_slot,
             pending_modes: Mutex::new(Vec::new()),
             work_mode_slot: Mutex::new(meta.work_mode),
             announced_work_mode: Mutex::new(meta.work_mode),

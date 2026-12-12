@@ -11,22 +11,29 @@ use std::time::Duration;
 ///
 /// `assess` parses the command line with `tree-sitter-bash`, classifies every sub-command and
 /// output redirection, and reports the highest risk across the command.
-/// TODO(M5): OS sandbox (seatbelt / landlock / job objects; K-097..K-099).
+/// When the session sandbox is on, the same shell is started by the OS sandbox helper.
 pub struct BashTool;
 
-fn shell_command(command: &str) -> tokio::process::Command {
+fn shell_argv(command: &str) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
     #[cfg(windows)]
     {
-        let mut shell = tokio::process::Command::new("powershell.exe");
-        shell.args(["-NoProfile", "-NonInteractive", "-Command", command]);
-        shell
+        (
+            std::ffi::OsString::from("powershell.exe"),
+            ["-NoProfile", "-NonInteractive", "-Command", command].into_iter().map(std::ffi::OsString::from).collect(),
+        )
     }
     #[cfg(not(windows))]
     {
-        let mut shell = tokio::process::Command::new("sh");
-        shell.args(["-c", command]);
-        shell
+        (std::ffi::OsString::from("sh"), vec![std::ffi::OsString::from("-c"), std::ffi::OsString::from(command)])
     }
+}
+
+#[cfg(test)]
+fn shell_command(command: &str) -> tokio::process::Command {
+    let (program, args) = shell_argv(command);
+    let mut shell = tokio::process::Command::new(program);
+    shell.args(args);
+    shell
 }
 
 pub const MAX_BASH_OUTPUT_CHARS: usize = 30_000;
@@ -60,7 +67,10 @@ impl Tool for BashTool {
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let cmd = str_field(&input, "command")?;
         let timeout = Duration::from_millis(input.get("timeout_ms").and_then(Value::as_u64).unwrap_or(120_000));
-        let mut command = shell_command(cmd);
+        let (program, args) = shell_argv(cmd);
+        let plan = kith_sandbox::plan_shell(&ctx.sandbox, &ctx.project_root, &ctx.cwd, &program, &args);
+        let mut command = tokio::process::Command::new(plan.program);
+        command.args(&plan.args);
         let mut child = command
             .current_dir(&ctx.cwd)
             .kill_on_drop(true)
@@ -102,7 +112,10 @@ impl Tool for BashTool {
                         text
                     };
                     let code = status.code().unwrap_or(-1);
-                    Ok(ToolOutput { content: format!("{display}\n[exit {code}]"), is_error: !status.success() })
+                    Ok(ToolOutput {
+                        content: format!("{}\n{display}\n[exit {code}]", plan.status_line),
+                        is_error: !status.success(),
+                    })
                 }
             }
         }

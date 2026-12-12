@@ -611,9 +611,22 @@ impl HttpSseTransport {
 
     /// Change the work mode new sessions in a project start in.
     pub async fn set_project_work_mode(&self, project: &ProjectId, mode: WorkMode) -> Result<Project, ClientError> {
+        self.patch_project(project, json!({ "default_work_mode": mode })).await
+    }
+
+    /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.
+    pub async fn set_project_sandbox(
+        &self,
+        project: &ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    ) -> Result<Project, ClientError> {
+        self.patch_project(project, json!({ "sandbox": setting })).await
+    }
+
+    async fn patch_project(&self, project: &ProjectId, body: Value) -> Result<Project, ClientError> {
         let resp = self
             .with_auth(self.client.patch(self.url(&format!("/v1/projects/{project}"))))
-            .json(&json!({ "default_work_mode": mode }))
+            .json(&body)
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

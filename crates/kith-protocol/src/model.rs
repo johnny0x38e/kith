@@ -12,6 +12,9 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub default_work_mode: WorkMode,
+    /// `None` follows the global sandbox switch. `Some` is a project override.
+    #[serde(default)]
+    pub sandbox: Option<bool>,
     pub created_at: i64,
     pub last_used_at: i64,
 }
@@ -27,6 +30,7 @@ mod tests {
             root_path: "/repo".into(),
             name: "repo".into(),
             default_work_mode: WorkMode::Coding,
+            sandbox: None,
             created_at: 1,
             last_used_at: 2,
         };

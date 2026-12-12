@@ -1,13 +1,21 @@
 //! Pure owner-setting updates used by the settings page.
 
-use kith_protocol::owner::OwnerConfig;
+use kith_protocol::owner::{OwnerConfig, SandboxNetwork};
 use kith_protocol::permission::PermissionMode;
 
 /// Apply the settings page fields without dropping the rest of the owner configuration.
 #[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
-pub(super) fn updated_config(mut config: OwnerConfig, model: Option<String>, mode: PermissionMode) -> OwnerConfig {
+pub(super) fn updated_config(
+    mut config: OwnerConfig,
+    model: Option<String>,
+    mode: PermissionMode,
+    sandbox_enabled: bool,
+    sandbox_network: SandboxNetwork,
+) -> OwnerConfig {
     config.model.default = model;
     config.permissions.mode = mode;
+    config.sandbox.enabled = sandbox_enabled;
+    config.sandbox.network = sandbox_network;
     config
 }
 
@@ -24,10 +32,13 @@ mod tests {
             permissions: OwnerPermissions { mode: PermissionMode::Manual },
             ..OwnerConfig::default()
         };
-        let saved = updated_config(config, Some("provider/model".into()), PermissionMode::Plan);
+        let saved =
+            updated_config(config, Some("provider/model".into()), PermissionMode::Plan, false, SandboxNetwork::Enabled);
         assert_eq!(saved.locale.as_deref(), Some("zh-CN"));
         assert_eq!(saved.model.default.as_deref(), Some("provider/model"));
         assert_eq!(saved.model.compaction_model.as_deref(), Some("provider/summary"));
         assert_eq!(saved.permissions.mode, PermissionMode::Plan);
+        assert!(!saved.sandbox.enabled);
+        assert_eq!(saved.sandbox.network, SandboxNetwork::Enabled);
     }
 }

@@ -1,0 +1,21 @@
+Kith
+Copyright 2026 the Kith authors
+
+This product includes software developed by OpenAI and licensed under the
+Apache License, Version 2.0:
+
+  https://github.com/openai/codex
+  commit 640a5d9
+
+Adapted files:
+
+  crates/kith-sandbox/src/seatbelt_base_policy.sbpl
+    from codex-rs/sandboxing/src/seatbelt_base_policy.sbpl
+  crates/kith-sandbox/src/seatbelt_network_policy.sbpl
+    from codex-rs/sandboxing/src/seatbelt_network_policy.sbpl
+  crates/kith-sandbox/src/linux/landlock.rs
+    from the Landlock filesystem rules in codex-rs/sandboxing
+  crates/kith-sandbox/src/linux/seccomp.rs
+    from codex-rs/linux-sandbox/src/seccomp.rs
+
+Each borrowed file carries its own copyright header.

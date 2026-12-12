@@ -92,6 +92,9 @@ pub struct OwnerConfig {
     pub permissions: OwnerPermissions,
     #[serde(default, skip_serializing_if = "WebFetchPrefs::is_empty")]
     pub web_fetch: WebFetchPrefs,
+    /// OS sandbox for shell commands. Missing files and missing keys enable it.
+    #[serde(default)]
+    pub sandbox: SandboxPrefs,
 }
 
 /// Network allowlist settings for the built-in `web_fetch` tool.
@@ -115,6 +118,73 @@ impl WebFetchPrefs {
 pub struct OwnerPermissions {
     #[serde(default)]
     pub mode: PermissionMode,
+}
+
+/// Whether a sandboxed command may open IP sockets.
+///
+/// `Restricted` matches Codex workspace-write: local unix sockets stay available
+/// on Linux and macOS, and other network calls are denied. Windows cannot enforce
+/// this with an unelevated token; the status line says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxNetwork {
+    #[default]
+    Restricted,
+    Enabled,
+}
+
+impl SandboxNetwork {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Restricted => "restricted",
+            Self::Enabled => "enabled",
+        }
+    }
+}
+
+/// Global OS-sandbox switch. A fresh install enables it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxPrefs {
+    #[serde(default = "sandbox_enabled_default")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub network: SandboxNetwork,
+}
+
+fn sandbox_enabled_default() -> bool {
+    true
+}
+
+impl Default for SandboxPrefs {
+    fn default() -> Self {
+        Self { enabled: sandbox_enabled_default(), network: SandboxNetwork::Restricted }
+    }
+}
+
+impl SandboxPrefs {
+    /// A project override replaces the global switch. `None` inherits it.
+    pub fn effective(self, project_override: Option<bool>) -> bool {
+        project_override.unwrap_or(self.enabled)
+    }
+}
+
+/// Per-project sandbox choice sent to `PATCH /v1/projects/{id}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectSandboxSetting {
+    Inherit,
+    On,
+    Off,
+}
+
+impl ProjectSandboxSetting {
+    pub fn override_value(self) -> Option<bool> {
+        match self {
+            Self::Inherit => None,
+            Self::On => Some(true),
+            Self::Off => Some(false),
+        }
+    }
 }
 
 /// Memory settings shared by the global and project layers.
@@ -155,6 +225,11 @@ mod tests {
         assert!(!config.memory.auto_adopt);
         assert_eq!(config.memory.recall_limit, 8);
         assert_eq!(config.permissions.mode, PermissionMode::Manual);
+        assert!(config.sandbox.enabled);
+        assert_eq!(config.sandbox.network, SandboxNetwork::Restricted);
+        assert!(config.sandbox.effective(None));
+        assert!(!config.sandbox.effective(Some(false)));
+        assert!(SandboxPrefs { enabled: false, ..SandboxPrefs::default() }.effective(Some(true)));
     }
 
     #[test]

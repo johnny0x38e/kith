@@ -235,6 +235,15 @@ impl FetchSse {
         self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "default_work_mode": mode }))).await
     }
 
+    /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.
+    pub async fn set_project_sandbox(
+        &self,
+        project: &ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    ) -> Result<Project, ClientError> {
+        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "sandbox": setting }))).await
+    }
+
     pub async fn session_context(&self, session: &SessionId) -> Result<SessionContext, ClientError> {
         self.json("GET", &format!("/v1/sessions/{session}/context"), None).await
     }

@@ -128,6 +128,7 @@ mod tests {
             root_path: "/repo/a".into(),
             name: "a".into(),
             default_work_mode: Default::default(),
+            sandbox: None,
             created_at: 0,
             last_used_at: 0,
         };

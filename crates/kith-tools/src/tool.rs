@@ -119,6 +119,8 @@ pub struct ToolContext {
     pub todo_list: TodoStore,
     /// Optional interactive user-question bridge for `ask_user`.
     pub question_broker: Option<Arc<dyn UserQuestionBroker>>,
+    /// OS sandbox for process tools. Off unless the session turns it on.
+    pub sandbox: kith_sandbox::SandboxRuntime,
 }
 
 impl ToolContext {
@@ -132,7 +134,13 @@ impl ToolContext {
             read_tracker: ReadTracker::new(),
             todo_list: TodoStore::new(),
             question_broker: None,
+            sandbox: kith_sandbox::SandboxRuntime::off(),
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: kith_sandbox::SandboxRuntime) -> Self {
+        self.sandbox = sandbox;
+        self
     }
 
     pub fn with_project_root(mut self, root: PathBuf) -> Self {

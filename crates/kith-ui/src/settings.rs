@@ -8,6 +8,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_protocol::owner::SandboxNetwork;
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
@@ -24,6 +25,8 @@ pub(super) struct SettingsPage {
     pub(super) device_label: Entity<InputState>,
     pub(super) device_message: Option<String>,
     pub(super) error: Option<String>,
+    sandbox_enabled: bool,
+    sandbox_network: SandboxNetwork,
 }
 
 const WORK_MODES: [kith_client::WorkMode; 2] = [kith_client::WorkMode::Coding, kith_client::WorkMode::Office];
@@ -176,6 +179,8 @@ impl AppView {
             device_label,
             device_message: None,
             error: None,
+            sandbox_enabled: self.owner_config.sandbox.enabled,
+            sandbox_network: self.owner_config.sandbox.network,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         if needs_models && let Some(page) = &self.settings {
@@ -215,8 +220,13 @@ impl AppView {
         }) {
             page.error = Some(t("settings-invalid-model").to_string());
         } else {
-            let mut config =
-                updated_config(self.owner_config.clone(), (!spec.is_empty()).then(|| spec.to_owned()), page.mode);
+            let mut config = updated_config(
+                self.owner_config.clone(),
+                (!spec.is_empty()).then(|| spec.to_owned()),
+                page.mode,
+                page.sandbox_enabled,
+                page.sandbox_network,
+            );
             config.model.classifier_model = (!classifier.is_empty()).then(|| classifier.to_owned());
             if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(config)).is_err() {
                 page.error = Some(t("settings-link-closed").to_string());
@@ -252,6 +262,44 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings {
                             page.mode = mode;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut sandbox_switch = h_flex().gap_1().flex_wrap();
+        for (index, (enabled, key)) in
+            [(true, "settings-sandbox-on"), (false, "settings-sandbox-off")].into_iter().enumerate()
+        {
+            sandbox_switch = sandbox_switch.child(
+                Button::new(("sandbox-enabled", index))
+                    .small()
+                    .selected(page.sandbox_enabled == enabled)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.sandbox_enabled = enabled;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut sandbox_network = h_flex().gap_1().flex_wrap();
+        for (index, (network, key)) in [
+            (SandboxNetwork::Restricted, "settings-sandbox-network-restricted"),
+            (SandboxNetwork::Enabled, "settings-sandbox-network-enabled"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sandbox_network = sandbox_network.child(
+                Button::new(("sandbox-network", index))
+                    .small()
+                    .selected(page.sandbox_network == network)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.sandbox_network = network;
                         }
                         cx.notify();
                     })),
@@ -429,6 +477,10 @@ impl AppView {
             .child(Input::new(&page.classifier_model))
             .child(t("settings-default-mode"))
             .child(modes)
+            .child(div().font_semibold().child(t("settings-sandbox")))
+            .child(sandbox_switch)
+            .child(t("settings-sandbox-network"))
+            .child(sandbox_network)
             .child(div().font_semibold().child(t("settings-rules")))
             .child(saved_rules)
             .child(div().font_semibold().child(t("settings-devices")))
@@ -540,6 +592,23 @@ impl AppView {
                 );
             }
             body = body.child(div().font_semibold().child(t("settings-project-work-mode"))).child(row);
+            let current = project.sandbox;
+            let mut row = h_flex().gap_1().flex_wrap();
+            for (index, (value, key)) in TOGGLES.into_iter().enumerate() {
+                let project = project.id.clone();
+                row = row.child(
+                    Button::new(("project-sandbox", index)).small().selected(current == value).label(t(key)).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let cmd = UiCmd::SetProjectSandbox { project: project.clone(), enabled: value };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                );
+            }
+            body = body.child(div().font_semibold().child(t("settings-sandbox-project"))).child(row);
         }
         body = body.child(div().font_semibold().child(t("settings-plugins")));
         if self.plugins.is_empty() {

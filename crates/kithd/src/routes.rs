@@ -181,6 +181,9 @@ pub struct SetWorkModeResponse {
 pub struct UpdateProjectRequest {
     #[serde(default)]
     pub default_work_mode: Option<WorkMode>,
+    /// `inherit` clears the project override. Absent leaves it unchanged.
+    #[serde(default)]
+    pub sandbox: Option<kith_protocol::owner::ProjectSandboxSetting>,
 }
 
 /// Query parameters for `GET /v1/sessions`.
@@ -467,10 +470,17 @@ async fn update_project(
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
     let project_id = ProjectId::new(id);
-    let Some(mode) = req.default_work_mode else {
+    if req.default_work_mode.is_none() && req.sandbox.is_none() {
         return Err(ApiError::BadRequest("nothing to update".into()));
-    };
-    Ok(Json(state.sessions.set_project_work_mode(&project_id, mode).await?))
+    }
+    let mut project = None;
+    if let Some(mode) = req.default_work_mode {
+        project = Some(state.sessions.set_project_work_mode(&project_id, mode).await?);
+    }
+    if let Some(setting) = req.sandbox {
+        project = Some(state.sessions.set_project_sandbox(&project_id, setting).await?);
+    }
+    project.ok_or_else(|| ApiError::BadRequest("nothing to update".into())).map(Json)
 }
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {

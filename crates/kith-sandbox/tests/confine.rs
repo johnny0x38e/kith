@@ -1,0 +1,153 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use kith_sandbox::{BackendChoice, HelperPolicy, HelperStage};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn helper() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_kith-sandbox-helper"))
+}
+
+fn policy(project: PathBuf, network_restricted: bool, backend: BackendChoice) -> HelperPolicy {
+    HelperPolicy {
+        backend,
+        stage: HelperStage::Outer,
+        cwd: project.clone(),
+        project_root: project.clone(),
+        writable_roots: vec![project],
+        read_only_subpaths: Vec::new(),
+        mask_paths: Vec::new(),
+        network_restricted,
+    }
+}
+
+fn run(policy: &HelperPolicy, args: &[&str]) -> std::process::Output {
+    let json = serde_json::to_string(policy).unwrap();
+    let mut command = helper();
+    command.arg("--policy").arg(json).arg("--");
+    for arg in args {
+        command.arg(arg);
+    }
+    command.output().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_blocks_writes_outside_the_project_and_allows_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let outside_file = outside.join("nope");
+    let inside_file = project.join("ok");
+    let script = format!(
+        "echo nope > {} ; echo ok > {} ; test -r /etc/passwd",
+        shell_quote(&outside_file),
+        shell_quote(&inside_file)
+    );
+    let output = run(&policy(project, true, BackendChoice::Landlock), &["sh", "-c", &script]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(inside_file.is_file(), "inside write failed\nstdout:{stdout}\nstderr:{stderr}");
+    assert!(!outside_file.exists(), "outside write was not blocked\nstdout:{stdout}\nstderr:{stderr}");
+    assert!(output.status.success(), "read of /etc/passwd failed\nstdout:{stdout}\nstderr:{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_seccomp_blocks_connect_until_network_is_enabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    fs::create_dir(&project).unwrap();
+    let helper_bin = env!("CARGO_BIN_EXE_kith-sandbox-helper");
+
+    let blocked = run(&policy(project.clone(), true, BackendChoice::Landlock), &[helper_bin, "--connect-test"]);
+    let blocked_out = String::from_utf8_lossy(&blocked.stdout);
+    assert!(
+        blocked_out.contains("blocked"),
+        "expected connect to be denied, got {blocked_out} stderr {}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+
+    let allowed = run(&policy(project, false, BackendChoice::Landlock), &[helper_bin, "--connect-test"]);
+    let allowed_out = String::from_utf8_lossy(&allowed.stdout);
+    assert!(
+        allowed_out.contains("allowed") || allowed_out.contains("connected"),
+        "expected connect to pass the filter, got {allowed_out} stderr {}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_blocks_writes_outside_the_project_when_it_works() {
+    let probe = helper().arg("--probe").output().unwrap();
+    let text = String::from_utf8_lossy(&probe.stdout);
+    if !text.contains("bubblewrap") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let outside_file = outside.join("nope");
+    let inside_file = project.join("ok");
+    let script = format!("echo nope > {} ; echo ok > {}", shell_quote(&outside_file), shell_quote(&inside_file));
+    let output = run(&policy(project, true, BackendChoice::Bubblewrap), &["sh", "-c", &script]);
+    assert!(inside_file.is_file(), "stderr {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!outside_file.exists(), "bubblewrap allowed an outside write");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_blocks_writes_outside_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let outside_file = outside.join("nope");
+    let inside_file = project.join("ok");
+    let script = format!(
+        "echo nope > {} ; echo ok > {} ; test -r /etc/passwd",
+        shell_quote(&outside_file),
+        shell_quote(&inside_file)
+    );
+    let output = run(&policy(project, true, BackendChoice::Seatbelt), &["sh", "-c", &script]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(inside_file.is_file(), "inside write failed\n{stderr}");
+    assert!(!outside_file.exists(), "outside write was not blocked\n{stderr}");
+    assert!(output.status.success(), "read failed\n{stderr}");
+}
+
+#[cfg(windows)]
+#[test]
+fn restricted_token_blocks_writes_outside_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let outside_file = outside.join("nope.txt");
+    let inside_file = project.join("ok.txt");
+    let script = format!(
+        "Set-Content -LiteralPath '{}' -Value nope; Set-Content -LiteralPath '{}' -Value ok",
+        outside_file.display(),
+        inside_file.display()
+    );
+    let output = run(
+        &policy(project, true, BackendChoice::RestrictedToken),
+        &["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &script],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(inside_file.is_file(), "inside write failed\n{stderr}");
+    assert!(!outside_file.exists(), "outside write was not blocked\n{stderr}");
+}
+
+#[cfg(not(windows))]
+fn shell_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}

@@ -131,6 +131,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 | `limits`      | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                             |
 | `memory`      | `enabled`、`auto_adopt`                                                                                                                                |
 | `permissions` | 默认权限模式                                                                                                                                           |
+| `sandbox`     | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                 |
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
@@ -143,7 +144,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 | 表                                 | 关键列                                                                                                                                                         | 说明                                                                  |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `projects`                         | `id, root_path (UNIQUE), name, default_work_mode, created_at, last_used_at`                                                                                    | 一个代码目录；子目录和 worktree 的会话归到同一个项目（规则见 K-128）  |
+| `projects`                         | `id, root_path (UNIQUE), name, default_work_mode, sandbox_override, created_at, last_used_at`                                                                  | `sandbox_override` 为空则继承全局沙箱；`on` / `off` 覆盖。子目录和 worktree 归同一项目（K-128） |
 | `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 已加入                                         |
 | `entries`                          | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | `kind` 增加 `work_mode_change`（K-158）                               |
 | `session_events`                   | `session_id, seq, ts, payload`                                                                                                                                 | 不变                                                                  |

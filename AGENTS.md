@@ -20,7 +20,8 @@ Kith 是一个**以编程为核心**的 agent，**办公通过可开关的插件
 
 | crate             | 作用                                                                                                                                     |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型。**必须保持 wasm 可编**                                   |
+| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型、沙箱偏好。**必须保持 wasm 可编**                            |
+| `kith-sandbox`    | OS 沙箱策略和状态。macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token。不进 wasm。本 crate 允许 `unsafe`，工作区其余 crate 仍禁止 |
 | `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user                            |
 | `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                        |
 | `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
@@ -29,11 +30,11 @@ Kith 是一个**以编程为核心**的 agent，**办公通过可开关的插件
 | `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                    |
 | `kith-ui`         | 桌面和浏览器共用的 GPUI 视图。依赖 `kith-client`、`kith-protocol`、`kith-i18n`；`gpui` feature 默认关闭，打开后连 kithd                  |
 | `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                             |
-| `kith`            | CLI：`run`、`chat`、`daemon`、`plugin`                                                                                                   |
+| `kith`            | CLI：`run`、`chat`、`daemon`、`plugin`、`sandbox`、`doctor`                                                                              |
 | `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                     |
 | `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                   |
 
-依赖方向：`kith-protocol` 在最底层；`kith-core` 依赖 protocol、tools、plugin-api；`kithd` 依赖 core、store、plugin-api、i18n。新增 crate 前先看 `docs/architecture.md` §3。
+依赖方向：`kith-protocol` 在最底层；`kith-sandbox` 只依赖 protocol；`kith-tools` 依赖 sandbox；`kith-core` 依赖 protocol、tools、plugin-api；`kithd` 依赖 core、store、plugin-api、i18n、sandbox。新增 crate 前先看 `docs/architecture.md` §3。
 
 ## 3. 构建与测试
 

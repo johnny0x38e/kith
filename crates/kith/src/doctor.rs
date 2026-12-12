@@ -60,7 +60,7 @@ impl DoctorReport {
 /// Run diagnostic checks against `home` and `endpoint`.
 pub async fn run_doctor(home: &Path, endpoint: &Endpoint) -> DoctorReport {
     let client = HttpSseTransport::new(endpoint.clone());
-    let mut checks = Vec::with_capacity(5);
+    let mut checks = Vec::with_capacity(6);
 
     // 1. kithd reachability and version.
     let (daemon_up, daemon_check) = match client.version().await {
@@ -99,7 +99,60 @@ pub async fn run_doctor(home: &Path, endpoint: &Endpoint) -> DoctorReport {
     // 5. SQLite database integrity and accessibility.
     checks.push(check_database(home, &client, daemon_up, authed).await);
 
+    // 6. OS sandbox for shell commands. Unavailable is a warning, not a failure.
+    checks.push(check_sandbox(home, &client, authed).await);
+
     DoctorReport { checks }
+}
+
+async fn check_sandbox(home: &Path, client: &HttpSseTransport, authed: bool) -> DoctorCheck {
+    let prefs = if authed {
+        client.owner_config().await.map(|config| config.sandbox).unwrap_or_else(|_| local_sandbox_prefs(home))
+    } else {
+        local_sandbox_prefs(home)
+    };
+    if !prefs.enabled {
+        return DoctorCheck { name: "sandbox", status: CheckStatus::Warn, detail: "sandbox is off".into() };
+    }
+    let Some(helper) = kith_sandbox::discover_helper() else {
+        return DoctorCheck {
+            name: "sandbox",
+            status: CheckStatus::Warn,
+            detail: "sandbox is on, but the helper binary was not found; commands run without an OS sandbox".into(),
+        };
+    };
+    match kith_sandbox::probe_helper(&helper) {
+        Ok(backend) => DoctorCheck {
+            name: "sandbox",
+            status: CheckStatus::Ok,
+            detail: format!("sandbox is on ({})", sandbox_backend_name(backend)),
+        },
+        Err(err) => DoctorCheck {
+            name: "sandbox",
+            status: CheckStatus::Warn,
+            detail: format!(
+                "sandbox is on, but the platform mechanism is unavailable ({err}); commands run without an OS sandbox"
+            ),
+        },
+    }
+}
+
+fn local_sandbox_prefs(home: &Path) -> kith_protocol::owner::SandboxPrefs {
+    fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<kith_protocol::owner::OwnerConfig>(&text).ok())
+        .map(|config| config.sandbox)
+        .unwrap_or_default()
+}
+
+fn sandbox_backend_name(backend: kith_sandbox::BackendChoice) -> &'static str {
+    match backend {
+        kith_sandbox::BackendChoice::Auto => "auto",
+        kith_sandbox::BackendChoice::Landlock => "landlock",
+        kith_sandbox::BackendChoice::Bubblewrap => "bubblewrap",
+        kith_sandbox::BackendChoice::Seatbelt => "seatbelt",
+        kith_sandbox::BackendChoice::RestrictedToken => "restricted-token",
+    }
 }
 
 fn read_pid_hint(home: &Path) -> String {

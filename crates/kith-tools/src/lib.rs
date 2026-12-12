@@ -4,6 +4,7 @@ pub mod builtin;
 pub mod registry;
 pub mod tool;
 
+pub use kith_sandbox::SandboxRuntime;
 pub use registry::ToolRegistry;
 pub use tool::{
     ActionAssessment, ReadTracker, TodoStore, Tool, ToolContext, ToolError, ToolOutput, ToolSpec, UserQuestionBroker,
