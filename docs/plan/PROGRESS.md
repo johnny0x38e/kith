@@ -47,7 +47,7 @@
 
 - macOS 的 profile 不再写 `vnode-type PIPE`（`sandbox-exec` 把它当成未绑定变量）。可写根同时带上规范路径，覆盖 `/var` 到 `/private/var` 的符号链接。
 - Windows 的 restricting 列表改为合成 NT SID、登录 SID 和 Everyone。用户 SID 仍然不在列表里。`LUA_TOKEN` 被拒绝时去掉该标志再试一次。
-- 启动受限进程时先启用 `SeIncreaseQuotaPrivilege`，再调用 `CreateProcessAsUserW`。该调用返回 1314 时改用 `CreateProcessWithTokenW`（`SeImpersonatePrivilege`）。两种方式使用同一个 restricted token。
+- 受限进程不用 `LUA_TOKEN`（完整性级别下降后 `CreateProcessWithTokenW` 会拒绝访问）。`CreateProcessAsUserW` 返回 1314 时改用 `CreateProcessWithTokenW`。标准句柄或桌面打不开时去掉它们再启动，写入限制不变。
 
 ### K-097–K-099：OS 沙箱（PR #8）
 

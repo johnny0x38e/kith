@@ -142,9 +142,10 @@ fn restricted_token_blocks_writes_outside_the_project() {
         &policy(project, true, BackendChoice::RestrictedToken),
         &["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &script],
     );
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(inside_file.is_file(), "inside write failed\n{stderr}");
-    assert!(!outside_file.exists(), "outside write was not blocked\n{stderr}");
+    assert!(inside_file.is_file(), "inside write failed\nstdout:{stdout}\nstderr:{stderr}\nstatus:{}", output.status);
+    assert!(!outside_file.exists(), "outside write was not blocked\nstdout:{stdout}\nstderr:{stderr}");
 }
 
 #[cfg(not(windows))]

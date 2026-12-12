@@ -24,7 +24,6 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Foundation::DuplicateHandle;
-use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -68,9 +67,11 @@ use windows_sys::Win32::Security::SecurityImpersonation;
 use windows_sys::Win32::Security::SetTokenInformation;
 use windows_sys::Win32::Security::TOKEN_ADJUST_DEFAULT;
 use windows_sys::Win32::Security::TOKEN_ADJUST_PRIVILEGES;
+use windows_sys::Win32::Security::TOKEN_ADJUST_SESSIONID;
 use windows_sys::Win32::Security::TOKEN_ASSIGN_PRIMARY;
 use windows_sys::Win32::Security::TOKEN_DUPLICATE;
 use windows_sys::Win32::Security::TOKEN_GROUPS;
+use windows_sys::Win32::Security::TOKEN_IMPERSONATE;
 use windows_sys::Win32::Security::TOKEN_PRIVILEGES;
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::Security::TOKEN_TYPE;
@@ -91,6 +92,7 @@ use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
 use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
 use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 use windows_sys::Win32::System::Threading::CreateProcessAsUserW;
 use windows_sys::Win32::System::Threading::CreateProcessWithTokenW;
@@ -161,8 +163,13 @@ fn create_token() -> io::Result<RestrictedToken> {
             return Err(win_err("OpenProcessToken"));
         }
         let mut primary: HANDLE = ptr::null_mut();
-        let desired =
-            TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_PRIVILEGES;
+        let desired = TOKEN_ASSIGN_PRIMARY
+            | TOKEN_DUPLICATE
+            | TOKEN_QUERY
+            | TOKEN_IMPERSONATE
+            | TOKEN_ADJUST_DEFAULT
+            | TOKEN_ADJUST_PRIVILEGES
+            | TOKEN_ADJUST_SESSIONID;
         if DuplicateTokenEx(
             process_token,
             desired,
@@ -245,10 +252,11 @@ fn allocate_cap_sid() -> io::Result<PSID> {
 
 fn restrict_token(primary: HANDLE, entries: &mut [SID_AND_ATTRIBUTES]) -> io::Result<HANDLE> {
     // SAFETY: `primary` is a live primary token and `entries` outlives the call.
-    // A filtered token rejects LUA_TOKEN with ERROR_INVALID_PARAMETER (87); the
-    // write restriction does not depend on that flag, so try again without it.
+    // `LUA_TOKEN` lowers integrity. Creating that token from a higher-integrity
+    // process makes `CreateProcessWithTokenW` return access denied, and the write
+    // restriction does not need it. Use it only when the plain restricted token is rejected.
     unsafe {
-        let attempts = [DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED];
+        let attempts = [DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED, DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED];
         let mut last = 0u32;
         for flags in attempts {
             let mut restricted: HANDLE = ptr::null_mut();
@@ -446,6 +454,77 @@ fn grant_handle(sid: PSID, handle: HANDLE) -> io::Result<()> {
     }
 }
 
+fn start_suspended(
+    token: HANDLE,
+    cmdline: &mut [u16],
+    cwd: &[u16],
+    desktop: &mut [u16],
+) -> io::Result<PROCESS_INFORMATION> {
+    // (CreateProcessWithTokenW, inherit standard handles, pin the desktop, hide the console)
+    let attempts = [
+        (false, true, true, false),
+        (true, true, true, false),
+        (true, false, false, true),
+        (false, false, false, true),
+    ];
+    let mut failures = Vec::new();
+    // SAFETY: `token` is a live primary token. `cmdline`, `cwd`, and `desktop` outlive the calls.
+    unsafe {
+        for (with_token, inherit_stdio, use_desktop, no_window) in attempts {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            if inherit_stdio {
+                si.dwFlags = STARTF_USESTDHANDLES;
+                si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+                si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+            }
+            if use_desktop {
+                si.lpDesktop = desktop.as_mut_ptr();
+            }
+            let mut flags = CREATE_SUSPENDED;
+            if no_window {
+                flags |= CREATE_NO_WINDOW;
+            }
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let inherit = i32::from(inherit_stdio);
+            let created = if with_token {
+                CreateProcessWithTokenW(
+                    token,
+                    0,
+                    ptr::null(),
+                    cmdline.as_mut_ptr(),
+                    flags,
+                    ptr::null(),
+                    cwd.as_ptr(),
+                    &si,
+                    &mut pi,
+                )
+            } else {
+                CreateProcessAsUserW(
+                    token,
+                    ptr::null(),
+                    cmdline.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    inherit,
+                    flags,
+                    ptr::null(),
+                    cwd.as_ptr(),
+                    &si,
+                    &mut pi,
+                )
+            };
+            if created != 0 {
+                return Ok(pi);
+            }
+            let api = if with_token { "CreateProcessWithTokenW" } else { "CreateProcessAsUserW" };
+            failures.push(format!("{api} failed ({})", GetLastError()));
+        }
+    }
+    Err(io::Error::other(failures.join("; ")))
+}
+
 fn enable_spawn_privileges() {
     // Missing privileges are not fatal here. The create-process call reports which one is absent.
     for name in ["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege", "SeImpersonatePrivilege"] {
@@ -602,60 +681,17 @@ fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Resu
     let mut cmdline = wide(&parts.join(" "));
     let cwd_wide = wide_path(cwd);
     let mut desktop: Vec<u16> = wide("winsta0\\default");
-    // SAFETY: the command line, cwd, and desktop buffers outlive both create-process calls.
-    // Zeroed STARTUPINFOW and PROCESS_INFORMATION are valid empty C structs.
-    // `CreateProcessAsUserW` needs `SeIncreaseQuotaPrivilege`. A restricted token from the
-    // caller does not also need `SeAssignPrimaryTokenPrivilege`. Error 1314 means that
-    // privilege is still missing, so retry with `CreateProcessWithTokenW`, which needs
-    // `SeImpersonatePrivilege` instead. Both start the same restricted token.
+    // SAFETY: the command line, cwd, and desktop buffers outlive every create-process call.
+    // Each attempt uses this same restricted token. `CreateProcessAsUserW` needs
+    // `SeIncreaseQuotaPrivilege` and returns 1314 without `SeAssignPrimaryTokenPrivilege`.
+    // `CreateProcessWithTokenW` needs `SeImpersonatePrivilege` instead. Inheriting the
+    // interactive desktop or standard handles can return access denied when the token
+    // cannot open them, so those are dropped on a later attempt. The write restriction
+    // does not depend on either handle.
     unsafe {
         enable_spawn_privileges();
         mark_stdio_inheritable();
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.lpDesktop = desktop.as_mut_ptr();
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let created = CreateProcessAsUserW(
-            token,
-            ptr::null(),
-            cmdline.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            1,
-            CREATE_SUSPENDED,
-            ptr::null(),
-            cwd_wide.as_ptr(),
-            &si,
-            &mut pi,
-        );
-        if created == 0 {
-            let as_user = GetLastError();
-            if as_user != ERROR_PRIVILEGE_NOT_HELD {
-                return Err(io::Error::other(format!("CreateProcessAsUserW failed ({as_user})")));
-            }
-            pi = std::mem::zeroed();
-            let with_token = CreateProcessWithTokenW(
-                token,
-                0,
-                ptr::null(),
-                cmdline.as_mut_ptr(),
-                CREATE_SUSPENDED,
-                ptr::null(),
-                cwd_wide.as_ptr(),
-                &si,
-                &mut pi,
-            );
-            if with_token == 0 {
-                let second = GetLastError();
-                return Err(io::Error::other(format!(
-                    "CreateProcessAsUserW failed ({as_user}); CreateProcessWithTokenW failed ({second})"
-                )));
-            }
-        }
+        let pi = start_suspended(token, &mut cmdline, &cwd_wide, &mut desktop)?;
         let mut job_to_close: HANDLE = ptr::null_mut();
         let job = CreateJobObjectW(ptr::null(), ptr::null());
         if !job.is_null() {
