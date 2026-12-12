@@ -9,10 +9,11 @@ const NETWORK: &str = include_str!("seatbelt_network_policy.sbpl");
 pub fn profile(policy: &HelperPolicy) -> String {
     let mut out = String::new();
     out.push_str(BASE);
+    // SBPL has no PIPE vnode type; sandbox-exec reports it as an unbound variable.
+    // Reads everywhere, then writes only on the writable roots. Codex's profile
+    // does not add a pipe or socket vnode rule either.
     out.push_str("\n; reads everywhere, then writes only on the writable roots\n");
     out.push_str("(allow file-read*)\n");
-    out.push_str("(allow file-read* file-write* file-ioctl (vnode-type PIPE))\n");
-    out.push_str("(allow file-read* file-write* file-ioctl (vnode-type SOCKET))\n");
     for root in &policy.writable_roots {
         let path = sbpl_string(root);
         out.push_str(&format!("(allow file-write* (subpath \"{path}\"))\n"));
@@ -74,6 +75,7 @@ mod tests {
         assert!(read_at < write_at && write_at < deny_ssh && deny_ssh < deny_git);
         assert!(text.contains("(deny network*)"));
         assert!(!text.contains("(allow network*)\n"));
+        assert!(!text.contains("vnode-type PIPE"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
@@ -176,15 +176,49 @@ fn exec_bwrap(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
     }
 }
 
+/// Seatbelt matches the path after symlink resolution. `/var` is `/private/var`
+/// on macOS, so each rule lists the path we were given and its canonical form.
+#[cfg(target_os = "macos")]
+fn seatbelt_policy(policy: &HelperPolicy) -> HelperPolicy {
+    let mut prepared = policy.clone();
+    prepared.writable_roots = both_spellings(&prepared.writable_roots);
+    prepared.read_only_subpaths = both_spellings(&prepared.read_only_subpaths);
+    prepared.mask_paths = both_spellings(&prepared.mask_paths);
+    if let Ok(cwd) = prepared.cwd.canonicalize() {
+        prepared.cwd = cwd;
+    }
+    prepared
+}
+
+#[cfg(target_os = "macos")]
+fn both_spellings(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in paths {
+        push_unique(&mut out, path.clone());
+        if let Ok(canonical) = path.canonicalize() {
+            push_unique(&mut out, canonical);
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn push_unique(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if !out.iter().any(|existing| existing == &path) {
+        out.push(path);
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_seatbelt(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
     let exec = seatbelt::sandbox_exec();
     if !exec.is_file() {
         return Err(io::Error::other("sandbox-exec is not available"));
     }
+    let prepared = seatbelt_policy(policy);
     let mut profile_path = std::env::temp_dir();
     profile_path.push(format!("kith-seatbelt-{}.sb", std::process::id()));
-    std::fs::write(&profile_path, seatbelt::profile(policy))?;
+    std::fs::write(&profile_path, seatbelt::profile(&prepared))?;
     let code = spawn_with(
         |cmd| {
             cmd.arg("-f").arg(&profile_path).arg("--");
@@ -193,7 +227,7 @@ fn run_seatbelt(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> 
             }
         },
         exec,
-        &policy.cwd,
+        &prepared.cwd,
     );
     let _ = std::fs::remove_file(&profile_path);
     code

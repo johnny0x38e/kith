@@ -43,6 +43,11 @@
 
 ## 2026-12-12
 
+### K-097–K-099：Seatbelt profile 与 restricted token 修正
+
+- macOS 的 profile 不再写 `vnode-type PIPE`（`sandbox-exec` 把它当成未绑定变量）。可写根同时带上规范路径，覆盖 `/var` 到 `/private/var` 的符号链接。
+- Windows 的 restricting 列表改为合成 NT SID、登录 SID 和 Everyone。用户 SID 仍然不在列表里。`LUA_TOKEN` 被拒绝时去掉该标志再试一次。
+
 ### K-097–K-099：OS 沙箱（`8aca93e`）
 
 - bash 在权限判定之后套上 OS 沙箱。macOS 用 Seatbelt，Linux 用 Landlock + seccomp（bubblewrap 可用时套在外面），Windows 用 write-restricted token，Job Object 只负责进程结束时清理。

@@ -1,9 +1,15 @@
 //! Windows write-restricted token plus a job object.
 //!
-//! `WRITE_RESTRICTED` consults the restricting SIDs only for write access. The
-//! restricting SID is a synthetic capability SID, not the user and not Everyone,
-//! so a write succeeds only where that SID was granted an ACE. Reads still use
-//! the user's token. Network traffic is not filtered here; the status line says so.
+//! `WRITE_RESTRICTED` consults restricting SIDs only when the access includes a
+//! write, and that check is in addition to the normal token check. The
+//! restricting list is a synthetic NT SID (`S-1-5-21-...`), the logon SID, and
+//! Everyone. The user SID stays off the list: including it would allow every
+//! write the user can already make. A lone `S-1-15-3` capability SID makes
+//! `CreateRestrictedToken` return `ERROR_INVALID_PARAMETER`. The logon SID keeps
+//! the window station usable; Everyone is the keep-alive group the call expects.
+//! Neither has a write ACE on the user profile, so a file write still needs the
+//! ACE we add on a writable root. Reads use the normal token. Network traffic is
+//! not filtered here; the status line says so.
 //!
 //! Granting the ACE updates the directory's DACL and is left in place. The SID is
 //! not a real account, so other logons do not gain access through it.
@@ -17,9 +23,11 @@ use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::DuplicateHandle;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Security::ACL;
@@ -28,17 +36,24 @@ use windows_sys::Win32::Security::AllocateAndInitializeSid;
 use windows_sys::Win32::Security::Authorization::EXPLICIT_ACCESS_W;
 use windows_sys::Win32::Security::Authorization::GRANT_ACCESS;
 use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
+use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
 use windows_sys::Win32::Security::Authorization::SetEntriesInAclW;
 use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
+use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
 use windows_sys::Win32::Security::Authorization::TRUSTEE_IS_SID;
 use windows_sys::Win32::Security::Authorization::TRUSTEE_IS_UNKNOWN;
 use windows_sys::Win32::Security::Authorization::TRUSTEE_W;
 use windows_sys::Win32::Security::CONTAINER_INHERIT_ACE;
+use windows_sys::Win32::Security::CopySid;
 use windows_sys::Win32::Security::CreateRestrictedToken;
+use windows_sys::Win32::Security::CreateWellKnownSid;
 use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::Security::DuplicateTokenEx;
 use windows_sys::Win32::Security::FreeSid;
+use windows_sys::Win32::Security::GetLengthSid;
+use windows_sys::Win32::Security::GetTokenInformation;
 use windows_sys::Win32::Security::LookupPrivilegeValueW;
 use windows_sys::Win32::Security::OBJECT_INHERIT_ACE;
 use windows_sys::Win32::Security::PSID;
@@ -47,13 +62,17 @@ use windows_sys::Win32::Security::SECURITY_IMPERSONATION_LEVEL;
 use windows_sys::Win32::Security::SID_AND_ATTRIBUTES;
 use windows_sys::Win32::Security::SID_IDENTIFIER_AUTHORITY;
 use windows_sys::Win32::Security::SecurityImpersonation;
+use windows_sys::Win32::Security::SetTokenInformation;
 use windows_sys::Win32::Security::TOKEN_ADJUST_DEFAULT;
 use windows_sys::Win32::Security::TOKEN_ADJUST_PRIVILEGES;
 use windows_sys::Win32::Security::TOKEN_ASSIGN_PRIMARY;
 use windows_sys::Win32::Security::TOKEN_DUPLICATE;
+use windows_sys::Win32::Security::TOKEN_GROUPS;
 use windows_sys::Win32::Security::TOKEN_PRIVILEGES;
 use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::Security::TOKEN_TYPE;
+use windows_sys::Win32::Security::TokenDefaultDacl;
+use windows_sys::Win32::Security::TokenGroups;
 use windows_sys::Win32::Security::TokenPrimary;
 use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_EXECUTE;
@@ -86,6 +105,12 @@ const DISABLE_MAX_PRIVILEGE: u32 = 0x1;
 const LUA_TOKEN: u32 = 0x4;
 const WRITE_RESTRICTED: u32 = 0x8;
 const DELETE_ACCESS: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
+const WRITE_DAC: u32 = 0x0004_0000;
+const GENERIC_ALL: u32 = 0x1000_0000;
+const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+const WIN_WORLD_SID: i32 = 1;
+const SECURITY_MAX_SID_SIZE: usize = 68;
 
 struct RestrictedToken {
     handle: HANDLE,
@@ -107,6 +132,7 @@ pub fn run(policy: &HelperPolicy, command: &[OsString]) -> io::Result<i32> {
             }
         }
         let _ = grant_write(token.sid, Path::new(r"\\.\NUL"));
+        grant_stdio(token.sid);
         spawn_restricted(token.handle, command, &policy.cwd)
     })();
     close_token(token);
@@ -147,28 +173,272 @@ fn create_token() -> io::Result<RestrictedToken> {
         }
         CloseHandle(process_token);
 
-        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 15] };
-        let mut sid: PSID = ptr::null_mut();
-        // S-1-15-3-19841984-1. Not a real logon; only our ACEs grant it access.
-        if AllocateAndInitializeSid(&authority, 3, 3, 19_841_984, 1, 0, 0, 0, 0, 0, &mut sid) == 0 {
-            CloseHandle(primary);
-            return Err(win_err("AllocateAndInitializeSid"));
-        }
-        let restrict = SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 };
-        let mut restricted: HANDLE = ptr::null_mut();
-        let flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED;
-        if CreateRestrictedToken(primary, flags, 0, ptr::null(), 0, ptr::null(), 1, &restrict, &mut restricted) == 0 {
-            FreeSid(sid);
-            CloseHandle(primary);
-            return Err(win_err("CreateRestrictedToken"));
-        }
+        let sid = match allocate_cap_sid() {
+            Ok(sid) => sid,
+            Err(err) => {
+                CloseHandle(primary);
+                return Err(err);
+            }
+        };
+        let mut logon = match logon_sid(primary) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                FreeSid(sid);
+                CloseHandle(primary);
+                return Err(err);
+            }
+        };
+        let mut everyone = match world_sid() {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                FreeSid(sid);
+                CloseHandle(primary);
+                return Err(err);
+            }
+        };
+        // Order matches the known-good call: synthetic SID, logon SID, Everyone.
+        let mut entries = [
+            SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0 },
+            SID_AND_ATTRIBUTES { Sid: logon.as_mut_ptr().cast(), Attributes: 0 },
+            SID_AND_ATTRIBUTES { Sid: everyone.as_mut_ptr().cast(), Attributes: 0 },
+        ];
+        let restricted = match restrict_token(primary, &mut entries) {
+            Ok(handle) => handle,
+            Err(err) => {
+                FreeSid(sid);
+                CloseHandle(primary);
+                return Err(err);
+            }
+        };
         CloseHandle(primary);
+        if let Err(err) = set_default_dacl(restricted, logon.as_mut_ptr().cast()) {
+            FreeSid(sid);
+            CloseHandle(restricted);
+            return Err(err);
+        }
         if let Err(err) = enable_traverse(restricted) {
             FreeSid(sid);
             CloseHandle(restricted);
             return Err(err);
         }
         Ok(RestrictedToken { handle: restricted, sid })
+    }
+}
+
+fn allocate_cap_sid() -> io::Result<PSID> {
+    // S-1-5-21-19841984-1-1-1. Domain-shaped, not a real account, and not an
+    // AppContainer capability SID. Only the ACEs we add grant it access.
+    // SAFETY: the SID is freed with FreeSid by the caller.
+    unsafe {
+        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 5] };
+        let mut sid: PSID = ptr::null_mut();
+        if AllocateAndInitializeSid(&authority, 5, 21, 19_841_984, 1, 1, 1, 0, 0, 0, &mut sid) == 0 {
+            return Err(win_err("AllocateAndInitializeSid"));
+        }
+        Ok(sid)
+    }
+}
+
+fn restrict_token(primary: HANDLE, entries: &mut [SID_AND_ATTRIBUTES]) -> io::Result<HANDLE> {
+    // SAFETY: `primary` is a live primary token and `entries` outlives the call.
+    // A filtered token rejects LUA_TOKEN with ERROR_INVALID_PARAMETER (87); the
+    // write restriction does not depend on that flag, so try again without it.
+    unsafe {
+        let attempts = [DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED];
+        let mut last = 0u32;
+        for flags in attempts {
+            let mut restricted: HANDLE = ptr::null_mut();
+            if CreateRestrictedToken(
+                primary,
+                flags,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                entries.len() as u32,
+                entries.as_mut_ptr(),
+                &mut restricted,
+            ) != 0
+            {
+                return Ok(restricted);
+            }
+            last = GetLastError();
+            if last != 87 {
+                break;
+            }
+        }
+        Err(io::Error::other(format!("CreateRestrictedToken failed ({last})")))
+    }
+}
+
+fn logon_sid(token: HANDLE) -> io::Result<Vec<u8>> {
+    // SAFETY: `token` has TOKEN_QUERY. SID bytes are copied out of the group buffer
+    // before that buffer is dropped.
+    unsafe {
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenGroups, ptr::null_mut(), 0, &mut needed);
+        if !(4..=1_048_576).contains(&needed) {
+            return Err(io::Error::other("token has no group list"));
+        }
+        let mut buffer = vec![0u8; needed as usize];
+        if GetTokenInformation(token, TokenGroups, buffer.as_mut_ptr().cast(), needed, &mut needed) == 0 {
+            return Err(win_err("GetTokenInformation"));
+        }
+        let usable = (needed as usize).min(buffer.len());
+        let count = u32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
+        let offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+        let stride = std::mem::size_of::<SID_AND_ATTRIBUTES>();
+        let limit = usable.saturating_sub(offset) / stride;
+        for index in 0..count.min(limit) {
+            let start = offset + index * stride;
+            let entry = std::ptr::read_unaligned(buffer[start..].as_ptr().cast::<SID_AND_ATTRIBUTES>());
+            if entry.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID && !entry.Sid.is_null() {
+                return copy_sid(entry.Sid);
+            }
+        }
+        Err(io::Error::other("logon SID is not on the token"))
+    }
+}
+
+fn world_sid() -> io::Result<Vec<u8>> {
+    // SAFETY: the buffer is sized by the first call and written by the second.
+    unsafe {
+        let mut size = 0u32;
+        CreateWellKnownSid(WIN_WORLD_SID, ptr::null_mut(), ptr::null_mut(), &mut size);
+        if size == 0 || size as usize > SECURITY_MAX_SID_SIZE {
+            return Err(win_err("CreateWellKnownSid"));
+        }
+        let mut buf = vec![0u8; size as usize];
+        if CreateWellKnownSid(WIN_WORLD_SID, ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) == 0 {
+            return Err(win_err("CreateWellKnownSid"));
+        }
+        Ok(buf)
+    }
+}
+
+fn copy_sid(sid: PSID) -> io::Result<Vec<u8>> {
+    // SAFETY: `sid` is a live SID. The copy is a fresh buffer the caller owns.
+    unsafe {
+        let len = GetLengthSid(sid) as usize;
+        if len == 0 || len > SECURITY_MAX_SID_SIZE {
+            return Err(io::Error::other("invalid SID length"));
+        }
+        let mut buf = vec![0u8; len];
+        if CopySid(len as u32, buf.as_mut_ptr().cast(), sid) == 0 {
+            return Err(win_err("CopySid"));
+        }
+        Ok(buf)
+    }
+}
+
+fn set_default_dacl(token: HANDLE, logon: PSID) -> io::Result<()> {
+    // Objects the child creates stay inside this logon. Owner Rights blocks the
+    // implicit WRITE_DAC the owner would otherwise keep.
+    // SAFETY: both SIDs outlive SetEntriesInAclW, which copies them into the ACL.
+    unsafe {
+        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 3] };
+        let mut owner_rights: PSID = ptr::null_mut();
+        if AllocateAndInitializeSid(&authority, 1, 4, 0, 0, 0, 0, 0, 0, 0, &mut owner_rights) == 0 {
+            return Err(win_err("AllocateAndInitializeSid"));
+        }
+        let mut entries = [explicit(logon, GENERIC_ALL, 0), explicit(owner_rights, READ_CONTROL, 0)];
+        let mut new_dacl: *mut ACL = ptr::null_mut();
+        let merged = SetEntriesInAclW(entries.len() as u32, entries.as_mut_ptr(), ptr::null_mut(), &mut new_dacl);
+        FreeSid(owner_rights);
+        if merged != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("SetEntriesInAclW failed ({merged})")));
+        }
+        #[repr(C)]
+        struct TokenDefaultDaclInfo {
+            default_dacl: *mut ACL,
+        }
+        let mut info = TokenDefaultDaclInfo { default_dacl: new_dacl };
+        let ok = SetTokenInformation(
+            token,
+            TokenDefaultDacl,
+            (&mut info as *mut TokenDefaultDaclInfo).cast(),
+            std::mem::size_of::<TokenDefaultDaclInfo>() as u32,
+        );
+        if !new_dacl.is_null() {
+            LocalFree(new_dacl.cast());
+        }
+        if ok == 0 {
+            return Err(win_err("SetTokenInformation"));
+        }
+        Ok(())
+    }
+}
+
+fn grant_stdio(sid: PSID) {
+    // SAFETY: the standard-handle values are only passed to security calls when they
+    // are neither null nor INVALID_HANDLE_VALUE.
+    unsafe {
+        for standard in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(standard);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            if grant_handle(sid, handle).is_err() {
+                let mut writable: HANDLE = ptr::null_mut();
+                let access = WRITE_DAC | READ_CONTROL;
+                if DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &mut writable, access, 0, 0) != 0
+                    && !writable.is_null()
+                {
+                    let _ = grant_handle(sid, writable);
+                    CloseHandle(writable);
+                }
+            }
+        }
+    }
+}
+
+fn grant_handle(sid: PSID, handle: HANDLE) -> io::Result<()> {
+    // SAFETY: `handle` is a live kernel object and `sid` outlives the ACL update.
+    unsafe {
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut descriptor: *mut core::ffi::c_void = ptr::null_mut();
+        let query = GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        );
+        if query != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("GetSecurityInfo failed ({query})")));
+        }
+        let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE_ACCESS;
+        let mut entries = [explicit(sid, access, 0)];
+        let mut new_dacl: *mut ACL = ptr::null_mut();
+        let merged = SetEntriesInAclW(1, entries.as_mut_ptr(), dacl, &mut new_dacl);
+        if merged != ERROR_SUCCESS {
+            if !descriptor.is_null() {
+                LocalFree(descriptor.cast());
+            }
+            return Err(io::Error::other(format!("SetEntriesInAclW failed ({merged})")));
+        }
+        let set = SetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            new_dacl,
+            ptr::null_mut(),
+        );
+        if !new_dacl.is_null() {
+            LocalFree(new_dacl.cast());
+        }
+        if !descriptor.is_null() {
+            LocalFree(descriptor.cast());
+        }
+        if set != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("SetSecurityInfo failed ({set})")));
+        }
+        Ok(())
     }
 }
 

@@ -384,7 +384,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | macOS | `/usr/bin/sandbox-exec` 的 Seatbelt profile | 默认拒绝；项目和临时目录可写；其余只读；凭据目录和 `.git` 的拒绝规则写在最后（后匹配优先） | 没有 `sandbox-exec` 时命令照常跑，状态是 unavailable |
 | Linux | 探测到 bubblewrap 且用户命名空间可用时：bwrap + 内部 Landlock + seccomp。否则只有 Landlock + seccomp | bwrap 能藏起 `~/.ssh`、`~/.kith` 等目录，并把项目 `.git` 只读挂上。Landlock 允许读 `/`，只给可写根写权限 | Landlock 规则集 `NotEnforced` 则 helper 失败。探测阶段就不可用时，命令照常跑并标明 unavailable。Landlock 路径的状态写 `read-all write-limited` |
-| Windows | `CreateRestrictedToken`（`WRITE_RESTRICTED`）加尽力而为的 Job Object（`KILL_ON_JOB_CLOSE`） | 只给可写根授予写入 ACE；读仍走原 token | 不提升权限时做不到网络限制，状态写 `network not enforced`，命令仍然执行。符号链接和 junction 逃逸记在 K-181 |
+| Windows | `CreateRestrictedToken`（`WRITE_RESTRICTED`）加尽力而为的 Job Object（`KILL_ON_JOB_CLOSE`） | 只给可写根授予写入 ACE；读仍走原 token。restricting 列表是合成 NT SID、登录 SID 和 Everyone，不含用户 SID | 不提升权限时做不到网络限制，状态写 `network not enforced`，命令仍然执行。符号链接和 junction 逃逸记在 K-181 |
 
 可写根：项目目录、会话工作目录、系统临时目录，以及平台上的 `/tmp`、`/dev/shm`、`/private/tmp`。掩码路径（仅 bwrap 和 Seatbelt）：`KITH_HOME`、`~/.ssh`、`~/.aws`、`~/.azure`、`~/.kube`、`~/.config/gh`、`~/.config/gcloud`。掩码路径如果是可写根的祖先就跳过，避免把项目藏起来。
 
