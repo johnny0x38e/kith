@@ -24,11 +24,14 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Foundation::DuplicateHandle;
+use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::HANDLE_FLAG_INHERIT;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::SetHandleInformation;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Security::ACL;
 use windows_sys::Win32::Security::AdjustTokenPrivileges;
@@ -90,6 +93,7 @@ use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
 use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
 use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 use windows_sys::Win32::System::Threading::CreateProcessAsUserW;
+use windows_sys::Win32::System::Threading::CreateProcessWithTokenW;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::System::Threading::INFINITE;
@@ -442,6 +446,57 @@ fn grant_handle(sid: PSID, handle: HANDLE) -> io::Result<()> {
     }
 }
 
+fn enable_spawn_privileges() {
+    // Missing privileges are not fatal here. The create-process call reports which one is absent.
+    for name in ["SeIncreaseQuotaPrivilege", "SeAssignPrimaryTokenPrivilege", "SeImpersonatePrivilege"] {
+        let _ = enable_process_privilege(name);
+    }
+}
+
+fn enable_process_privilege(name: &str) -> io::Result<()> {
+    // SAFETY: the process token is closed before return. The privilege name is null-terminated.
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        let access = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+        if OpenProcessToken(GetCurrentProcess(), access, &mut token) == 0 {
+            return Err(win_err("OpenProcessToken"));
+        }
+        let wide = wide(name);
+        let mut luid = windows_sys::Win32::Foundation::LUID { LowPart: 0, HighPart: 0 };
+        if LookupPrivilegeValueW(ptr::null(), wide.as_ptr(), &mut luid) == 0 {
+            CloseHandle(token);
+            return Err(win_err("LookupPrivilegeValueW"));
+        }
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [windows_sys::Win32::Security::LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        let adjusted = AdjustTokenPrivileges(token, 0, &privileges, 0, ptr::null_mut(), ptr::null_mut());
+        let err = GetLastError();
+        CloseHandle(token);
+        if adjusted == 0 || err != ERROR_SUCCESS {
+            return Err(io::Error::other(format!("AdjustTokenPrivileges failed ({err}) for {name}")));
+        }
+        Ok(())
+    }
+}
+
+fn mark_stdio_inheritable() {
+    // SAFETY: standard handles are passed on only when they are real handles.
+    unsafe {
+        for standard in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(standard);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        }
+    }
+}
+
 fn enable_traverse(token: HANDLE) -> io::Result<()> {
     // SAFETY: `token` is a live restricted token. The privilege name is a null-terminated
     // UTF-16 literal and the privilege struct is fully initialized.
@@ -547,9 +602,15 @@ fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Resu
     let mut cmdline = wide(&parts.join(" "));
     let cwd_wide = wide_path(cwd);
     let mut desktop: Vec<u16> = wide("winsta0\\default");
-    // SAFETY: the command line, cwd, and desktop buffers outlive CreateProcessAsUserW.
+    // SAFETY: the command line, cwd, and desktop buffers outlive both create-process calls.
     // Zeroed STARTUPINFOW and PROCESS_INFORMATION are valid empty C structs.
+    // `CreateProcessAsUserW` needs `SeIncreaseQuotaPrivilege`. A restricted token from the
+    // caller does not also need `SeAssignPrimaryTokenPrivilege`. Error 1314 means that
+    // privilege is still missing, so retry with `CreateProcessWithTokenW`, which needs
+    // `SeImpersonatePrivilege` instead. Both start the same restricted token.
     unsafe {
+        enable_spawn_privileges();
+        mark_stdio_inheritable();
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         si.dwFlags = STARTF_USESTDHANDLES;
@@ -572,7 +633,28 @@ fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Resu
             &mut pi,
         );
         if created == 0 {
-            return Err(win_err("CreateProcessAsUserW"));
+            let as_user = GetLastError();
+            if as_user != ERROR_PRIVILEGE_NOT_HELD {
+                return Err(io::Error::other(format!("CreateProcessAsUserW failed ({as_user})")));
+            }
+            pi = std::mem::zeroed();
+            let with_token = CreateProcessWithTokenW(
+                token,
+                0,
+                ptr::null(),
+                cmdline.as_mut_ptr(),
+                CREATE_SUSPENDED,
+                ptr::null(),
+                cwd_wide.as_ptr(),
+                &si,
+                &mut pi,
+            );
+            if with_token == 0 {
+                let second = GetLastError();
+                return Err(io::Error::other(format!(
+                    "CreateProcessAsUserW failed ({as_user}); CreateProcessWithTokenW failed ({second})"
+                )));
+            }
         }
         let mut job_to_close: HANDLE = ptr::null_mut();
         let job = CreateJobObjectW(ptr::null(), ptr::null());
