@@ -12,7 +12,7 @@
 - **任务数**：共 188 个，done 131、doing 0、todo 35、暂缓（blocked）11、已取消 11。
 - **K-087 已完成**（`51ac93f`、`b6724ae`、`288eb35`）：stdio、Streamable HTTP、旧式 HTTP+SSE 和项目级声明已接入，三平台 CI 通过并已合入 main。
 - **K-088 已完成**（`100ff9a`）：Auto 分类器支持独立模型与跨 provider；PR #7 三平台 CI 通过并已合入，真实模型验收待做。
-- **K-097–K-099 已完成**（`COMMIT_SHA`）：bash 按 Codex 的结构做 OS 沙箱。macOS Seatbelt、Linux Landlock + seccomp（可用时再套 bubblewrap）、Windows restricted token。新安装默认开启；机制不可用时仍执行并标明 unavailable。全局开关、项目覆盖、设置页、CLI 和 `kith doctor` 都已接入。关掉沙箱不跳过权限模式和 Auto 分类器。插件进程（K-180）和 Windows 网络强制（K-181）未做。
+- **K-097–K-099 已完成**（`8aca93e`）：bash 按 Codex 的结构做 OS 沙箱。macOS Seatbelt、Linux Landlock + seccomp（可用时再套 bubblewrap）、Windows restricted token。新安装默认开启；机制不可用时仍执行并标明 unavailable。全局开关、项目覆盖、设置页、CLI 和 `kith doctor` 都已接入。关掉沙箱不跳过权限模式和 Auto 分类器。插件进程（K-180）和 Windows 网络强制（K-181）未做。
 - **K-160 已完成**（`df71aac`）：模型 ID 支持内含 `/`，三平台 CI 通过并已合入 main。
 - **K-161 已完成**（`5ecaa31`）：Command Code 聚合 provider、动态模型列表和设置界面已接入；PR #5 三平台 CI 通过并已合入，Johnny 反馈试用没有问题。
 - **K-120 已完成**（`adb68ae`）：准备单用户 schema 草案和测试。
@@ -43,7 +43,7 @@
 
 ## 2026-12-12
 
-### K-097–K-099：OS 沙箱（`COMMIT_SHA`）
+### K-097–K-099：OS 沙箱（`8aca93e`）
 
 - bash 在权限判定之后套上 OS 沙箱。macOS 用 Seatbelt，Linux 用 Landlock + seccomp（bubblewrap 可用时套在外面），Windows 用 write-restricted token，Job Object 只负责进程结束时清理。
 - 决定：新安装默认开启。关掉之后命令与以前一样执行，状态写 `[sandbox] off`，权限模式和 Auto 分类器照常。机制不可用时仍执行，状态写 unavailable。
