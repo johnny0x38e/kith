@@ -8,11 +8,11 @@
 
 ## 三个平台
 
-| 平台 | 机制 | 选择原因 |
-| --- | --- | --- |
-| macOS | `/usr/bin/sandbox-exec` 加 Seatbelt profile | 与 Codex 相同。profile 默认拒绝，可写根显式允许，凭据目录和 `.git` 的拒绝写在最后（后匹配优先）。 |
-| Linux | Landlock ABI V5 + seccomp；bubblewrap 可用时套在外面 | Landlock 不能从已允许的读权限里挖掉路径，所以只有它时读 `/` 是放开的，状态写 `read-all write-limited`。bubblewrap 能用 tmpfs 藏起凭据目录，并把 `.git` 只读挂上。用户命名空间不可用时不依赖 bubblewrap。 |
-| Windows | `CreateRestrictedToken` 的 `WRITE_RESTRICTED`，外加尽力而为的 Job Object | 不把用户 SID 放进 restricting SID，否则写限制失效。列表是合成的 `S-1-5-21-...`、登录 SID 和 Everyone（单独的 `S-1-15-3` 会被 `CreateRestrictedToken` 拒绝）。只给可写根授予合成 SID 的写入 ACE。不提升权限时做不到网络过滤，状态写 `network not enforced`。符号链接和 junction 逃逸记在 K-181。 |
+| 平台    | 机制                                                                     | 选择原因                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS   | `/usr/bin/sandbox-exec` 加 Seatbelt profile                              | 与 Codex 相同。profile 默认拒绝，可写根显式允许，凭据目录和 `.git` 的拒绝写在最后（后匹配优先）。                                                                                                                                                                                                                                                                                                                                            |
+| Linux   | Landlock ABI V5 + seccomp；bubblewrap 可用时套在外面                     | Landlock 不能从已允许的读权限里挖掉路径，所以只有它时读 `/` 是放开的，状态写 `read-all write-limited`。bubblewrap 能用 tmpfs 藏起凭据目录，并把 `.git` 只读挂上。用户命名空间不可用时不依赖 bubblewrap。                                                                                                                                                                                                                                     |
+| Windows | `CreateRestrictedToken` 的 `WRITE_RESTRICTED`，外加尽力而为的 Job Object | 不把用户 SID 放进 restricting SID，否则写限制失效。列表是合成的 `S-1-5-21-...`、登录 SID 和 Everyone（单独的 `S-1-15-3` 会被 `CreateRestrictedToken` 拒绝）。只给可写根授予合成 SID 的写入 ACE。启动时启用 `SeIncreaseQuotaPrivilege` 后调用 `CreateProcessAsUserW`；返回 1314 时改用 `CreateProcessWithTokenW`（`SeImpersonatePrivilege`）。不提升权限时做不到网络过滤，状态写 `network not enforced`。符号链接和 junction 逃逸记在 K-181。 |
 
 `NotEnforced` 的 Landlock 规则集视为失败，不用「尽力而为」把进程放成无限制。探测成功之后、真正启动失败，把错误返回，不改成无沙箱。探测阶段就没有机制时，命令照常执行，输出第一行标明 unavailable。
 
