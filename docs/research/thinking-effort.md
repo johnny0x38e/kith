@@ -1,6 +1,6 @@
 # Thinking / reasoning effort 能力调研
 
-> 状态：调研记录，供 K-177 设计讨论；不代表已决定实现方式。核对日期：2026-12-11（Asia/Singapore）。
+> 状态：调研记录。K-177 的方案已于 2026-12-13 确认、2026-12-14 补充，决定见 [ROADMAP §2.6](../plan/ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)，设计见 [architecture §10.2](../architecture.md#102-思考模式与模型目录k-1772026-12-13-确认2026-12-14-补充)；本文只留各家接口的事实。核对日期：2026-12-11（Asia/Singapore）。
 > 范围：OpenAI、Anthropic、DeepSeek 直连 API，以及 Command Code、OpenRouter 聚合 API。先用 Context7 查询五家的文档，再核对各家官方文档及可公开读取的模型列表；未发送需要密钥的推理请求。模型、别名、路由及文档会变化，以下模型例子只反映核对时的信息。
 
 ## 结论与边界
@@ -78,7 +78,7 @@ Command Code 的 [BYOK 文档](https://commandcode.ai/docs/byok)还提到其 CLI
 
 [配置优先级](https://opencode.ai/docs/models/#options)是 provider、模型、变体依次覆盖；[provider 文档](https://opencode.ai/docs/providers/)也支持为模型指定协议包及兼容性设置。[reasoning 兼容性](https://opencode.ai/docs/models/#reasoning)可为 OpenAI Chat 指定 reasoning 内容字段，供流式读取与后续消息回传使用。
 
-OpenCode 的目录来自 [models.dev](https://models.dev)、provider 集成和用户配置；这与 Kith [不依赖 models.dev 的既定决定](../plan/ROADMAP.md#25-2026-12-11-johnny-的决定)不同。Kith 可以参考模型能力、变体和覆盖规则，用服务商公开信息、内置资料和用户配置填充；这不意味着能自动获得每个模型的完整能力信息。OpenCode 对未知自定义模型有文档列出的回退假设，Kith 是否采用同样的假设仍待讨论。
+OpenCode 的目录来自 [models.dev](https://models.dev)、provider 集成和用户配置；Kith 在 2026-12-11 决定不依赖 models.dev；2026-12-14 改为在构建时用 models.dev 的数据生成内置模型目录的快照，运行时仍不访问它（[ROADMAP §2.6](../plan/ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）。Kith 可以参考模型能力、变体和覆盖规则，用服务商公开信息、内置资料和用户配置填充；这不意味着能自动获得每个模型的完整能力信息。OpenCode 对未知自定义模型有文档列出的回退假设，Kith 是否采用同样的假设仍待讨论。
 
 ## 留待讨论和验证
 

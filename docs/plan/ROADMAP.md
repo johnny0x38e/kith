@@ -162,13 +162,20 @@ Johnny 试用 alpha 后的一批决定。任务编号和细节见 [`TASKS.md`](T
 5. **暂缓的 P2 任务（K-147–K-157）继续暂缓，除了 K-150 图片附件和 K-154 完成通知**：这两个解除暂缓，状态 `todo`，排在当前计划之后。
 6. **MCP 范围扩大**：K-087 做本地 stdio MCP 加远程 HTTP MCP（Streamable HTTP / SSE），远程服务支持静态 header 或 API key（例如 Context7）；K-156 缩小为只做 MCP 的 OAuth，仍暂缓。→ architecture §9.6
 7. **Q11 PWA 允许**，只用一个手写的静态 `sw.js`，不引入 Node 工具链（K-078）。**Q16 不加密数据库**，依赖操作系统的磁盘加密，K-105 取消。
-8. **中转 provider**：Command Code 第一版就支持 Claude（走 Anthropic Messages）和动态模型列表。K-160 允许模型 ID 含 `/`；K-161 聚合 provider 基础加 Command Code 预设（合并了调研里的 K-162，K-162 取消）；K-163 OpenRouter；K-164 OpenCode Zen / Go（只用 API key）。不依赖 models.dev。→ architecture §10.1
-9. **交互优化批次**（桌面和 Web，K-170–K-176）：侧栏项目常驻与会话菜单、添加项目；主区域标签页；对话流内嵌 diff；审批和提问内嵌到对话流；运行状态行与思考过程设置；设置页分标签（含「项目」标签）；记忆开关重设计。2026-12-13 确认方案并拆成 3 个 PR：① K-175 + K-176 + 界面语言和颜色模式跟随系统，② K-170 + K-171 + K-172，③ K-173 + K-174。K-177 与 K-163 同一个 PR。多窗口和标签分屏是后续增强。→ architecture §14.3
+8. **中转 provider**：Command Code 第一版就支持 Claude（走 Anthropic Messages）和动态模型列表。K-160 允许模型 ID 含 `/`；K-161 聚合 provider 基础加 Command Code 预设（合并了调研里的 K-162，K-162 取消）；K-163 OpenRouter；K-164 OpenCode Zen / Go（只用 API key）。当时决定不依赖 models.dev；2026-12-14 改为在构建时用 models.dev 的数据生成内置模型目录的快照，运行时仍不访问它，见 §2.6。→ architecture §10.1
+9. **交互优化批次**（桌面和 Web，K-170–K-176）：侧栏项目常驻与会话菜单、添加项目；主区域标签页；对话流内嵌 diff；审批和提问内嵌到对话流；运行状态行与思考过程设置；设置页分标签（含「项目」标签）；记忆开关重设计。2026-12-13 确认方案并拆成 3 个 PR：① K-175 + K-176 + 界面语言和颜色模式跟随系统，② K-170 + K-171 + K-172，③ K-173 + K-174。K-177 当时定与 K-163 同一个 PR；2026-12-14 改为 K-177 单独做，见 §2.6。多窗口和标签分屏是后续增强。→ architecture §14.3
 10. **README 加「从源码运行」一节**（K-169）；**schema 不一致的启动错误不提示删除文件**（K-166 的补充）。
 11. **工具补充（2026-12-11）**：调研市面 Agent（Claude Code、OpenCode、Gemini CLI、Codex 等）的工具清单后，把 `web_search`（K-178）和后台 shell（K-179）列入内置工具计划；**LSP 语义导航暂不加**（实现难度大，以后再评估）。两个任务 P2、排期未定，设计动手前先确认。后台 shell 必须走与前台 bash 相同的 OS 沙箱。
 12. **沙箱实现以 Codex 为准（2026-12-12）**：macOS Seatbelt、Linux Landlock + seccomp（bubblewrap 可用时套在外面）、Windows restricted token。结构是选后端、把策略变成命令、由 helper 进程施加限制。可以借用 Apache-2.0 代码，文件头和仓库 `NOTICE` 保留归属（Codex 提交 `640a5d9`）。
 13. **沙箱由用户开关（2026-12-12）**：全局写在 `config.toml` 的 `[sandbox]`，经 `GET/PUT /v1/config`、桌面和 Web 设置页、`kith sandbox` 查看和修改。项目可以用 `projects.sandbox_override` 覆盖，空值继承全局。关掉之后命令与未加沙箱时一样执行，状态标明 off。权限模式和 Auto 分类器照常执行。
 14. **新安装默认开启（2026-12-12）**：平台机制可用时默认开。不可用时仍执行命令，并明确显示 unavailable。这不是静默降级，也不是拒绝执行。
+
+### 2.6 思考模式、模型目录与 provider 顺序（2026-12-13 / 2026-12-14，Johnny 决定）
+
+1. **顺序（2026-12-13 定，2026-12-14 确认）**：交互优化批次三个 PR 之后，依次做 K-177（思考模式与模型目录）→ K-182（服务商 OAuth，先做 OpenAI）→ K-163 OpenRouter 与 K-164 OpenCode Zen / Go（至少排在 K-182 之后）。K-177 单独一个 PR，不与 K-163 同一个 PR。
+2. **K-177 补充（2026-12-14）**：能力分未知、支持、不支持三态并记录来源，未知留给用户覆盖；模型很多的服务商拉取列表后由用户勾选启用，启用的模型可以编辑；模型身份是 `(provider, model id)`，不同服务商下的同名模型分开。设计见 architecture §10.2。
+3. **内置目录的数据来源（2026-12-14）**：用 models.dev 的数据（MIT）做构建时快照，钉在固定提交，由纯 Rust 的 `xtask catalog sync` 生成 Kith 自己格式的 TOML，编译进 kithd；运行时不访问 models.dev。叠加顺序是快照 → Kith 补丁 → 用户 `config.toml`。这取代 §2.5 第 8 条里 2026-12-11 的「不依赖 models.dev」，只在数据层面改变，不增加运行时依赖；models.dev 停更时 Kith 可以自己维护目录。
+4. **provider 适配器**：继续用 Kith 自己写的适配器，不引入第三方 LLM 客户端库。
 
 ## 3. 里程碑
 
@@ -248,7 +255,7 @@ Johnny 试用 alpha 后的一批决定。任务编号和细节见 [`TASKS.md`](T
     - 编码能力（2026-12-09 评审后新增）：手动压缩与分叉、文件改动检查点与撤销、skills / 自定义 subagent / 斜杠命令、`web_fetch` SSRF 防护、密钥脱敏、日志与 `kith doctor`、Anthropic prompt caching；
     - OS 沙箱（2026-12-12 已实现，Q7）：macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token，约束 agent 的 bash；新安装默认开；插件进程（K-180）和 Windows 网络强制（K-181）仍待做；
     - 中转 provider（2026-12-11）：Command Code（含 Claude 和动态模型列表）、OpenRouter、OpenCode Zen / Go（K-160、K-161、K-163、K-164）；
-    - 交互优化批次（2026-12-11，2026-12-13 确认并拆分）：侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关（K-170–K-176，三个 PR）；思考模式设置（K-177）与 K-163 同一个 PR；服务商 OAuth（K-182）延后；
+    - 交互优化批次（2026-12-11，2026-12-13 确认并拆分）：侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关（K-170–K-176，三个 PR）；思考模式设置（K-177，含内置模型目录）；服务商 OAuth（K-182）；顺序是 K-177 → K-182 → K-163、K-164（§2.6）；
     - 工具补充（2026-12-11）：`web_search` 搜索工具、后台 shell 长任务执行与输出订阅（K-178、K-179）；LSP 语义导航暂不加；
     - 解除暂缓：图片附件 K-150、完成通知 K-154。
 - **完成标准**：浏览器里能完成一次对话；远程访问有 TLS 和可撤销的设备令牌；热替换插件不影响进行中的 turn；MCP server 能当插件用；关闭的插件不向 LLM 上下文加入任何工具、提示词或 skills；Auto 模式有可用的分类器；三个平台都有 OS 沙箱；Command Code 等中转 provider 可用；交互优化批次完成。

@@ -534,7 +534,7 @@ pub trait Provider: Send + Sync {
 
 - **core 只认归一化的流**：适配器负责把各家 SSE（含工具调用 JSON 分片）缓冲成完整 `ToolCall`；core 不感知厂商差异。
 - 模型标识 `provider/model`，在 owner 配置（`config.toml`）里配置默认值，subagent / 压缩 / 分类器可各配独立模型。
-- 思考模式现状：owner 配置虽有 `model.thinking`，普通对话的主循环尚未读取；适配器已有部分参数映射。设置作用范围、界面和各模型支持的选项待 K-177 确认和实现；思考内容的显示方式见 §14.3（K-174）。
+- 思考模式现状：owner 配置虽有 `model.thinking`，普通对话的主循环尚未读取；适配器已有部分参数映射。K-177 的设计已确认，见 §10.2；思考内容的显示方式见 §14.3（K-174）。
 - 能力协商：`supports_tools=false` 的模型不下发工具；`supports_thinking` 决定是否保留 `Thinking` 块（跨 provider 切换时丢弃，Pi 的 context handoff 思路）。
 - 错误归一：`ContextOverflow`（触发压缩恢复）、`RateLimited(retry_after)`、`Auth`、`Transport`。
 - 计费/用量：`Usage` 事件累计到会话和项目，并写入 `usage_records`（含 `cost`）；快照、`GET /v1/usage` 和 CLI 可查看。
@@ -566,8 +566,29 @@ pub trait Provider: Send + Sync {
 - **路由**：`AggregatorProvider` 实现 `Provider`，内部持有 `OpenAiCompatProvider` 和 `AnthropicProvider`，一个 key 供两个适配器用。按模型选协议的优先级：配置覆盖 > 动态模型列表里的协议信息 > 预设默认（chat）；同时支持两种协议时选 chat。模型标识仍是 `provider/model`，按第一个 `/` 切分，所以 `commandcode/deepseek/deepseek-v4-flash` 的模型部分是 `deepseek/deepseek-v4-flash`（K-160 放开 `/` 的校验）。
 - **动态模型列表**：拉取预设的模型列表地址（Command Code 的 `GET /provider/v1/models` 不需要鉴权），缓存到 `$KITH_HOME/cache/models-<id>.json`，TTL 24 小时；拉取失败用缓存，再不行就允许手动输入模型 ID。设置页下拉显示模型并标出协议，可手动刷新。
 - **鉴权**：Command Code 使用 `Authorization: Bearer <key>`；Anthropic 适配器支持 Bearer 和 `x-api-key`，Command Code 的 Messages 路由使用 Bearer。
-- **不做**：models.dev 依赖（各家自己的 `/models` 已带协议信息，少一个外部依赖）；Responses API 适配器（Command Code 的模型都能走 chat，Zen / Go 的转换是否可用要实测后才决定）；Zen / Go 的 Console device OAuth（只用 API key）；Command Code 的 ZDR 开关（以后可加 `zdr = true`，对应 `x-cmd-zdr: 1`）。
+- **models.dev**：2026-12-11 决定不依赖 models.dev（各家自己的 `/models` 已带协议信息，少一个外部依赖）。2026-12-14 改为在构建时用 models.dev 的数据生成内置模型目录的快照，运行时仍不访问它，见 §10.2。
+- **不做**：Responses API 适配器（Command Code 的模型都能走 chat，Zen / Go 的转换是否可用要实测后才决定；K-182 为 ChatGPT 订阅登录补 Responses 适配器）；Zen / Go 的 Console device OAuth（只用 API key）；Command Code 的 ZDR 开关（以后可加 `zdr = true`，对应 `x-cmd-zdr: 1`）。
 - **任务**：K-160 模型 ID 允许 `/`；K-161 聚合 provider 基础加 Command Code 预设（含 Claude 和动态模型列表）；K-163 OpenRouter；K-164 OpenCode Zen / Go。K-162 已并入 K-161。
+
+### 10.2 思考模式与模型目录（K-177，2026-12-13 确认，2026-12-14 补充）
+
+> 现状：未实现。下面是已确认的设计，任务见 [TASKS K-177](plan/TASKS.md)，各家接口的能力信息见 [thinking-effort.md](research/thinking-effort.md)。
+
+- **适配器**：继续用 Kith 自己写的 provider 适配器，不引入第三方 LLM 客户端库。
+- **推理能力描述**：每个模型带一份推理能力描述，取代 `ModelInfo.supports_thinking: bool`。形态有四种：不支持、开关（toggle）、档位列表加默认档、token 预算（最小、最大、默认）。适配器把用户的选择映射成实际请求参数，不做统一档位。
+- **档位词表**：`none / minimal / low / medium / high / xhigh / max` 七档，替换现在的 `ReasoningEffort { Low, High, Max }`。默认档可以是 `none`。`any` 表示接受任意档位（例如 OpenRouter 的 `reasoning.supported_efforts` 为 null），不展开成列表。`max` 不总等于 `xhigh`，档位缺失时不静默映射到相邻档位。
+- **能力三态与来源**：每项能力（推理、工具、图片、fast 等）是三态：未知（Unknown）、支持（Supported）、不支持（Unsupported），并记录来源：`api`（服务商接口）、`catalog`（内置目录快照）、`patch`（Kith 补丁）、`user`（用户覆盖）。未知在行为上按不支持处理：请求里不发推理参数，选择器不显示该选项；但内部与「确认不支持」分开，界面可以提示能力未知，用户可以手动设置，覆盖后来源为 `user`。动态模型列表的取值顺序：接口给的信息 → 内置目录（含补丁）→ 未知。用户覆盖优先于其他来源。接口与目录都给出值但互相冲突时谁优先，仍待定。
+- **模型身份**：一个模型由 `(provider, model id)` 确定，配置和协议里 provider 与 model 分成两个字段保存，不拼成一个字符串，因为 Command Code 等的模型 id 本身带 `/`。官方 OpenAI 的 `gpt-6-luna` 与 Command Code 的 `gpt-6-luna`（或 `openai/gpt-6-luna`）是两个不同条目。OpenAI 的 API key 与 OAuth（ChatGPT 订阅登录，K-182）是同一个 `openai` provider 的两种鉴权方式，不是两个 provider；两者可用的模型集合可能不同，条目可以标「仅 oauth」或「仅 api key」。会话记住模型选择时存 `{provider, model}`。alpha 阶段不做数据迁移。
+- **目录条目**：按 `(provider, model id)` 建键。条目可以用 `base` 继承一个规范条目，只写这个服务商那里不同的字段；表合并，数组替换。协议属于条目（`messages` / `chat` / `responses`），不属于服务商，例如 Command Code 的 Claude 走 `/messages`，按 Anthropic 的思考参数映射。条目还可以声明：上下文和输出上限、采样参数限制（例如某些情况下拒绝 `temperature` / `top_p`）、关闭思考时请求里要发的值（各模型不同）、`compatibility`（推理内容字段、输出上限字段名等 OpenAI 兼容差异）、`extra_body` 透传，以及思考强度以外的选项（例如部分服务商的 fast 模式）。
+- **目录数据来源**：内置目录用 [models.dev](https://models.dev) 的数据（MIT）做种子。纯 Rust 的 `xtask catalog sync` 读 models.dev 的固定提交，只保留 Kith 支持的服务商和聊天类模型，转成 Kith 自己格式的 TOML（`crates/kith-core/catalog/<provider>.toml`），记下 `generated_from`（来源提交和日期），用 `include_str!` 编译进 kithd。同步脚本和快照在 K-177 同一个 PR 里交付，`NOTICE` 加上 models.dev 的 MIT 声明。运行时不访问 models.dev。Kith 只取 models.dev 的事实，字段形状按本节设计；models.dev 停更、改格式或没有及时同步时，停掉同步、直接维护 Kith 自己的目录和补丁即可。
+- **三层叠加**：models.dev 快照 → Kith 补丁 TOML（自己确认或实测过的条目）→ 用户在 `config.toml` 里的设置。后一层按字段覆盖前一层。中转服务商在 models.dev 里的推理信息多是从底层模型复制的，不是实测，来源标 `catalog`，用户可以覆盖。
+- **勾选启用**：Command Code、OpenRouter、OpenCode Zen / Go 这类模型很多的服务商，拉取模型列表后在设置页列出，由用户勾选要真正使用的模型。只有启用的模型出现在输入框旁的选择器里，也只有它们能作为默认模型。启用的模型可以编辑：推理能力覆盖（尤其是未知的）、上下文和输出上限、fast 模式等。启用列表和覆盖写在 `config.toml`，按字段合并，用户没改的字段继续跟随目录更新，目录随版本更新时不会冲掉用户的设置。
+- **自定义服务商**：在 `config.toml` 里配置协议（OpenAI 兼容 / Anthropic）、`base_url`、API key 环境变量和模型列表，每个模型可配上限、能力和推理描述。内置服务商的模型和能力来自内置目录，用户只填 API key 或登录，需要时再勾选和覆盖。
+- **`base_url` 规范化**：去掉首尾空白，主机名转小写，只去掉一个尾部 `/`；拒绝空白和控制字符、带 `user:pass@` 的地址、带 query 或 fragment 的地址，并限制长度。loopback 和局域网地址允许 `http`，其他地址用 `https`。
+- **`/models` 错误**：只按 HTTP 状态码分类（401 / 403 鉴权、404 路径、429 限流、5xx 服务端），不解析响应正文里的文字。
+- **选择器**：输入框旁的选择器只显示当前模型真实支持的选项，选择按模型记住，没选过用模型默认，不设全局档位。模型显示成「gpt-6-luna · OpenAI」「gpt-6-luna · Command Code」，区分不同服务商下的同名模型。
+- **测试**：目录查找与继承、三态与来源、覆盖不被目录更新冲掉、七档序列化与 `none` 默认和 `any`、`(provider, model id)` 身份与含 `/` 的 id、勾选启用、自定义模型配置、各协议的请求映射、未知时不发推理参数、`base_url` 规范化和 `/models` 错误分类。
+- **K-182 准备**：动手前先读 OpenAI 官方的「Sign in with ChatGPT」开源应用说明（<https://developers.openai.com/siwc/token-sharing-open-source>）及其子页。models.dev 的 `openai-chatgpt` 条目写的 `base_url` 是 `https://api.openai.com/v1`，Codex 和 Rig 用的是 `https://chatgpt.com/backend-api/codex`，以 OpenAI 官方文档为准。登录流程参考 Codex 的 `login` 和 Rig 的 `chatgpt` 模块，借用代码时保留归属。Responses 适配器自己写。
 
 ---
 
