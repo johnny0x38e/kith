@@ -6,47 +6,46 @@
 
 `kithd` 默认监听 `127.0.0.1:7433`。除下面标「公开」的路由外，请求都要带 Bearer 令牌或浏览器会话 Cookie；鉴权方式见 [`web.md`](web.md) 和 architecture §13。协议类型在 `kith-protocol`。
 
-| 路由                                                            | 作用                                                                      |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `GET /healthz`                                                  | 公开。存活检查                                                            |
-| `GET /v1/version`                                               | 公开。`{ protocol, plugin_api, version }`                                 |
-| `GET /v1/auth/methods`                                          | 公开。可用的登录方式（令牌、口令）                                        |
-| `POST /v1/auth/session`                                         | 公开。用令牌或口令换会话 Cookie                                           |
-| `GET` / `DELETE /v1/auth/session`                               | 查询 / 退出当前 Web 会话                                                  |
-| `PUT` / `DELETE /v1/auth/password`                              | 设置或替换 / 清除 owner 口令                                              |
-| `GET` / `POST /v1/auth/devices`                                 | 列出 / 签发设备令牌                                                       |
-| `DELETE /v1/auth/devices/{id}`                                  | 撤销设备令牌                                                              |
-| `GET` / `PUT /v1/config`                                        | 读取 / 保存 owner 配置（`config.toml`）                                   |
-| `GET /v1/rules`、`DELETE /v1/rules/{id}`                        | 权限规则列表 / 删除                                                       |
-| `GET` / `PUT /v1/providers`                                     | 读取 / 保存 provider 设置（含 API key，写入 `api_keys.toml`）             |
-| `POST /v1/providers/test`                                       | 测试 provider 连接                                                        |
-| `POST /v1/providers/models/refresh`                             | 刷新聚合 provider 的模型列表                                              |
-| `GET /v1/usage`                                                 | 用量与费用，按会话 / 项目 / 总体汇总                                      |
-| `GET /v1/memory`、`GET /v1/memory/pending`                      | 记忆列表 / 待审记忆                                                       |
-| `PATCH /v1/memory/{id}`                                         | 修改记忆的内容和标签，或确认 / 拒绝（归档）一条待审记忆                   |
-| `GET /v1/projects`                                              | 项目列表，按最近使用排序                                                  |
-| `PATCH /v1/projects/{id}`                                       | 改项目默认工作模式、沙箱覆盖、项目记忆开关和「使用全局记忆」覆盖          |
-| `GET /v1/plugins`                                               | 插件列表，带全局 / 项目覆盖和生效状态（可带 `project`、`work_mode` 参数） |
-| `PUT /v1/plugins/{id}/global`                                   | 设置 / 清除全局开关覆盖                                                   |
-| `PUT /v1/projects/{pid}/plugins/{id}`                           | 设置 / 清除项目开关覆盖（`{ enabled: bool\|null }`）                      |
-| `POST /v1/plugins/{id}/enable`、`disable`、`reload`             | 启动、停止、重新加载插件进程                                              |
-| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话                                        |
-| `GET` / `PATCH` / `DELETE /v1/sessions/{id}`                    | 会话快照（当前分支的消息和状态）/ 重命名、归档 / 删除                     |
-| `POST /v1/sessions/{id}/messages`                               | 发送消息，返回 202，事件走 SSE                                            |
-| `GET /v1/sessions/{id}/events`                                  | SSE 事件流，`Last-Event-ID` 为会话内 `seq`，断线后补发                    |
-| `POST /v1/sessions/{id}/steer`                                  | 转向：在下一个安全点插入一条消息                                          |
-| `POST /v1/sessions/{id}/interrupt`                              | 中断当前 turn                                                             |
-| `POST /v1/sessions/{id}/compact`                                | 手动压缩                                                                  |
-| `POST /v1/sessions/{id}/fork`                                   | 从某个 entry 分叉                                                         |
-| `GET /v1/sessions/{id}/checkpoints`                             | 文件改动检查点列表                                                        |
-| `POST /v1/sessions/{id}/checkpoints/{cid}/restore`              | 回退到某个检查点                                                          |
-| `GET /v1/sessions/{id}/extensions`                              | 对该会话生效的 skills、自定义 subagent 和斜杠命令                         |
-| `POST /v1/sessions/{id}/permissions/{pid}`                      | 回应一次权限请求                                                          |
-| `POST /v1/sessions/{id}/questions/{qid}`                        | 回答 agent 的提问                                                         |
-| `PUT /v1/sessions/{id}/mode`、`PUT /v1/sessions/{id}/work-mode` | 切换权限模式 / 工作模式                                                   |
-| `GET /v1/sessions/{id}/context`                                 | 下一个 turn 的工具、提示词段、skills、插件和粗略 token 数                 |
-
-`POST /v1/projects`（在界面里新建项目）属于 K-170，尚未实现，见 [`plan/TASKS.md`](plan/TASKS.md)。
+| 路由                                                            | 作用                                                                                                                                                          |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /healthz`                                                  | 公开。存活检查                                                                                                                                                |
+| `GET /v1/version`                                               | 公开。`{ protocol, plugin_api, version }`                                                                                                                     |
+| `GET /v1/auth/methods`                                          | 公开。可用的登录方式（令牌、口令）                                                                                                                            |
+| `POST /v1/auth/session`                                         | 公开。用令牌或口令换会话 Cookie                                                                                                                               |
+| `GET` / `DELETE /v1/auth/session`                               | 查询 / 退出当前 Web 会话                                                                                                                                      |
+| `PUT` / `DELETE /v1/auth/password`                              | 设置或替换 / 清除 owner 口令                                                                                                                                  |
+| `GET` / `POST /v1/auth/devices`                                 | 列出 / 签发设备令牌                                                                                                                                           |
+| `DELETE /v1/auth/devices/{id}`                                  | 撤销设备令牌                                                                                                                                                  |
+| `GET` / `PUT /v1/config`                                        | 读取 / 保存 owner 配置（`config.toml`）                                                                                                                       |
+| `GET /v1/rules`、`DELETE /v1/rules/{id}`                        | 权限规则列表 / 删除                                                                                                                                           |
+| `GET` / `PUT /v1/providers`                                     | 读取 / 保存 provider 设置（含 API key，写入 `api_keys.toml`）                                                                                                 |
+| `POST /v1/providers/test`                                       | 测试 provider 连接                                                                                                                                            |
+| `POST /v1/providers/models/refresh`                             | 刷新聚合 provider 的模型列表                                                                                                                                  |
+| `GET /v1/usage`                                                 | 用量与费用，按会话 / 项目 / 总体汇总                                                                                                                          |
+| `GET /v1/memory`、`GET /v1/memory/pending`                      | 记忆列表 / 待审记忆                                                                                                                                           |
+| `PATCH /v1/memory/{id}`                                         | 修改记忆的内容和标签，或确认 / 拒绝（归档）一条待审记忆                                                                                                       |
+| `GET /v1/projects`                                              | 项目列表，按最近使用排序                                                                                                                                      |
+| `POST /v1/projects`                                             | 按路径登记项目（`{ path }`，kithd 所在机器上的绝对路径，`~` 展开为主目录；Git 子目录和链接工作树登记主工作树）；新登记返回 `201`，已登记返回 `200` 和已有项目 |
+| `PATCH /v1/projects/{id}`                                       | 改项目默认工作模式、沙箱覆盖、项目记忆开关和「使用全局记忆」覆盖                                                                                              |
+| `GET /v1/plugins`                                               | 插件列表，带全局 / 项目覆盖和生效状态（可带 `project`、`work_mode` 参数）                                                                                     |
+| `PUT /v1/plugins/{id}/global`                                   | 设置 / 清除全局开关覆盖                                                                                                                                       |
+| `PUT /v1/projects/{pid}/plugins/{id}`                           | 设置 / 清除项目开关覆盖（`{ enabled: bool\|null }`）                                                                                                          |
+| `POST /v1/plugins/{id}/enable`、`disable`、`reload`             | 启动、停止、重新加载插件进程                                                                                                                                  |
+| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话                                                                                                                            |
+| `GET` / `PATCH` / `DELETE /v1/sessions/{id}`                    | 会话快照（当前分支的消息和状态）/ 重命名、归档 / 删除                                                                                                         |
+| `POST /v1/sessions/{id}/messages`                               | 发送消息，返回 202，事件走 SSE                                                                                                                                |
+| `GET /v1/sessions/{id}/events`                                  | SSE 事件流，`Last-Event-ID` 为会话内 `seq`，断线后补发                                                                                                        |
+| `POST /v1/sessions/{id}/steer`                                  | 转向：在下一个安全点插入一条消息                                                                                                                              |
+| `POST /v1/sessions/{id}/interrupt`                              | 中断当前 turn                                                                                                                                                 |
+| `POST /v1/sessions/{id}/compact`                                | 手动压缩                                                                                                                                                      |
+| `POST /v1/sessions/{id}/fork`                                   | 从某个 entry 分叉                                                                                                                                             |
+| `GET /v1/sessions/{id}/checkpoints`                             | 文件改动检查点列表                                                                                                                                            |
+| `POST /v1/sessions/{id}/checkpoints/{cid}/restore`              | 回退到某个检查点                                                                                                                                              |
+| `GET /v1/sessions/{id}/extensions`                              | 对该会话生效的 skills、自定义 subagent 和斜杠命令                                                                                                             |
+| `POST /v1/sessions/{id}/permissions/{pid}`                      | 回应一次权限请求                                                                                                                                              |
+| `POST /v1/sessions/{id}/questions/{qid}`                        | 回答 agent 的提问                                                                                                                                             |
+| `PUT /v1/sessions/{id}/mode`、`PUT /v1/sessions/{id}/work-mode` | 切换权限模式 / 工作模式                                                                                                                                       |
+| `GET /v1/sessions/{id}/context`                                 | 下一个 turn 的工具、提示词段、skills、插件和粗略 token 数                                                                                                     |
 
 ## 2. kithd 启动参数
 
