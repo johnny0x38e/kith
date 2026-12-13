@@ -679,7 +679,7 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 
 ## 15. 里程碑与计划
 
-里程碑范围、完成标准和顺序见 [ROADMAP](plan/ROADMAP.md) §4，任务和状态见 [TASKS](plan/TASKS.md)。本文不再维护路线图。
+里程碑范围、完成标准和顺序见 [ROADMAP](plan/ROADMAP.md) §3，任务和状态见 [TASKS](plan/TASKS.md)。本文不再维护路线图。
 
 ---
 
