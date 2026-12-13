@@ -70,6 +70,11 @@ impl FetchSse {
         Ok(body.projects)
     }
 
+    /// Register a project directory on the kithd machine (`POST /v1/projects`).
+    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
+        self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await
+    }
+
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         self.json("GET", "/v1/config", None).await
     }

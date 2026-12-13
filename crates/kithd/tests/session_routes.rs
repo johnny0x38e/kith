@@ -1754,3 +1754,36 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["model"], "deepseek/deepseek-flash");
 }
+
+#[tokio::test]
+async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let repo = env.work.join("repo");
+    std::fs::create_dir_all(repo.join("nested")).unwrap();
+    let init = std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).output().unwrap();
+    assert!(init.status.success());
+    let root = repo.canonicalize().unwrap();
+
+    let body = json!({"path": repo.join("nested").to_str().unwrap()});
+    let (status, _) = send_json(&app, Method::POST, "/v1/projects", Some(body.clone()), Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, created) = send_json(&app, Method::POST, "/v1/projects", Some(body), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["root_path"], root.to_str().unwrap());
+    assert_eq!(created["name"], "repo");
+
+    let (status, again) =
+        send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": root.to_str().unwrap()})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["id"], created["id"]);
+
+    let (_, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
+    let list: ListProjectsResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(list.projects.len(), 1);
+
+    for bad in ["", "relative/dir", env.work.join("missing").to_str().unwrap()] {
+        let (status, _) = send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": bad})), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}

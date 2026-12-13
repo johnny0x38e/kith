@@ -105,6 +105,19 @@ impl HttpSseTransport {
         Ok(body.projects)
     }
 
+    /// Register a project directory on the kithd machine (`POST /v1/projects`). An already
+    /// registered root returns the existing project.
+    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/projects")))
+            .json(&json!({ "path": path }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/config")))

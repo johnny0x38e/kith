@@ -968,6 +968,58 @@ impl SessionManager {
         Ok(meta)
     }
 
+    /// Register a project root without creating a session (K-170).
+    ///
+    /// The path must be absolute (a leading `~` expands to the home directory) and an existing
+    /// directory. A Git subdirectory or linked worktree registers its main worktree, the same rule
+    /// as session creation. Returns the project and whether it was newly registered.
+    pub async fn add_project(&self, path: &str) -> Result<(kith_protocol::model::Project, bool), SessionError> {
+        let raw = path.trim();
+        if raw.is_empty() {
+            return Err(SessionError::Invalid("project path is empty".into()));
+        }
+        let expanded = expand_home(raw);
+        if !expanded.is_absolute() {
+            return Err(SessionError::Invalid("project path must be absolute".into()));
+        }
+        let root = tokio::task::spawn_blocking(move || {
+            let cwd = expanded.canonicalize().map_err(|err| SessionError::Invalid(err.to_string()))?;
+            crate::project::project_root(&cwd).map_err(|err| SessionError::Invalid(err.to_string()))
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))??;
+        let root_str =
+            root.to_str().ok_or_else(|| SessionError::Invalid("project path is not UTF-8".into()))?.to_owned();
+        let name = root.file_name().and_then(|name| name.to_str()).unwrap_or(&root_str).to_owned();
+        let id = Self::next_project_id()?;
+        let now = now_ms();
+        self.inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if let Some(existing) = repo.get_by_root(&root_str)? {
+                    return Ok((existing, false));
+                }
+                repo.create(&id, &root_str, &name, now)?;
+                let project = repo.get(&id)?.ok_or(StoreError::NotFound("project"))?;
+                Ok((project, true))
+            })
+            .await
+            .map_err(SessionError::from)
+    }
+
+    fn next_project_id() -> Result<ProjectId, SessionError> {
+        let mut random = [0u8; 12];
+        getrandom::fill(&mut random)
+            .map_err(|err| StoreError::Io(std::io::Error::other(format!("OS RNG failed: {err}"))))?;
+        let mut suffix = String::with_capacity(24);
+        for byte in random {
+            use std::fmt::Write as _;
+            let _ = write!(suffix, "{byte:02x}");
+        }
+        Ok(ProjectId::new(format!("p-{}-{suffix}", now_ms())))
+    }
+
     /// List top-level sessions, optionally filtered by project, overlaying live status.
     pub async fn list_sessions(
         &self,
@@ -2388,4 +2440,18 @@ async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str
     }
     let title = title.trim().trim_matches(['"', '“', '”']).trim();
     (!title.is_empty()).then(|| title.chars().take(80).collect())
+}
+
+/// Expand a leading `~` to the home directory so typed paths work from the web client.
+fn expand_home(raw: &str) -> PathBuf {
+    let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if raw == "~" {
+        return home().unwrap_or_else(|| PathBuf::from(raw));
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        && let Some(home) = home()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
 }

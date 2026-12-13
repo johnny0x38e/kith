@@ -176,6 +176,12 @@ pub struct SetWorkModeResponse {
     pub work_mode: WorkMode,
 }
 
+/// Request body for `POST /v1/projects` (K-170): a directory on the kithd machine.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddProjectRequest {
+    pub path: String,
+}
+
 /// Request body for `PATCH /v1/projects/{id}` (K-158).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateProjectRequest {
@@ -384,7 +390,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/memory", get(list_memories))
         .route("/v1/memory/pending", get(pending_memories))
         .route("/v1/memory/{id}", patch(update_memory))
-        .route("/v1/projects", get(list_projects))
+        .route("/v1/projects", get(list_projects).post(add_project))
         .route("/v1/projects/{id}", patch(update_project))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
@@ -469,6 +475,16 @@ async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProject
     let projects =
         state.sessions.store().call(|s| kith_store::project_repo::ProjectRepository::new(&s.conn).list()).await?;
     Ok(Json(ListProjectsResponse { projects }))
+}
+
+/// Register a project by path without starting a session (K-170). `201` when new, `200` when the
+/// root was already registered.
+async fn add_project(
+    State(state): State<AppState>,
+    Json(req): Json<AddProjectRequest>,
+) -> Result<(StatusCode, Json<Project>), ApiError> {
+    let (project, created) = state.sessions.add_project(&req.path).await?;
+    Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(project)))
 }
 
 async fn update_project(
