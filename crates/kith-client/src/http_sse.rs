@@ -161,6 +161,22 @@ impl HttpSseTransport {
             .map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn list_memories(
+        &self,
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<&ProjectId>,
+    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/memory"))).query(&[("scope", scope_name(scope))]);
+        if let Some(project) = project {
+            req = req.query(&[("project_id", project.as_str())]);
+        }
+        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body: Value =
+            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        serde_json::from_value(body.get("memories").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
     pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
         let body = match update {
             MemoryUpdate::Confirm => json!({"action":"confirm"}),
@@ -623,6 +639,20 @@ impl HttpSseTransport {
         self.patch_project(project, json!({ "sandbox": setting })).await
     }
 
+    /// Turn a project's memory layer on or off.
+    pub async fn set_project_memory(&self, project: &ProjectId, enabled: bool) -> Result<Project, ClientError> {
+        self.patch_project(project, json!({ "memory_enabled": enabled })).await
+    }
+
+    /// Set or clear whether a project uses the global memory layer.
+    pub async fn set_project_use_global_memory(
+        &self,
+        project: &ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    ) -> Result<Project, ClientError> {
+        self.patch_project(project, json!({ "use_global_memory": setting })).await
+    }
+
     async fn patch_project(&self, project: &ProjectId, body: Value) -> Result<Project, ClientError> {
         let resp = self
             .with_auth(self.client.patch(self.url(&format!("/v1/projects/{project}"))))
@@ -773,5 +803,12 @@ impl Transport for HttpSseTransport {
         after_seq: Option<u64>,
     ) -> Result<BoxStream<'static, Result<EventEnvelope, ClientError>>, ClientError> {
         self.subscribe_events(session, after_seq).await
+    }
+}
+
+fn scope_name(scope: kith_protocol::memory::MemoryScope) -> &'static str {
+    match scope {
+        kith_protocol::memory::MemoryScope::Global => "global",
+        kith_protocol::memory::MemoryScope::Project => "project",
     }
 }

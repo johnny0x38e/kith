@@ -49,14 +49,36 @@ fn title_bar() -> gpui_kit::component::TitleBar {
 }
 
 #[cfg(any(feature = "gpui", feature = "web"))]
-fn apply_theme(mode: gpui_kit::component::ThemeMode, window: Option<&mut gpui_kit::Window>, cx: &mut gpui_kit::App) {
-    #[cfg(target_os = "macos")]
-    cx.set_window_appearance(Some(if mode.is_dark() {
-        gpui_kit::WindowAppearance::Dark
-    } else {
-        gpui_kit::WindowAppearance::Light
-    }));
+fn apply_theme(
+    mode: gpui_kit::component::ThemeMode,
+    window: Option<&mut gpui_kit::Window>,
+    cx: &mut gpui_kit::App,
+    lock_appearance: bool,
+) {
+    if lock_appearance {
+        #[cfg(target_os = "macos")]
+        cx.set_window_appearance(Some(if mode.is_dark() {
+            gpui_kit::WindowAppearance::Dark
+        } else {
+            gpui_kit::WindowAppearance::Light
+        }));
+    }
     gpui_kit::component::Theme::change(mode, window, cx);
+}
+
+/// `KITH_PROTO_THEME=light|dark` pins the first frame. A saved color mode replaces it.
+#[cfg(any(feature = "gpui", feature = "web"))]
+fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
+    #[cfg(target_family = "wasm")]
+    {
+        None
+    }
+    #[cfg(not(target_family = "wasm"))]
+    match std::env::var("KITH_PROTO_THEME").as_deref() {
+        Ok("dark") => Some(gpui_kit::component::ThemeMode::Dark),
+        Ok("light") => Some(gpui_kit::component::ThemeMode::Light),
+        _ => None,
+    }
 }
 
 #[cfg(feature = "gpui")]
@@ -71,12 +93,8 @@ mod gpui_app {
             gpui_kit::init(cx);
             cx.bind_keys([KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None)]);
             super::i18n::apply_process_locale();
-            let mode = match std::env::var("KITH_PROTO_THEME").as_deref() {
-                Ok("dark") => ThemeMode::Dark,
-                Ok("light") => ThemeMode::Light,
-                _ => ThemeMode::Light,
-            };
-            super::apply_theme(mode, None, cx);
+            let pinned = super::theme_env_override();
+            super::apply_theme(pinned.unwrap_or(ThemeMode::Light), None, cx, pinned.is_some());
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {

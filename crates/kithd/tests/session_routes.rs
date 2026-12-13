@@ -1210,6 +1210,23 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
     assert!(body["memories"].as_array().unwrap().is_empty());
+
+    let (status, body) = send_json(&app, Method::GET, "/v1/memory?scope=global", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["memories"].as_array().unwrap().len(), 1);
+    let (status, _) = send_json(&app, Method::GET, "/v1/memory?scope=project", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{project}"),
+        Some(json!({ "memory_enabled": false, "use_global_memory": "off" })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["memory_enabled"], false);
+    assert_eq!(body["use_global_memory"], false);
 }
 
 #[tokio::test]

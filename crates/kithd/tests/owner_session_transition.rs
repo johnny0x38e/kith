@@ -19,7 +19,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     let work = temp.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("note.txt"), "owner content").unwrap();
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nenabled = true\n[permissions]\nmode = \"plan\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = true\n[permissions]\nmode = \"plan\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
         .unwrap();
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -36,13 +36,18 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     let first = manager.create_session(CreateSessionParams::default()).await.unwrap();
     assert_eq!(first.permission_mode, PermissionMode::Plan);
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(DataLayout::new(temp.path())));
-    let context = MemoryContext { project: first.project_id.clone(), auto_adopt: true };
+    let context = MemoryContext::new(first.project_id.clone(), true);
     plugin
         .provider()
         .remember(&context, MemoryScope::Project, "project fact for session".into(), vec![])
         .await
         .unwrap();
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nenabled = false\n[permissions]\nmode = \"manual\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = false\n[permissions]\nmode = \"manual\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
+        .unwrap();
+    let project = first.project_id.clone();
+    store
+        .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).set_memory_enabled(&project, false))
+        .await
         .unwrap();
     let second =
         manager.create_session(CreateSessionParams { locale: Some("en".into()), ..Default::default() }).await.unwrap();

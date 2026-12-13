@@ -19,7 +19,7 @@ use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
-use kith_protocol::owner::OwnerConfig;
+use kith_protocol::owner::{ColorMode, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
@@ -56,6 +56,10 @@ pub struct AppView {
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
     pub(super) pending_memories: Vec<MemoryRecord>,
+    pub(super) listed_memories: Vec<MemoryRecord>,
+    pub(super) daemon_version: Option<String>,
+    /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
+    theme_env: Option<ThemeMode>,
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
     pub(super) memory_edit: Entity<InputState>,
     pub(super) editing_memory: Option<String>,
@@ -95,6 +99,18 @@ impl AppView {
                 });
             }
         });
+        let theme_env = super::theme_env_override();
+        let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
+        super::apply_theme(initial, Some(window), cx, theme_env.is_some());
+        let theme_view = cx.weak_entity();
+        let theme_sub = window.observe_window_appearance(move |window, cx| {
+            let mode = ThemeMode::from(window.appearance());
+            let _ = theme_view.update(cx, |this, cx| {
+                if this.theme_env.is_none() && this.owner_config.color_mode == ColorMode::System {
+                    super::apply_theme(mode, None, cx, false);
+                }
+            });
+        });
         let live = cx.new(|cx| TextViewState::markdown("", cx));
         cx.spawn_in(window, async move |this, cx| {
             while let Some((epoch, update)) = updates.next().await {
@@ -125,6 +141,9 @@ impl AppView {
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
             pending_memories: Vec::new(),
+            listed_memories: Vec::new(),
+            daemon_version: None,
+            theme_env,
             extensions: kith_protocol::extensions::SessionExtensions::default(),
             memory_edit,
             editing_memory: None,
@@ -140,7 +159,7 @@ impl AppView {
             session_actions: None,
             epoch: 0,
             cmd_tx,
-            _subscriptions: vec![enter],
+            _subscriptions: vec![enter, theme_sub],
         }
     }
 
@@ -149,9 +168,30 @@ impl AppView {
     }
 
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
-        super::i18n::apply_owner_locale(config.locale.as_deref());
         self.owner_config = config;
+        super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
         self.composer.update(cx, |state, cx| state.set_placeholder(t("chat-placeholder"), window, cx));
+        self.paint_saved_theme(window, cx);
+    }
+
+    fn paint_saved_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, lock) = if let Some(pinned) = self.theme_env {
+            (pinned, true)
+        } else {
+            match self.owner_config.color_mode {
+                ColorMode::Light => (ThemeMode::Light, true),
+                ColorMode::Dark => (ThemeMode::Dark, true),
+                ColorMode::System => (ThemeMode::from(window.appearance()), false),
+            }
+        };
+        super::apply_theme(mode, Some(window), cx, lock);
+    }
+
+    pub(super) fn set_color_mode(&mut self, mode: ColorMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_env = None;
+        self.owner_config.color_mode = mode;
+        self.paint_saved_theme(window, cx);
+        self.save_owner_config(false, cx);
     }
 
     /// Switch the current session between coding and office mode; the next turn uses it (K-158).
@@ -224,8 +264,19 @@ impl AppView {
     }
 
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if cx.theme().is_dark() { ThemeMode::Light } else { ThemeMode::Dark };
-        super::apply_theme(next, Some(window), cx);
+        let next = if cx.theme().is_dark() { ColorMode::Light } else { ColorMode::Dark };
+        self.set_color_mode(next, window, cx);
+    }
+
+    pub(super) fn save_owner_config(&mut self, dismiss: bool, cx: &mut Context<Self>) {
+        if self
+            .cmd_tx
+            .unbounded_send(UiCmd::SaveConfig { config: Box::new(self.owner_config.clone()), dismiss })
+            .is_err()
+        {
+            self.link = t("settings-link-closed").to_string();
+            cx.notify();
+        }
     }
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -524,6 +575,12 @@ impl AppView {
             UiUpdate::Extensions(extensions) => {
                 self.extensions = extensions;
             }
+            UiUpdate::ScopedMemories(memories) => self.listed_memories = memories,
+            UiUpdate::Version(result) => {
+                if let Ok(version) = result {
+                    self.daemon_version = Some(version);
+                }
+            }
             UiUpdate::Memories(memories) => {
                 if let Some(id) = &self.editing_memory
                     && !memories.iter().any(|memory| &memory.id == id)
@@ -559,10 +616,12 @@ impl AppView {
             UiUpdate::OwnerConfig(config) => {
                 self.apply_owner_config(config, window, cx);
             }
-            UiUpdate::ConfigSaved(result) => match result {
+            UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
                     self.apply_owner_config(config, window, cx);
-                    self.settings = None;
+                    if dismiss {
+                        self.settings = None;
+                    }
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {

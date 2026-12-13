@@ -15,8 +15,18 @@ pub struct Project {
     /// `None` follows the global sandbox switch. `Some` is a project override.
     #[serde(default)]
     pub sandbox: Option<bool>,
+    /// Project memory layer. Default on.
+    #[serde(default = "memory_enabled_default")]
+    pub memory_enabled: bool,
+    /// `None` follows `[memory] global`.
+    #[serde(default)]
+    pub use_global_memory: Option<bool>,
     pub created_at: i64,
     pub last_used_at: i64,
+}
+
+fn memory_enabled_default() -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -31,6 +41,8 @@ mod tests {
             name: "repo".into(),
             default_work_mode: WorkMode::Coding,
             sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
             created_at: 1,
             last_used_at: 2,
         };

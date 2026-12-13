@@ -27,8 +27,7 @@ pub(super) fn apply_owner_locale(owner: Option<&str>) {
     #[cfg(target_family = "wasm")]
     let platform = web_sys::window().and_then(|window| window.navigator().language());
     #[cfg(not(target_family = "wasm"))]
-    let platform =
-        std::env::var("LC_ALL").ok().filter(|value| !value.is_empty()).or_else(|| std::env::var("LANG").ok());
+    let platform = sys_locale::get_locale();
     let requested = std::env::var("KITH_LOCALE").ok();
     let locale = interface_locale(requested.as_deref(), owner, platform.as_deref());
     set_ui_locale(locale);

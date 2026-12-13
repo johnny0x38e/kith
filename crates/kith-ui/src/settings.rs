@@ -1,6 +1,6 @@
 use super::app::AppView;
 use super::chat::{mode_key, work_mode_key};
-use super::i18n::{set_ui_locale, t, t_args, ui_locale};
+use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::settings_config::updated_config;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,7 +13,21 @@ use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    General,
+    Model,
+    Permissions,
+    Plugins,
+    Memory,
+    Devices,
+    About,
+}
+
 pub(super) struct SettingsPage {
+    pub(super) tab: SettingsTab,
+    pub(super) project_page: bool,
+    pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     model: Entity<InputState>,
     classifier_model: Entity<InputState>,
     mode: PermissionMode,
@@ -167,7 +181,11 @@ impl AppView {
         let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
+        let project_id = self.current_session().map(|session| session.project_id.clone());
         self.settings = Some(SettingsPage {
+            tab: SettingsTab::General,
+            project_page: false,
+            project_id,
             model,
             classifier_model,
             mode,
@@ -187,6 +205,7 @@ impl AppView {
             let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(page.provider.clone()));
         }
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
         self.refresh_plugins();
         cx.notify();
     }
@@ -228,26 +247,49 @@ impl AppView {
                 page.sandbox_network,
             );
             config.model.classifier_model = (!classifier.is_empty()).then(|| classifier.to_owned());
-            if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(config)).is_err() {
+            if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: true }).is_err() {
                 page.error = Some(t("settings-link-closed").to_string());
             }
         }
         cx.notify();
     }
 
-    fn change_language(&mut self, locale: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(window, cx);
+        if let Some(page) = &mut self.settings {
+            page.project_page = true;
+            if page.project_id.is_none() {
+                page.project_id = self.projects.first().map(|project| project.id.clone());
+            }
+        }
+        if let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: None });
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
+                scope: kith_protocol::memory::MemoryScope::Project,
+                project: Some(project),
+            });
+        }
+        cx.notify();
+    }
+
+    fn change_language(&mut self, locale: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let connecting = self.link == t("link-connecting").as_ref();
-        set_ui_locale(locale);
-        self.owner_config.locale = Some(locale.to_owned());
+        self.owner_config.locale = locale.map(str::to_owned);
+        super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
         self.composer.update(cx, |s, cx| s.set_placeholder(t("chat-placeholder"), window, cx));
         if connecting {
             self.link = t("link-connecting").to_string();
         }
-        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig(self.owner_config.clone())).is_err()
-            && let Some(page) = &mut self.settings
-        {
-            page.error = Some(t("settings-link-closed").to_string());
-        }
+        self.save_owner_config(false, cx);
+        cx.notify();
+    }
+
+    fn set_global_memory(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.owner_config.memory.global = enabled;
+        self.save_owner_config(false, cx);
+        let _ = self
+            .cmd_tx
+            .unbounded_send(UiCmd::ListMemories { scope: kith_protocol::memory::MemoryScope::Global, project: None });
         cx.notify();
     }
 
@@ -433,90 +475,230 @@ impl AppView {
             }
         }
 
+        let project_page = page.project_page;
+        let tab = page.tab;
+        let general = !project_page && tab == SettingsTab::General;
+        let model_tab = !project_page && tab == SettingsTab::Model;
+        let permissions = !project_page && tab == SettingsTab::Permissions;
+        let plugins_tab = !project_page && tab == SettingsTab::Plugins;
+        let memory_tab = !project_page && tab == SettingsTab::Memory;
+        let devices = !project_page && tab == SettingsTab::Devices;
+        let about = !project_page && tab == SettingsTab::About;
+        let mut tabs = h_flex().gap_1().flex_wrap();
+        if !project_page {
+            for (index, (tab, key)) in [
+                (SettingsTab::General, "settings-tab-general"),
+                (SettingsTab::Model, "settings-tab-model"),
+                (SettingsTab::Permissions, "settings-tab-permissions"),
+                (SettingsTab::Plugins, "settings-tab-plugins"),
+                (SettingsTab::Memory, "settings-tab-memory"),
+                (SettingsTab::Devices, "settings-tab-devices"),
+                (SettingsTab::About, "settings-tab-about"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                tabs = tabs.child(
+                    Button::new(("settings-tab", index)).small().selected(page.tab == tab).label(t(key)).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.tab = tab;
+                            }
+                            if tab == SettingsTab::Memory {
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
+                                    scope: kith_protocol::memory::MemoryScope::Global,
+                                    project: None,
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+        }
+        let saved_locale = self.owner_config.locale.clone();
+        let mut languages = h_flex().gap_2().flex_wrap().child(
+            Button::new("locale-system")
+                .small()
+                .selected(saved_locale.is_none())
+                .label(t("settings-language-system"))
+                .on_click(cx.listener(|this, _, window, cx| this.change_language(None, window, cx))),
+        );
+        for (locale, name) in [("en", "English"), ("zh-CN", "简体中文")] {
+            let selected = saved_locale.as_deref() == Some(locale);
+            languages =
+                languages.child(
+                    Button::new(locale).small().selected(selected).label(name).on_click(
+                        cx.listener(move |this, _, window, cx| this.change_language(Some(locale), window, cx)),
+                    ),
+                );
+        }
+        let color = self.owner_config.color_mode;
+        let mut colors = h_flex().gap_2().flex_wrap();
+        for (index, (mode, key)) in [
+            (kith_protocol::owner::ColorMode::System, "settings-color-system"),
+            (kith_protocol::owner::ColorMode::Light, "settings-color-light"),
+            (kith_protocol::owner::ColorMode::Dark, "settings-color-dark"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            colors = colors.child(
+                Button::new(("color-mode", index))
+                    .small()
+                    .selected(color == mode)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_color_mode(mode, window, cx))),
+            );
+        }
+        let global_memory = self.owner_config.memory.global;
+        let mut memory_switch = h_flex().gap_1().flex_wrap();
+        for (index, (enabled, key)) in
+            [(true, "settings-memory-on"), (false, "settings-memory-off")].into_iter().enumerate()
+        {
+            memory_switch = memory_switch.child(
+                Button::new(("global-memory", index))
+                    .small()
+                    .selected(global_memory == enabled)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_global_memory(enabled, cx))),
+            );
+        }
+        let mut memory_list = v_flex().gap_1();
+        if self.listed_memories.is_empty() {
+            memory_list = memory_list.child(div().text_xs().child(t("settings-memory-empty")));
+        }
+        for (index, item) in self.listed_memories.iter().enumerate() {
+            let id = item.id.clone();
+            memory_list = memory_list.child(
+                h_flex().gap_2().items_center().child(div().flex_1().text_xs().child(item.content.clone())).child(
+                    Button::new(("memory-delete", index)).small().label(t("settings-memory-delete")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(id.clone())).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                            } else {
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
+                                    scope: kith_protocol::memory::MemoryScope::Global,
+                                    project: None,
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                ),
+            );
+        }
+        let version = self.daemon_version.clone().unwrap_or_else(|| t("settings-about-version-unknown").to_string());
+        let connection =
+            if self.link.is_empty() { t("settings-about-connected").to_string() } else { self.link.clone() };
+
         let mut body = v_flex()
             .p_5()
             .gap_3()
-            .child(div().font_semibold().child(t("sidebar-settings")))
-            .child(t("settings-language"))
-            .child(h_flex().gap_2().children([("en", "English"), ("zh-CN", "简体中文")].map(|(locale, name)| {
-                Button::new(locale)
-                    .small()
-                    .selected(ui_locale() == locale)
-                    .label(name)
-                    .on_click(cx.listener(move |this, _, window, cx| this.change_language(locale, window, cx)))
-            })))
-            .child(div().font_semibold().child(t("settings-provider")))
-            .child(provider_buttons)
-            .child(t("settings-provider-model"))
-            .child(Input::new(&page.provider_model))
-            .child(model_picker)
-            .child(t("settings-api-key"))
-            .child(Input::new(&page.api_key))
-            .when_some(page.provider_message.as_ref(), |el, message| el.child(div().text_xs().child(message.clone())))
-            .child(
-                h_flex()
-                    .gap_2()
+            .child(div().font_semibold().child(if project_page {
+                t("settings-project-title")
+            } else {
+                t("sidebar-settings")
+            }))
+            .when(!project_page, |el| el.child(tabs))
+            .when(general, |el| {
+                el.child(t("settings-language")).child(languages).child(t("settings-color")).child(colors)
+            })
+            .when(model_tab, |el| el.child(div().font_semibold().child(t("settings-provider"))))
+            .when(model_tab, |el| {
+                el.child(provider_buttons)
+                    .child(t("settings-provider-model"))
+                    .child(Input::new(&page.provider_model))
+                    .child(model_picker)
+                    .child(t("settings-api-key"))
+                    .child(Input::new(&page.api_key))
+                    .when_some(page.provider_message.as_ref(), |el, message| {
+                        el.child(div().text_xs().child(message.clone()))
+                    })
                     .child(
-                        Button::new("test-provider")
-                            .small()
-                            .label(t("settings-provider-test"))
-                            .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("test-provider")
+                                    .small()
+                                    .label(t("settings-provider-test"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
+                            )
+                            .child(
+                                Button::new("save-provider")
+                                    .small()
+                                    .primary()
+                                    .label(t("settings-provider-save"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_provider_settings(cx))),
+                            ),
                     )
+                    .child(div().font_semibold().child(t("settings-new")))
+                    .child(t("settings-model"))
+                    .child(Input::new(&page.model))
+                    .child(t("settings-classifier-model"))
+                    .child(Input::new(&page.classifier_model))
+                    .child(div().font_semibold().child(t("settings-usage")))
+                    .child(div().text_xs().child(usage_line(t("cli-usage-session").as_str(), &self.current_usage)))
                     .child(
-                        Button::new("save-provider")
+                        div().text_xs().child(usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)),
+                    )
+            })
+            .when(permissions, |el| {
+                el.child(t("settings-default-mode"))
+                    .child(modes)
+                    .child(div().font_semibold().child(t("settings-sandbox")))
+                    .child(sandbox_switch)
+                    .child(t("settings-sandbox-network"))
+                    .child(sandbox_network)
+                    .child(div().font_semibold().child(t("settings-rules")))
+                    .child(saved_rules)
+            })
+            .when(devices, |el| {
+                el.child(div().font_semibold().child(t("settings-devices"))).child(
+                    h_flex().gap_2().items_center().child(div().flex_1().child(Input::new(&page.device_label))).child(
+                        Button::new("create-device")
                             .small()
-                            .primary()
-                            .label(t("settings-provider-save"))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_provider_settings(cx))),
+                            .label(t("settings-device-create"))
+                            .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
                     ),
-            )
-            .child(div().font_semibold().child(t("settings-new")))
-            .child(t("settings-model"))
-            .child(Input::new(&page.model))
-            .child(t("settings-classifier-model"))
-            .child(Input::new(&page.classifier_model))
-            .child(t("settings-default-mode"))
-            .child(modes)
-            .child(div().font_semibold().child(t("settings-sandbox")))
-            .child(sandbox_switch)
-            .child(t("settings-sandbox-network"))
-            .child(sandbox_network)
-            .child(div().font_semibold().child(t("settings-rules")))
-            .child(saved_rules)
-            .child(div().font_semibold().child(t("settings-devices")))
-            .child(
-                h_flex().gap_2().items_center().child(div().flex_1().child(Input::new(&page.device_label))).child(
-                    Button::new("create-device")
-                        .small()
-                        .label(t("settings-device-create"))
-                        .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
-                ),
-            )
-            .when_some(page.device_message.as_ref(), |el, message| el.child(div().text_xs().child(message.clone())))
-            .child(device_list)
-            .child(div().font_semibold().child(t("settings-usage")))
-            .child(div().text_xs().child(usage_line(t("cli-usage-session").as_str(), &self.current_usage)))
-            .child(div().text_xs().child(usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)))
+                )
+            })
+            .when(devices, |el| {
+                el.when_some(page.device_message.as_ref(), |el, message| {
+                    el.child(div().text_xs().child(message.clone()))
+                })
+                .child(device_list)
+            })
+            .when(memory_tab, |el| {
+                el.child(div().font_semibold().child(t("settings-memory-global")))
+                    .child(memory_switch)
+                    .child(memory_list)
+            })
+            .when(about, |el| {
+                el.child(div().font_semibold().child(t_args(
+                    "settings-about-version",
+                    &[("version", kith_i18n::FluentValue::from(version.as_str()))],
+                )))
+                .child(div().text_xs().child(connection))
+            })
             .when_some(page.error.as_ref(), |el, err| el.child(div().text_color(cx.theme().danger).child(err.clone())))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save-settings")
-                            .small()
-                            .primary()
-                            .label(t("settings-save"))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
-                    )
-                    .child(Button::new("close-settings").small().label(t("settings-close")).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.settings = None;
-                            cx.notify();
-                        },
-                    ))),
-            );
+            .when(model_tab || permissions, |el| {
+                el.child(
+                    Button::new("save-settings")
+                        .small()
+                        .primary()
+                        .label(t("settings-save"))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                )
+            })
+            .child(Button::new("close-settings").small().label(t("settings-close")).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.settings = None;
+                    cx.notify();
+                },
+            )));
         #[cfg(target_family = "wasm")]
-        {
+        if general {
             body = body.child(Button::new("logout").small().label(t("settings-logout")).on_click(cx.listener(
                 |this, _, _, cx| {
                     if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
@@ -543,9 +725,13 @@ impl AppView {
                         })),
                 );
             }
-            body = body.child(div().font_semibold().child(t("settings-current-mode"))).child(row);
+            if permissions {
+                body = body.child(div().font_semibold().child(t("settings-current-mode"))).child(row);
+            }
         }
-        body = body.child(self.render_work_mode_and_plugins(cx));
+        if plugins_tab || project_page {
+            body = body.child(self.render_work_mode_and_plugins(project_page, cx));
+        }
         div()
             .id("settings-scroll")
             .size_full()
@@ -554,26 +740,72 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Work mode for the session and project, then three-state plugin toggles (K-158).
-    fn render_work_mode_and_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Global plugin switches, or the temporary project settings page.
+    fn render_work_mode_and_plugins(&self, project_page: bool, cx: &mut Context<Self>) -> AnyElement {
+        if !project_page {
+            let mut body = v_flex().gap_2();
+            if let Some(session) = self.current_session() {
+                let mut row = h_flex().gap_1().flex_wrap();
+                for (index, mode) in WORK_MODES.into_iter().enumerate() {
+                    let id = session.id.clone();
+                    row = row.child(
+                        Button::new(("session-work-mode-global", index))
+                            .small()
+                            .selected(mode == session.work_mode)
+                            .label(t(work_mode_key(mode)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx))),
+                    );
+                }
+                body = body.child(div().font_semibold().child(t("settings-work-mode"))).child(row);
+            }
+            return body.child(self.render_plugin_rows(None, cx)).into_any_element();
+        }
         let mut body = v_flex().gap_2();
-        let Some(session) = self.current_session() else {
-            return body.into_any_element();
-        };
-        let mut row = h_flex().gap_1().flex_wrap();
-        for (index, mode) in WORK_MODES.into_iter().enumerate() {
-            let id = session.id.clone();
-            row = row.child(
-                Button::new(("session-work-mode", index))
-                    .small()
-                    .selected(mode == session.work_mode)
-                    .label(t(work_mode_key(mode)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx))),
+        let session = self.current_session().cloned();
+        let Some(page) = &self.settings else { return body.into_any_element() };
+        let mut picker = h_flex().gap_1().flex_wrap();
+        if self.projects.is_empty() {
+            body = body.child(div().text_xs().child(t("settings-project-empty")));
+        }
+        for (index, project) in self.projects.iter().enumerate() {
+            let id = project.id.clone();
+            let selected = page.project_id.as_ref() == Some(&project.id);
+            picker = picker.child(
+                Button::new(("project-pick", index)).small().selected(selected).label(project.name.clone()).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.project_id = Some(id.clone());
+                        }
+                        let _ =
+                            this.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(id.clone()), mode: None });
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
+                            scope: kith_protocol::memory::MemoryScope::Project,
+                            project: Some(id.clone()),
+                        });
+                        cx.notify();
+                    }),
+                ),
             );
         }
-        body = body.child(div().font_semibold().child(t("settings-work-mode"))).child(row);
-        let project_id = session.project_id.clone();
-        if let Some(project) = self.projects.iter().find(|project| project.id == project_id) {
+        body = body.child(t("settings-project-pick")).child(picker);
+        let Some(project_id) = page.project_id.clone() else {
+            return body.into_any_element();
+        };
+        if let Some(session) = session.filter(|session| session.project_id == project_id) {
+            let mut row = h_flex().gap_1().flex_wrap();
+            for (index, mode) in WORK_MODES.into_iter().enumerate() {
+                let id = session.id.clone();
+                row = row.child(
+                    Button::new(("session-work-mode", index))
+                        .small()
+                        .selected(mode == session.work_mode)
+                        .label(t(work_mode_key(mode)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx))),
+                );
+            }
+            body = body.child(div().font_semibold().child(t("settings-work-mode"))).child(row);
+        }
+        if let Some(project) = self.projects.iter().find(|project| project.id == project_id).cloned() {
             let mut row = h_flex().gap_1().flex_wrap();
             for (index, mode) in WORK_MODES.into_iter().enumerate() {
                 let project = project.id.clone();
@@ -609,13 +841,68 @@ impl AppView {
                 );
             }
             body = body.child(div().font_semibold().child(t("settings-sandbox-project"))).child(row);
+            let memory_on = project.memory_enabled;
+            let mut memory_row = h_flex().gap_1().flex_wrap();
+            for (index, enabled) in [true, false].into_iter().enumerate() {
+                let id = project.id.clone();
+                let key = if enabled { "settings-memory-on" } else { "settings-memory-off" };
+                memory_row = memory_row.child(
+                    Button::new(("project-memory", index))
+                        .small()
+                        .selected(memory_on == enabled)
+                        .label(t(key))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let cmd = UiCmd::SetProjectMemory { project: id.clone(), enabled };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(div().font_semibold().child(t("settings-memory-project"))).child(memory_row);
+            let use_global = project.use_global_memory;
+            let mut use_row = h_flex().gap_1().flex_wrap();
+            for (index, (value, key)) in TOGGLES.into_iter().enumerate() {
+                let id = project.id.clone();
+                use_row = use_row.child(
+                    Button::new(("use-global-memory", index))
+                        .small()
+                        .selected(use_global == value)
+                        .label(t(key))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let setting = match value {
+                                None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
+                                Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
+                                Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
+                            };
+                            let cmd = UiCmd::SetProjectUseGlobal { project: id.clone(), setting };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(t("settings-memory-use-global")).child(use_row);
         }
-        body = body.child(div().font_semibold().child(t("settings-plugins")));
+        body = body.child(self.render_plugin_rows(Some(project_id), cx));
+        body.into_any_element()
+    }
+
+    fn render_plugin_rows(&self, project: Option<kith_protocol::ids::ProjectId>, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = v_flex().gap_2().child(div().font_semibold().child(t("settings-plugins")));
         if self.plugins.is_empty() {
-            body = body.child(div().text_color(cx.theme().muted_foreground).child(t("settings-plugins-empty")));
+            return body
+                .child(div().text_color(cx.theme().muted_foreground).child(t("settings-plugins-empty")))
+                .into_any_element();
         }
-        let mode = session.work_mode;
+        let mode = self.current_session().map(|session| session.work_mode);
         for (index, plugin) in self.plugins.iter().enumerate() {
+            if plugin.id == kith_protocol::plugins::MEMORY {
+                body = body.child(self.memory_plugin_switch(project.clone(), cx));
+                continue;
+            }
             let status =
                 if plugin.effective == Some(true) { t("settings-plugin-on") } else { t("settings-plugin-off") };
             let mut item = v_flex()
@@ -632,7 +919,7 @@ impl AppView {
             let mut global = h_flex().gap_1().flex_wrap().child(t("settings-plugin-global"));
             for (k, (value, key)) in TOGGLES.into_iter().enumerate() {
                 let id = plugin.id.clone();
-                let project = project_id.clone();
+                let refresh = project.clone();
                 global = global.child(
                     Button::new(("plugin-global", index * 3 + k))
                         .small()
@@ -642,8 +929,8 @@ impl AppView {
                             let cmd = UiCmd::SetPluginGlobal {
                                 id: id.clone(),
                                 enabled: value,
-                                project: Some(project.clone()),
-                                mode: Some(mode),
+                                project: refresh.clone(),
+                                mode,
                             };
                             if this.cmd_tx.unbounded_send(cmd).is_err() {
                                 this.link = t("settings-link-closed").to_string();
@@ -655,7 +942,7 @@ impl AppView {
             let mut scoped = h_flex().gap_1().flex_wrap().child(t("settings-plugin-project"));
             for (k, (value, key)) in TOGGLES.into_iter().enumerate() {
                 let id = plugin.id.clone();
-                let project = project_id.clone();
+                let Some(project_id) = project.clone() else { continue };
                 scoped = scoped.child(
                     Button::new(("plugin-project", index * 3 + k))
                         .small()
@@ -663,10 +950,10 @@ impl AppView {
                         .label(t(key))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let cmd = UiCmd::SetProjectPlugin {
-                                project: project.clone(),
+                                project: project_id.clone(),
                                 id: id.clone(),
                                 enabled: value,
-                                mode: Some(mode),
+                                mode,
                             };
                             if this.cmd_tx.unbounded_send(cmd).is_err() {
                                 this.link = t("settings-link-closed").to_string();
@@ -675,8 +962,47 @@ impl AppView {
                         })),
                 );
             }
-            body = body.child(item.when(!plugin.project_only, |item| item.child(global)).child(scoped));
+            if project.is_none() {
+                body = body.child(item.when(!plugin.project_only, |item| item.child(global)));
+            } else {
+                body = body.child(item.child(scoped));
+            }
         }
         body.into_any_element()
+    }
+
+    fn memory_plugin_switch(
+        &self,
+        project: Option<kith_protocol::ids::ProjectId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (selected, label) = if let Some(project_id) = &project {
+            let enabled =
+                self.projects.iter().find(|item| &item.id == project_id).is_some_and(|item| item.memory_enabled);
+            (enabled, t("settings-memory-project"))
+        } else {
+            (self.owner_config.memory.global, t("settings-memory-global"))
+        };
+        let mut row = h_flex().gap_1().flex_wrap().child(label);
+        for (index, enabled) in [true, false].into_iter().enumerate() {
+            let project = project.clone();
+            let key = if enabled { "settings-memory-on" } else { "settings-memory-off" };
+            row = row.child(
+                Button::new(("memory-plugin", index)).small().selected(selected == enabled).label(t(key)).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(project) = project.clone() {
+                            let cmd = UiCmd::SetProjectMemory { project, enabled };
+                            if this.cmd_tx.unbounded_send(cmd).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        } else {
+                            this.set_global_memory(enabled, cx);
+                        }
+                    }),
+                ),
+            );
+        }
+        row.into_any_element()
     }
 }

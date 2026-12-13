@@ -405,6 +405,7 @@ struct LiveSessionInputs {
     rules: Vec<Rule>,
     max_checkpoint_turn: u32,
     sandbox_override: Option<bool>,
+    memory_layers: kith_protocol::memory::MemoryLayers,
 }
 
 struct TurnAgent {
@@ -912,7 +913,7 @@ impl SessionManager {
         let requested_work_mode = params.work_mode;
         let session_config = config.clone();
         let now = now_ms();
-        let (meta, sandbox_override) = self
+        let (meta, sandbox_override, memory_layers) = self
             .inner
             .store
             .call(move |s| {
@@ -940,7 +941,9 @@ impl SessionManager {
                 })?;
                 let meta = repo.get(&sid_create)?.ok_or(StoreError::NotFound("session"))?;
                 tx.commit()?;
-                Ok((meta, project.sandbox))
+                let layers =
+                    kith_protocol::memory::MemoryLayers { project: meta.memory_project, global: meta.memory_global };
+                Ok((meta, project.sandbox, layers))
             })
             .await?;
 
@@ -957,6 +960,7 @@ impl SessionManager {
                 rules,
                 max_checkpoint_turn: 0,
                 sandbox_override,
+                memory_layers,
             },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1658,6 +1662,46 @@ impl SessionManager {
         Ok(project)
     }
 
+    /// Turn a project's memory layer on or off. Running sessions keep the layers they started with.
+    pub async fn set_project_memory_enabled(
+        &self,
+        project_id: &ProjectId,
+        enabled: bool,
+    ) -> Result<kith_protocol::model::Project, SessionError> {
+        let pid = project_id.clone();
+        self.inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if !repo.set_memory_enabled(&pid, enabled)? {
+                    return Err(StoreError::NotFound("project"));
+                }
+                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
+            })
+            .await
+            .map_err(SessionError::from)
+    }
+
+    /// Set or clear whether a project uses the global memory layer.
+    pub async fn set_project_use_global_memory(
+        &self,
+        project_id: &ProjectId,
+        value: Option<bool>,
+    ) -> Result<kith_protocol::model::Project, SessionError> {
+        let pid = project_id.clone();
+        self.inner
+            .store
+            .call(move |s| {
+                let repo = ProjectRepository::new(&s.conn);
+                if !repo.set_use_global_memory(&pid, value)? {
+                    return Err(StoreError::NotFound("project"));
+                }
+                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
+            })
+            .await
+            .map_err(SessionError::from)
+    }
+
     /// What the next turn would send to the model: tool schemas, system prompt sections, skills,
     /// effective plugins, and rough token counts (K-158). Plugins that are effective but not
     /// running yet are listed with `running = false` and contribute nothing until a turn starts
@@ -1871,6 +1915,8 @@ impl SessionManager {
         let resumed = meta.leaf_entry_id.is_some();
         let rules = self.load_rules(&meta.project_id, &meta.id).await?;
         let project_id = meta.project_id.clone();
+        let memory_layers =
+            kith_protocol::memory::MemoryLayers { project: meta.memory_project, global: meta.memory_global };
         let (project_root, sandbox_override) = self
             .inner
             .store
@@ -1885,7 +1931,15 @@ impl SessionManager {
             &meta,
             provider,
             bare_model,
-            LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn, sandbox_override },
+            LiveSessionInputs {
+                messages,
+                project_root,
+                resumed,
+                rules,
+                max_checkpoint_turn,
+                sandbox_override,
+                memory_layers,
+            },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Arc::clone(map.entry(session_id.clone()).or_insert(candidate)))
@@ -1928,8 +1982,15 @@ impl SessionManager {
         bare_model: String,
         inputs: LiveSessionInputs,
     ) -> Arc<LiveSession> {
-        let LiveSessionInputs { messages, project_root, resumed, rules, max_checkpoint_turn, sandbox_override } =
-            inputs;
+        let LiveSessionInputs {
+            messages,
+            project_root,
+            resumed,
+            rules,
+            max_checkpoint_turn,
+            sandbox_override,
+            memory_layers,
+        } = inputs;
         let hub = Arc::new(EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
@@ -1975,9 +2036,11 @@ impl SessionManager {
             self.resolve_compaction_model(config, Arc::clone(&provider), &agent_cfg.model);
 
         let store_arc = Arc::new(self.inner.store.clone());
-        let memory_enabled = config.memory.enabled;
-        let mem_ctx = memory_enabled
-            .then(|| MemoryContext { project: meta.project_id.clone(), auto_adopt: config.memory.auto_adopt });
+        let mem_ctx = memory_layers.any().then(|| MemoryContext {
+            project: meta.project_id.clone(),
+            auto_adopt: config.memory.auto_adopt,
+            layers: memory_layers,
+        });
         let mut tools = self.inner.config.tools.clone();
         if !config.web_fetch.allowed_domains.is_empty() && tools.get("web_fetch").is_some() {
             let policy =
@@ -2043,6 +2106,7 @@ impl SessionManager {
         let mut memory_pre_compact_hook = None;
         if let Some(ctx) = mem_ctx {
             agent.memory = Some(self.inner.memory_plugin.provider());
+            agent.memory_layers = memory_layers;
             agent.memory_recall_limit = (config.memory.recall_limit as usize).max(1);
             let extractor = Arc::new(ProviderMemoryExtractor::new(compaction_provider, compaction_model));
             memory_pre_compact_hook = Some(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));

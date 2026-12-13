@@ -184,6 +184,12 @@ pub struct UpdateProjectRequest {
     /// `inherit` clears the project override. Absent leaves it unchanged.
     #[serde(default)]
     pub sandbox: Option<kith_protocol::owner::ProjectSandboxSetting>,
+    /// Project memory layer. Absent leaves it unchanged.
+    #[serde(default)]
+    pub memory_enabled: Option<bool>,
+    /// `inherit` follows `[memory] global`. Absent leaves it unchanged.
+    #[serde(default)]
+    pub use_global_memory: Option<kith_protocol::owner::ProjectSandboxSetting>,
 }
 
 /// Query parameters for `GET /v1/sessions`.
@@ -375,6 +381,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/providers/test", post(test_provider))
         .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
+        .route("/v1/memory", get(list_memories))
         .route("/v1/memory/pending", get(pending_memories))
         .route("/v1/memory/{id}", patch(update_memory))
         .route("/v1/projects", get(list_projects))
@@ -470,7 +477,11 @@ async fn update_project(
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
     let project_id = ProjectId::new(id);
-    if req.default_work_mode.is_none() && req.sandbox.is_none() {
+    if req.default_work_mode.is_none()
+        && req.sandbox.is_none()
+        && req.memory_enabled.is_none()
+        && req.use_global_memory.is_none()
+    {
         return Err(ApiError::BadRequest("nothing to update".into()));
     }
     let mut project = None;
@@ -480,11 +491,44 @@ async fn update_project(
     if let Some(setting) = req.sandbox {
         project = Some(state.sessions.set_project_sandbox(&project_id, setting).await?);
     }
+    if let Some(enabled) = req.memory_enabled {
+        project = Some(state.sessions.set_project_memory_enabled(&project_id, enabled).await?);
+    }
+    if let Some(setting) = req.use_global_memory {
+        project = Some(state.sessions.set_project_use_global_memory(&project_id, setting.override_value()).await?);
+    }
     project.ok_or_else(|| ApiError::BadRequest("nothing to update".into())).map(Json)
 }
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
     Ok(Json(state.sessions.owner_config().await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListMemoryQuery {
+    pub scope: kith_protocol::memory::MemoryScope,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+async fn list_memories(
+    State(state): State<AppState>,
+    Query(query): Query<ListMemoryQuery>,
+) -> Result<Json<MemoryListResponse>, ApiError> {
+    let project = match (query.scope, query.project_id) {
+        (kith_protocol::memory::MemoryScope::Global, None) => None,
+        (kith_protocol::memory::MemoryScope::Project, Some(id)) => Some(ProjectId::new(id)),
+        _ => return Err(ApiError::BadRequest("memory scope and project_id do not match".into())),
+    };
+    let scope = query.scope;
+    let memories = state
+        .sessions
+        .store()
+        .call(move |store| {
+            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn).list_scope(scope, project.as_ref())
+        })
+        .await?;
+    Ok(Json(MemoryListResponse { memories }))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -973,7 +1017,22 @@ async fn list_plugins(
         state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     }
     let mode = query.work_mode.or(project.as_ref().map(|p| p.default_work_mode)).unwrap_or_default();
-    let plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
+    let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
+    if let Some(memory) = plugins.iter_mut().find(|plugin| plugin.summary.id.as_str() == kith_protocol::plugins::MEMORY)
+    {
+        let config = state.sessions.owner_config().await?;
+        memory.global = Some(config.memory.global);
+        match &project {
+            Some(project) => {
+                memory.project = Some(project.memory_enabled);
+                memory.effective = config.memory.layers(project.memory_enabled, project.use_global_memory).any();
+            }
+            None => {
+                memory.project = None;
+                memory.effective = config.memory.global;
+            }
+        }
+    }
     Ok(Json(ListPluginsResponse { plugins }))
 }
 
@@ -988,7 +1047,7 @@ async fn project_or_404(state: &AppState, id: ProjectId) -> Result<Project, ApiE
 
 fn reject_builtin_toggle(id: &PluginId) -> Result<(), ApiError> {
     if id.as_str() == kith_protocol::plugins::MEMORY {
-        return Err(ApiError::BadRequest(format!("plugin `{id}` is controlled by `[memory] enabled` in config.toml")));
+        return Err(ApiError::BadRequest(format!("plugin `{id}` follows `kith memory on/off`")));
     }
     Ok(())
 }

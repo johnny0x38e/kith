@@ -108,6 +108,7 @@ impl StoreMemoryProvider {
         if content.is_empty() {
             return Err(PluginError::Other("memory content must not be empty".into()));
         }
+        ensure_layer(ctx, scope)?;
         self.sync_files_if_changed(ctx).await?;
         let now = now_ms();
         let record = MemoryRecord {
@@ -169,7 +170,7 @@ impl MemoryProvider for StoreMemoryProvider {
             })
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
-        Ok(records.iter().map(MemoryItem::from).collect())
+        Ok(visible_to_layers(records, ctx.layers).iter().map(MemoryItem::from).collect())
     }
 
     async fn remember(
@@ -196,10 +197,14 @@ impl MemoryProvider for StoreMemoryProvider {
         self.sync_files_if_changed(ctx).await?;
         let project = ctx.project.clone();
         let id = id.to_owned();
+        let layers = ctx.layers;
         let record = self
             .store
             .call(move |store| {
                 let old = visible_record(store, &project, &id)?;
+                if !layers.allows(old.scope) {
+                    return Err(crate::StoreError::Invalid("memory layer is off".into()));
+                }
                 let repo = OwnerMemoryRepository::new(&store.conn);
                 repo.update(&id, &content, tags.as_deref().unwrap_or(&old.tags), now_ms())?;
                 repo.get(&id)?.ok_or(crate::StoreError::NotFound("memory"))
@@ -214,10 +219,14 @@ impl MemoryProvider for StoreMemoryProvider {
         self.sync_files_if_changed(ctx).await?;
         let project = ctx.project.clone();
         let id = id.to_owned();
+        let layers = ctx.layers;
         let scope = self
             .store
             .call(move |store| {
                 let old = visible_record(store, &project, &id)?;
+                if !layers.allows(old.scope) {
+                    return Err(crate::StoreError::Invalid("memory layer is off".into()));
+                }
                 OwnerMemoryRepository::new(&store.conn).archive(&id, now_ms())?;
                 Ok(old.scope)
             })
@@ -242,8 +251,16 @@ impl MemoryProvider for StoreMemoryProvider {
             })
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
-        Ok(records.iter().map(MemoryItem::from).collect())
+        Ok(visible_to_layers(records, ctx.layers).iter().map(MemoryItem::from).collect())
     }
+}
+
+fn ensure_layer(ctx: &MemoryContext, scope: MemoryScope) -> Result<(), PluginError> {
+    if ctx.layers.allows(scope) { Ok(()) } else { Err(PluginError::Other("memory layer is off".into())) }
+}
+
+fn visible_to_layers(records: Vec<MemoryRecord>, layers: kith_protocol::memory::MemoryLayers) -> Vec<MemoryRecord> {
+    records.into_iter().filter(|record| layers.allows(record.scope)).collect()
 }
 
 /// First-party builtin memory plugin (`builtin.memory`).

@@ -8,6 +8,14 @@ use kith_protocol::memory::{MemoryItem, MemoryScope};
 pub struct MemoryContext {
     pub project: ProjectId,
     pub auto_adopt: bool,
+    pub layers: kith_protocol::memory::MemoryLayers,
+}
+
+impl MemoryContext {
+    /// Both layers on. A session with project switches replaces `layers`.
+    pub fn new(project: ProjectId, auto_adopt: bool) -> Self {
+        Self { project, auto_adopt, layers: kith_protocol::memory::MemoryLayers::default() }
+    }
 }
 
 #[async_trait]

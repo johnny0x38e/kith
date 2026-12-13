@@ -20,6 +20,10 @@ pub struct OwnerSession {
     pub permission_mode: PermissionMode,
     pub work_mode: WorkMode,
     pub owner_config: OwnerConfig,
+    /// Project memory layer as it was when the session started.
+    pub memory_project: bool,
+    /// Global memory layer as it was when the session started.
+    pub memory_global: bool,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
     pub status: SessionStatus,
@@ -66,9 +70,11 @@ impl<'a> OwnerSessionRepository<'a> {
         let mode = mode.as_str().ok_or_else(|| StoreError::Invalid("invalid permission mode".into()))?;
         let config =
             serde_json::to_string(&session.owner_config).map_err(|err| StoreError::Invalid(err.to_string()))?;
+        let (memory_project, memory_global) =
+            self.starting_layers(session.parent_session_id, session.project_id, &session.owner_config)?;
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9)",
-            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at, session.work_mode.as_str()],
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at, memory_project, memory_global) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9,?11,?12)",
+            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global)],
         )?;
         Ok(())
     }
@@ -76,7 +82,7 @@ impl<'a> OwnerSessionRepository<'a> {
     pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -95,7 +101,7 @@ impl<'a> OwnerSessionRepository<'a> {
         limit: usize,
     ) -> Result<Vec<OwnerSession>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
             .query_map(
@@ -126,6 +132,37 @@ impl<'a> OwnerSessionRepository<'a> {
             "UPDATE sessions SET archived_at = ?1, updated_at = ?2 WHERE id = ?3",
             params![archived_at, now, id.as_str()],
         )? > 0)
+    }
+
+    fn starting_layers(
+        &self,
+        parent: Option<&SessionId>,
+        project_id: &ProjectId,
+        config: &OwnerConfig,
+    ) -> Result<(bool, bool), StoreError> {
+        if let Some(parent) = parent {
+            let layers = self.conn.query_row(
+                "SELECT memory_project, memory_global FROM sessions WHERE id = ?1",
+                [parent.as_str()],
+                |row| Ok((row.get::<_, i64>(0)? != 0, row.get::<_, i64>(1)? != 0)),
+            )?;
+            return Ok(layers);
+        }
+        let (enabled, use_global) = self.conn.query_row(
+            "SELECT memory_enabled, use_global_memory FROM projects WHERE id = ?1",
+            [project_id.as_str()],
+            |row| {
+                let text: Option<String> = row.get(1)?;
+                Ok((row.get::<_, i64>(0)? != 0, text))
+            },
+        )?;
+        let use_global = match use_global.as_deref() {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        };
+        let layers = config.memory.layers(enabled, use_global);
+        Ok((layers.project, layers.global))
     }
 
     pub fn delete(&self, id: &SessionId) -> Result<bool, StoreError> {
@@ -161,6 +198,8 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
                 rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(err))
             })?
         },
+        memory_project: row.get::<_, i64>(16)? != 0,
+        memory_global: row.get::<_, i64>(17)? != 0,
         leaf_entry_id: row.get::<_, Option<String>>(9)?.map(EntryId::new),
         last_event_seq: row.get(10)?,
         status,

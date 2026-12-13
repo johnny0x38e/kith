@@ -37,7 +37,7 @@ async fn setup(auto_adopt: bool) -> TestEnv {
         .unwrap();
     let handle = StoreHandle::spawn(Store { conn }).unwrap();
     let plugin = BuiltinMemoryPlugin::new(handle.clone(), Some(layout.clone()));
-    let mem_ctx = MemoryContext { project: ProjectId::new("p1"), auto_adopt };
+    let mem_ctx = MemoryContext::new(ProjectId::new("p1"), auto_adopt);
     TestEnv { _tmp: tmp, layout, handle, mem_ctx, plugin }
 }
 
@@ -269,7 +269,7 @@ async fn project_memory_is_isolated_and_manual_global_confirmation_is_synced() {
         })
         .await
         .unwrap();
-    let other = MemoryContext { project: ProjectId::new("p2"), auto_adopt: false };
+    let other = MemoryContext::new(ProjectId::new("p2"), false);
     assert!(provider.update(&other, &project.id, "stolen".into(), None).await.is_err());
     assert!(provider.forget(&other, &project.id).await.is_err());
     assert!(provider.recall(&other, Some("private project note"), 10).await.unwrap().is_empty());
@@ -282,4 +282,21 @@ async fn project_memory_is_isolated_and_manual_global_confirmation_is_synced() {
     std::fs::write(project_path, edited).unwrap();
     assert_eq!(provider.recall(&env.mem_ctx, Some("updated project note"), 10).await.unwrap()[0].id, project.id);
     assert!(provider.recall(&other, Some("updated project note"), 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_disabled_layer_is_hidden_and_rejects_writes() {
+    let env = setup(true).await;
+    let provider = env.plugin.provider();
+    provider.remember(&env.mem_ctx, MemoryScope::Project, "project fact".into(), vec![]).await.unwrap();
+    provider.remember(&env.mem_ctx, MemoryScope::Global, "global fact".into(), vec![]).await.unwrap();
+    let mut global_off = MemoryContext::new(env.mem_ctx.project.clone(), true);
+    global_off.layers.global = false;
+    let recalled = provider.recall(&global_off, None, 20).await.unwrap();
+    assert!(recalled.iter().all(|item| item.scope == MemoryScope::Project));
+    assert!(provider.remember(&global_off, MemoryScope::Global, "nope".into(), vec![]).await.is_err());
+    let mut both_off = global_off;
+    both_off.layers.project = false;
+    assert!(provider.recall(&both_off, None, 20).await.unwrap().is_empty());
+    assert!(provider.list(&both_off, None, true, 20).await.unwrap().is_empty());
 }

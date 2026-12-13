@@ -84,6 +84,14 @@ impl AppView {
                                 .child(div().text_xs().text_color(status_color).child(status)),
                         )
                         .child(
+                            Button::new("project-settings")
+                                .ghost()
+                                .small()
+                                .icon(IconName::FolderClosed)
+                                .tooltip(t("sidebar-project-settings"))
+                                .on_click(cx.listener(|this, _, window, cx| this.show_project_settings(window, cx))),
+                        )
+                        .child(
                             Button::new("settings")
                                 .ghost()
                                 .small()
@@ -129,6 +137,8 @@ mod tests {
             name: "a".into(),
             default_work_mode: Default::default(),
             sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
             created_at: 0,
             last_used_at: 0,
         };

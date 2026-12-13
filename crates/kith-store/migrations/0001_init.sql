@@ -6,6 +6,8 @@ CREATE TABLE projects (
   name              TEXT NOT NULL,
   default_work_mode TEXT NOT NULL DEFAULT 'coding' CHECK (default_work_mode IN ('coding','office')),
   sandbox_override  TEXT CHECK (sandbox_override IS NULL OR sandbox_override IN ('on', 'off')),
+  memory_enabled    INTEGER NOT NULL DEFAULT 1 CHECK (memory_enabled IN (0, 1)),
+  use_global_memory TEXT CHECK (use_global_memory IS NULL OR use_global_memory IN ('on', 'off')),
   created_at        INTEGER NOT NULL,
   last_used_at      INTEGER NOT NULL
 );
@@ -21,6 +23,9 @@ CREATE TABLE sessions (
   model             TEXT,
   permission_mode   TEXT NOT NULL DEFAULT 'manual',
   work_mode         TEXT NOT NULL DEFAULT 'coding' CHECK (work_mode IN ('coding','office')),
+  -- Effective memory layers at session start. Later switch changes apply to new sessions.
+  memory_project    INTEGER NOT NULL DEFAULT 1 CHECK (memory_project IN (0, 1)),
+  memory_global     INTEGER NOT NULL DEFAULT 1 CHECK (memory_global IN (0, 1)),
   owner_config      TEXT NOT NULL DEFAULT '{}',
   leaf_entry_id     TEXT,
   last_event_seq    INTEGER NOT NULL DEFAULT 0,

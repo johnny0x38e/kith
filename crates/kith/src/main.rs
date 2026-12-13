@@ -122,6 +122,11 @@ enum Cmd {
         #[command(subcommand)]
         action: DaemonCmd,
     },
+    /// Turn global memory on or off. `--project` changes the project for this directory.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCmd,
+    },
     /// List / manage plugins.
     Plugin {
         #[command(subcommand)]
@@ -157,6 +162,22 @@ enum DaemonCmd {
     },
     /// Stop and remove the user-level OS service for `kithd`.
     Uninstall,
+}
+
+#[derive(Subcommand)]
+enum MemoryCmd {
+    /// Turn memory on.
+    On {
+        /// Change the project for the current directory instead of the global switch.
+        #[arg(long)]
+        project: bool,
+    },
+    /// Turn memory off.
+    Off {
+        /// Change the project for the current directory instead of the global switch.
+        #[arg(long)]
+        project: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -612,6 +633,23 @@ async fn main() -> ExitCode {
         }
         Cmd::Sandbox { action } => handle_sandbox(action, &home, &ep, locale).await,
         Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
+        Cmd::Memory { action } => {
+            let client = HttpSseTransport::new(ep);
+            let (enabled, project) = match action {
+                MemoryCmd::On { project } => (true, project),
+                MemoryCmd::Off { project } => (false, project),
+            };
+            match kith::memory_cmd::set_memory(&client, enabled, project, locale).await {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{}", kith::localize_anyhow_error(locale, &err));
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::Plugin { action } => {
             let client = HttpSseTransport::new(ep);
             let mapped = match action {

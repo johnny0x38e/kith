@@ -32,6 +32,35 @@ pub enum MemoryScope {
     Project,
 }
 
+/// Which memory layers a session may read and write.
+///
+/// The project layer follows `projects.memory_enabled`. The global layer follows a project
+/// override, or `[memory] global` when the project leaves it unset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryLayers {
+    pub project: bool,
+    pub global: bool,
+}
+
+impl Default for MemoryLayers {
+    fn default() -> Self {
+        Self { project: true, global: true }
+    }
+}
+
+impl MemoryLayers {
+    pub fn any(self) -> bool {
+        self.project || self.global
+    }
+
+    pub fn allows(self, scope: MemoryScope) -> bool {
+        match scope {
+            MemoryScope::Project => self.project,
+            MemoryScope::Global => self.global,
+        }
+    }
+}
+
 /// A single-owner memory and its source information.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryRecord {

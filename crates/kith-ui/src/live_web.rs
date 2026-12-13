@@ -38,6 +38,19 @@ pub(super) enum UiCmd {
         project: kith_protocol::ids::ProjectId,
         enabled: Option<bool>,
     },
+    SetProjectMemory {
+        project: kith_protocol::ids::ProjectId,
+        enabled: bool,
+    },
+    SetProjectUseGlobal {
+        project: kith_protocol::ids::ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    },
+    ListMemories {
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<kith_protocol::ids::ProjectId>,
+    },
+    RefreshVersion,
     RefreshPlugins {
         project: Option<kith_protocol::ids::ProjectId>,
         mode: Option<kith_client::WorkMode>,
@@ -76,7 +89,10 @@ pub(super) enum UiCmd {
         session: SessionId,
         id: QuestionId,
     },
-    SaveConfig(OwnerConfig),
+    SaveConfig {
+        config: Box<OwnerConfig>,
+        dismiss: bool,
+    },
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
@@ -128,7 +144,9 @@ pub(super) enum UiUpdate {
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     OwnerConfig(OwnerConfig),
-    ConfigSaved(Result<OwnerConfig, String>),
+    ConfigSaved { result: Result<OwnerConfig, String>, dismiss: bool },
+    ScopedMemories(Vec<kith_protocol::memory::MemoryRecord>),
+    Version(Result<String, String>),
     Rules(Vec<PermissionRule>),
     Devices(Vec<DeviceTokenSummary>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
@@ -333,6 +351,34 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             match client.set_project_work_mode(&project, mode).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
                 Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectMemory { project, enabled } => {
+            match client.set_project_memory(&project, enabled).await {
+                Ok(project) => out.send(UiUpdate::Project(project)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectUseGlobal { project, setting } => {
+            match client.set_project_use_global_memory(&project, setting).await {
+                Ok(project) => out.send(UiUpdate::Project(project)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ListMemories { scope, project } => {
+            match client.list_memories(scope, project.as_ref()).await {
+                Ok(memories) => out.send(UiUpdate::ScopedMemories(memories)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshVersion => {
+            match client.version().await {
+                Ok(version) => out.send(UiUpdate::Version(Ok(version.version))),
+                Err(err) => out.send(UiUpdate::Version(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -583,10 +629,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                 let sessions = client.list_sessions(None, Some(50)).await;
                 match sessions {
                     Ok(mut sessions) => {
-                        if sessions.is_empty() {
-                            if let Ok(created) = create_session(client, None).await {
-                                sessions.push(summary_from_created(created));
-                            }
+                        if sessions.is_empty()
+                            && let Ok(created) = create_session(client, None).await
+                        {
+                            sessions.push(summary_from_created(created));
                         }
                         if let Some(first) = sessions.first() {
                             *current = first.id.clone();
@@ -632,13 +678,13 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
-        UiCmd::SaveConfig(config) => {
+        UiCmd::SaveConfig { config, dismiss } => {
             match client.save_owner_config(&config).await {
-                Ok(saved) => out.send(UiUpdate::ConfigSaved(Ok(saved))),
+                Ok(saved) => out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss }),
                 Err(err) => {
                     let message = super::i18n::localize_client_error(&err);
                     report_error(out, err);
-                    out.send(UiUpdate::ConfigSaved(Err(message)));
+                    out.send(UiUpdate::ConfigSaved { result: Err(message), dismiss });
                 }
             }
             CmdEffect::Stay

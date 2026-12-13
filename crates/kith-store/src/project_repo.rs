@@ -4,6 +4,8 @@ use crate::{StoreError, layout::safe_segment};
 use kith_protocol::{ids::ProjectId, model::Project, work_mode::WorkMode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+const PROJECT_COLUMNS: &str = "id, root_path, name, default_work_mode, sandbox_override, memory_enabled, use_global_memory, created_at, last_used_at";
+
 pub struct ProjectRepository<'a> {
     conn: &'a Connection,
 }
@@ -34,11 +36,7 @@ impl<'a> ProjectRepository<'a> {
 
     pub fn get(&self, id: &ProjectId) -> Result<Option<Project>, StoreError> {
         self.conn
-            .query_row(
-                "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects WHERE id = ?1",
-                [id.as_str()],
-                project_row,
-            )
+            .query_row(&format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"), [id.as_str()], project_row)
             .optional()
             .map_err(StoreError::from)
     }
@@ -46,7 +44,7 @@ impl<'a> ProjectRepository<'a> {
     pub fn get_by_root(&self, root_path: &str) -> Result<Option<Project>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects WHERE root_path = ?1",
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE root_path = ?1"),
                 [root_path],
                 project_row,
             )
@@ -55,9 +53,8 @@ impl<'a> ProjectRepository<'a> {
     }
 
     pub fn list(&self) -> Result<Vec<Project>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, root_path, name, default_work_mode, sandbox_override, created_at, last_used_at FROM projects ORDER BY last_used_at DESC, id",
-        )?;
+        let mut stmt =
+            self.conn.prepare(&format!("SELECT {PROJECT_COLUMNS} FROM projects ORDER BY last_used_at DESC, id"))?;
         let projects = stmt.query_map([], project_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(projects)
     }
@@ -72,13 +69,27 @@ impl<'a> ProjectRepository<'a> {
 
     /// `None` clears the override so the project follows the global sandbox switch.
     pub fn set_sandbox_override(&self, id: &ProjectId, value: Option<bool>) -> Result<bool, StoreError> {
-        let text = match value {
-            None => None,
-            Some(true) => Some("on"),
-            Some(false) => Some("off"),
-        };
+        let text = tri_text(value);
         let count =
             self.conn.execute("UPDATE projects SET sandbox_override = ?1 WHERE id = ?2", params![text, id.as_str()])?;
+        Ok(count != 0)
+    }
+
+    /// Turn the project memory layer on or off. Returns false if the project is missing.
+    pub fn set_memory_enabled(&self, id: &ProjectId, enabled: bool) -> Result<bool, StoreError> {
+        let count = self.conn.execute(
+            "UPDATE projects SET memory_enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), id.as_str()],
+        )?;
+        Ok(count != 0)
+    }
+
+    /// `None` follows `[memory] global`.
+    pub fn set_use_global_memory(&self, id: &ProjectId, value: Option<bool>) -> Result<bool, StoreError> {
+        let text = tri_text(value);
+        let count = self
+            .conn
+            .execute("UPDATE projects SET use_global_memory = ?1 WHERE id = ?2", params![text, id.as_str()])?;
         Ok(count != 0)
     }
 
@@ -100,19 +111,31 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
                 rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
             })?
         },
-        sandbox: match row.get::<_, Option<String>>(4)? {
-            None => None,
-            Some(text) if text == "on" => Some(true),
-            Some(text) if text == "off" => Some(false),
-            Some(text) => {
-                return Err(rusqlite::Error::FromSqlConversionFailure(
-                    4,
-                    rusqlite::types::Type::Text,
-                    format!("invalid sandbox override {text}").into(),
-                ));
-            }
-        },
-        created_at: row.get(5)?,
-        last_used_at: row.get(6)?,
+        sandbox: tri_bool(row, 4)?,
+        memory_enabled: row.get::<_, i64>(5)? != 0,
+        use_global_memory: tri_bool(row, 6)?,
+        created_at: row.get(7)?,
+        last_used_at: row.get(8)?,
     })
+}
+
+fn tri_text(value: Option<bool>) -> Option<&'static str> {
+    match value {
+        None => None,
+        Some(true) => Some("on"),
+        Some(false) => Some("off"),
+    }
+}
+
+fn tri_bool(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<bool>> {
+    match row.get::<_, Option<String>>(index)? {
+        None => Ok(None),
+        Some(text) if text == "on" => Ok(Some(true)),
+        Some(text) if text == "off" => Ok(Some(false)),
+        Some(text) => Err(rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            format!("invalid on/off value {text}").into(),
+        )),
+    }
 }

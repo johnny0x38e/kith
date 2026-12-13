@@ -85,7 +85,10 @@ args = []
     execute_plugin(&client, PluginAction::List { project: None, work_mode: None }, "en", &mut out).await.unwrap();
     let listed = text(out);
     assert!(listed.contains("acme\tfailed\tprocess\t0.1.0\tglobal=on project=- effective=on"), "{listed}");
-    assert!(listed.contains("builtin.memory\tactive\tbuiltin\t") && listed.contains("\tconfig.toml"), "{listed}");
+    assert!(
+        listed.contains("builtin.memory\tactive\tbuiltin\t") && listed.contains("\tglobal=on project=- effective=on"),
+        "{listed}"
+    );
 
     // Project overrides: the project comes from a session created in a work directory.
     let work = tmp.path().join("work");

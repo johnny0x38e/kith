@@ -295,8 +295,8 @@ impl Store {
         let owner_config = serde_json::to_string(&source.owner_config)
             .map_err(|e| StoreError::Invalid(format!("encode owner_config: {e}")))?;
         tx.execute(
-            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at)
-             VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL, 0, 'idle', ?9, ?9)",
+            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at, memory_project, memory_global)
+             VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL, 0, 'idle', ?9, ?9, ?10, ?11)",
             params![
                 new_session_id.as_str(),
                 source.project_id.as_str(),
@@ -307,6 +307,8 @@ impl Store {
                 source.work_mode.as_str(),
                 owner_config,
                 now,
+                i64::from(source.memory_project),
+                i64::from(source.memory_global),
             ],
         )?;
 

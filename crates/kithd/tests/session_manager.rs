@@ -594,17 +594,17 @@ async fn owner_memory_setting_controls_tools_and_prompt_injection() {
         BuiltinMemoryPlugin::new(env.store.clone(), Some(kith_store::layout::DataLayout::new(env._tmp.path())));
     plugin
         .provider()
-        .remember(
-            &MemoryContext { project: on.project_id.clone(), auto_adopt: true },
-            MemoryScope::Global,
-            "喜欢简洁回答".into(),
-            vec![],
-        )
+        .remember(&MemoryContext::new(on.project_id.clone(), true), MemoryScope::Global, "喜欢简洁回答".into(), vec![])
         .await
         .unwrap();
     mgr.send_message(&on.id, "hi".into()).await.unwrap();
     mgr.wait_idle(&on.id).await;
-    std::fs::write(env._tmp.path().join("config.toml"), "[memory]\nenabled = false\n").unwrap();
+    let project = on.project_id.clone();
+    env.store
+        .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).set_memory_enabled(&project, false))
+        .await
+        .unwrap();
+    std::fs::write(env._tmp.path().join("config.toml"), "[memory]\nglobal = false\n").unwrap();
     let off = mgr.create_session(CreateSessionParams::default()).await.unwrap();
     mgr.send_message(&off.id, "hi".into()).await.unwrap();
     mgr.wait_idle(&off.id).await;
@@ -731,10 +731,15 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
         .unwrap();
     assert!(md.contains("Always run just ci before pushing"));
 
-    // Session 2: memory disabled -> compaction still uses cheap/mini-1 to summarize, skips extraction.
+    // Session 2: both memory layers off -> compaction still summarizes and skips extraction.
+    let project = meta.project_id.clone();
+    store
+        .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).set_memory_enabled(&project, false))
+        .await
+        .unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
-        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n[memory]\nenabled = false\n",
+        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\n",
     )
     .unwrap();
     let meta2 = mgr.create_session(CreateSessionParams::default()).await.unwrap();

@@ -21,9 +21,9 @@ use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCred
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
-    AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, Endpoint, InterruptResult,
-    MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
-    Transport, WorkMode,
+    AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
+    InterruptResult, MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
+    SetWorkModeResult, Transport, WorkMode,
 };
 use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -107,6 +107,35 @@ impl FetchSse {
             if query.is_empty() { "/v1/memory/pending".to_owned() } else { format!("/v1/memory/pending?{query}") };
         let body: Body = self.json("GET", &path, None).await?;
         Ok(body.memories)
+    }
+
+    pub async fn list_memories(
+        &self,
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<&ProjectId>,
+    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Body {
+            memories: Vec<kith_protocol::memory::MemoryRecord>,
+        }
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        params.append(
+            "scope",
+            match scope {
+                kith_protocol::memory::MemoryScope::Global => "global",
+                kith_protocol::memory::MemoryScope::Project => "project",
+            },
+        );
+        if let Some(project) = project {
+            params.append("project_id", project.as_str());
+        }
+        let query: String = params.to_string().into();
+        let body: Body = self.json("GET", &format!("/v1/memory?{query}"), None).await?;
+        Ok(body.memories)
+    }
+
+    pub async fn version(&self) -> Result<DaemonVersion, ClientError> {
+        self.json("GET", "/v1/version", None).await
     }
 
     pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
@@ -242,6 +271,18 @@ impl FetchSse {
         setting: kith_protocol::owner::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "sandbox": setting }))).await
+    }
+
+    pub async fn set_project_memory(&self, project: &ProjectId, enabled: bool) -> Result<Project, ClientError> {
+        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "memory_enabled": enabled }))).await
+    }
+
+    pub async fn set_project_use_global_memory(
+        &self,
+        project: &ProjectId,
+        setting: kith_protocol::owner::ProjectSandboxSetting,
+    ) -> Result<Project, ClientError> {
+        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "use_global_memory": setting }))).await
     }
 
     pub async fn session_context(&self, session: &SessionId) -> Result<SessionContext, ClientError> {

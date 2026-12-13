@@ -81,3 +81,20 @@ fn project_sandbox_override_round_trips() {
     assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().sandbox, None);
     assert!(!repo.set_sandbox_override(&ProjectId::new("missing"), Some(true)).unwrap());
 }
+
+#[test]
+fn project_memory_switches_round_trip() {
+    let conn = database();
+    let repo = ProjectRepository::new(&conn);
+    repo.create(&ProjectId::new("one"), "/projects/one", "One", 10).unwrap();
+    let created = repo.get(&ProjectId::new("one")).unwrap().unwrap();
+    assert!(created.memory_enabled);
+    assert_eq!(created.use_global_memory, None);
+    assert!(repo.set_memory_enabled(&ProjectId::new("one"), false).unwrap());
+    assert!(repo.set_use_global_memory(&ProjectId::new("one"), Some(false)).unwrap());
+    let updated = repo.get(&ProjectId::new("one")).unwrap().unwrap();
+    assert!(!updated.memory_enabled);
+    assert_eq!(updated.use_global_memory, Some(false));
+    assert!(repo.set_use_global_memory(&ProjectId::new("one"), None).unwrap());
+    assert_eq!(repo.get(&ProjectId::new("one")).unwrap().unwrap().use_global_memory, None);
+}

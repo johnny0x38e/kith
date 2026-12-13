@@ -91,7 +91,7 @@ pub struct PluginSummary {
 pub struct PluginToggleState {
     #[serde(flatten)]
     pub summary: PluginSummary,
-    /// False for `builtin.memory`, which follows `[memory] enabled` in config.toml.
+    /// False for `builtin.memory`, which follows `kith memory on/off`.
     pub toggleable: bool,
     /// Project-declared servers can only be enabled in their own project.
     pub project_only: bool,
@@ -242,13 +242,13 @@ pub struct ActivePluginSnapshot {
     _leases: Vec<InstanceLease>,
 }
 
-/// Whether a plugin is toggled through plugin preferences; builtin memory follows config.toml.
+/// Whether a plugin is toggled through plugin preferences. Builtin memory uses `kith memory`.
 fn is_toggleable(id: &PluginId) -> bool {
     id.as_str() != kith_protocol::plugins::MEMORY
 }
 
 fn not_toggleable(id: &PluginId) -> PluginError {
-    PluginError::Other(format!("plugin `{id}` is controlled by `[memory] enabled` in config.toml"))
+    PluginError::Other(format!("plugin `{id}` follows `kith memory on/off`"))
 }
 
 struct ManagedPlugin {

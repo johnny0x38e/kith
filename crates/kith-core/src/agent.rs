@@ -232,6 +232,8 @@ pub struct Agent {
     pub hooks: Vec<Arc<dyn Hook>>,
     /// Optional memory provider (contributed by `builtin.memory` or a replacement plugin; K-067).
     pub memory: Option<Arc<dyn MemoryProvider>>,
+    /// Which layers `memory` may read and write. Both on until the service sets project switches.
+    pub memory_layers: kith_protocol::memory::MemoryLayers,
     /// Maximum number of active memories injected into the system prompt at turn start.
     pub memory_recall_limit: usize,
     /// Receives one record per tool call when the session has a project.
@@ -276,6 +278,7 @@ impl Agent {
             queue: None,
             hooks: Vec::new(),
             memory: None,
+            memory_layers: kith_protocol::memory::MemoryLayers::default(),
             memory_recall_limit: 16,
             audit: None,
             checkpoints: None,
@@ -751,7 +754,11 @@ impl Agent {
             session.memory_block.clear();
             return;
         };
-        let ctx = MemoryContext { project: project.clone(), auto_adopt: session.owner_config.memory.auto_adopt };
+        let ctx = MemoryContext {
+            project: project.clone(),
+            auto_adopt: session.owner_config.memory.auto_adopt,
+            layers: self.memory_layers,
+        };
         let limit = self.memory_recall_limit.max(1);
         match provider.recall(&ctx, None, limit).await {
             Ok(items) => session.memory_block = render_memory_block(&items),

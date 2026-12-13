@@ -75,11 +75,27 @@ pub struct RunLimits {
     pub compact_cap_tokens: Option<u64>,
 }
 
+/// Interface color. `System` is omitted from the file so a missing key follows the OS or browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+fn color_mode_is_system(mode: &ColorMode) -> bool {
+    *mode == ColorMode::System
+}
+
 /// Settings read when creating a session. The file is the source of truth.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "color_mode_is_system")]
+    pub color_mode: ColorMode,
     #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
@@ -190,8 +206,9 @@ impl ProjectSandboxSetting {
 /// Memory settings shared by the global and project layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryPrefs {
-    #[serde(default = "enabled_by_default")]
-    pub enabled: bool,
+    /// Global memory layer. Default on. A project may override this with `use_global_memory`.
+    #[serde(default = "global_by_default")]
+    pub global: bool,
     /// Allow agent proposals to become active without review in either layer.
     #[serde(default)]
     pub auto_adopt: bool,
@@ -199,7 +216,7 @@ pub struct MemoryPrefs {
     pub recall_limit: u32,
 }
 
-fn enabled_by_default() -> bool {
+fn global_by_default() -> bool {
     true
 }
 
@@ -209,7 +226,14 @@ fn default_recall_limit() -> u32 {
 
 impl Default for MemoryPrefs {
     fn default() -> Self {
-        Self { enabled: enabled_by_default(), auto_adopt: false, recall_limit: default_recall_limit() }
+        Self { global: global_by_default(), auto_adopt: false, recall_limit: default_recall_limit() }
+    }
+}
+
+impl MemoryPrefs {
+    /// Project layer follows `memory_enabled`. Global layer follows `use_global`, or this switch when unset.
+    pub fn layers(self, memory_enabled: bool, use_global: Option<bool>) -> crate::memory::MemoryLayers {
+        crate::memory::MemoryLayers { project: memory_enabled, global: use_global.unwrap_or(self.global) }
     }
 }
 
@@ -221,7 +245,13 @@ mod tests {
     fn missing_settings_default_to_review_and_manual_mode() {
         let config: OwnerConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config, OwnerConfig::default());
-        assert!(config.memory.enabled);
+        assert!(config.memory.global);
+        assert_eq!(config.color_mode, ColorMode::System);
+        let layers = config.memory.layers(true, None);
+        assert!(layers.project && layers.global);
+        assert!(!config.memory.layers(false, Some(false)).any());
+        assert!(config.memory.layers(false, Some(true)).global);
+        assert!(!config.memory.layers(true, Some(false)).global);
         assert!(!config.memory.auto_adopt);
         assert_eq!(config.memory.recall_limit, 8);
         assert_eq!(config.permissions.mode, PermissionMode::Manual);
@@ -245,7 +275,15 @@ mod tests {
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(serde_json::from_value::<OwnerConfig>(value.clone()).unwrap(), config);
         assert!(value.get("plugins").is_none());
+        assert!(value.get("color_mode").is_none());
+        assert!(value["memory"].get("enabled").is_none());
         assert!(value["memory"].get("use_user_memory").is_none());
         assert!(value["memory"].get("use_workspace_memory").is_none());
+        let explicit = OwnerConfig { color_mode: ColorMode::Dark, ..config };
+        let saved = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(saved["color_mode"], "dark");
+        assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap().color_mode, ColorMode::Dark);
+        let ignored: OwnerConfig = serde_json::from_str(r#"{"memory":{"enabled":false}}"#).unwrap();
+        assert!(ignored.memory.global);
     }
 }

@@ -28,13 +28,17 @@ mod tests {
     fn saving_settings_updates_model_and_mode_but_keeps_other_fields() {
         let config = OwnerConfig {
             locale: Some("zh-CN".into()),
+            color_mode: kith_protocol::owner::ColorMode::Dark,
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..Default::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Manual },
+            memory: kith_protocol::owner::MemoryPrefs { global: false, ..Default::default() },
             ..OwnerConfig::default()
         };
         let saved =
             updated_config(config, Some("provider/model".into()), PermissionMode::Plan, false, SandboxNetwork::Enabled);
         assert_eq!(saved.locale.as_deref(), Some("zh-CN"));
+        assert_eq!(saved.color_mode, kith_protocol::owner::ColorMode::Dark);
+        assert!(!saved.memory.global);
         assert_eq!(saved.model.default.as_deref(), Some("provider/model"));
         assert_eq!(saved.model.compaction_model.as_deref(), Some("provider/summary"));
         assert_eq!(saved.permissions.mode, PermissionMode::Plan);

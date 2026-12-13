@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod daemon;
 pub mod doctor;
+pub mod memory_cmd;
 pub mod plugin;
 pub mod run;
 pub mod service;
@@ -108,6 +109,11 @@ pub fn resolve_cli_locale(explicit: Option<&str>, owner: Option<&str>) -> &'stat
                 return loc;
             }
         }
+    }
+    if let Some(tag) = sys_locale::get_locale()
+        && let Some(loc) = normalize_locale(&tag)
+    {
+        return loc;
     }
     DEFAULT_LOCALE
 }
