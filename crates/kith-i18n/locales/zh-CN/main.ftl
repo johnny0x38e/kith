@@ -166,7 +166,7 @@ files-refresh = 刷新文件树
 files-no-cwd = 当前会话未设置工作目录
 files-empty = 目录为空
 files-truncated = 部分目录条目较多，仅显示前 1000 项
-files-hint = 点击文件在对话中引用
+files-hint = 单击文件预览，右键查看更多操作
 drawer-tools-empty = 暂无工具调用
 drawer-todos-title = 任务清单
 todo-status-pending = 待办
@@ -183,6 +183,22 @@ drawer-approvals-empty = 没有待处理的审批
 drawer-memory-hint = 冲突时项目记忆优先于全局记忆
 memory-scope-project = 项目
 memory-scope-global = 全局
+
+# 侧栏项目、主区域标签页和内嵌 diff（K-170–K-172）
+sidebar-projects = 项目
+sidebar-add-project = 添加项目
+sidebar-add-project-placeholder = /path/to/project
+sidebar-add-project-hint = 输入 kithd 所在机器上的目录。
+sidebar-project-settings = 项目设置
+sidebar-status-running = 运行中
+sidebar-status-waiting = 等待审批
+session-delete-title = 删除这个会话？
+tab-conversation = 对话
+tab-close = 关闭标签
+tab-open-diff = 在标签页打开
+files-preview-unavailable = 无法预览这个文件（不存在、是二进制文件或超过 512 KB）。
+files-reference = 引用到输入框
+files-open-external = 用外部编辑器打开
 
 ## CLI 文案（`kith run` / `kith daemon`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:

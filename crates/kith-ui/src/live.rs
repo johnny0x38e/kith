@@ -22,6 +22,9 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// How often the session list is refreshed for sidebar status badges.
+const STATUS_POLL: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Send(String),
@@ -115,6 +118,8 @@ pub(super) enum UiCmd {
         archived: bool,
     },
     DeleteSession(SessionId),
+    /// Register a directory on the kithd machine as a project (K-170).
+    AddProject(String),
     CompactSession(SessionId),
     ForkSession {
         id: SessionId,
@@ -158,7 +163,7 @@ pub(super) enum UiUpdate {
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
-    SessionDeleted,
+    SessionDeleted(SessionId),
     Checkpoints(Vec<CheckpointSummary>),
     CheckpointRestore(Result<RestoreCheckpointResult, String>),
     Extensions(SessionExtensions),
@@ -616,6 +621,31 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
             CmdEffect::Stay
         }
+        UiCmd::AddProject(path) => {
+            match client.add_project(&path).await {
+                Ok(_) => match client.list_projects().await {
+                    Ok(projects) => {
+                        out.send(UiUpdate::Projects(projects));
+                        out.send(UiUpdate::Link(String::new()));
+                    }
+                    Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                },
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::DeleteSession(id) if &id != current => {
+            match client.delete_session(&id).await {
+                Ok(()) => {
+                    out.send(UiUpdate::SessionDeleted(id));
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::DeleteSession(id) => match client.delete_session(&id).await {
             Ok(()) => {
                 let sessions = client.list_sessions(None, Some(50)).await;
@@ -629,7 +659,7 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                         if let Some(first) = sessions.first() {
                             *current = first.id.clone();
                         }
-                        out.send(UiUpdate::SessionDeleted);
+                        out.send(UiUpdate::SessionDeleted(id));
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(String::new()));
                         CmdEffect::Reopen
@@ -721,6 +751,9 @@ async fn follow(
         // Own the SSE stream on a task that is never cancelled mid-item. The select below only
         // polls this channel, which keeps an item if the other branch wins.
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
+        // Background sessions have no event stream here; poll the list so sidebar badges stay current.
+        let mut status_tick = tokio::time::interval(STATUS_POLL);
+        status_tick.tick().await;
         let forward = tokio::spawn(async move {
             while let Some(item) = stream.next().await {
                 if ev_tx.unbounded_send(item).is_err() {
@@ -737,6 +770,11 @@ async fn follow(
                     };
                     if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
                         break;
+                    }
+                }
+                _ = status_tick.tick() => {
+                    if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                        out.send(UiUpdate::Sessions(sessions));
                     }
                 }
                 ev = ev_rx.next() => {

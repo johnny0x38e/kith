@@ -23,7 +23,7 @@ use kith_protocol::owner::{ColorMode, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[derive(Clone)]
@@ -47,6 +47,8 @@ pub struct AppView {
     pub(super) link: String,
     pub(super) sessions: Vec<SessionSummary>,
     pub(super) projects: Vec<Project>,
+    /// Projects folded in the sidebar (K-170).
+    pub(super) collapsed_projects: HashSet<kith_protocol::ids::ProjectId>,
     pub(super) owner_config: OwnerConfig,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
@@ -67,6 +69,12 @@ pub struct AppView {
     pub(super) current: Option<SessionId>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
+    /// Main-area tabs per session (K-171); switching sessions swaps the set.
+    pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
+    /// Read-only file previews by absolute path, kept while their tabs may reopen.
+    pub(super) file_previews: HashMap<PathBuf, Entity<gpui_kit::component::input::EditorState>>,
+    /// Inline diffs expanded under their tool cards in the conversation (K-172).
+    pub(super) inline_open: HashSet<ToolCallId>,
     /// Lines typed locally, removed when kithd echoes the same user text.
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
@@ -133,6 +141,7 @@ impl AppView {
             link: t("link-connecting").to_string(),
             sessions: Vec::new(),
             projects: Vec::new(),
+            collapsed_projects: HashSet::new(),
             owner_config: OwnerConfig::default(),
             rules: Vec::new(),
             devices: Vec::new(),
@@ -151,6 +160,9 @@ impl AppView {
             current: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
+            tabs: HashMap::new(),
+            file_previews: HashMap::new(),
+            inline_open: HashSet::new(),
             outgoing: Vec::new(),
             live,
             approval: None,
@@ -538,9 +550,12 @@ impl AppView {
                     }
                 }
             },
-            UiUpdate::SessionDeleted => {
-                self.current = None;
-                self.session_actions = None;
+            UiUpdate::SessionDeleted(id) => {
+                self.tabs.remove(&id);
+                if self.current.as_ref() == Some(&id) {
+                    self.current = None;
+                    self.session_actions = None;
+                }
             }
             UiUpdate::Checkpoints(checkpoints) => {
                 if let Some(page) = &mut self.session_actions {

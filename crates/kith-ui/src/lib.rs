@@ -24,6 +24,8 @@ mod live;
 #[path = "live_web.rs"]
 mod live;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod main_tabs;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod question;
@@ -36,6 +38,7 @@ mod settings_config;
 mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
+mod tabs;
 mod transcript;
 
 #[cfg(any(feature = "gpui", feature = "web"))]

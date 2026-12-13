@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
@@ -13,6 +14,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::ops::Range;
+
+/// Right-click menu on a file row: reference it in the composer, or open it outside Kith.
+fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str) -> PopupMenu {
+    let reference_view = view.clone();
+    let reference_path = rel_path.to_owned();
+    let menu = menu.item(PopupMenuItem::new(t("files-reference")).on_click(move |_, window, cx| {
+        let path = reference_path.clone();
+        let _ = reference_view.update(cx, |this, cx| this.reference_file(&path, window, cx));
+    }));
+    if cfg!(target_family = "wasm") {
+        return menu;
+    }
+    let external_view = view.clone();
+    let external_path = rel_path.to_owned();
+    menu.item(PopupMenuItem::new(t("files-open-external")).on_click(move |_, _, cx| {
+        let path = external_path.clone();
+        let _ = external_view.update(cx, |this, cx| this.open_external(&path, cx));
+    }))
+}
 
 pub(super) const DRAWER_TAB_TOOLS: usize = 0;
 pub(super) const DRAWER_TAB_FILES: usize = 1;
@@ -158,33 +178,42 @@ impl AppView {
                                     .size(px(14.))
                                     .text_color(theme.muted_foreground);
 
+                                    let menu_path = row.rel_path.clone();
+                                    let menu_view = cx.entity().downgrade();
+                                    let item = ListItem::new(("file-tree-row", index))
+                                        .h(px(26.))
+                                        .rounded(theme.radius)
+                                        .pl(px(6. + row.depth as f32 * 14.))
+                                        .pr_2()
+                                        .accessibility_label(row.rel_path)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if is_dir {
+                                                this.file_tree.toggle_dir(&rel_path);
+                                                cx.notify();
+                                            } else {
+                                                let _ = window;
+                                                this.open_file_tab(&rel_path, cx);
+                                            }
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(leading)
+                                                .child(kind_icon)
+                                                .child(div().flex_1().min_w_0().truncate().text_sm().child(row.name)),
+                                        );
+                                    if is_dir {
+                                        return Some(div().child(item).into_any_element());
+                                    }
                                     Some(
-                                        ListItem::new(("file-tree-row", index))
-                                            .h(px(26.))
-                                            .rounded(theme.radius)
-                                            .pl(px(6. + row.depth as f32 * 14.))
-                                            .pr_2()
-                                            .accessibility_label(row.rel_path)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if is_dir {
-                                                    this.file_tree.toggle_dir(&rel_path);
-                                                    cx.notify();
-                                                } else {
-                                                    this.reference_file(&rel_path, window, cx);
-                                                }
-                                            }))
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .child(leading)
-                                                    .child(kind_icon)
-                                                    .child(
-                                                        div().flex_1().min_w_0().truncate().text_sm().child(row.name),
-                                                    ),
-                                            ),
+                                        div()
+                                            .id(("file-tree-menu", index))
+                                            .child(item)
+                                            .context_menu(move |menu, _, _| file_menu(menu, &menu_view, &menu_path))
+                                            .into_any_element(),
                                     )
                                 })
                                 .collect()
@@ -301,6 +330,17 @@ impl AppView {
                             })),
                     )
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(line.name.clone()))
+                    .when(line.name == "edit" || line.name == "write", |row| {
+                        let id = line.id.clone();
+                        row.child(
+                            Button::new(("tool-open-tab", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ExternalLink)
+                                .tooltip(t("tab-open-diff"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx))),
+                        )
+                    })
                     .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
             );
             if line.expanded {
@@ -494,6 +534,7 @@ impl AppView {
 mod tests {
     use super::AppView;
     use crate::live::UiUpdate;
+    use crate::tabs::TabKind;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
@@ -520,7 +561,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clicking_tree_rows_expands_directories_and_references_files_in_composer(cx: &mut TestAppContext) {
+    fn clicking_tree_rows_expands_directories_and_opens_preview_tabs(cx: &mut TestAppContext) {
         cx.update(|cx| gpui_kit::init(cx));
 
         let repo_a = tempfile::tempdir().unwrap();
@@ -568,31 +609,34 @@ mod tests {
             assert_eq!(paths, vec!["src", "src/main.rs", "README.md"]);
         });
 
-        // Clicking `src/main.rs` (index 1) inserts `@src/main.rs ` and focuses the composer.
-        cx.update(|window, cx| {
-            window.click(("file-tree-row", 1usize), cx);
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
+        // Clicking `src/main.rs` (index 1) opens a preview tab; clicking it again reuses that tab.
+        for row in [1usize, 2, 1] {
+            cx.update(|window, cx| {
+                window.click(("file-tree-row", row), cx);
+                window.render_frame(cx);
+            });
+            cx.run_until_parked();
+        }
 
+        cx.update(|_, cx| {
+            let view = app.read(cx);
+            let tabs = view.current_tabs().unwrap();
+            assert_eq!(tabs.tabs.len(), 2);
+            assert_eq!(tabs.active_tab(), Some(&TabKind::File { rel_path: "src/main.rs".into() }));
+            assert!(view.composer.read(cx).value().is_empty());
+        });
+
+        // The context-menu action still references a file in the composer.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| view.reference_file("README.md", window, cx));
+        });
         cx.update(|window, cx| {
             let view = app.read(cx);
-            assert_eq!(view.composer.read(cx).value().as_ref(), "@src/main.rs ");
+            assert_eq!(view.composer.read(cx).value().as_ref(), "@README.md ");
             assert!(view.composer.focus_handle(cx).is_focused(window));
         });
 
-        // Clicking `README.md` (index 2) appends another reference cleanly.
-        cx.update(|window, cx| {
-            window.click(("file-tree-row", 2usize), cx);
-            window.render_frame(cx);
-        });
-        cx.run_until_parked();
-
-        cx.update(|_, cx| {
-            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), "@src/main.rs @README.md ");
-        });
-
-        // Switching to another session refreshes the tree to that session's cwd.
+        // Switching to another session refreshes the tree and swaps in that session's (empty) tab set.
         cx.update(|window, cx| {
             app.update(cx, |view, cx| view.open_session(SessionId::new("s2"), cx));
             window.render_frame(cx);
@@ -602,6 +646,7 @@ mod tests {
         cx.update(|_, cx| {
             let paths: Vec<String> = app.read(cx).file_tree.rows().iter().map(|r| r.rel_path.clone()).collect();
             assert_eq!(paths, vec!["notes.txt"]);
+            assert!(app.read(cx).current_tabs().is_none_or(|tabs| tabs.tabs.is_empty()));
         });
 
         // Adding a file on disk and clicking refresh picks it up.
@@ -805,6 +850,91 @@ mod tests {
             let write_cached = view.tool_diffs.get(&write_call_id).unwrap();
             assert_eq!((write_cached.additions, write_cached.deletions), (1, 1));
             assert_eq!(write_cached.state.read(cx).mode(), DiffMode::Split);
+        });
+    }
+
+    #[gpui::test]
+    fn inline_diff_starts_collapsed_expands_and_survives_snapshot_restore(cx: &mut TestAppContext) {
+        use kith_client::SessionSnapshot;
+        use kith_protocol::ids::ToolCallId;
+        use kith_protocol::message::{ContentBlock, Message, Role};
+        use serde_json::json;
+
+        cx.update(|cx| gpui_kit::init(cx));
+        let repo = tempfile::tempdir().unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let call = ToolCallId::new("call-edit");
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s1"),
+            project_id: ProjectId::new("coding"),
+            title: None,
+            cwd: Some(repo.path().display().to_string()),
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 2,
+            messages: vec![
+                Message::assistant(vec![ContentBlock::ToolUse {
+                    id: call.clone(),
+                    name: "edit".into(),
+                    input: json!({"path": "lib.rs", "old_string": "old", "new_string": "new"}),
+                }]),
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: call.clone(),
+                        content: "edited".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot.clone()))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-toggle", 0usize)).is_some());
+            assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
+            window.click(("inline-diff-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-split", 0usize)).is_some());
+            window.click(("inline-diff-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
+        });
+
+        // A reconnect replays the snapshot; the card is rebuilt from history and can open its diff tab.
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-toggle", 0usize)).is_some());
+            window.click(("inline-diff-tab", 0usize), cx);
+            window.render_frame(cx);
+        });
+        cx.update(|_, cx| {
+            let view = app.read(cx);
+            assert!(matches!(view.current_tabs().and_then(|t| t.active_tab()), Some(TabKind::Diff { tool, .. }) if *tool == call));
+            let cached = view.tool_diffs.get(&call).unwrap();
+            assert_eq!((cached.additions, cached.deletions), (1, 1));
         });
     }
 }

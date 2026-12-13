@@ -3,6 +3,7 @@ use super::i18n::t;
 use super::live::session_label;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::message::{Message as ChatBubble, MessageAlignment, MessageContent};
@@ -11,11 +12,12 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::message::Role;
+use kith_protocol::ids::ToolCallId;
+use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::permission::PermissionMode;
 
 impl AppView {
-    pub(super) fn render_main(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.link.clone();
         let show_link = !link.is_empty();
         let mut column = v_flex().size_full().min_w_0();
@@ -23,7 +25,112 @@ impl AppView {
             let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().muted_foreground };
             column = column.child(div().flex_none().px_4().py_1().text_xs().text_color(color).child(link));
         }
-        column.child(self.render_conversation(cx)).child(self.render_composer(cx))
+        if self.current.is_some() {
+            column = column.child(div().flex_none().px_2().child(self.render_tab_bar(cx)));
+        }
+        match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
+            Some(kind) => column.child(div().flex_1().min_h_0().child(self.render_tab_content(&kind, window, cx))),
+            None => column.child(self.render_conversation(cx)).child(self.render_composer(cx)),
+        }
+    }
+
+    /// Edit and write calls show a collapsible diff under their card in the conversation (K-172).
+    fn inline_tool_card(&mut self, tool_ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let line = self.transcript.tools.get(tool_ix)?.clone();
+        if line.name != "edit" && line.name != "write" {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let diff = self.tool_diff(&line.id, cx);
+        let open = self.inline_open.contains(&line.id);
+        let status = if line.output.is_none() {
+            t("tool-status-running")
+        } else if line.error {
+            t("tool-status-error")
+        } else {
+            t("tool-status-done")
+        };
+        let toggle_id = line.id.clone();
+        let tab_id = line.id.clone();
+        let mut header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new(("inline-diff-toggle", tool_ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .tooltip(if open { t("tool-collapse") } else { t("tool-expand") })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.inline_open.remove(&toggle_id) {
+                            this.inline_open.insert(toggle_id.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_none().text_sm().font_semibold().child(line.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(line.detail));
+        if let Some(diff) = &diff {
+            header = header
+                .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
+                .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                .child(
+                    Button::new(("inline-diff-tab", tool_ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ExternalLink)
+                        .tooltip(t("tab-open-diff"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&tab_id, cx))),
+                );
+        }
+        header = header.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(status));
+        let mut card =
+            v_flex().w_full().gap_1().p_2().rounded(theme.radius).border_1().border_color(theme.border).child(header);
+        if open && let Some(diff) = diff {
+            let mode = diff.state.read(cx).mode();
+            let unified = diff.state.clone();
+            let split = diff.state.clone();
+            let height = (diff.line_count as f32 * 22.0 + 48.0).clamp(120.0, 420.0);
+            card = card
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .justify_end()
+                        .child(
+                            Button::new(("inline-diff-unified", tool_ix))
+                                .ghost()
+                                .xsmall()
+                                .selected(mode == DiffMode::Unified)
+                                .label(t("diff-mode-unified"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("inline-diff-split", tool_ix))
+                                .ghost()
+                                .xsmall()
+                                .selected(mode == DiffMode::Split)
+                                .label(t("diff-mode-split"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("inline-diff-view", tool_ix))
+                        .w_full()
+                        .h(px(height))
+                        .overflow_hidden()
+                        .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                );
+        }
+        Some(card.into_any_element())
     }
 
     pub(super) fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -111,27 +218,57 @@ impl AppView {
     }
 
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<(Role, String)> =
-            self.transcript.messages.iter().map(|message| (message.role, message.text())).collect();
+        let rows: Vec<(Role, String, Vec<ToolCallId>)> = self
+            .transcript
+            .messages
+            .iter()
+            .map(|message| {
+                let calls = message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (message.role, message.text(), calls)
+            })
+            .collect();
+        let mut shown = std::collections::HashSet::new();
         let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
         let notice = self.transcript.notice.clone();
         let mut column = v_flex().w_full().max_w(px(768.)).mx_auto().px_6().py_6().gap_6();
 
-        for (index, (role, text)) in rows.into_iter().enumerate() {
-            if text.is_empty() {
-                continue;
+        for (index, (role, text, calls)) in rows.into_iter().enumerate() {
+            if !text.is_empty() {
+                column = match role {
+                    Role::User => column.child(user_message(&text)),
+                    Role::Assistant => column.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_sm()
+                            .child(TextView::markdown(SharedString::from(format!("msg-{index}")), text)),
+                    ),
+                };
             }
-            column = match role {
-                Role::User => column.child(user_message(&text)),
-                Role::Assistant => column.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_sm()
-                        .child(TextView::markdown(SharedString::from(format!("msg-{index}")), text)),
-                ),
-            };
+            for call in calls {
+                if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| line.id == call)
+                    && shown.insert(tool_ix)
+                    && let Some(card) = self.inline_tool_card(tool_ix, cx)
+                {
+                    column = column.child(card);
+                }
+            }
+        }
+        // Calls that started live before their assistant message landed.
+        for tool_ix in 0..self.transcript.tools.len() {
+            if !shown.contains(&tool_ix)
+                && let Some(card) = self.inline_tool_card(tool_ix, cx)
+            {
+                column = column.child(card);
+            }
         }
         for text in outgoing {
             column = column.child(user_message(&text));

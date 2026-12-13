@@ -172,7 +172,7 @@ files-refresh = Refresh file tree
 files-no-cwd = This session has no working directory
 files-empty = Directory is empty
 files-truncated = Some directories were truncated to the first 1000 entries
-files-hint = Click a file to reference it in chat
+files-hint = Click a file to preview it; right-click for more
 drawer-tools-empty = No tool calls
 drawer-todos-title = Tasks
 todo-status-pending = Pending
@@ -189,6 +189,22 @@ drawer-approvals-empty = No approvals waiting
 drawer-memory-hint = On conflict, project memory takes precedence over global memory
 memory-scope-project = Project
 memory-scope-global = Global
+
+# Sidebar projects, main-area tabs and inline diffs (K-170–K-172)
+sidebar-projects = Projects
+sidebar-add-project = Add project
+sidebar-add-project-placeholder = /path/to/project
+sidebar-add-project-hint = Enter a directory on the machine running kithd.
+sidebar-project-settings = Project settings
+sidebar-status-running = Running
+sidebar-status-waiting = Needs approval
+session-delete-title = Delete this session?
+tab-conversation = Conversation
+tab-close = Close tab
+tab-open-diff = Open in tab
+files-preview-unavailable = This file cannot be previewed (missing, binary, or larger than 512 KB).
+files-reference = Reference in input
+files-open-external = Open in external editor
 
 ## CLI strings (`kith run` / `kith daemon`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:

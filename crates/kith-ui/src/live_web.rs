@@ -4,6 +4,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::future::{AbortHandle, Abortable};
 use futures::{FutureExt, StreamExt};
 use gloo_timers::future::TimeoutFuture;
+
+/// How often the session list is refreshed for sidebar status badges, in milliseconds.
+const STATUS_POLL_MS: u32 = 3000;
 use kith_client::{
     ClientError, CreatedSession, Endpoint, FetchSse, MemoryUpdate, SessionSnapshot, SessionSummary, Transport,
 };
@@ -112,6 +115,8 @@ pub(super) enum UiCmd {
         archived: bool,
     },
     DeleteSession(SessionId),
+    /// Register a directory on the kithd machine as a project (K-170).
+    AddProject(String),
     CompactSession(SessionId),
     ForkSession {
         id: SessionId,
@@ -155,7 +160,7 @@ pub(super) enum UiUpdate {
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
-    SessionDeleted,
+    SessionDeleted(SessionId),
     Checkpoints(Vec<CheckpointSummary>),
     CheckpointRestore(Result<RestoreCheckpointResult, String>),
     Extensions(SessionExtensions),
@@ -624,6 +629,31 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
             CmdEffect::Stay
         }
+        UiCmd::AddProject(path) => {
+            match client.add_project(&path).await {
+                Ok(_) => match client.list_projects().await {
+                    Ok(projects) => {
+                        out.send(UiUpdate::Projects(projects));
+                        out.send(UiUpdate::Link(String::new()));
+                    }
+                    Err(err) => report_error(out, err),
+                },
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::DeleteSession(id) if &id != current => {
+            match client.delete_session(&id).await {
+                Ok(()) => {
+                    out.send(UiUpdate::SessionDeleted(id));
+                    if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                        out.send(UiUpdate::Sessions(sessions));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::DeleteSession(id) => match client.delete_session(&id).await {
             Ok(()) => {
                 let sessions = client.list_sessions(None, Some(50)).await;
@@ -637,7 +667,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                         if let Some(first) = sessions.first() {
                             *current = first.id.clone();
                         }
-                        out.send(UiUpdate::SessionDeleted);
+                        out.send(UiUpdate::SessionDeleted(id));
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(String::new()));
                         CmdEffect::Reopen
@@ -740,8 +770,16 @@ async fn follow(
             };
             let _ = Abortable::new(forward, registration).await;
         });
+        // Background sessions have no event stream here; poll the list so sidebar badges stay current.
+        let mut status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
         loop {
             futures::select! {
+                _ = status_tick => {
+                    if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                        out.send(UiUpdate::Sessions(sessions));
+                    }
+                    status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
+                }
                 cmd = cmds.next().fuse() => {
                     let Some(cmd) = cmd else { abort.abort(); return; };
                     if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) { break; }
