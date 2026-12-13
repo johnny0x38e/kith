@@ -1,13 +1,13 @@
 # Web 客户端
 
-Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自己的 kithd**：kithd 跑在家里或服务器上的开发机，你在别处用浏览器接着同一个会话干活。Kith 以编程为核心、办公通过可开关的插件兼顾，单用户，Web 端只有 owner 一个人用，不存在多用户登录、成员或角色。浏览器通过同源 HTTP 和 SSE 连接 `kithd`；工具在运行 `kithd` 的机器上执行。
+Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自己的 kithd**：kithd 跑在家里或服务器上的开发机，你在别处用浏览器接着同一个会话干活。Web 端只有 owner 一个人用。浏览器通过同源 HTTP 和 SSE 连接 `kithd`；工具在运行 `kithd` 的机器上执行。
 
 ## 鉴权（单 owner）
 
 - 本机：用数据目录中 `token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
 - 口令登录：通过 `kith auth set-password`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
 - 设备令牌：通过 `kith auth device create "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销，不影响本机 `token` 或其他设备。
-- 所有鉴权都只回答「是不是 owner」，没有角色和多用户。这一点以 [`data-model.md`](data-model.md) §2 和 architecture §13 为准。
+- 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。
 
 ## 远程部署
 
@@ -20,7 +20,7 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 kith auth set-password
 kith auth device create "MacBook" --expires-days 90
 
-# 2. 启动带 TLS 的 kithd（也可用 KITHD_LISTEN / KITHD_ALLOW_REMOTE=1 / KITHD_TLS_CERT / KITHD_TLS_KEY / KITHD_ALLOWED_HOSTS）
+# 2. 启动带 TLS 的 kithd（这些参数也可用环境变量，见 reference.md §2、§4）
 kithd \
   --listen 0.0.0.0:7433 \
   --allow-remote \
