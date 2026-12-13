@@ -63,7 +63,7 @@ Kith 是一个**以编程为核心**的 agent，**办公通过可开关的插件
 - **模块布局**：禁止 `mod.rs`（`clippy::mod_module_files = "deny"`），有子模块的模块统一用 `foo.rs` + `foo/`。
 - **安全性与错误处理**：禁止 `unsafe`（`unsafe_code = "forbid"`）；生产代码禁止 `unwrap()` / `expect()`（`clippy::unwrap_used`、`clippy::expect_used` 均为 `deny`，单元测试由 `clippy.toml` 放行，集成测试 `tests/*.rs` 辅助函数按需在文件顶加 `#![allow(clippy::unwrap_used, clippy::expect_used)]`）。
 - **格式与语言**：Rust 按 `rustfmt.toml`（行宽 120）格式化，非 Rust 文件按 `.oxfmtrc.json` 用 `oxfmt` 格式化；代码注释用英文；文档用中文，标识符和 crate 名保持英文。
-- **数据库迁移**：`crates/kith-store/migrations/0001_init.sql` 在首个正式发布版（Release）之前可以原地改，发布后只追加新迁移。
+- **预发布数据**：alpha 与 beta（例如 `v0.1.0-alpha.1`、`v0.1.0-beta.2`）不为配置、数据库或其他落盘数据做迁移或向后兼容。代码保持干净：原地改 `crates/kith-store/migrations/0001_init.sql` 和配置形状，不加兼容层，也不回退读取旧字段。首个正式发布版（非 alpha/beta）之前可原地改，发布后只追加迁移。K-166 的启动检查保留：数据库和当前 schema 不一致时 kithd 拒绝启动。
 
 ## 4. 文档在哪里
 
@@ -96,3 +96,4 @@ Kith 是一个**以编程为核心**的 agent，**办公通过可开关的插件
 - subject 用祈使句，不超过约 72 个字符；需要时在正文里写原因。
 - 一个提交只做一件事，提交前跑 `just ci`。
 - 合并到 `main` 时保持线性历史（快进）。
+- 用户可见的改动写进根目录 `CHANGELOG.md` 的 `## [Unreleased]`，英文和简体中文都写。alpha 与 beta 同样记录。首个正式发布版发出时，这份文件从该版本重新开始，预发布条目删除。

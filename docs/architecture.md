@@ -497,7 +497,7 @@ stateDiagram-v2
 - **切换模式（D6）**：`PUT /v1/sessions/{id}/work-mode` 写 `sessions.work_mode`，追加 `work_mode_change` entry，发持久事件 `WorkModeChanged`；下一个 turn 开始时向上下文追加一行说明。历史完整保留；历史里已不可用的工具调用照原样回放，模型再调用会得到配对的 `unknown tool` 结果。
 - **项目声明的插件**：项目目录里声明的 MCP server 等（K-087 以后）永不自动启动，必须 owner 显式开启（项目覆盖为开）。
 - **入口**：`kith run|chat --work-mode`、`kith chat` 的 `/work-mode`、`kith plugin list|enable|disable|reset [--project]`、`kith project mode`；桌面和 Web 的会话头部模式切换、设置页插件分区；`GET /v1/sessions/{id}/context` 返回下一个 turn 会发给模型的工具、提示词段、skills 和粗略 token 数。
-- **存储**：`plugins.enabled` 可空（NULL = 跟随模式默认）；`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置。开发期直接改 `0001_init.sql`，不提供旧库迁移，本地开发库要删掉重建。
+- **存储**：`plugins.enabled` 可空（NULL = 跟随模式默认）；`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置。首个正式发布版（非 alpha/beta）之前可原地改 `0001_init.sql` 和配置形状，不加兼容层，发布后只追加迁移。数据库与当前 schema 不一致时仍按 K-166 拒绝启动。
 
 ### 9.6 MCP
 
@@ -613,7 +613,7 @@ pub trait Provider: Send + Sync {
 
 ### 11.1 选型
 
-**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5。一个 kithd 只服务它的 owner，规模很小，不需要多实例或 HA（原先「team 需要时评估 Postgres」作废）。迁移由 `kith-store::MIGRATIONS` 顺序管理；首个发布版前可原地改 `0001_init.sql`，发布后只追加。kithd 启动时检查已有数据库是否缺少当前 schema 的表或列，缺少就退出并给出一条简短的版本不一致提示（带数据库路径和缺失的表或列，不建议删除任何文件），而不是在请求时报 `no such column`（K-166）。
+**SQLite（WAL，rusqlite bundled）**：单机、零运维、事务、FTS5。一个 kithd 只服务它的 owner，规模很小，不需要多实例或 HA（原先「team 需要时评估 Postgres」作废）。迁移由 `kith-store::MIGRATIONS` 顺序管理；首个正式发布版（非 alpha/beta）之前可原地改 `0001_init.sql` 和配置形状，发布后只追加。kithd 启动时检查已有数据库是否缺少当前 schema 的表或列，缺少就退出并给出一条简短的版本不一致提示（带数据库路径和缺失的表或列，不建议删除任何文件），而不是在请求时报 `no such column`（K-166）。
 
 ### 11.2 实体关系
 
@@ -699,7 +699,7 @@ flowchart BT
 - 每层各有一份 `MEMORY.md` 写穿镜像，手改自动同步（K-067 的做法，两层都适用）。
 - 待审记忆在活动抽屉列出，可确认、编辑或拒绝。具体设计见 `docs/data-model.md` §5。
 - **现状**：记忆插件使用全局 / 项目两层，支持待审、自动采纳、Markdown 同步和确认界面。开关仍是 `config.toml` 里的 `[memory] enabled`（K-176 正在改）。
-- **已决定（K-176，2026-12-13）**：全局设置只管全局记忆（开关，以及查看、编辑、删除内容）。全局开关是 `[memory] global`，默认开。项目记忆的开关和编辑只在项目设置页里：项目记忆开关是 `projects` 表字段，默认开；「是否使用全局记忆」可空，空值跟随全局开关。`auto_adopt` 保留。还没发 beta，直接替换 `[memory] enabled`，不做旧配置兼容。插件页的记忆一项读写同一个设置。CLI 为 `kith memory on/off`，`--project` 只改当前项目。
+- **已决定（K-176，2026-12-13）**：全局设置只管全局记忆（开关，以及查看、编辑、删除内容）。全局开关是 `[memory] global`，默认开。项目记忆的开关和编辑只在项目设置页里：项目记忆开关是 `projects` 表字段，默认开；「是否使用全局记忆」可空，空值跟随全局开关。`auto_adopt` 保留。预发布版本（alpha / beta）直接替换 `[memory] enabled`，不保留旧配置。插件页的记忆一项读写同一个设置。CLI 为 `kith memory on/off`，`--project` 只改当前项目。
 
 ---
 
