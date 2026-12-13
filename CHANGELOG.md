@@ -19,6 +19,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The sidebar lists every project, collapsible, with its sessions. Add a project with the folder button (a folder picker on desktop, a typed path on the web). Each session row has a menu and a right-click menu to rename, archive, or delete it, and shows when it is running or waiting for approval; a collapsed project sums these up. Project rows open that project's settings.
 - The main area has tabs per session: the conversation stays first, and diffs and file previews open beside it. Clicking a file in the file tree opens a preview; right-click to reference it in the input or open it in an external editor (desktop).
 - Edit and write calls show a collapsible diff right in the conversation, with added and removed line counts, unified or split view, and a button to open it in a tab.
+- Approvals and questions appear as cards in the conversation instead of dialogs. Requests queue and are answered one at a time, answered cards keep the choice made, and they are still there after a reconnect. When open cards are out of view, a chip above the input counts them and scrolls back on click.
+- While a session runs, a status line above the input shows what it is doing and for how long. Choose how thinking is shown in Settings > General: expanded, folded when done (default), or a scrolling window.
 
 ### 简体中文
 
@@ -28,3 +30,5 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 侧栏列出所有项目，可折叠，下面是各自的会话。用文件夹按钮添加项目（桌面弹文件夹选择框，Web 输入路径）。会话行有菜单和右键菜单，可重命名、归档或删除，并显示运行中或等待审批；项目折叠时汇总显示。项目行可打开该项目的设置。
 - 主区域按会话分标签：对话固定在最前，diff 和文件预览在右边打开。在文件树里单击文件打开预览；右键可引用到输入框，或用外部编辑器打开（桌面）。
 - edit 和 write 调用在对话里直接显示可折叠的 diff，带增删行数，可切合并或分栏，也能在标签页里打开。
+- 审批和提问改成对话里的卡片，不再弹窗。多个请求排队，一次处理一个；处理完的卡片留下当时的选择，重连后仍在。卡片不在视野里时，输入框上方显示待处理数量，点击跳回。
+- 会话运行时，输入框上方的状态行显示当前在做什么、用了多久。思考过程的显示方式在「设置 > 通用」里选：始终展开、完成后折叠（默认）或滚动窗口。
