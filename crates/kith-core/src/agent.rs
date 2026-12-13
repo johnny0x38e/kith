@@ -1904,6 +1904,7 @@ impl Agent {
                                 request_id: req.id,
                                 allowed: true,
                                 by: ResolvedBy::Classifier,
+                                reply: None,
                             });
                             Ok(ResolvedBy::Classifier)
                         }
@@ -1917,6 +1918,7 @@ impl Agent {
                                 request_id: req.id,
                                 allowed: false,
                                 by: ResolvedBy::Classifier,
+                                reply: None,
                             });
                             Err(AuthDenied {
                                 message: format!("blocked by auto-review: {reason}"),
@@ -1945,6 +1947,7 @@ impl Agent {
             _ = cancel.cancelled() => PermissionReply::Deny { reason: Some("interrupted".into()) },
             r = self.approver.ask(req.clone()) => r,
         };
+        let recorded = reply.clone();
         let (allowed, result) = match reply {
             PermissionReply::AllowOnce => (true, Ok(ResolvedBy::Human)),
             PermissionReply::AllowAlways { rule_scope, pattern } => {
@@ -1959,7 +1962,12 @@ impl Agent {
                 (false, Err(AuthDenied { message: reason, by: ResolvedBy::Human, stop_turn: false }))
             }
         };
-        self.sink.emit(AgentEvent::PermissionResolved { request_id: req.id, allowed, by: ResolvedBy::Human });
+        self.sink.emit(AgentEvent::PermissionResolved {
+            request_id: req.id,
+            allowed,
+            by: ResolvedBy::Human,
+            reply: Some(recorded),
+        });
         result
     }
 

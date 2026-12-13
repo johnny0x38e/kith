@@ -550,6 +550,26 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, window, cx| this.set_color_mode(mode, window, cx))),
             );
         }
+        let thinking = self.owner_config.thinking_display;
+        let mut thinking_modes = h_flex().gap_2().flex_wrap();
+        for (index, (mode, key)) in [
+            (kith_protocol::owner::ThinkingDisplay::Expanded, "settings-thinking-expanded"),
+            (kith_protocol::owner::ThinkingDisplay::Collapse, "settings-thinking-collapse"),
+            (kith_protocol::owner::ThinkingDisplay::Ticker, "settings-thinking-ticker"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            thinking_modes = thinking_modes.child(
+                Button::new(("thinking-display", index)).small().selected(thinking == mode).label(t(key)).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.owner_config.thinking_display = mode;
+                        this.save_owner_config(false, cx);
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
         let global_memory = self.owner_config.memory.global;
         let mut memory_switch = h_flex().gap_1().flex_wrap();
         for (index, (enabled, key)) in
@@ -573,7 +593,12 @@ impl AppView {
             .child(div().font_semibold().child(t("sidebar-settings")))
             .child(tabs)
             .when(general, |el| {
-                el.child(t("settings-language")).child(languages).child(t("settings-color")).child(colors)
+                el.child(t("settings-language"))
+                    .child(languages)
+                    .child(t("settings-color"))
+                    .child(colors)
+                    .child(t("settings-thinking"))
+                    .child(thinking_modes)
             })
             .when(model_tab, |el| el.child(div().font_semibold().child(t("settings-provider"))))
             .when(model_tab, |el| {

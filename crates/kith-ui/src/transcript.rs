@@ -5,7 +5,9 @@
 #![cfg_attr(not(feature = "gpui"), allow(dead_code))]
 
 use kith_client::{EntrySummary, SessionSnapshot};
-use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, TodoItem, UserQuestion};
+use kith_protocol::event::{
+    AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, PromptRecord, TodoItem, UserQuestion,
+};
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
@@ -23,6 +25,116 @@ pub(super) struct ToolLine {
     pub error: bool,
 }
 
+/// One approval or question shown inline in the conversation (K-173), open or answered.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum PromptCard {
+    Permission(PermissionRequest),
+    Question(UserQuestion),
+    Resolved(PromptRecord),
+}
+
+impl PromptCard {
+    pub(super) fn key(&self) -> String {
+        match self {
+            PromptCard::Permission(request) | PromptCard::Resolved(PromptRecord::Permission { request, .. }) => {
+                format!("p:{}", request.id)
+            }
+            PromptCard::Question(question) | PromptCard::Resolved(PromptRecord::Question { question, .. }) => {
+                format!("q:{}", question.id)
+            }
+        }
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        !matches!(self, PromptCard::Resolved(_))
+    }
+
+    fn is_question(&self) -> bool {
+        matches!(self, PromptCard::Question(_) | PromptCard::Resolved(PromptRecord::Question { .. }))
+    }
+
+    fn tool_call(&self) -> Option<&ToolCallId> {
+        match self {
+            PromptCard::Permission(request) | PromptCard::Resolved(PromptRecord::Permission { request, .. }) => {
+                Some(&request.tool_call_id)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Fluent key for an answered card, plus the text it quotes (deny reason or answer).
+pub(super) fn outcome_key(record: &PromptRecord) -> (&'static str, Option<String>) {
+    use kith_protocol::event::ResolvedBy;
+    use kith_protocol::permission::{PermissionReply, RuleScope};
+    match record {
+        PromptRecord::Permission { allowed, by, reply, .. } => match (reply, by) {
+            (Some(PermissionReply::AllowOnce), _) => ("prompt-allowed-once", None),
+            (Some(PermissionReply::AllowAlways { rule_scope, .. }), _) => (
+                match rule_scope {
+                    RuleScope::Session => "prompt-allowed-always-session",
+                    RuleScope::Project => "prompt-allowed-always-project",
+                    RuleScope::Global => "prompt-allowed-always-global",
+                },
+                None,
+            ),
+            (Some(PermissionReply::Deny { reason }), _) => match reason.as_deref().map(str::trim) {
+                Some(reason) if !reason.is_empty() => ("prompt-denied-reason", Some(reason.to_owned())),
+                _ => ("prompt-denied", None),
+            },
+            (None, ResolvedBy::Human) => (if *allowed { "prompt-allowed" } else { "prompt-denied" }, None),
+            (None, ResolvedBy::Rule) => (if *allowed { "prompt-allowed-rule" } else { "prompt-denied-rule" }, None),
+            (None, ResolvedBy::Mode) => (if *allowed { "prompt-allowed-mode" } else { "prompt-denied-mode" }, None),
+            (None, ResolvedBy::Classifier) => {
+                (if *allowed { "prompt-allowed-classifier" } else { "prompt-denied-classifier" }, None)
+            }
+        },
+        PromptRecord::Question { answer: Some(answer), .. } => ("prompt-answered", Some(answer.clone())),
+        PromptRecord::Question { answer: None, .. } => ("prompt-cancelled", None),
+    }
+}
+
+/// Show the "N waiting" chip when cards are open and the conversation is scrolled away from its end.
+/// `offset_y` is the scroll offset (zero or negative), `max_y` how far the content can scroll.
+pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) -> bool {
+    const SLACK: f32 = 24.;
+    pending > 0 && max_y > SLACK && -offset_y < max_y - SLACK
+}
+
+/// Tool name whose calls raise a question card.
+const ASK_TOOL: &str = "ask_user";
+
+/// For each card, the index of the message it follows: the message holding the matching tool call
+/// for approvals, the n-th `ask_user` call for the n-th question. `None` puts the card at the end.
+pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<usize>> {
+    let mut ask_calls = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        for block in &message.content {
+            if let ContentBlock::ToolUse { name, .. } = block
+                && name == ASK_TOOL
+            {
+                ask_calls.push(index);
+            }
+        }
+    }
+    let mut questions = 0;
+    prompts
+        .iter()
+        .map(|card| {
+            if let Some(call) = card.tool_call() {
+                return messages.iter().position(|message| {
+                    message.content.iter().any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call))
+                });
+            }
+            if card.is_question() {
+                questions += 1;
+                return ask_calls.get(questions - 1).copied();
+            }
+            None
+        })
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Transcript {
     pub messages: Vec<Message>,
@@ -32,6 +144,10 @@ pub(super) struct Transcript {
     pub pending_questions: Vec<UserQuestion>,
     pub tools: Vec<ToolLine>,
     pub todos: Vec<TodoItem>,
+    /// Approvals and questions in the order they were raised, answered ones included.
+    pub prompts: Vec<PromptCard>,
+    /// Thinking text of the reply being written, cleared when that reply completes.
+    pub thinking: String,
     pub last_seq: u64,
     pub notice: String,
 }
@@ -43,7 +159,11 @@ impl Transcript {
         self.pending = snap.pending_permissions.clone();
         self.pending_questions = snap.pending_questions.clone();
         self.last_seq = snap.last_event_seq;
+        self.prompts = snap.resolved_prompts.iter().cloned().map(PromptCard::Resolved).collect();
+        self.prompts.extend(snap.pending_permissions.iter().cloned().map(PromptCard::Permission));
+        self.prompts.extend(snap.pending_questions.iter().cloned().map(PromptCard::Question));
         self.draft.clear();
+        self.thinking.clear();
         self.tools.clear();
         self.todos.clear();
         for message in &snap.messages {
@@ -58,6 +178,7 @@ impl Transcript {
         }
         match &env.event {
             AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => self.draft.push_str(text),
+            AgentEvent::ItemDelta { delta: ItemDelta::Thinking { text }, .. } => self.thinking.push_str(text),
             AgentEvent::ItemStarted { item: ItemStart::ToolCall { tool_call_id, name, input }, .. } => {
                 if self
                     .tools
@@ -87,17 +208,49 @@ impl Transcript {
                     line.output.get_or_insert_with(|| summary.clone());
                 }
             }
-            AgentEvent::PermissionRequested { request } if !self.pending.iter().any(|p| p.id == request.id) => {
-                self.pending.push(request.clone())
+            AgentEvent::PermissionRequested { request } => {
+                if !self.pending.iter().any(|p| p.id == request.id) {
+                    self.pending.push(request.clone());
+                }
+                let card = PromptCard::Permission(request.clone());
+                if !self.prompts.iter().any(|p| p.key() == card.key()) {
+                    self.prompts.push(card);
+                }
             }
-            AgentEvent::PermissionResolved { request_id, .. } => self.pending.retain(|p| &p.id != request_id),
-            AgentEvent::UserQuestionAsked { question }
-                if !self.pending_questions.iter().any(|q| q.id == question.id) =>
-            {
-                self.pending_questions.push(question.clone())
+            AgentEvent::PermissionResolved { request_id, allowed, by, reply } => {
+                self.pending.retain(|p| &p.id != request_id);
+                let key = format!("p:{request_id}");
+                if let Some(card) = self.prompts.iter_mut().find(|p| p.key() == key)
+                    && let PromptCard::Permission(request) = card
+                {
+                    *card = PromptCard::Resolved(PromptRecord::Permission {
+                        request: request.clone(),
+                        allowed: *allowed,
+                        by: *by,
+                        reply: reply.clone(),
+                    });
+                }
             }
-            AgentEvent::UserQuestionAnswered { question_id, .. } => {
-                self.pending_questions.retain(|q| &q.id != question_id)
+            AgentEvent::UserQuestionAsked { question } => {
+                if !self.pending_questions.iter().any(|q| q.id == question.id) {
+                    self.pending_questions.push(question.clone());
+                }
+                let card = PromptCard::Question(question.clone());
+                if !self.prompts.iter().any(|p| p.key() == card.key()) {
+                    self.prompts.push(card);
+                }
+            }
+            AgentEvent::UserQuestionAnswered { question_id, answer } => {
+                self.pending_questions.retain(|q| &q.id != question_id);
+                let key = format!("q:{question_id}");
+                if let Some(card) = self.prompts.iter_mut().find(|p| p.key() == key)
+                    && let PromptCard::Question(question) = card
+                {
+                    *card = PromptCard::Resolved(PromptRecord::Question {
+                        question: question.clone(),
+                        answer: answer.clone(),
+                    });
+                }
             }
             AgentEvent::TodoUpdated { items } => self.todos = items.clone(),
             AgentEvent::Error { message } => self.notice = message.clone(),
@@ -159,6 +312,7 @@ impl Transcript {
         self.messages.push(message.clone());
         if message.role == Role::Assistant {
             self.draft.clear();
+            self.thinking.clear();
         }
     }
 }
@@ -275,6 +429,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         };
         for resync in [false, true] {
             if resync {
@@ -314,7 +469,12 @@ mod tests {
         assert_eq!(transcript.pending, [first.clone(), second.clone()]);
         transcript.apply_event(&env(
             0,
-            AgentEvent::PermissionResolved { request_id: second.id, allowed: false, by: ResolvedBy::Human },
+            AgentEvent::PermissionResolved {
+                request_id: second.id,
+                allowed: false,
+                by: ResolvedBy::Human,
+                reply: None,
+            },
         ));
         assert_eq!(transcript.pending, [first]);
     }
@@ -362,6 +522,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert!(transcript.draft.is_empty());
@@ -409,6 +570,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);
@@ -461,6 +623,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![q1.clone()],
+            resolved_prompts: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.pending_questions, [q1]);
@@ -490,6 +653,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.entries.len(), 1);
@@ -514,5 +678,173 @@ mod tests {
         assert_eq!(transcript.entries[1].id, EntryId::new("e2"));
         assert_eq!(transcript.entries[1].kind, "assistant");
         assert_eq!(transcript.entries[1].preview, "hello back");
+    }
+
+    fn ask(id: &str) -> UserQuestion {
+        UserQuestion {
+            id: kith_protocol::ids::QuestionId::new(id),
+            session_id: SessionId::new("s"),
+            question: "which?".into(),
+            options: vec![],
+            allow_free_text: true,
+        }
+    }
+
+    fn permission(id: &str, call: &str) -> PermissionRequest {
+        PermissionRequest {
+            id: kith_protocol::ids::PermissionRequestId::new(id),
+            session_id: SessionId::new("s"),
+            tool_call_id: ToolCallId::new(call),
+            tool: "bash".into(),
+            action: "bash.exec".into(),
+            resource: "ls".into(),
+            risk: kith_protocol::permission::Risk::LocalWrite,
+            summary: "run ls".into(),
+            subagent: None,
+        }
+    }
+
+    #[test]
+    fn prompt_cards_stay_in_place_after_resolving() {
+        let mut transcript = Transcript::default();
+        let first = permission("p1", "c1");
+        transcript.apply_event(&env(1, AgentEvent::PermissionRequested { request: first.clone() }));
+        transcript.apply_event(&env(2, AgentEvent::UserQuestionAsked { question: ask("q1") }));
+        transcript.apply_event(&env(3, AgentEvent::PermissionRequested { request: first.clone() }));
+        assert_eq!(transcript.prompts.len(), 2);
+        assert!(transcript.prompts.iter().all(PromptCard::is_pending));
+        let reply = kith_protocol::permission::PermissionReply::Deny { reason: Some("no".into()) };
+        transcript.apply_event(&env(
+            4,
+            AgentEvent::PermissionResolved {
+                request_id: first.id.clone(),
+                allowed: false,
+                by: kith_protocol::event::ResolvedBy::Human,
+                reply: Some(reply.clone()),
+            },
+        ));
+        transcript.apply_event(&env(
+            5,
+            AgentEvent::UserQuestionAnswered {
+                question_id: kith_protocol::ids::QuestionId::new("q1"),
+                answer: Some("left".into()),
+            },
+        ));
+        assert!(transcript.pending.is_empty() && transcript.pending_questions.is_empty());
+        assert!(matches!(
+            &transcript.prompts[0],
+            PromptCard::Resolved(PromptRecord::Permission { allowed: false, reply: Some(r), .. }) if r == &reply
+        ));
+        assert!(matches!(
+            &transcript.prompts[1],
+            PromptCard::Resolved(PromptRecord::Question { answer: Some(a), .. }) if a == "left"
+        ));
+    }
+
+    #[test]
+    fn snapshot_restores_answered_and_open_cards() {
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: ProjectId::new("p"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
+            status: "waiting_permission".into(),
+            leaf_entry_id: None,
+            last_event_seq: 9,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![permission("p2", "c2")],
+            pending_questions: vec![],
+            resolved_prompts: vec![PromptRecord::Question { question: ask("q1"), answer: None }],
+        };
+        let mut transcript = Transcript::default();
+        transcript.thinking.push_str("stale");
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.prompts.len(), 2);
+        assert!(!transcript.prompts[0].is_pending());
+        assert!(transcript.prompts[1].is_pending());
+        assert!(transcript.thinking.is_empty());
+    }
+
+    #[test]
+    fn pending_hint_needs_open_cards_and_a_scrolled_view() {
+        assert!(!pending_hint_visible(0, 0., 500.));
+        assert!(pending_hint_visible(2, 0., 500.));
+        assert!(pending_hint_visible(1, -300., 500.));
+        assert!(!pending_hint_visible(1, -490., 500.));
+        assert!(!pending_hint_visible(1, 0., 10.));
+    }
+
+    #[test]
+    fn outcomes_name_the_choice() {
+        use kith_protocol::event::ResolvedBy;
+        use kith_protocol::permission::{PermissionReply, RuleScope};
+        let record =
+            |allowed, by, reply| PromptRecord::Permission { request: permission("p", "c"), allowed, by, reply };
+        assert_eq!(
+            outcome_key(&record(true, ResolvedBy::Human, Some(PermissionReply::AllowOnce))),
+            ("prompt-allowed-once", None)
+        );
+        let always = PermissionReply::AllowAlways { rule_scope: RuleScope::Global, pattern: "ls".into() };
+        assert_eq!(outcome_key(&record(true, ResolvedBy::Human, Some(always))).0, "prompt-allowed-always-global");
+        let deny = PermissionReply::Deny { reason: Some("too wide".into()) };
+        assert_eq!(
+            outcome_key(&record(false, ResolvedBy::Human, Some(deny))),
+            ("prompt-denied-reason", Some("too wide".into()))
+        );
+        assert_eq!(outcome_key(&record(true, ResolvedBy::Classifier, None)).0, "prompt-allowed-classifier");
+        assert_eq!(outcome_key(&record(false, ResolvedBy::Rule, None)).0, "prompt-denied-rule");
+        let cancelled = PromptRecord::Question { question: ask("q"), answer: None };
+        assert_eq!(outcome_key(&cancelled), ("prompt-cancelled", None));
+    }
+
+    #[test]
+    fn cards_anchor_after_their_tool_call() {
+        let messages = vec![
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: ToolCallId::new("a"),
+                name: ASK_TOOL.into(),
+                input: serde_json::json!({}),
+            }]),
+            assistant("between"),
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: ToolCallId::new("c1"),
+                name: "bash".into(),
+                input: serde_json::json!({}),
+            }]),
+        ];
+        let prompts = vec![
+            PromptCard::Permission(permission("p1", "c1")),
+            PromptCard::Question(ask("q1")),
+            PromptCard::Question(ask("q2")),
+            PromptCard::Permission(permission("p9", "missing")),
+        ];
+        assert_eq!(prompt_anchors(&messages, &prompts), vec![Some(2), Some(0), None, None]);
+    }
+
+    #[test]
+    fn thinking_deltas_collect_until_the_reply_completes() {
+        let mut transcript = Transcript::default();
+        let item = ItemId::new("i");
+        for text in ["plan", " more"] {
+            transcript.apply_event(&env(
+                0,
+                AgentEvent::ItemDelta { item_id: item.clone(), delta: ItemDelta::Thinking { text: text.into() } },
+            ));
+        }
+        assert_eq!(transcript.thinking, "plan more");
+        transcript.apply_event(&env(
+            1,
+            AgentEvent::ItemCompleted {
+                item_id: item,
+                item: ItemDone::Message { entry: EntryId::new("e"), message: assistant("done") },
+            },
+        ));
+        assert!(transcript.thinking.is_empty());
     }
 }

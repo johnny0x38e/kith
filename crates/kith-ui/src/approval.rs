@@ -23,7 +23,7 @@ pub(super) struct ApprovalDiff {
 pub(super) struct ApprovalForm {
     pub request: PermissionRequest,
     // Child requests are resolved through the parent session's approval broker.
-    session: SessionId,
+    pub(super) session: SessionId,
     diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
@@ -267,6 +267,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![request()],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         }
     }
 

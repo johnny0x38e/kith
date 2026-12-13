@@ -205,6 +205,41 @@ tab-open-diff = Open in tab
 files-preview-unavailable = This file cannot be previewed (missing, binary, or larger than 512 KB).
 files-reference = Reference in input
 files-open-external = Open in external editor
+prompt-queued = Waits for the request above.
+prompt-allowed = Allowed
+prompt-allowed-once = Allowed once
+prompt-allowed-always-session = Always allowed in this session
+prompt-allowed-always-project = Always allowed in this project
+prompt-allowed-always-global = Always allowed in all projects
+prompt-allowed-rule = Allowed by a rule
+prompt-allowed-mode = Allowed by the permission mode
+prompt-allowed-classifier = Allowed by the safety check
+prompt-denied = Denied
+prompt-denied-reason = Denied: { $text }
+prompt-denied-rule = Denied by a rule
+prompt-denied-mode = Denied by the permission mode
+prompt-denied-classifier = Denied by the safety check
+prompt-answered = Answered: { $text }
+prompt-cancelled = Cancelled
+prompt-pending = { $count ->
+    [one] 1 request waiting
+   *[other] { $count } requests waiting
+}
+thinking-done = Thought for { $secs }s
+thinking-done-short = Thought
+run-working = Working
+run-thinking = Thinking
+run-responding = Replying
+run-tool = Running { $tool }
+run-waiting-approval = Waiting for approval
+run-waiting-answer = Waiting for your answer
+run-compacting = Compacting context
+run-retrying = Retrying
+run-elapsed = { $secs }s
+settings-thinking = Thinking display
+settings-thinking-expanded = Expanded
+settings-thinking-collapse = Fold when done
+settings-thinking-ticker = Scrolling window
 
 ## CLI strings (`kith run` / `kith daemon`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:

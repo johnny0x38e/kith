@@ -208,6 +208,9 @@ pub struct SessionSnapshot {
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub pending_questions: Vec<UserQuestion>,
+    /// Approvals and questions already answered, oldest first (K-173).
+    #[serde(default)]
+    pub resolved_prompts: Vec<kith_protocol::event::PromptRecord>,
 }
 
 /// Response from `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer`.

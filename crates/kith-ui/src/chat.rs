@@ -218,7 +218,7 @@ impl AppView {
     }
 
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<(Role, String, Vec<ToolCallId>)> = self
+        let rows: Vec<(Role, String, String, Vec<ToolCallId>)> = self
             .transcript
             .messages
             .iter()
@@ -231,16 +231,30 @@ impl AppView {
                         _ => None,
                     })
                     .collect();
-                (message.role, message.text(), calls)
+                let thought = message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Thinking { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                (message.role, thought, message.text(), calls)
             })
             .collect();
+        let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
         let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
         let notice = self.transcript.notice.clone();
         let mut column = v_flex().w_full().max_w(px(768.)).mx_auto().px_6().py_6().gap_6();
 
-        for (index, (role, text, calls)) in rows.into_iter().enumerate() {
+        for (index, (role, thought, text, calls)) in rows.into_iter().enumerate() {
+            if !thought.trim().is_empty() {
+                let secs = self.thinking_secs.get(&index).copied();
+                column = column.child(self.render_thinking(index, thought, false, secs, cx));
+            }
             if !text.is_empty() {
                 column = match role {
                     Role::User => column.child(user_message(&text)),
@@ -261,6 +275,13 @@ impl AppView {
                     column = column.child(card);
                 }
             }
+            for (card_ix, anchor) in anchors.iter().enumerate() {
+                if *anchor == Some(index)
+                    && let Some(card) = self.render_prompt_card(card_ix, cx)
+                {
+                    column = column.child(card);
+                }
+            }
         }
         // Calls that started live before their assistant message landed.
         for tool_ix in 0..self.transcript.tools.len() {
@@ -270,8 +291,21 @@ impl AppView {
                 column = column.child(card);
             }
         }
+        for (card_ix, anchor) in anchors.iter().enumerate() {
+            if anchor.is_none()
+                && let Some(card) = self.render_prompt_card(card_ix, cx)
+            {
+                column = column.child(card);
+            }
+        }
         for text in outgoing {
             column = column.child(user_message(&text));
+        }
+        if !self.transcript.thinking.trim().is_empty() {
+            let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
+            let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
+            let thought = self.transcript.thinking.clone();
+            column = column.child(self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, cx));
         }
         if show_draft {
             column =
@@ -298,7 +332,22 @@ impl AppView {
     fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
-        div().w_full().flex_none().px_6().pb_5().child(
+        let status = self.render_run_status(cx);
+        let hint = self.render_pending_hint(cx);
+        let above = (status.is_some() || hint.is_some()).then(|| {
+            h_flex()
+                .w_full()
+                .max_w(px(768.))
+                .mx_auto()
+                .px_2()
+                .pb_1()
+                .gap_2()
+                .items_center()
+                .children(status)
+                .child(div().flex_1())
+                .children(hint)
+        });
+        div().w_full().flex_none().px_6().pb_5().children(above).child(
             v_flex()
                 .w_full()
                 .max_w(px(768.))

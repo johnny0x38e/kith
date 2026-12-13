@@ -28,7 +28,10 @@ mod main_tabs;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod prompt_cards;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod question;
+mod run_status;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod session_actions;
 #[cfg(any(feature = "gpui", feature = "web"))]

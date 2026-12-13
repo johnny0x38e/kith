@@ -89,6 +89,23 @@ fn color_mode_is_system(mode: &ColorMode) -> bool {
     *mode == ColorMode::System
 }
 
+/// How the conversation shows the model's thinking (K-174). The default is omitted from the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingDisplay {
+    /// Always show the full text; never folds.
+    Expanded,
+    /// Show the text while thinking, then fold it to one line.
+    #[default]
+    Collapse,
+    /// A fixed-height window that scrolls with new text, then folds to one line.
+    Ticker,
+}
+
+fn thinking_display_is_default(display: &ThinkingDisplay) -> bool {
+    *display == ThinkingDisplay::default()
+}
+
 /// Settings read when creating a session. The file is the source of truth.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnerConfig {
@@ -96,6 +113,8 @@ pub struct OwnerConfig {
     pub locale: Option<String>,
     #[serde(default, skip_serializing_if = "color_mode_is_system")]
     pub color_mode: ColorMode,
+    #[serde(default, skip_serializing_if = "thinking_display_is_default")]
+    pub thinking_display: ThinkingDisplay,
     #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
@@ -240,6 +259,15 @@ impl MemoryPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_display_defaults_to_collapse_and_is_omitted() {
+        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.thinking_display, ThinkingDisplay::Collapse);
+        assert!(!serde_json::to_string(&config).unwrap().contains("thinking_display"));
+        let ticker: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"ticker"}"#).unwrap();
+        assert_eq!(ticker.thinking_display, ThinkingDisplay::Ticker);
+    }
 
     #[test]
     fn missing_settings_default_to_review_and_manual_mode() {

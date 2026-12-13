@@ -12,7 +12,6 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
-use gpui_kit::component::{WindowExt as _, dialog::DialogId};
 use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::auth::DeviceTokenSummary;
@@ -78,8 +77,16 @@ pub struct AppView {
     /// Lines typed locally, removed when kithd echoes the same user text.
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
-    approval: Option<(DialogId, Entity<ApprovalForm>)>,
-    pub(super) question: Option<(DialogId, Entity<QuestionForm>)>,
+    /// The approval card that takes input now; other open cards wait their turn (K-173).
+    pub(super) approval: Option<Entity<ApprovalForm>>,
+    pub(super) question: Option<Entity<QuestionForm>>,
+    /// Status line above the composer (K-174).
+    pub(super) run_status: super::run_status::RunStatus,
+    run_ticker: Option<Task<()>>,
+    /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
+    pub(super) thinking_open: HashSet<usize>,
+    /// How long each reply thought, by message index, when measured live.
+    pub(super) thinking_secs: HashMap<usize, u64>,
     epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
     pub(super) session_actions: Option<super::session_actions::SessionActionsPage>,
@@ -167,6 +174,10 @@ impl AppView {
             live,
             approval: None,
             question: None,
+            run_status: Default::default(),
+            run_ticker: None,
+            thinking_open: HashSet::new(),
+            thinking_secs: HashMap::new(),
             settings: None,
             session_actions: None,
             epoch: 0,
@@ -363,41 +374,34 @@ impl AppView {
         Some(ApprovalDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions })
     }
 
+    /// Give the first open approval an input form; it renders inside its card in the conversation.
     fn sync_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((dialog, form)) = &self.approval {
-            if self.transcript.pending.iter().any(|req| req.id == form.read(cx).request.id) {
+        if let Some(form) = &self.approval {
+            let form = form.read(cx);
+            if self.current.as_ref() == Some(&form.session)
+                && self.transcript.pending.iter().any(|req| req.id == form.request.id)
+            {
                 return;
             }
-            window.close_dialog_by_id(*dialog, cx);
             self.approval = None;
         }
         if let (Some(request), Some(session)) = (self.transcript.pending.first().cloned(), self.current.clone()) {
             let approval_diff = self.build_approval_diff(&request, cx);
-            let wide = approval_diff.is_some();
-            let form = cx.new(|cx| ApprovalForm::new(request, session, approval_diff, self.cmd_tx.clone(), window, cx));
-            let content = form.clone();
-            let dialog = window.open_dialog(cx, move |dialog, _, _| {
-                let dialog = dialog
-                    .title(t("permission-title"))
-                    .keyboard(false)
-                    .overlay_closable(false)
-                    .close_button(false)
-                    .child(content.clone());
-                if wide { dialog.w(px(720.)) } else { dialog }
-            });
-            self.approval = Some((dialog, form));
+            self.approval =
+                Some(cx.new(|cx| ApprovalForm::new(request, session, approval_diff, self.cmd_tx.clone(), window, cx)));
         }
     }
 
+    /// Questions take input once no approval is open, so one card asks at a time.
     fn sync_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((dialog, form)) = &self.question {
+        if let Some(form) = &self.question {
+            let form = form.read(cx);
             let keep = self.approval.is_none()
-                && self.current.as_ref() == Some(&form.read(cx).session)
-                && self.transcript.pending_questions.iter().any(|q| q.id == form.read(cx).question.id);
+                && self.current.as_ref() == Some(&form.session)
+                && self.transcript.pending_questions.iter().any(|q| q.id == form.question.id);
             if keep {
                 return;
             }
-            window.close_dialog_by_id(*dialog, cx);
             self.question = None;
         }
         if self.approval.is_some() {
@@ -406,18 +410,34 @@ impl AppView {
         if let (Some(question), Some(session)) =
             (self.transcript.pending_questions.first().cloned(), self.current.clone())
         {
-            let form = cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), window, cx));
-            let content = form.clone();
-            let dialog = window.open_dialog(cx, move |dialog, _, _| {
-                dialog
-                    .title(t("question-title"))
-                    .keyboard(false)
-                    .overlay_closable(false)
-                    .close_button(false)
-                    .child(content.clone())
-            });
-            self.question = Some((dialog, form));
+            self.question = Some(cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), window, cx)));
         }
+    }
+
+    /// Count the status line's seconds while a turn runs.
+    fn sync_run_ticker(&mut self, cx: &mut Context<Self>) {
+        if !self.run_status.is_running() {
+            self.run_ticker = None;
+            return;
+        }
+        if self.run_ticker.is_some() {
+            return;
+        }
+        self.run_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let running = this
+                    .update(cx, |view, cx| {
+                        view.run_status.tick(1000);
+                        cx.notify();
+                        view.run_status.is_running()
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -455,7 +475,7 @@ impl AppView {
             UiUpdate::ApprovalResult { id, result } => match result {
                 Ok(()) => self.transcript.pending.retain(|req| req.id != id),
                 Err(error) => {
-                    if let Some((_, form)) = &self.approval
+                    if let Some(form) = &self.approval
                         && form.read(cx).request.id == id
                     {
                         form.update(cx, |form, cx| form.failed(error, cx));
@@ -465,7 +485,7 @@ impl AppView {
             UiUpdate::QuestionResult { id, result } => match result {
                 Ok(()) => self.transcript.pending_questions.retain(|q| q.id != id),
                 Err(error) => {
-                    if let Some((_, form)) = &self.question
+                    if let Some(form) = &self.question
                         && form.read(cx).question.id == id
                     {
                         form.update(cx, |form, cx| form.failed(error, cx));
@@ -669,6 +689,9 @@ impl AppView {
                 self.outgoing.clear();
                 self.tool_diffs.clear();
                 self.transcript.apply_snapshot(&snap);
+                self.run_status = super::run_status::RunStatus::from_status(&snap.status);
+                self.thinking_open.clear();
+                self.thinking_secs.clear();
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
             }
@@ -689,6 +712,24 @@ impl AppView {
                     transcript::take_outgoing(&mut self.outgoing, message);
                 }
                 self.transcript.apply_event(&env);
+                self.run_status.apply(&env.event);
+                if let kith_protocol::event::AgentEvent::ItemCompleted {
+                    item: kith_protocol::event::ItemDone::Message { message, .. },
+                    ..
+                } = &env.event
+                {
+                    let thought = message
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, kith_protocol::message::ContentBlock::Thinking { .. }));
+                    if let Some(ms) = self.run_status.last_thinking_ms.take()
+                        && thought
+                    {
+                        let index = self.transcript.messages.len().saturating_sub(1);
+                        self.thinking_secs.insert(index, ms / 1000);
+                    }
+                    self.thinking_open.remove(&usize::MAX);
+                }
                 if let kith_protocol::event::AgentEvent::ItemStarted {
                     item: kith_protocol::event::ItemStart::ToolCall { tool_call_id, name, input },
                     ..
@@ -708,6 +749,7 @@ impl AppView {
         }
         self.sync_approval(window, cx);
         self.sync_question(window, cx);
+        self.sync_run_ticker(cx);
         self.stick_bottom = true;
         cx.notify();
     }

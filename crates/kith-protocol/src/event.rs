@@ -176,6 +176,9 @@ pub enum AgentEvent {
         request_id: crate::ids::PermissionRequestId,
         allowed: bool,
         by: ResolvedBy,
+        /// The owner's reply when `by` is `Human`, so clients can show the choice later (K-173).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<crate::permission::PermissionReply>,
     },
     /// The model asked the user an interactive question and is waiting for an answer (K-066).
     UserQuestionAsked {
@@ -250,6 +253,54 @@ impl AgentEvent {
     }
 }
 
+/// A finished approval or question, rebuilt from durable events for the session snapshot (K-173).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PromptRecord {
+    Permission {
+        request: crate::permission::PermissionRequest,
+        allowed: bool,
+        by: ResolvedBy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<crate::permission::PermissionReply>,
+    },
+    Question {
+        question: UserQuestion,
+        /// `None` when the question was cancelled.
+        answer: Option<String>,
+    },
+}
+
+/// Pair durable `*Requested` / `*Asked` events with their resolutions, oldest first. Requests that
+/// are still open are skipped; the snapshot lists those as pending.
+pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) -> Vec<PromptRecord> {
+    let mut open_requests = Vec::new();
+    let mut open_questions = Vec::new();
+    let mut done = Vec::new();
+    for event in events {
+        match event {
+            AgentEvent::PermissionRequested { request } => open_requests.push(request.clone()),
+            AgentEvent::PermissionResolved { request_id, allowed, by, reply } => {
+                if let Some(ix) =
+                    open_requests.iter().position(|r: &crate::permission::PermissionRequest| &r.id == request_id)
+                {
+                    let request = open_requests.remove(ix);
+                    done.push(PromptRecord::Permission { request, allowed: *allowed, by: *by, reply: reply.clone() });
+                }
+            }
+            AgentEvent::UserQuestionAsked { question } => open_questions.push(question.clone()),
+            AgentEvent::UserQuestionAnswered { question_id, answer } => {
+                if let Some(ix) = open_questions.iter().position(|q: &UserQuestion| &q.id == question_id) {
+                    let question = open_questions.remove(ix);
+                    done.push(PromptRecord::Question { question, answer: answer.clone() });
+                }
+            }
+            _ => {}
+        }
+    }
+    done
+}
+
 /// Who answered a permission prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -258,4 +309,68 @@ pub enum ResolvedBy {
     Mode,
     Classifier,
     Human,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::{PermissionRequestId, QuestionId, SessionId, ToolCallId};
+    use crate::permission::{PermissionReply, PermissionRequest, Risk};
+
+    fn request(id: &str) -> PermissionRequest {
+        PermissionRequest {
+            id: PermissionRequestId::new(id),
+            session_id: SessionId::new("s"),
+            tool_call_id: ToolCallId::new("c"),
+            tool: "bash".into(),
+            action: "bash.exec".into(),
+            resource: "ls".into(),
+            risk: Risk::Exec,
+            summary: "run ls".into(),
+            subagent: None,
+        }
+    }
+
+    fn question(id: &str) -> UserQuestion {
+        UserQuestion {
+            id: QuestionId::new(id),
+            session_id: SessionId::new("s"),
+            question: "which?".into(),
+            options: vec![],
+            allow_free_text: true,
+        }
+    }
+
+    #[test]
+    fn resolved_prompts_pair_requests_with_their_answers_in_order() {
+        let events = vec![
+            AgentEvent::PermissionRequested { request: request("p1") },
+            AgentEvent::UserQuestionAsked { question: question("q1") },
+            AgentEvent::PermissionRequested { request: request("p2") },
+            AgentEvent::UserQuestionAnswered { question_id: QuestionId::new("q1"), answer: None },
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p1"),
+                allowed: false,
+                by: ResolvedBy::Human,
+                reply: Some(PermissionReply::Deny { reason: Some("no".into()) }),
+            },
+        ];
+        let records = resolved_prompts(&events);
+        assert_eq!(records.len(), 2, "p2 is still open");
+        assert!(
+            matches!(&records[0], PromptRecord::Question { question, answer: None } if question.id.as_str() == "q1")
+        );
+        assert!(matches!(
+            &records[1],
+            PromptRecord::Permission { request, allowed: false, reply: Some(PermissionReply::Deny { .. }), .. }
+                if request.id.as_str() == "p1"
+        ));
+    }
+
+    #[test]
+    fn older_resolved_events_without_a_reply_still_parse() {
+        let raw = r#"{"type":"permission_resolved","request_id":"p","allowed":true,"by":"rule"}"#;
+        let event: AgentEvent = serde_json::from_str(raw).unwrap();
+        assert!(matches!(event, AgentEvent::PermissionResolved { reply: None, by: ResolvedBy::Rule, .. }));
+    }
 }

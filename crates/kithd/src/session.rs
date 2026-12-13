@@ -126,6 +126,9 @@ pub struct SessionSnapshot {
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub pending_questions: Vec<UserQuestion>,
+    /// Approvals and questions already answered, oldest first (K-173).
+    #[serde(default)]
+    pub resolved_prompts: Vec<kith_protocol::event::PromptRecord>,
 }
 
 /// Errors returned while reading from an [`EventSubscription`].
@@ -1062,10 +1065,13 @@ impl SessionManager {
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
-        let (meta, messages, entries, usage, project_usage) = self
+        let (meta, messages, entries, usage, project_usage, resolved_prompts) = self
             .inner
             .store
             .call(move |s| {
+                let events = s.list_events_after(&sid, 0)?;
+                let resolved_prompts =
+                    kith_protocol::event::resolved_prompts(events.iter().map(|envelope| &envelope.event));
                 let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let (messages, entries) = match &meta.leaf_entry_id {
                     Some(leaf) => {
@@ -1079,7 +1085,7 @@ impl SessionManager {
                 let usage = kith_store::usage_repo::UsageRepository::new(&s.conn).session_summary(&sid, 0)?;
                 let project_usage =
                     kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(&meta.project_id, 0)?;
-                Ok((meta, messages, entries, usage, project_usage))
+                Ok((meta, messages, entries, usage, project_usage, resolved_prompts))
             })
             .await?;
 
@@ -1120,6 +1126,7 @@ impl SessionManager {
             project_usage,
             pending_permissions,
             pending_questions,
+            resolved_prompts,
         })
     }
 

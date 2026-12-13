@@ -664,7 +664,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn approval_dialog_and_tool_cards_render_edit_and_write_diffs(cx: &mut TestAppContext) {
+    fn approval_card_and_tool_cards_render_edit_and_write_diffs(cx: &mut TestAppContext) {
         use gpui_kit::component::WindowExt as _;
         use gpui_kit::component::diff::DiffMode;
         use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDone, ItemStart, ResolvedBy};
@@ -740,11 +740,12 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        // Approval dialog should open with the embedded diff and allow switching to Split mode.
+        // The approval card renders inline with the embedded diff and allows switching to Split mode.
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            assert!(window.has_active_dialog(cx));
+            assert!(!window.has_active_dialog(cx));
+            assert!(window.try_find("once").is_some());
             assert!(window.try_find("approval-diff-unified").is_some());
             assert!(window.try_find("approval-diff-split").is_some());
             window.click("approval-diff-split", cx);
@@ -760,7 +761,12 @@ mod tests {
                     session_id: sid.clone(),
                     seq: 3,
                     ts: 0,
-                    event: AgentEvent::PermissionResolved { request_id: perm_id, allowed: true, by: ResolvedBy::Human },
+                    event: AgentEvent::PermissionResolved {
+                        request_id: perm_id,
+                        allowed: true,
+                        by: ResolvedBy::Human,
+                        reply: None,
+                    },
                 }),
             ))
             .unwrap();
@@ -832,7 +838,8 @@ mod tests {
         // Expand both tool cards in the activity drawer and verify diff rendering and mode toggle.
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(!window.has_active_dialog(cx));
+            assert!(app.read(cx).approval.is_none());
+            assert!(!app.read(cx).transcript.prompts[0].is_pending());
             window.click(("tool-details", 0usize), cx);
             window.click(("tool-details", 1usize), cx);
             window.render_frame(cx);
@@ -903,6 +910,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            resolved_prompts: vec![],
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot.clone()))).unwrap();

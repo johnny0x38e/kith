@@ -1,0 +1,414 @@
+//! Inline approval and question cards (K-173), thinking blocks, and the run status line (K-174).
+
+use super::app::AppView;
+use super::i18n::{t, t_args};
+use super::run_status::{Phase, ThinkingView, thinking_view};
+use super::transcript::{PromptCard, outcome_key, pending_hint_visible};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::*;
+use kith_i18n::FluentValue;
+use kith_protocol::event::PromptRecord;
+
+/// Key in `thinking_open` for the block still being written.
+pub(super) const LIVE_THINKING: usize = usize::MAX;
+const TICKER_HEIGHT: f32 = 72.;
+
+impl AppView {
+    pub(super) fn render_prompt_card(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let card = self.transcript.prompts.get(ix)?.clone();
+        let theme = cx.theme().clone();
+        let pending = card.is_pending();
+        let muted = |text: String| div().text_sm().text_color(theme.muted_foreground).child(text);
+        let (title, body) = match &card {
+            PromptCard::Permission(request) => {
+                let form = self.approval.clone().filter(|form| form.read(cx).request.id == request.id);
+                let body = match form {
+                    Some(form) => form.into_any_element(),
+                    None => v_flex()
+                        .gap_1()
+                        .child(div().text_sm().child(request.summary.clone()))
+                        .child(muted(t("prompt-queued").to_string()))
+                        .into_any_element(),
+                };
+                (t("permission-title"), body)
+            }
+            PromptCard::Question(question) => {
+                let form = self.question.clone().filter(|form| form.read(cx).question.id == question.id);
+                let body = match form {
+                    Some(form) => form.into_any_element(),
+                    None => v_flex()
+                        .gap_1()
+                        .child(div().text_sm().child(question.question.clone()))
+                        .child(muted(t("prompt-queued").to_string()))
+                        .into_any_element(),
+                };
+                (t("question-title"), body)
+            }
+            PromptCard::Resolved(record) => {
+                let (key, quoted) = outcome_key(record);
+                let (title, asked, positive) = match record {
+                    PromptRecord::Permission { request, allowed, .. } => {
+                        (t("permission-title"), format!("{} · {}", request.tool, request.summary), *allowed)
+                    }
+                    PromptRecord::Question { question, answer } => {
+                        (t("question-title"), question.question.clone(), answer.is_some())
+                    }
+                };
+                let outcome = match quoted {
+                    Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
+                    None => t(key),
+                };
+                let color = if positive { theme.success } else { theme.muted_foreground };
+                let body = v_flex()
+                    .gap_1()
+                    .child(muted(asked))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .text_sm()
+                            .text_color(color)
+                            .child(if positive { IconName::Check } else { IconName::Close })
+                            .child(outcome),
+                    )
+                    .into_any_element();
+                (title, body)
+            }
+        };
+        Some(
+            v_flex()
+                .id(("inline-card", ix))
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .p_3()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(if pending { theme.primary } else { theme.border })
+                .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child(title))
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    /// A block of thinking text: full, a ticker window, or one folded line the owner can open.
+    pub(super) fn render_thinking(
+        &mut self,
+        key: usize,
+        text: String,
+        live: bool,
+        secs: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let display = self.owner_config.thinking_display;
+        let opened = self.thinking_open.contains(&key);
+        let view = thinking_view(display, live, opened);
+        let label = if live {
+            t("run-thinking")
+        } else {
+            match secs {
+                Some(secs) => t_args("thinking-done", &[("secs", FluentValue::from(secs))]),
+                None => t("thinking-done-short"),
+            }
+        };
+        let foldable = !live && display != kith_protocol::owner::ThinkingDisplay::Expanded;
+        let header = if foldable {
+            Button::new(("fold-thought", key))
+                .ghost()
+                .xsmall()
+                .icon(if view == ThinkingView::Collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.thinking_open.remove(&key) {
+                        this.thinking_open.insert(key);
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div().text_xs().text_color(theme.muted_foreground).child(label).into_any_element()
+        };
+        let header = h_flex().child(header);
+        let body = div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(text);
+        let block = v_flex().w_full().min_w_0().gap_1().child(header);
+        match view {
+            ThinkingView::Collapsed => block,
+            ThinkingView::Full => block.child(body.pl_3().border_l_2().border_color(theme.border)),
+            ThinkingView::Ticker => block.child(
+                v_flex()
+                    .id("thought-ticker")
+                    .h(px(TICKER_HEIGHT))
+                    .overflow_hidden()
+                    .justify_end()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(theme.border)
+                    .child(body),
+            ),
+        }
+        .into_any_element()
+    }
+
+    /// Spinner, phase and seconds above the composer while a turn runs.
+    pub(super) fn render_run_status(&self, cx: &App) -> Option<AnyElement> {
+        let phase = self.run_status.phase.clone()?;
+        let label = match phase {
+            Phase::Working => t("run-working"),
+            Phase::Thinking => t("run-thinking"),
+            Phase::Responding => t("run-responding"),
+            Phase::Tool(name) => t_args("run-tool", &[("tool", FluentValue::from(name.as_str()))]),
+            Phase::WaitingApproval => t("run-waiting-approval"),
+            Phase::WaitingAnswer => t("run-waiting-answer"),
+            Phase::Compacting => t("run-compacting"),
+            Phase::Retrying => t("run-retrying"),
+        };
+        let secs = t_args("run-elapsed", &[("secs", FluentValue::from(self.run_status.elapsed_secs()))]);
+        Some(
+            h_flex()
+                .id("status-line")
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().xsmall())
+                .child(label)
+                .child(secs)
+                .into_any_element(),
+        )
+    }
+
+    /// "N waiting" chip shown when open cards are out of view; it scrolls the conversation down.
+    pub(super) fn render_pending_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.transcript.prompts.iter().filter(|card| card.is_pending()).count();
+        let offset = f32::from(self.chat_scroll.offset().y);
+        let max = f32::from(self.chat_scroll.max_offset().y);
+        if !pending_hint_visible(count, offset, max) {
+            return None;
+        }
+        Some(
+            Button::new("jump-pending")
+                .small()
+                .warning()
+                .label(t_args("prompt-pending", &[("count", FluentValue::from(count))]))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stick_bottom = true;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::LIVE_THINKING;
+    use crate::app::AppView;
+    use crate::live::{UiCmd, UiUpdate};
+    use crate::run_status::Phase;
+    use crate::transcript::PromptCard;
+    use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+    use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use kith_client::SessionSnapshot;
+    use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, PromptRecord, ResolvedBy, UserQuestion};
+    use kith_protocol::ids::{ItemId, PermissionRequestId, ProjectId, QuestionId, SessionId, ToolCallId};
+    use kith_protocol::owner::ThinkingDisplay;
+    use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk};
+
+    fn request(id: &str) -> PermissionRequest {
+        PermissionRequest {
+            id: PermissionRequestId::new(id),
+            session_id: SessionId::new("s1"),
+            tool_call_id: ToolCallId::new(format!("t-{id}")),
+            tool: "bash".into(),
+            action: "bash.exec".into(),
+            resource: "cargo test".into(),
+            risk: Risk::Exec,
+            summary: "Run cargo test".into(),
+            subagent: None,
+        }
+    }
+
+    fn snapshot(status: &str, pending: Vec<PermissionRequest>, resolved: Vec<PromptRecord>) -> SessionSnapshot {
+        SessionSnapshot {
+            id: SessionId::new("s1"),
+            project_id: ProjectId::new("p1"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Manual,
+            work_mode: Default::default(),
+            status: status.into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: pending,
+            pending_questions: vec![],
+            resolved_prompts: resolved,
+        }
+    }
+
+    fn event(seq: u64, event: AgentEvent) -> UiUpdate {
+        UiUpdate::Event(EventEnvelope { session_id: SessionId::new("s1"), seq, ts: 0, event })
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+    ) -> (Entity<AppView>, &mut VisualTestContext, UnboundedSender<(u64, UiUpdate)>, UnboundedReceiver<UiCmd>) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        (app.unwrap(), cx, update_tx, cmd_rx)
+    }
+
+    #[gpui::test]
+    fn approvals_render_inline_and_stay_after_resolving(cx: &mut TestAppContext) {
+        let (app, cx, update_tx, mut cmd_rx) = open(cx);
+        let earlier = PromptRecord::Question {
+            question: UserQuestion {
+                id: QuestionId::new("q0"),
+                session_id: SessionId::new("s1"),
+                question: "Which crate?".into(),
+                options: vec![],
+                allow_free_text: true,
+            },
+            answer: Some("kith-ui".into()),
+        };
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Snapshot(snapshot("waiting_permission", vec![request("r1"), request("r2")], vec![earlier])),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            // The form sits in the conversation, not in a dialog.
+            assert!(!window.has_active_dialog(cx));
+            assert!(window.try_find("once").is_some());
+            assert_eq!(app.read(cx).transcript.prompts.len(), 3);
+            let view = app.read(cx);
+            assert!(!view.transcript.prompts[0].is_pending());
+            assert_eq!(view.approval.as_ref().unwrap().read(cx).request.id, PermissionRequestId::new("r1"));
+            assert_eq!(view.run_status.phase, Some(Phase::WaitingApproval));
+            window.click("once", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::Resolve { id, reply, .. } => {
+                assert_eq!(id, PermissionRequestId::new("r1"));
+                assert_eq!(reply, PermissionReply::AllowOnce);
+            }
+            other => panic!("expected Resolve, got {other:?}"),
+        }
+
+        update_tx
+            .unbounded_send((
+                0,
+                event(
+                    2,
+                    AgentEvent::PermissionResolved {
+                        request_id: PermissionRequestId::new("r1"),
+                        allowed: true,
+                        by: ResolvedBy::Human,
+                        reply: Some(PermissionReply::AllowOnce),
+                    },
+                ),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("once").is_some());
+            let view = app.read(cx);
+            assert_eq!(view.transcript.prompts.len(), 3);
+            assert!(matches!(
+                &view.transcript.prompts[1],
+                PromptCard::Resolved(PromptRecord::Permission { reply: Some(PermissionReply::AllowOnce), .. })
+            ));
+            // The next open approval takes input in its own card.
+            assert_eq!(view.approval.as_ref().unwrap().read(cx).request.id, PermissionRequestId::new("r2"));
+        });
+    }
+
+    #[gpui::test]
+    fn status_line_and_thinking_follow_the_turn(cx: &mut TestAppContext) {
+        let (app, cx, update_tx, _cmd_rx) = open(cx);
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![])))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            app.update(cx, |view, _| view.owner_config.thinking_display = ThinkingDisplay::Ticker);
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(!app.read(cx).run_status.is_running());
+        });
+
+        let item = ItemId::new("i1");
+        for (seq, update) in [
+            (2, AgentEvent::TurnStarted { turn: 1 }),
+            (
+                0,
+                AgentEvent::ItemDelta {
+                    item_id: item.clone(),
+                    delta: ItemDelta::Thinking { text: "Read the file".into() },
+                },
+            ),
+        ] {
+            update_tx.unbounded_send((0, event(seq, update))).unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let view = app.read(cx);
+            assert_eq!(view.run_status.phase, Some(Phase::Thinking));
+            assert_eq!(view.transcript.thinking, "Read the file");
+            // A live ticker cannot fold yet.
+            assert!(window.try_find(("fold-thought", LIVE_THINKING)).is_none());
+        });
+
+        update_tx
+            .unbounded_send((
+                0,
+                event(0, AgentEvent::ItemDelta { item_id: item, delta: ItemDelta::Text { text: "Done".into() } }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
+            assert!(window.try_find(("fold-thought", LIVE_THINKING)).is_some());
+            window.click(("fold-thought", LIVE_THINKING), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).thinking_open.contains(&LIVE_THINKING));
+        });
+
+        update_tx
+            .unbounded_send((
+                0,
+                event(3, AgentEvent::TurnFinished { reason: kith_protocol::event::StopReason::EndTurn }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!app.read(cx).run_status.is_running());
+        });
+    }
+}

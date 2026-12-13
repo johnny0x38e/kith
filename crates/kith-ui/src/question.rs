@@ -171,6 +171,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: questions,
+            resolved_prompts: vec![],
         }
     }
 
@@ -276,7 +277,7 @@ mod tests {
         assert!(cmd_rx.try_recv().is_err());
 
         cx.update(|window, cx| {
-            let form = app.read(cx).question.as_ref().unwrap().1.clone();
+            let form = app.read(cx).question.as_ref().unwrap().clone();
             assert!(form.read(cx).error.is_some());
             let input = form.read(cx).answer.clone();
             input.update(cx, |state, cx| state.set_value("  SQLite  ", window, cx));
@@ -302,7 +303,7 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, cx| {
-            let form = app.read(cx).question.as_ref().unwrap().1.clone();
+            let form = app.read(cx).question.as_ref().unwrap().clone();
             assert!(!form.read(cx).submitting);
             assert_eq!(form.read(cx).error.as_deref(), Some("offline"));
             window.render_frame(cx);
@@ -434,6 +435,7 @@ mod tests {
                         request_id: approval.id,
                         allowed: true,
                         by: ResolvedBy::Human,
+                        reply: None,
                     },
                 }),
             ))

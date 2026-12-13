@@ -294,6 +294,19 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     )));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved!");
 
+    // The answered prompt comes back with the snapshot so clients can redraw its card.
+    let snap = mgr.snapshot(&meta.id).await.unwrap();
+    assert!(snap.pending_permissions.is_empty());
+    assert!(matches!(
+        snap.resolved_prompts.as_slice(),
+        [kith_protocol::event::PromptRecord::Permission {
+            request,
+            allowed: true,
+            reply: Some(PermissionReply::AllowOnce),
+            ..
+        }] if request.id == perm_req.id
+    ));
+
     let sid = meta.id.clone();
     let calls = env
         .store
