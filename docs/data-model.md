@@ -37,12 +37,14 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 3. 语言（locale）
 
-只剩一个偏好：owner 配置里的 `locale`（`en` 或 `zh-CN`，输入经 `normalize_locale` 归一）。
+只剩一个偏好：owner 配置里的 `locale`（`en` 或 `zh-CN`，输入经 `normalize_locale` 归一）。2026-12-13 决定界面语言默认跟随系统：不写 `locale` 就是跟随系统；写了才固定成 English 或简体中文。
 
-| 用途                                       | 优先级（高→低）                                                          |
-| ------------------------------------------ | ------------------------------------------------------------------------ |
-| **内容语言**（agent 回复语言、系统提示词） | 请求显式指定 > owner 配置 `locale` > `en`                                |
-| **界面语言**（客户端文案、kithd 错误消息） | 请求显式指定 > owner 配置 `locale` > `Accept-Language` / 环境变量 > `en` |
+| 用途                                       | 优先级（高→低）                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------- |
+| **内容语言**（agent 回复语言、系统提示词） | 请求显式指定 > owner 配置 `locale` > `en`                                         |
+| **界面语言**（客户端文案、kithd 错误消息） | `KITH_LOCALE` 或请求显式指定 > owner 配置 `locale` > 操作系统 / 浏览器语言 > `en` |
+
+桌面端的系统语言读操作系统设置，不只看 `LANG` / `LC_ALL`，从 Dock、Finder、开始菜单启动也生效。Web 端读浏览器语言。颜色模式 `color_mode`（`system` / `light` / `dark`，缺省 `system`）也存在这份 owner 配置里，跟随时监听系统外观；Web 用 `prefers-color-scheme`。
 
 Profile > User > Workspace 三级解析已删除。内容语言和界面语言都按上表解析；内容语言在创建会话时写入配置快照，恢复会话后继续使用，显式请求可覆盖 owner 设置。
 
@@ -113,7 +115,7 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 - **工作模式** `WorkMode`（`coding` 编码模式 / `office` 办公模式）与权限模式 `PermissionMode` 是两个不同的概念，命名区分开。会话记录所选工作模式（`sessions.work_mode`），项目记录默认工作模式（`projects.default_work_mode`），新会话缺省用项目默认，子会话继承父会话。
 - **模式只决定插件默认开关和 system prompt 的模式段**（D2）：不去掉任何内置工具。插件 manifest 用 `work_modes` 声明在哪些模式下默认开启，缺省两种模式都开。
-- **开关三态覆盖**（D1）：`生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认`。全局开关存 `plugins.enabled`（可空：NULL = 不设置，0 / 1 = 显式关 / 开）；项目覆盖存 `project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。`builtin.memory` 不进这套开关。
+- **开关三态覆盖**（D1）：`生效 = 项目覆盖 ?? 全局覆盖 ?? 模式默认`。全局开关存 `plugins.enabled`（可空：NULL = 不设置，0 / 1 = 显式关 / 开）；项目覆盖存 `project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。`builtin.memory` 不进这套三态开关，改由 K-176 的全局 / 项目记忆字段控制，插件页读写同一处。
 - **项目声明的 MCP server**（K-087）：发现 `<project>/.kith/mcp/` 下的 manifest 时，以 `project_mcp.<project-id>.<manifest-id>` 登记插件；只有所属项目的覆盖为开时生效，不继承全局或模式默认。声明本身留在项目目录，开关仍存 `project_plugin_overrides`。
 - **会话内切换模式**（D6）：写 `sessions.work_mode`，追加 `work_mode_change` entry（payload `{"mode": ...}`），发 `WorkModeChanged` 事件；历史和共享状态保留，下一个 turn 起工具、提示词段按新模式算，并给模型加一行说明。
 - **skills 开关**（D4）：第二批（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，本轮不建表。
@@ -125,40 +127,41 @@ Profile > User > Workspace 三级解析已删除。内容语言和界面语言�
 
 | 段            | 内容                                                                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `locale`      | 界面与内容语言                                                                                                                                         |
+| `locale`      | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                           |
+| `color_mode`  | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                 |
 | `persona`     | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                           |
 | `model`       | 默认模型 `provider/model`、思考设置、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 分类器模型 `classifier_model`（留空使用会话主模型） |
 | `limits`      | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                             |
-| `memory`      | `enabled`、`auto_adopt`                                                                                                                                |
+| `memory`      | `global`（默认开，取代 `enabled`）、`auto_adopt`（K-176）。还没发 beta，不读旧的 `enabled`                                                             |
 | `permissions` | 默认权限模式                                                                                                                                           |
 | `sandbox`     | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                |
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。不再有「库为准、磁盘镜像」「手改文件要显式 import」「锁定」「`config_version` 乐观并发」这一整套（原决定项 D4 作废）。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
-- **计划（K-176，设计待与 Johnny 确认）**：`memory.enabled` 会被「全局记忆开关」取代，全局设置只管全局记忆；项目记忆的开关和「使用全局记忆」覆盖放在项目上（存放位置待定，倾向 `projects` 表字段）；`auto_adopt` 保留。插件页的记忆一项读写同一个设置。动手前先出方案确认。
+- **已决定（K-176，2026-12-13）**：`memory.enabled` 换成 `memory.global`（默认开）。全局设置只管全局记忆（开关，以及查看、编辑、删除）。项目记忆开关和「是否使用全局记忆」放在 `projects` 表：记忆开关默认开；「使用全局记忆」可空，空值跟随 `memory.global`。`auto_adopt` 保留。插件页的记忆一项读写同一组字段。CLI：`kith memory on/off`，`--project` 只改该项目的记忆开关。
 - 原来的模板（`daily_assistant`、`coding_assistant`、`office_assistant`、`kids_homework`）、`profiles.locked`、按 profile 的工具 allow-list（`ProfileConfig::allows_tool`）和 `plugin_for_builtin_tool` 映射全部删除。内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不再靠「插件开关」隐藏。
 
 ## 8. 表结构（目标）
 
 单用户 schema 在 `crates/kith-store/migrations/0001_init.sql`，运行时和测试均使用它。开发阶段不处理旧库迁移；首个发布版前可以原地修改。工作模式和插件开关的存储见 §6.1（K-158）。
 
-| 表                                 | 关键列                                                                                                                                                         | 说明                                                                                            |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `projects`                         | `id, root_path (UNIQUE), name, default_work_mode, sandbox_override, created_at, last_used_at`                                                                  | `sandbox_override` 为空则继承全局沙箱；`on` / `off` 覆盖。子目录和 worktree 归同一项目（K-128） |
-| `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 已加入                                                                   |
-| `entries`                          | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | `kind` 增加 `work_mode_change`（K-158）                                                         |
-| `session_events`                   | `session_id, seq, ts, payload`                                                                                                                                 | 不变                                                                                            |
-| `session_queue`                    | steering 与排队消息                                                                                                                                            | 不变（去掉身份列）                                                                              |
-| `permission_rules`                 | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                                  | 见 §6                                                                                           |
-| `tool_calls`                       | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | 去掉 `workspace_id / user_id / profile_id`；仍追加式                                            |
-| `usage_records`                    | `session_id, project_id, model, input / output / cache_read / cache_write / reasoning_tokens, cost`                                                            | 追加式；`cost` 已加入                                                                           |
-| `memories` + `memories_fts`        | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                               | `CHECK`：global 层 `project_id` 为空，project 层不为空                                          |
-| `plugins`                          | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                               | 合并原 `plugin_enablement`；`enabled` 可空（K-158）                                             |
-| `project_plugin_overrides`         | `project_id, plugin_id, enabled`                                                                                                                               | 项目级插件开关覆盖，行不存在 = 不设置（K-158）                                                  |
-| `plugin_kv`                        | `plugin_id, key, value`                                                                                                                                        | 去掉 `workspace_id`                                                                             |
-| `credentials`                      | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，见 §2                                                                                   |
-| `checkpoints` + `checkpoint_files` | `id, session_id, turn, entry_id, prompt_preview, restored_at`；`path, existed, too_large, before_content, after_hash`                                          | 按 turn 记录 `write`/`edit` 写前快照与写后哈希，支持安全回退（K-140）                           |
-| `schema_migrations`                | `version`                                                                                                                                                      | 不变                                                                                            |
+| 表                                 | 关键列                                                                                                                                                         | 说明                                                                                                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects`                         | `id, root_path (UNIQUE), name, default_work_mode, sandbox_override, memory_enabled, use_global_memory, created_at, last_used_at`                               | `sandbox_override` 为空则继承全局沙箱。`memory_enabled` 默认开；`use_global_memory` 为空则跟随全局记忆开关（K-176）。子目录和 worktree 归同一项目（K-128） |
+| `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status` | `title`、`archived_at` 已加入                                                                                                                              |
+| `entries`                          | `id, session_id, parent_id, seq, kind, payload`                                                                                                                | `kind` 增加 `work_mode_change`（K-158）                                                                                                                    |
+| `session_events`                   | `session_id, seq, ts, payload`                                                                                                                                 | 不变                                                                                                                                                       |
+| `session_queue`                    | steering 与排队消息                                                                                                                                            | 不变（去掉身份列）                                                                                                                                         |
+| `permission_rules`                 | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                                  | 见 §6                                                                                                                                                      |
+| `tool_calls`                       | `session_id, project_id, tool, action, resource, risk, decision, decided_by, status, output_summary`                                                           | 去掉 `workspace_id / user_id / profile_id`；仍追加式                                                                                                       |
+| `usage_records`                    | `session_id, project_id, model, input / output / cache_read / cache_write / reasoning_tokens, cost`                                                            | 追加式；`cost` 已加入                                                                                                                                      |
+| `memories` + `memories_fts`        | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目, confirmed_at`                                                               | `CHECK`：global 层 `project_id` 为空，project 层不为空                                                                                                     |
+| `plugins`                          | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                               | 合并原 `plugin_enablement`；`enabled` 可空（K-158）                                                                                                        |
+| `project_plugin_overrides`         | `project_id, plugin_id, enabled`                                                                                                                               | 项目级插件开关覆盖，行不存在 = 不设置（K-158）                                                                                                             |
+| `plugin_kv`                        | `plugin_id, key, value`                                                                                                                                        | 去掉 `workspace_id`                                                                                                                                        |
+| `credentials`                      | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                                        | 瘦身版，见 §2                                                                                                                                              |
+| `checkpoints` + `checkpoint_files` | `id, session_id, turn, entry_id, prompt_preview, restored_at`；`path, existed, too_large, before_content, after_hash`                                          | 按 turn 记录 `write`/`edit` 写前快照与写后哈希，支持安全回退（K-140）                                                                                      |
+| `schema_migrations`                | `version`                                                                                                                                                      | 不变                                                                                                                                                       |
 
 约定：时间戳 unix 毫秒；ID 为字符串；会话 ID 包含时间戳和随机数；会话文本以 JSON 存 `payload`。
 
