@@ -1,6 +1,8 @@
 # GPUI WASM 浏览器 spike（K-074）
 
-日期：2026-12-09。使用 Rust 1.100.1、`gpui-kit =0.13.0`（`gpui-pre =0.3.16`）。`kith-web` 通过源文件引用复用 `kith-ui` 的 K-051 spike，显示 80 条模拟历史消息和一条流式 Markdown；它不连接 kithd，也不是正式 Web 客户端。
+> 状态：K-074 的结论已采纳，正式 Web 入口由 K-076 完成，启动和部署见 [`web.md`](../web.md)。`kith-web` 现在默认跑真实界面，`?spike=1` 保留这个渲染 spike 作对照。
+
+日期：2026-12-09。使用 Rust 1.100.1、`gpui-kit =0.13.0`（`gpui-pre =0.3.16`）。下面的验证针对当时的 spike 构建：`kith-web` 通过源文件引用复用 `kith-ui` 的 K-051 spike，显示 80 条模拟历史消息和一条流式 Markdown，不连接 kithd。
 
 ## 构建与运行
 
@@ -24,4 +26,4 @@ ruby -run -e httpd crates/kith-web/www -p 17831 -b 127.0.0.1
 
 ## 结论和后续
 
-锁定版本能在本次 Chrome 环境渲染并交互，足以继续 K-076 的浏览器入口验证；不能从这次结果推断其他浏览器、生产包体或完整 `kith-ui` 已可用。正式接入还要拆开 `kith-ui` 当前 GPUI feature 对原生传输的依赖，验证同源 kithd 和真实事件流，并测量 release 包体、首帧及交互性能。Web 无障碍和真实中文输入法检查分别记录为 K-117、K-118。
+锁定版本能在本次 Chrome 环境渲染并交互，足以继续 K-076 的浏览器入口验证；不能从这次结果推断其他浏览器、生产包体或完整 `kith-ui` 已可用。正式接入（拆开 `kith-ui` 对原生传输的依赖、同源 kithd 和真实事件流）由 K-075、K-076 完成；release 包体见 K-148（约 29 MiB，待优化）。Web 无障碍和真实中文输入法检查分别记录为 K-117、K-118。
