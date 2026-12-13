@@ -1,5 +1,7 @@
 # OS 沙箱（K-097–K-099）
 
+> 状态：实现说明，已实现。结论去向：行为、开关和状态行见 [`architecture.md`](../architecture.md) §7.6；本文放平台机制和取舍。
+
 日期：2026-12-12（Asia/Singapore）。实现以 Codex `codex-rs` 提交 `640a5d9` 为蓝本（Apache-2.0）。借用的文件见仓库根目录 `NOTICE`。
 
 ## 为什么单独一个 crate

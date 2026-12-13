@@ -1,6 +1,6 @@
 # 主循环（agent loop）方案调研：Pi / Claude Code / Codex / OpenCode / Goose → Kith
 
-> 状态：调研 + 建议，**不含代码改动**，供 Johnny 逐条拍板。日期：2026-12-07（Asia/Singapore）。
+> 状态：调研记录，L1–L11 已于 2026-12-07 全部采纳并在 M1 落地。结论去向：决定见 [`ROADMAP.md`](../plan/ROADMAP.md) §2.2，行为见 [`architecture.md`](../architecture.md) §4；本文只留理由。日期：2026-12-07（Asia/Singapore）。
 > 2026-12-09 注：本文是当时的调研记录，保留原样。文中的「profile 级」「profile 可配」现在指 owner 配置（`config.toml`，K-130）；「Workspace/User/Profile」数据模型已作废，改为 owner + 项目 + 会话（见 ROADMAP §2.0）。
 > 范围：只看「主循环」及其直接相关部分：流式事件、工具执行、停止条件、重试、中断与 steering、审批接入点、压缩触发、subagent、hooks、持久化与恢复、thinking 回传、测试方式。
 > 方法：各开源项目在 2026-12-07 浅克隆 `main`/`dev` 最新提交逐文件阅读（见 §1 表格里的 commit），链接全部固定到 commit；Claude Code 闭源，只引用官方文档与 Anthropic 工程博客。凡是从文档推断、未在源码里看到的，都标了「（文档）」。
@@ -54,7 +54,7 @@
 | Goose       | `aaif-goose/goose`（原 `block/goose`，已重定向）              | `fa09753`（2026-12-04 15:59 UTC → 23:59 SGT） | v1.62.0（2026-12-04 UTC）                                                               | 主循环重构成「状态机 + operation 管线」，核心抽到 `oi-kit-agent` crate |
 | Claude Code | 闭源                                                          | —                                             | `@anthropic-ai/claude-code` 2.1.337；Agent SDK TS 0.3.337（2026-12-04 UTC）（[cc-npm]） | 只用官方文档和工程博客                                                 |
 
-本地克隆在 `/workspace/hestor-research/agent-loop/`（不在 kith 仓库里）。
+本地克隆在调研用的机器上，不在 kith 仓库里。
 
 > 注意：`docs/architecture.md` §17 里对这几家的描述，有些已经过时了。比如 Codex 的 `codex.rs`、Goose 的「inspector 链 + `summon`」只剩部分，OpenCode 的结构也变了。本文以上表 commit 为准。
 
