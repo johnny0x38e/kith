@@ -178,7 +178,7 @@ Johnny 试用 alpha 后的一批决定。任务编号和细节见 [`TASKS.md`](T
 6. **MCP 范围扩大**：K-087 做本地 stdio MCP 加远程 HTTP MCP（Streamable HTTP / SSE），远程服务支持静态 header 或 API key（例如 Context7）；K-156 缩小为只做 MCP 的 OAuth，仍暂缓。→ architecture §9.6
 7. **Q11 PWA 允许**，只用一个手写的静态 `sw.js`，不引入 Node 工具链（K-078）。**Q16 不加密数据库**，依赖操作系统的磁盘加密，K-105 取消。
 8. **中转 provider**：Command Code 第一版就支持 Claude（走 Anthropic Messages）和动态模型列表。K-160 允许模型 ID 含 `/`；K-161 聚合 provider 基础加 Command Code 预设（合并了调研里的 K-162，K-162 取消）；K-163 OpenRouter；K-164 OpenCode Zen / Go（只用 API key）。不依赖 models.dev。→ architecture §10.1
-9. **交互优化批次**（桌面和 Web，K-170–K-176）：侧栏项目常驻与会话菜单、添加项目；主区域标签页；对话流内嵌 diff；审批和提问内嵌到对话流；运行状态行与思考过程设置；设置页分标签与项目设置页；记忆开关重设计。2026-12-13 确认方案并拆成 3 个 PR：① K-175 + K-176 + 界面语言和颜色模式跟随系统，② K-170 + K-171 + K-172，③ K-173 + K-174。K-177 与 K-163 同一个 PR。多窗口和标签分屏是后续增强。→ architecture §14.4
+9. **交互优化批次**（桌面和 Web，K-170–K-176）：侧栏项目常驻与会话菜单、添加项目；主区域标签页；对话流内嵌 diff；审批和提问内嵌到对话流；运行状态行与思考过程设置；设置页分标签（含「项目」标签）；记忆开关重设计。2026-12-13 确认方案并拆成 3 个 PR：① K-175 + K-176 + 界面语言和颜色模式跟随系统，② K-170 + K-171 + K-172，③ K-173 + K-174。K-177 与 K-163 同一个 PR。多窗口和标签分屏是后续增强。→ architecture §14.4
 10. **README 加「从源码运行」一节**（K-169）；**schema 不一致的启动错误不提示删除文件**（K-166 的补充）。
 11. **工具补充（2026-12-11）**：调研市面 Agent（Claude Code、OpenCode、Gemini CLI、Codex 等）的工具清单后，把 `web_search`（K-178）和后台 shell（K-179）列入内置工具计划；**LSP 语义导航暂不加**（实现难度大，以后再评估）。两个任务 P2、排期未定，设计动手前先确认。后台 shell 必须走与前台 bash 相同的 OS 沙箱。
 12. **沙箱实现以 Codex 为准（2026-12-12）**：macOS Seatbelt、Linux Landlock + seccomp（bubblewrap 可用时套在外面）、Windows restricted token。结构是选后端、把策略变成命令、由 helper 进程施加限制。可以借用 Apache-2.0 代码，文件头和仓库 `NOTICE` 保留归属（Codex 提交 `640a5d9`）。

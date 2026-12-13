@@ -2,7 +2,7 @@ use super::app::AppView;
 use super::chat::{mode_key, work_mode_key};
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
-use super::settings_config::updated_config;
+use super::settings_config::{SETTINGS_TABS, SettingsTab, settings_project, updated_config};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -13,20 +13,9 @@ use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SettingsTab {
-    General,
-    Model,
-    Permissions,
-    Plugins,
-    Memory,
-    Devices,
-    About,
-}
-
 pub(super) struct SettingsPage {
     pub(super) tab: SettingsTab,
-    pub(super) project_page: bool,
+    /// Project shown in the Projects tab.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     model: Entity<InputState>,
     classifier_model: Entity<InputState>,
@@ -158,9 +147,60 @@ impl AppView {
 
 impl AppView {
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
-            return;
+        self.open_settings_at(SettingsTab::General, None, window, cx);
+    }
+
+    /// Open settings at `tab`. With `SettingsTab::Projects`, `project` selects the project; the project
+    /// rows in the sidebar (K-170) call this to jump straight to one project's settings.
+    pub(super) fn open_settings_at(
+        &mut self,
+        tab: SettingsTab,
+        project: Option<kith_protocol::ids::ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.is_none() {
+            self.init_settings_page(window, cx);
         }
+        let current = self.current_session().map(|session| session.project_id.clone());
+        if let Some(page) = &mut self.settings
+            && (project.is_some() || page.project_id.is_none())
+        {
+            let requested = project.as_ref().or(page.project_id.as_ref());
+            page.project_id = settings_project(&self.projects, requested, current.as_ref());
+        }
+        self.select_settings_tab(tab, cx);
+    }
+
+    /// Switch tabs and load what the new tab lists.
+    fn select_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else { return };
+        page.tab = tab;
+        match tab {
+            SettingsTab::Memory => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
+                    scope: kith_protocol::memory::MemoryScope::Global,
+                    project: None,
+                });
+            }
+            SettingsTab::Plugins => self.refresh_plugins(),
+            SettingsTab::Projects => self.refresh_project_settings(),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Reload plugin overrides and project memories for the project picked in the Projects tab.
+    fn refresh_project_settings(&mut self) {
+        let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) else { return };
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: None });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
+            scope: kith_protocol::memory::MemoryScope::Project,
+            project: Some(project),
+        });
+    }
+
+    fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.owner_config.model.default.clone().unwrap_or_default();
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
         let classifier = self.owner_config.model.classifier_model.clone().unwrap_or_default();
@@ -181,10 +221,10 @@ impl AppView {
         let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
-        let project_id = self.current_session().map(|session| session.project_id.clone());
+        let current = self.current_session().map(|session| session.project_id.clone());
+        let project_id = settings_project(&self.projects, None, current.as_ref());
         self.settings = Some(SettingsPage {
             tab: SettingsTab::General,
-            project_page: false,
             project_id,
             model,
             classifier_model,
@@ -207,7 +247,6 @@ impl AppView {
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
         self.refresh_plugins();
-        cx.notify();
     }
 
     fn create_device_token(&mut self, cx: &mut Context<Self>) {
@@ -250,24 +289,6 @@ impl AppView {
             if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: true }).is_err() {
                 page.error = Some(t("settings-link-closed").to_string());
             }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn show_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_settings(window, cx);
-        if let Some(page) = &mut self.settings {
-            page.project_page = true;
-            if page.project_id.is_none() {
-                page.project_id = self.projects.first().map(|project| project.id.clone());
-            }
-        }
-        if let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) {
-            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: None });
-            let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
-                scope: kith_protocol::memory::MemoryScope::Project,
-                project: Some(project),
-            });
         }
         cx.notify();
     }
@@ -475,46 +496,24 @@ impl AppView {
             }
         }
 
-        let project_page = page.project_page;
         let tab = page.tab;
-        let general = !project_page && tab == SettingsTab::General;
-        let model_tab = !project_page && tab == SettingsTab::Model;
-        let permissions = !project_page && tab == SettingsTab::Permissions;
-        let plugins_tab = !project_page && tab == SettingsTab::Plugins;
-        let memory_tab = !project_page && tab == SettingsTab::Memory;
-        let devices = !project_page && tab == SettingsTab::Devices;
-        let about = !project_page && tab == SettingsTab::About;
+        let general = tab == SettingsTab::General;
+        let model_tab = tab == SettingsTab::Model;
+        let permissions = tab == SettingsTab::Permissions;
+        let plugins_tab = tab == SettingsTab::Plugins;
+        let memory_tab = tab == SettingsTab::Memory;
+        let projects_tab = tab == SettingsTab::Projects;
+        let devices = tab == SettingsTab::Devices;
+        let about = tab == SettingsTab::About;
         let mut tabs = h_flex().gap_1().flex_wrap();
-        if !project_page {
-            for (index, (tab, key)) in [
-                (SettingsTab::General, "settings-tab-general"),
-                (SettingsTab::Model, "settings-tab-model"),
-                (SettingsTab::Permissions, "settings-tab-permissions"),
-                (SettingsTab::Plugins, "settings-tab-plugins"),
-                (SettingsTab::Memory, "settings-tab-memory"),
-                (SettingsTab::Devices, "settings-tab-devices"),
-                (SettingsTab::About, "settings-tab-about"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                tabs = tabs.child(
-                    Button::new(("settings-tab", index)).small().selected(page.tab == tab).label(t(key)).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.tab = tab;
-                            }
-                            if tab == SettingsTab::Memory {
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
-                                    scope: kith_protocol::memory::MemoryScope::Global,
-                                    project: None,
-                                });
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
+        for (index, (tab, key)) in SETTINGS_TABS.into_iter().enumerate() {
+            tabs = tabs.child(
+                Button::new(("settings-tab", index))
+                    .small()
+                    .selected(page.tab == tab)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx))),
+            );
         }
         let saved_locale = self.owner_config.locale.clone();
         let mut languages = h_flex().gap_2().flex_wrap().child(
@@ -564,30 +563,6 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_global_memory(enabled, cx))),
             );
         }
-        let mut memory_list = v_flex().gap_1();
-        if self.listed_memories.is_empty() {
-            memory_list = memory_list.child(div().text_xs().child(t("settings-memory-empty")));
-        }
-        for (index, item) in self.listed_memories.iter().enumerate() {
-            let id = item.id.clone();
-            memory_list = memory_list.child(
-                h_flex().gap_2().items_center().child(div().flex_1().text_xs().child(item.content.clone())).child(
-                    Button::new(("memory-delete", index)).small().label(t("settings-memory-delete")).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(id.clone())).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                            } else {
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
-                                    scope: kith_protocol::memory::MemoryScope::Global,
-                                    project: None,
-                                });
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                ),
-            );
-        }
         let version = self.daemon_version.clone().unwrap_or_else(|| t("settings-about-version-unknown").to_string());
         let connection =
             if self.link.is_empty() { t("settings-about-connected").to_string() } else { self.link.clone() };
@@ -595,12 +570,8 @@ impl AppView {
         let mut body = v_flex()
             .p_5()
             .gap_3()
-            .child(div().font_semibold().child(if project_page {
-                t("settings-project-title")
-            } else {
-                t("sidebar-settings")
-            }))
-            .when(!project_page, |el| el.child(tabs))
+            .child(div().font_semibold().child(t("sidebar-settings")))
+            .child(tabs)
             .when(general, |el| {
                 el.child(t("settings-language")).child(languages).child(t("settings-color")).child(colors)
             })
@@ -672,7 +643,13 @@ impl AppView {
             .when(memory_tab, |el| {
                 el.child(div().font_semibold().child(t("settings-memory-global")))
                     .child(memory_switch)
-                    .child(memory_list)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t("settings-memory-project-hint")),
+                    )
+                    .child(self.render_memory_list(None, cx))
             })
             .when(about, |el| {
                 el.child(div().font_semibold().child(t_args(
@@ -729,8 +706,11 @@ impl AppView {
                 body = body.child(div().font_semibold().child(t("settings-current-mode"))).child(row);
             }
         }
-        if plugins_tab || project_page {
-            body = body.child(self.render_work_mode_and_plugins(project_page, cx));
+        if plugins_tab {
+            body = body.child(self.render_plugin_rows(None, cx));
+        }
+        if projects_tab {
+            body = body.child(self.render_projects_tab(cx));
         }
         div()
             .id("settings-scroll")
@@ -740,58 +720,44 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Global plugin switches, or the temporary project settings page.
-    fn render_work_mode_and_plugins(&self, project_page: bool, cx: &mut Context<Self>) -> AnyElement {
-        if !project_page {
-            let mut body = v_flex().gap_2();
-            if let Some(session) = self.current_session() {
-                let mut row = h_flex().gap_1().flex_wrap();
-                for (index, mode) in WORK_MODES.into_iter().enumerate() {
-                    let id = session.id.clone();
-                    row = row.child(
-                        Button::new(("session-work-mode-global", index))
-                            .small()
-                            .selected(mode == session.work_mode)
-                            .label(t(work_mode_key(mode)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx))),
-                    );
-                }
-                body = body.child(div().font_semibold().child(t("settings-work-mode"))).child(row);
-            }
-            return body.child(self.render_plugin_rows(None, cx)).into_any_element();
-        }
+    /// The Projects tab: a project picker, then every per-project setting for the picked project.
+    fn render_projects_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut body = v_flex().gap_2();
         let session = self.current_session().cloned();
         let Some(page) = &self.settings else { return body.into_any_element() };
-        let mut picker = h_flex().gap_1().flex_wrap();
         if self.projects.is_empty() {
-            body = body.child(div().text_xs().child(t("settings-project-empty")));
+            return body
+                .child(div().text_color(cx.theme().muted_foreground).child(t("settings-project-empty")))
+                .into_any_element();
         }
+        let mut picker = h_flex().gap_1().flex_wrap();
         for (index, project) in self.projects.iter().enumerate() {
             let id = project.id.clone();
             let selected = page.project_id.as_ref() == Some(&project.id);
             picker = picker.child(
-                Button::new(("project-pick", index)).small().selected(selected).label(project.name.clone()).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                Button::new(("project-pick", index))
+                    .small()
+                    .selected(selected)
+                    .label(project.name.clone())
+                    .tooltip(project.root_path.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings {
                             page.project_id = Some(id.clone());
                         }
-                        let _ =
-                            this.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(id.clone()), mode: None });
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories {
-                            scope: kith_protocol::memory::MemoryScope::Project,
-                            project: Some(id.clone()),
-                        });
+                        this.refresh_project_settings();
                         cx.notify();
-                    }),
-                ),
+                    })),
             );
         }
-        body = body.child(t("settings-project-pick")).child(picker);
+        body = body.child(div().font_semibold().child(t("settings-project-pick"))).child(picker);
         let Some(project_id) = page.project_id.clone() else {
             return body.into_any_element();
         };
-        if let Some(session) = session.filter(|session| session.project_id == project_id) {
+        if let Some(project) = self.projects.iter().find(|project| project.id == project_id) {
+            body = body.child(div().text_xs().text_color(cx.theme().muted_foreground).child(project.root_path.clone()));
+        }
+        let session_here = session.filter(|session| session.project_id == project_id);
+        if let Some(session) = &session_here {
             let mut row = h_flex().gap_1().flex_wrap();
             for (index, mode) in WORK_MODES.into_iter().enumerate() {
                 let id = session.id.clone();
@@ -884,9 +850,82 @@ impl AppView {
                         })),
                 );
             }
-            body = body.child(t("settings-memory-use-global")).child(use_row);
+            body = body
+                .child(t("settings-memory-use-global"))
+                .child(use_row)
+                .child(self.render_memory_list(Some(project.id.clone()), cx));
         }
         body = body.child(self.render_plugin_rows(Some(project_id), cx));
+        body.child(self.render_project_skills(session_here.is_some(), cx)).into_any_element()
+    }
+
+    /// Memories in one layer with delete buttons: global when `project` is `None`.
+    fn render_memory_list(&self, project: Option<kith_protocol::ids::ProjectId>, cx: &mut Context<Self>) -> AnyElement {
+        let scope = if project.is_some() {
+            kith_protocol::memory::MemoryScope::Project
+        } else {
+            kith_protocol::memory::MemoryScope::Global
+        };
+        let mut list = v_flex().gap_1();
+        if self.listed_memories.is_empty() {
+            list = list.child(div().text_xs().child(t("settings-memory-empty")));
+        }
+        for (index, item) in self.listed_memories.iter().enumerate() {
+            let id = item.id.clone();
+            let project = project.clone();
+            list = list.child(
+                h_flex().gap_2().items_center().child(div().flex_1().text_xs().child(item.content.clone())).child(
+                    Button::new(("memory-delete", index)).small().label(t("settings-memory-delete")).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(id.clone())).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                            } else {
+                                let _ =
+                                    this.cmd_tx.unbounded_send(UiCmd::ListMemories { scope, project: project.clone() });
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                ),
+            );
+        }
+        list.into_any_element()
+    }
+
+    /// Skills of the picked project, read-only. Skills are discovered per session, so the list is
+    /// only known when the picked project owns the current session; per-project switches are K-158g.
+    fn render_project_skills(&self, session_here: bool, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let mut body = v_flex()
+            .gap_1()
+            .child(div().font_semibold().child(t("settings-skills")))
+            .child(div().text_xs().text_color(muted).child(t("settings-skills-readonly")));
+        if !session_here {
+            return body.child(div().text_xs().child(t("settings-skills-open-session"))).into_any_element();
+        }
+        if self.extensions.skills.is_empty() {
+            return body.child(div().text_xs().child(t("settings-skills-empty"))).into_any_element();
+        }
+        for skill in &self.extensions.skills {
+            let scope = match skill.scope {
+                kith_protocol::extensions::ExtensionScope::Global => t("settings-skill-scope-global"),
+                kith_protocol::extensions::ExtensionScope::Project => t("settings-skill-scope-project"),
+            };
+            body = body.child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().text_sm().child(skill.name.clone()))
+                            .child(div().text_xs().child(scope)),
+                    )
+                    .when(!skill.description.is_empty(), |el| {
+                        el.child(div().text_xs().text_color(muted).child(skill.description.clone()))
+                    })
+                    .child(div().text_xs().text_color(muted).child(skill.source.clone())),
+            );
+        }
         body.into_any_element()
     }
 
@@ -900,7 +939,10 @@ impl AppView {
         let mode = self.current_session().map(|session| session.work_mode);
         for (index, plugin) in self.plugins.iter().enumerate() {
             if plugin.id == kith_protocol::plugins::MEMORY {
-                body = body.child(self.memory_plugin_switch(project.clone(), cx));
+                // The Projects tab shows project memory in its own section.
+                if project.is_none() {
+                    body = body.child(self.memory_plugin_switch(cx));
+                }
                 continue;
             }
             let status =
@@ -971,36 +1013,18 @@ impl AppView {
         body.into_any_element()
     }
 
-    fn memory_plugin_switch(
-        &self,
-        project: Option<kith_protocol::ids::ProjectId>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (selected, label) = if let Some(project_id) = &project {
-            let enabled =
-                self.projects.iter().find(|item| &item.id == project_id).is_some_and(|item| item.memory_enabled);
-            (enabled, t("settings-memory-project"))
-        } else {
-            (self.owner_config.memory.global, t("settings-memory-global"))
-        };
-        let mut row = h_flex().gap_1().flex_wrap().child(label);
+    /// The memory row on the Plugins tab: the same global switch as the Memory tab.
+    fn memory_plugin_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.owner_config.memory.global;
+        let mut row = h_flex().gap_1().flex_wrap().child(t("settings-memory-global"));
         for (index, enabled) in [true, false].into_iter().enumerate() {
-            let project = project.clone();
             let key = if enabled { "settings-memory-on" } else { "settings-memory-off" };
             row = row.child(
-                Button::new(("memory-plugin", index)).small().selected(selected == enabled).label(t(key)).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(project) = project.clone() {
-                            let cmd = UiCmd::SetProjectMemory { project, enabled };
-                            if this.cmd_tx.unbounded_send(cmd).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                                cx.notify();
-                            }
-                        } else {
-                            this.set_global_memory(enabled, cx);
-                        }
-                    }),
-                ),
+                Button::new(("memory-plugin", index))
+                    .small()
+                    .selected(selected == enabled)
+                    .label(t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_global_memory(enabled, cx))),
             );
         }
         row.into_any_element()
