@@ -272,7 +272,7 @@ impl AppView {
                     ),
             )
             .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-hint")))
-            .when_some(error, |el, msg| el.child(div().px_1().text_xs().text_color(theme.danger).child(msg)))
+            .when_some(error, |el, msg| el.child(div().px_1().text_xs().text_color(theme.danger_foreground).child(msg)))
             .when(truncated, |el| {
                 el.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-truncated")))
             })
@@ -301,7 +301,9 @@ impl AppView {
                 let (marker, color) = match item.status {
                     kith_protocol::event::TodoStatus::Pending => (t("todo-status-pending"), theme.muted_foreground),
                     kith_protocol::event::TodoStatus::InProgress => (t("todo-status-in-progress"), theme.primary),
-                    kith_protocol::event::TodoStatus::Completed => (t("todo-status-completed"), theme.success),
+                    kith_protocol::event::TodoStatus::Completed => {
+                        (t("todo-status-completed"), theme.success_foreground)
+                    }
                 };
                 todo_box = todo_box.child(
                     h_flex()
@@ -368,8 +370,18 @@ impl AppView {
                                 .items_center()
                                 .gap_2()
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(t("diff-preview")))
-                                .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
-                                .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.success_foreground)
+                                        .child(format!("+{}", diff.additions)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.danger_foreground)
+                                        .child(format!("-{}", diff.deletions)),
+                                )
                                 .child(div().flex_1())
                                 .child(
                                     Button::new(("tool-diff-unified", index))
@@ -452,7 +464,7 @@ impl AppView {
         let mut column =
             v_flex().gap_2().child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
         if let Some(error) = &self.memory_error {
-            column = column.child(div().text_xs().text_color(theme.danger).child(error.clone()));
+            column = column.child(div().text_xs().text_color(theme.danger_foreground).child(error.clone()));
         }
         if self.pending_memories.is_empty() {
             column = column.child(div().text_sm().child(t("memory-pending-empty")));
@@ -994,12 +1006,12 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            assert!(window.try_find(("inline-diff-toggle", 0usize)).is_some());
+            assert!(window.try_find(("file-card-header", 0usize)).is_some());
             assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
-            window.click(("inline-diff-toggle", 0usize), cx);
+            window.click(("file-card-header", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("inline-diff-split", 0usize)).is_some());
-            window.click(("inline-diff-toggle", 0usize), cx);
+            window.click(("file-card-header", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
         });
@@ -1009,8 +1021,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find(("inline-diff-toggle", 0usize)).is_some());
-            window.click(("inline-diff-tab", 0usize), cx);
+            assert!(window.try_find(("file-card-header", 0usize)).is_some());
+            window.click(("file-card-tab", 0usize), cx);
             window.render_frame(cx);
         });
         cx.update(|_, cx| {

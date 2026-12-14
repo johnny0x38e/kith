@@ -1,20 +1,21 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::live::session_label;
-use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
+use gpui_kit::InteractiveElement as _;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::message::{Message as ChatBubble, MessageAlignment, MessageContent};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, Theme, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,109 +34,241 @@ impl AppView {
             column = column.child(div().flex_none().px_4().py_1().text_xs().text_color(color).child(link));
         }
         if self.current.is_some() {
-            column = column.child(div().flex_none().px_2().child(self.render_tab_bar(cx)));
+            column = column.child(
+                h_flex()
+                    .flex_none()
+                    .h(px(tokens::TAB_BAR_HEIGHT))
+                    .px(px(tokens::SPACE_2))
+                    .items_center()
+                    .child(self.render_tab_bar(cx)),
+            );
         }
         match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
             Some(kind) => column.child(div().flex_1().min_h_0().child(self.render_tab_content(&kind, window, cx))),
-            None => column.child(self.render_conversation(cx)).child(self.render_composer(window, cx)),
+            None => column.child(self.render_conversation(window, cx)).child(self.render_composer(window, cx)),
         }
     }
 
-    /// Edit and write calls show a collapsible diff under their card in the conversation (K-172).
-    fn inline_tool_card(&mut self, tool_ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Every tool call in the conversation: a 28 pt trigger row, with edit and write drawn as a
+    /// file card with the inline diff.
+    fn render_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.transcript.tools.get(tool_ix)?.clone();
-        if line.name != "edit" && line.name != "write" {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let diff = self.tool_diff(&line.id, cx);
-        let open = self.inline_open.contains(&line.id);
-        let status = if line.output.is_none() {
-            t("tool-status-running")
-        } else if line.error {
-            t("tool-status-error")
+        if line.name == "edit" || line.name == "write" {
+            self.render_file_card(tool_ix, &line, cx)
         } else {
-            t("tool-status-done")
+            Some(self.render_generic_tool(tool_ix, &line, cx))
+        }
+    }
+
+    fn toggle_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) {
+        if let Some(line) = self.transcript.tools.get_mut(tool_ix) {
+            line.expanded = !line.expanded;
+            cx.notify();
+        }
+    }
+
+    fn render_generic_tool(
+        &mut self,
+        tool_ix: usize,
+        line: &super::transcript::ToolLine,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let open = line.expanded;
+        let running = line.output.is_none();
+        let group: SharedString = format!("tool-{}", line.id).into();
+        let chevron =
+            div().opacity(if open { 1. } else { 0. }).group_hover(group.clone(), |this| this.opacity(1.)).child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
+            );
+        let title: AnyElement = if running {
+            ShimmerText::new(line.name.clone()).text_ui().text_color(theme.muted_foreground).into_any_element()
+        } else {
+            div()
+                .text_ui()
+                .text_color(if line.error { theme.danger_foreground } else { theme.muted_foreground })
+                .child(line.name.clone())
+                .into_any_element()
         };
-        let toggle_id = line.id.clone();
-        let tab_id = line.id.clone();
-        let mut header = h_flex()
+        let header = h_flex()
+            .id(("tool-row", tool_ix))
+            .test_support()
+            .group(group)
+            .h(px(tokens::TOOL_ROW_HEIGHT))
             .w_full()
             .min_w_0()
             .items_center()
-            .gap_2()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_1))
+            .rounded(px(tokens::TOOL_ROW_RADIUS))
+            .cursor_pointer()
+            .hover(|this| this.bg(kit.overlay_hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool_row(tool_ix, cx)))
+            .child(title)
             .child(
-                Button::new(("inline-diff-toggle", tool_ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .tooltip(if open { t("tool-collapse") } else { t("tool-expand") })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.inline_open.remove(&toggle_id) {
-                            this.inline_open.insert(toggle_id.clone());
-                        }
-                        cx.notify();
-                    })),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui_small()
+                    .text_color(kit.text_faint)
+                    .child(line.detail.clone()),
             )
-            .child(div().flex_none().text_sm().font_semibold().child(line.name.clone()))
-            .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(line.detail));
+            .child(chevron);
+        let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
+        if open {
+            let mut body = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(tokens::SPACE_1))
+                .pl(px(tokens::TOOL_DETAIL_INDENT))
+                .border_l_1()
+                .border_color(theme.border)
+                .child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-input")))
+                .child(div().text_code().text_color(theme.muted_foreground).child(format!("{:#}", line.input)));
+            if let Some(output) = &line.output {
+                body = body.child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-output"))).child(
+                    div()
+                        .id(("tool-output", tool_ix))
+                        .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .text_code()
+                        .text_color(if line.error { theme.danger_foreground } else { theme.muted_foreground })
+                        .child(output.clone()),
+                );
+            }
+            row = row.child(body);
+        }
+        row.into_any_element()
+    }
+
+    fn render_file_card(
+        &mut self,
+        tool_ix: usize,
+        line: &super::transcript::ToolLine,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or(&line.detail).to_string();
+        let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&path).to_string();
+        let diff = self.tool_diff(&line.id, cx);
+        let open = line.expanded;
+        let group: SharedString = format!("file-{}", line.id).into();
+        let toggle_id = line.id.clone();
+        let tab_id = line.id.clone();
+        let mut header = h_flex()
+            .id(("file-card-header", tool_ix))
+            .test_support()
+            .group(group.clone())
+            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_2))
+            .cursor_pointer()
+            .hover(|this| this.bg(kit.overlay_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(line) = this.transcript.tools.iter_mut().rev().find(|line| line.id == toggle_id) {
+                    line.expanded = !line.expanded;
+                }
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::File).size(px(tokens::SPACE_4)).text_color(theme.muted_foreground))
+            .child(div().text_ui().text_color(theme.foreground).child(name));
         if let Some(diff) = &diff {
             header = header
-                .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
-                .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
-                .child(
-                    Button::new(("inline-diff-tab", tool_ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ExternalLink)
-                        .tooltip(t("tab-open-diff"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&tab_id, cx))),
-                );
+                .child(div().text_ui_small().text_color(theme.success_foreground).child(format!("+{}", diff.additions)))
+                .child(div().text_ui_small().text_color(theme.danger_foreground).child(format!("-{}", diff.deletions)));
         }
-        header = header.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(status));
-        let mut card =
-            v_flex().w_full().gap_1().p_2().rounded(theme.radius).border_1().border_color(theme.border).child(header);
-        if open && let Some(diff) = diff {
-            let mode = diff.state.read(cx).mode();
-            let unified = diff.state.clone();
-            let split = diff.state.clone();
-            let height = (diff.line_count as f32 * 22.0 + 48.0).clamp(120.0, 420.0);
-            card = card
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .justify_end()
+        header = header
+            .child(div().flex_1())
+            .child(
+                div().opacity(if open { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
+                    Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(tokens::SPACE_4))
+                        .text_color(theme.muted_foreground),
+                ),
+            )
+            .child(
+                Button::new(("file-card-tab", tool_ix))
+                    .ghost()
+                    .h(px(tokens::SPACE_6))
+                    .w(px(tokens::SPACE_6))
+                    .rounded(px(tokens::TOOL_ROW_RADIUS))
+                    .icon(IconName::ExternalLink)
+                    .tooltip(t("tab-open-diff"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_diff_tab(&tab_id, cx);
+                    })),
+            );
+        let mut card = v_flex()
+            .w_full()
+            .min_w_0()
+            .rounded(px(tokens::RADIUS_LG))
+            .border_1()
+            .border_color(kit.border_muted)
+            .bg(kit.layer_01)
+            .overflow_hidden()
+            .child(header);
+        if open {
+            match diff {
+                Some(diff) => {
+                    let mode = diff.state.read(cx).mode();
+                    let unified = diff.state.clone();
+                    let split = diff.state.clone();
+                    let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT
+                        + tokens::INLINE_DIFF_CHROME)
+                        .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
+                    card = card
                         .child(
-                            Button::new(("inline-diff-unified", tool_ix))
-                                .ghost()
-                                .xsmall()
-                                .selected(mode == DiffMode::Unified)
-                                .label(t("diff-mode-unified"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                                    cx.notify();
-                                })),
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(tokens::SPACE_1))
+                                .justify_end()
+                                .px(px(tokens::SPACE_2))
+                                .child(
+                                    Button::new(("inline-diff-unified", tool_ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(mode == DiffMode::Unified)
+                                        .label(t("diff-mode-unified"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            unified.update(cx, |state, cx| state.set_mode(DiffMode::Unified, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("inline-diff-split", tool_ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(mode == DiffMode::Split)
+                                        .label(t("diff-mode-split"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            split.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .child(
-                            Button::new(("inline-diff-split", tool_ix))
-                                .ghost()
-                                .xsmall()
-                                .selected(mode == DiffMode::Split)
-                                .label(t("diff-mode-split"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("inline-diff-view", tool_ix))
-                        .w_full()
-                        .h(px(height))
-                        .overflow_hidden()
-                        .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
-                );
+                            div()
+                                .id(("inline-diff-view", tool_ix))
+                                .w_full()
+                                .h(px(height))
+                                .overflow_hidden()
+                                .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                        );
+                }
+                None => {
+                    card = card.child(div().px(px(tokens::SPACE_2)).pb(px(tokens::SPACE_2)).child(
+                        div().text_code().text_color(theme.muted_foreground).child(format!("{:#}", line.input)),
+                    ));
+                }
+            }
         }
         Some(card.into_any_element())
     }
@@ -224,7 +357,9 @@ impl AppView {
             })
     }
 
-    fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
         let rows: Vec<(Role, String, String, Vec<ToolCallId>)> = self
             .transcript
             .messages
@@ -255,71 +390,94 @@ impl AppView {
         let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
         let notice = self.transcript.notice.clone();
-        let mut column = v_flex().w_full().max_w(px(768.)).mx_auto().px_6().py_6().gap_6();
+        let narrow = window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
+        let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
+        let mut column = v_flex().w_full().min_w_0().pt(px(tokens::CONVERSATION_TOP_PAD)).gap(px(tokens::RHYTHM_S));
+        if self.conversation_full() {
+            column = column.px(px(side));
+        } else {
+            column = column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH)).mx_auto().px(px(side));
+        }
 
         for (index, (role, thought, text, calls)) in rows.into_iter().enumerate() {
             if !thought.trim().is_empty() {
                 let secs = self.thinking_secs.get(&index).copied();
-                column = column.child(self.render_thinking(index, thought, false, secs, cx));
+                column = column.child(
+                    div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(index, thought, false, secs, cx)),
+                );
             }
             if !text.is_empty() {
                 column = match role {
-                    Role::User => column.child(user_message(&text)),
-                    Role::Assistant => column.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_sm()
-                            .child(TextView::markdown(SharedString::from(format!("msg-{index}")), text)),
-                    ),
+                    Role::User => column
+                        .child(div().w_full().py(px(tokens::RHYTHM_S)).child(user_message(&text, false, &theme, &kit))),
+                    Role::Assistant => column.child(div().w_full().min_w_0().child(reply_text(
+                        format!("msg-{index}"),
+                        text,
+                        &theme,
+                        &kit,
+                    ))),
                 };
             }
             for call in calls {
                 if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| line.id == call)
                     && shown.insert(tool_ix)
-                    && let Some(card) = self.inline_tool_card(tool_ix, cx)
+                    && let Some(card) = self.render_tool_row(tool_ix, cx)
                 {
-                    column = column.child(card);
+                    column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(card));
                 }
             }
             for (card_ix, anchor) in anchors.iter().enumerate() {
                 if *anchor == Some(index)
                     && let Some(card) = self.render_prompt_card(card_ix, cx)
                 {
-                    column = column.child(card);
+                    column = column.child(div().w_full().pt(px(tokens::RHYTHM_S)).child(card));
                 }
             }
         }
         // Calls that started live before their assistant message landed.
         for tool_ix in 0..self.transcript.tools.len() {
             if !shown.contains(&tool_ix)
-                && let Some(card) = self.inline_tool_card(tool_ix, cx)
+                && let Some(card) = self.render_tool_row(tool_ix, cx)
             {
-                column = column.child(card);
+                column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(card));
             }
         }
         for (card_ix, anchor) in anchors.iter().enumerate() {
             if anchor.is_none()
                 && let Some(card) = self.render_prompt_card(card_ix, cx)
             {
-                column = column.child(card);
+                column = column.child(div().w_full().pt(px(tokens::RHYTHM_S)).child(card));
             }
         }
         for text in outgoing {
-            column = column.child(user_message(&text));
+            column =
+                column.child(div().w_full().py(px(tokens::RHYTHM_S)).child(user_message(&text, true, &theme, &kit)));
         }
         if !self.transcript.thinking.trim().is_empty() {
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
             let thought = self.transcript.thinking.clone();
-            column = column.child(self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, cx));
+            column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
+                super::prompt_cards::LIVE_THINKING,
+                thought,
+                live,
+                secs,
+                cx,
+            )));
         }
         if show_draft {
-            column =
-                column.child(div().w_full().min_w_0().text_sm().child(TextView::new(&self.live).stream_fade(true)));
+            column = column.child(
+                div().w_full().min_w_0().child(
+                    TextView::new(&self.live)
+                        .text_body()
+                        .text_color(theme.foreground)
+                        .style(reply_style(&kit))
+                        .stream_fade(true),
+                ),
+            );
         }
         if !notice.is_empty() {
-            column = column.child(div().text_sm().text_color(cx.theme().danger).child(notice));
+            column = column.child(div().text_ui().text_color(theme.danger_foreground).child(notice));
         }
 
         if std::mem::take(&mut self.stick_bottom) {
@@ -577,22 +735,24 @@ impl AppView {
     fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
+        let full = self.conversation_full();
+        let narrow = window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
+        let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let status = self.render_run_status(cx);
         let hint = self.render_pending_hint(cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let above = (status.is_some() || hint.is_some()).then(|| {
-            h_flex()
-                .w_full()
-                .max_w(px(tokens::COMPOSER_STANDARD_WIDTH))
-                .mx_auto()
-                .pb(px(tokens::SPACE_1))
-                .gap(px(tokens::SPACE_2))
-                .items_center()
-                .children(status)
-                .child(div().flex_1())
-                .children(hint)
-        });
+        let mut above = h_flex()
+            .w_full()
+            .pb(px(tokens::SPACE_1))
+            .gap(px(tokens::SPACE_2))
+            .items_center()
+            .children(status)
+            .child(div().flex_1())
+            .children(hint);
+        if !full {
+            above = above.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
+        }
         let toolbar = h_flex()
             .w_full()
             .items_center()
@@ -610,10 +770,27 @@ impl AppView {
             .children(self.effort_trigger(&model, cx))
             .child(div().flex_1())
             .child(self.send_or_stop(cx));
-        div()
+        let mut input = v_flex()
+            .w_full()
+            .gap(px(tokens::SPACE_1))
+            .p(px(tokens::SPACE_2))
+            .rounded(px(tokens::COMPOSER_RADIUS))
+            .border_1()
+            .border_color(if focused { theme.ring } else { theme.border })
+            .bg(kit.composer_fill)
+            .child(
+                Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
+            )
+            .child(toolbar);
+        if !full {
+            input = input.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
+        }
+        let mut frame = div()
             .id("composer")
             .w_full()
             .flex_none()
+            .flex()
+            .flex_col()
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.composer_hovered != *hovered {
@@ -621,26 +798,12 @@ impl AppView {
                     cx.notify();
                 }
             }))
-            .children(above)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(tokens::COMPOSER_STANDARD_WIDTH))
-                    .mx_auto()
-                    .gap(px(tokens::SPACE_1))
-                    .p(px(tokens::SPACE_2))
-                    .rounded(px(tokens::COMPOSER_RADIUS))
-                    .border_1()
-                    .border_color(if focused { theme.ring } else { theme.border })
-                    .bg(kit.composer_fill)
-                    .child(
-                        Textarea::new(&self.composer)
-                            .bordered(false)
-                            .appearance(false)
-                            .max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
-                    )
-                    .child(toolbar),
-            )
+            .child(above)
+            .child(input);
+        if full {
+            frame = frame.px(px(side - tokens::COMPOSER_DOCK_SIDE));
+        }
+        frame
     }
 }
 
@@ -672,9 +835,32 @@ struct EffortChoices {
     choices: Vec<(ThinkingMode, SharedString)>,
 }
 
-fn user_message(text: &str) -> impl IntoElement {
-    ChatBubble::new().alignment(MessageAlignment::End).content(
-        MessageContent::new().bubble(Bubble::new().with_variant(BubbleVariant::Secondary).child(text.to_string())),
+fn reply_style(kit: &KithTokens) -> TextViewStyle {
+    TextViewStyle::default()
+        .heading_font_size(|level, _| match level {
+            1 => px(tokens::HEADING_1_SIZE),
+            2 => px(tokens::HEADING_2_SIZE),
+            3 => px(tokens::HEADING_3_SIZE),
+            _ => px(tokens::BODY_SIZE),
+        })
+        .inline_code(HighlightStyle { background_color: Some(kit.inline_code_background), ..Default::default() })
+}
+
+fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> TextView {
+    TextView::markdown(SharedString::from(id), text).text_body().text_color(theme.foreground).style(reply_style(kit))
+}
+
+fn user_message(text: &str, sending: bool, theme: &Theme, kit: &KithTokens) -> impl IntoElement {
+    h_flex().w_full().justify_end().child(
+        div()
+            .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
+            .px(px(tokens::USER_BUBBLE_PAD_X))
+            .py(px(tokens::USER_BUBBLE_PAD_Y))
+            .rounded(px(tokens::RADIUS_XL))
+            .text_bubble()
+            .text_color(theme.foreground)
+            .bg(if sending { kit.layer_01 } else { kit.layer_02 })
+            .child(text.to_string()),
     )
 }
 
@@ -692,5 +878,89 @@ pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
         PermissionMode::Auto => "mode-auto",
         PermissionMode::Plan => "mode-plan",
         PermissionMode::DontAsk => "mode-dont-ask",
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::AppView;
+    use crate::live::UiUpdate;
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_client::{SessionSnapshot, SessionSummary};
+    use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
+    use kith_protocol::message::{ContentBlock, Message, Role};
+
+    #[gpui::test]
+    fn every_tool_call_renders_as_a_row_in_the_conversation(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        let call = ToolCallId::new("call-bash");
+        let summary = SessionSummary {
+            id: SessionId::new("s1"),
+            project_id: ProjectId::new("p1"),
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s1"),
+            project_id: ProjectId::new("p1"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 2,
+            messages: vec![
+                Message::assistant(vec![ContentBlock::ToolUse {
+                    id: call.clone(),
+                    name: "bash".into(),
+                    input: serde_json::json!({"command": "echo hi"}),
+                }]),
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: call,
+                        content: "hi".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_some());
+            assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
+        });
     }
 }

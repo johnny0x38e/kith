@@ -39,7 +39,7 @@ pub const CONVERSATION_NARROW_BREAKPOINT: f32 = 768.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
 pub const USER_BUBBLE_PAD_X: f32 = 12.;
-pub const USER_BUBBLE_PAD_TOP: f32 = 8.;
+pub const USER_BUBBLE_PAD_Y: f32 = 8.;
 pub const RHYTHM_S: f32 = 16.;
 pub const RHYTHM_M: f32 = 20.;
 pub const RHYTHM_L: f32 = 32.;
@@ -47,6 +47,16 @@ pub const RHYTHM_L: f32 = 32.;
 pub const TOOL_ROW_HEIGHT: f32 = 28.;
 pub const TOOL_ROW_RADIUS: f32 = 4.;
 pub const TOOL_DETAIL_INDENT: f32 = 12.;
+pub const TOOL_DETAIL_MAX_HEIGHT: f32 = 320.;
+pub const THINKING_TICKER_HEIGHT: f32 = 72.;
+pub const INLINE_DIFF_LINE_HEIGHT: f32 = 22.;
+pub const INLINE_DIFF_CHROME: f32 = 48.;
+pub const INLINE_DIFF_MIN_HEIGHT: f32 = 120.;
+pub const INLINE_DIFF_MAX_HEIGHT: f32 = 420.;
+pub const APPROVAL_DETAILS_MAX_HEIGHT: f32 = 180.;
+pub const APPROVAL_DIFF_HEIGHT: f32 = 280.;
+pub const APPROVAL_RULE_MAX_HEIGHT: f32 = 100.;
+pub const QUESTION_PROMPT_MAX_HEIGHT: f32 = 200.;
 
 pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
@@ -172,6 +182,7 @@ impl<T: Styled> KithTextStyle for T {}
 /// Build one per frame with [`KithTheme::kit`]; every field is `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub struct KithTokens {
+    pub layer_01: Hsla,
     pub layer_02: Hsla,
     pub layer_03: Hsla,
     pub layer_04: Hsla,
@@ -204,6 +215,7 @@ impl KithTokens {
         let row_active = if dark { color(0xffffff1a) } else { color(0x0000000a) };
         let layer_01 = theme.muted;
         Self {
+            layer_01,
             layer_02: if dark { color(0x2e2e2eff) } else { color(0xf2f2f2ff) },
             layer_03: if dark { color(0x3a3a3aff) } else { color(0xeeeeeeff) },
             layer_04: if dark { color(0x5c5c5cff) } else { color(0xdbdbdbff) },
@@ -216,10 +228,10 @@ impl KithTokens {
             composer_fill: if dark { layer_01 } else { theme.background },
             inline_code_background: theme.foreground.opacity(0.08),
             selection: theme.link.opacity(0.3),
-            diff_add: theme.success,
-            diff_del: theme.danger,
-            status_healthy: theme.success,
-            status_unreachable: theme.danger,
+            diff_add: theme.success_foreground,
+            diff_del: theme.danger_foreground,
+            status_healthy: theme.success_foreground,
+            status_unreachable: theme.danger_foreground,
             status_unknown: text_faint,
         }
     }

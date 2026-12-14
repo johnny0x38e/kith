@@ -4,23 +4,25 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::run_status::{Phase, ThinkingView, thinking_view};
 use super::transcript::{PromptCard, outcome_key, pending_hint_visible};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use kith_i18n::FluentValue;
 use kith_protocol::event::PromptRecord;
 
 /// Key in `thinking_open` for the block still being written.
 pub(super) const LIVE_THINKING: usize = usize::MAX;
-const TICKER_HEIGHT: f32 = 72.;
 
 impl AppView {
     pub(super) fn render_prompt_card(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = self.transcript.prompts.get(ix)?.clone();
         let theme = cx.theme().clone();
-        let pending = card.is_pending();
-        let muted = |text: String| div().text_sm().text_color(theme.muted_foreground).child(text);
+        let kit = theme.kit();
+        let muted = |text: String| div().text_ui().text_color(theme.muted_foreground).child(text);
         let (title, body) = match &card {
             PromptCard::Permission(request) => {
                 let form = self.approval.clone().filter(|form| form.read(cx).request.id == request.id);
@@ -28,7 +30,7 @@ impl AppView {
                     Some(form) => form.into_any_element(),
                     None => v_flex()
                         .gap_1()
-                        .child(div().text_sm().child(request.summary.clone()))
+                        .child(div().text_ui().child(request.summary.clone()))
                         .child(muted(t("prompt-queued").to_string()))
                         .into_any_element(),
                 };
@@ -40,7 +42,7 @@ impl AppView {
                     Some(form) => form.into_any_element(),
                     None => v_flex()
                         .gap_1()
-                        .child(div().text_sm().child(question.question.clone()))
+                        .child(div().text_ui().child(question.question.clone()))
                         .child(muted(t("prompt-queued").to_string()))
                         .into_any_element(),
                 };
@@ -60,7 +62,7 @@ impl AppView {
                     Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
                     None => t(key),
                 };
-                let color = if positive { theme.success } else { theme.muted_foreground };
+                let color = if positive { theme.success_foreground } else { theme.muted_foreground };
                 let body = v_flex()
                     .gap_1()
                     .child(muted(asked))
@@ -68,7 +70,7 @@ impl AppView {
                         h_flex()
                             .gap_1()
                             .items_center()
-                            .text_sm()
+                            .text_ui()
                             .text_color(color)
                             .child(if positive { IconName::Check } else { IconName::Close })
                             .child(outcome),
@@ -82,12 +84,13 @@ impl AppView {
                 .id(("inline-card", ix))
                 .w_full()
                 .min_w_0()
-                .gap_2()
-                .p_3()
-                .rounded(theme.radius_lg)
+                .gap(px(tokens::SPACE_2))
+                .p(px(tokens::SPACE_3))
+                .rounded(px(tokens::RADIUS_LG))
                 .border_1()
-                .border_color(if pending { theme.primary } else { theme.border })
-                .child(div().text_xs().font_semibold().text_color(theme.muted_foreground).child(title))
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .child(div().text_ui_medium().text_color(theme.muted_foreground).child(title))
                 .child(body)
                 .into_any_element(),
         )
@@ -103,6 +106,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let kit = theme.kit();
         let display = self.owner_config.thinking_display;
         let opened = self.thinking_open.contains(&key);
         let view = thinking_view(display, live, opened);
@@ -115,12 +119,41 @@ impl AppView {
             }
         };
         let foldable = !live && display != kith_protocol::owner::ThinkingDisplay::Expanded;
+        let group: SharedString = format!("thinking-{key}").into();
+        let title: AnyElement = if live && view != ThinkingView::Collapsed {
+            ShimmerText::new(label.clone()).text_ui().text_color(theme.muted_foreground).into_any_element()
+        } else {
+            div().text_ui().text_color(theme.muted_foreground).child(label).into_any_element()
+        };
+        let row = h_flex()
+            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_1))
+            .rounded(px(tokens::TOOL_ROW_RADIUS))
+            .child(title)
+            .child(div().flex_1())
+            .children(foldable.then(|| {
+                div()
+                    .opacity(if view == ThinkingView::Collapsed { 0. } else { 1. })
+                    .group_hover(group.clone(), |this| this.opacity(1.))
+                    .child(
+                        Icon::new(if view == ThinkingView::Collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(tokens::SPACE_4))
+                        .text_color(theme.muted_foreground),
+                    )
+            }));
         let header = if foldable {
-            Button::new(("fold-thought", key))
-                .ghost()
-                .xsmall()
-                .icon(if view == ThinkingView::Collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                .label(label)
+            row.id(("thinking-row", key))
+                .test_support()
+                .group(group)
+                .cursor_pointer()
+                .hover(|this| this.bg(kit.overlay_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.thinking_open.remove(&key) {
                         this.thinking_open.insert(key);
@@ -129,27 +162,35 @@ impl AppView {
                 }))
                 .into_any_element()
         } else {
-            div().text_xs().text_color(theme.muted_foreground).child(label).into_any_element()
+            row.into_any_element()
         };
-        let header = h_flex().child(header);
-        let body = div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(text);
-        let block = v_flex().w_full().min_w_0().gap_1().child(header);
+        let body = div()
+            .w_full()
+            .pl(px(tokens::TOOL_DETAIL_INDENT))
+            .border_l_1()
+            .border_color(theme.border)
+            .text_body()
+            .text_color(theme.muted_foreground)
+            .whitespace_normal()
+            .child(text);
+        let mut block = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         match view {
-            ThinkingView::Collapsed => block,
-            ThinkingView::Full => block.child(body.pl_3().border_l_2().border_color(theme.border)),
-            ThinkingView::Ticker => block.child(
-                v_flex()
-                    .id("thought-ticker")
-                    .h(px(TICKER_HEIGHT))
-                    .overflow_hidden()
-                    .justify_end()
-                    .pl_3()
-                    .border_l_2()
-                    .border_color(theme.border)
-                    .child(body),
-            ),
+            ThinkingView::Collapsed => {}
+            ThinkingView::Full => block = block.child(body),
+            ThinkingView::Ticker => {
+                block = block.child(
+                    div()
+                        .id("thought-ticker")
+                        .flex()
+                        .flex_col()
+                        .h(px(tokens::THINKING_TICKER_HEIGHT))
+                        .overflow_hidden()
+                        .justify_end()
+                        .child(body),
+                );
+            }
         }
-        .into_any_element()
+        block.into_any_element()
     }
 
     /// Spinner, phase and seconds above the composer while a turn runs.
@@ -171,7 +212,7 @@ impl AppView {
                 .id("status-line")
                 .gap_2()
                 .items_center()
-                .text_xs()
+                .text_ui_small()
                 .text_color(cx.theme().muted_foreground)
                 .child(Spinner::new().xsmall())
                 .child(label)
@@ -382,7 +423,7 @@ mod tests {
             assert_eq!(view.run_status.phase, Some(Phase::Thinking));
             assert_eq!(view.transcript.thinking, "Read the file");
             // A live ticker cannot fold yet.
-            assert!(window.try_find(("fold-thought", LIVE_THINKING)).is_none());
+            assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_none());
         });
 
         update_tx
@@ -395,8 +436,8 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
-            assert!(window.try_find(("fold-thought", LIVE_THINKING)).is_some());
-            window.click(("fold-thought", LIVE_THINKING), cx);
+            assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_some());
+            window.click(("thinking-row", LIVE_THINKING), cx);
             window.render_frame(cx);
             assert!(app.read(cx).thinking_open.contains(&LIVE_THINKING));
         });

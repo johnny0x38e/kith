@@ -1,5 +1,6 @@
 use super::i18n::t;
 use super::live::UiCmd;
+use crate::theme::{KithTextStyle as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
@@ -77,6 +78,7 @@ impl ApprovalForm {
 
 impl Render for ApprovalForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
         let req = &self.request;
         let risk = match req.risk {
             Risk::ReadOnly => "approval-risk-r0",
@@ -86,16 +88,16 @@ impl Render for ApprovalForm {
         };
         let details = v_flex()
             .id("approval-details")
-            .max_h(px(180.))
+            .text_ui()
+            .max_h(px(tokens::APPROVAL_DETAILS_MAX_HEIGHT))
             .overflow_y_scroll()
             .gap_2()
             .child(format!("{} · {}", req.tool, t(risk)))
             .child(req.summary.clone())
             .when_some(req.subagent.as_ref(), |el, name| el.child(format!("{} · {name}", t("approval-subagent"))))
-            .when(!req.resource.is_empty(), |el| el.child(div().text_sm().child(req.resource.clone())));
+            .when(!req.resource.is_empty(), |el| el.child(req.resource.clone()));
         let mut body = v_flex().gap_2().child(details);
         if let Some(diff) = &self.diff {
-            let theme = cx.theme().clone();
             let mode = diff.state.read(cx).mode();
             let unified_state = diff.state.clone();
             let split_state = diff.state.clone();
@@ -108,9 +110,19 @@ impl Render for ApprovalForm {
                             .w_full()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(t("diff-preview")))
-                            .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
-                            .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("diff-preview")))
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .text_color(theme.success_foreground)
+                                    .child(format!("+{}", diff.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .text_color(theme.danger_foreground)
+                                    .child(format!("-{}", diff.deletions)),
+                            )
                             .child(div().flex_1())
                             .child(
                                 Button::new("approval-diff-unified")
@@ -139,8 +151,8 @@ impl Render for ApprovalForm {
                         div()
                             .id("approval-diff-view")
                             .w_full()
-                            .h(px(280.))
-                            .rounded(theme.radius)
+                            .h(px(tokens::APPROVAL_DIFF_HEIGHT))
+                            .rounded(px(tokens::RADIUS_LG))
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
@@ -172,7 +184,7 @@ impl Render for ApprovalForm {
                 .child(
                     div()
                         .id("approval-rule")
-                        .max_h(px(100.))
+                        .max_h(px(tokens::APPROVAL_RULE_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .child(format!("{} · {}", req.action, req.resource)),
                 )
@@ -217,7 +229,7 @@ impl Render for ApprovalForm {
             );
         }
         body.when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_sm().text_color(cx.theme().danger).child(err.clone()))
+            el.child(div().text_ui().text_color(theme.danger_foreground).child(err.clone()))
         })
     }
 }

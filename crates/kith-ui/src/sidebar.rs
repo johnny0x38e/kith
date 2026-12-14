@@ -146,7 +146,7 @@ impl AppView {
         #[cfg(feature = "gpui")]
         let status: SharedString =
             if self.server.remote { format!("{status} · {}", self.server.url).into() } else { status };
-        let status_color = if self.link_is_error() { theme.danger } else { theme.muted_foreground };
+        let status_color = if self.link_is_error() { theme.danger_foreground } else { theme.muted_foreground };
 
         Sidebar::new("sidebar")
             .border_r_0()

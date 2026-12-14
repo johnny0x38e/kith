@@ -1,6 +1,7 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::tabs::{SessionTabs, TabKind, preview_language};
+use crate::theme::{KithTextStyle as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::{Editor, EditorState};
@@ -114,14 +115,24 @@ impl AppView {
                 v_flex()
                     .size_full()
                     .min_h_0()
-                    .p_3()
-                    .gap_2()
+                    .p(px(tokens::SPACE_3))
+                    .gap(px(tokens::SPACE_2))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(px(tokens::SPACE_2))
                             .items_center()
-                            .child(div().text_xs().text_color(theme.success).child(format!("+{}", diff.additions)))
-                            .child(div().text_xs().text_color(theme.danger).child(format!("-{}", diff.deletions)))
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .text_color(theme.success_foreground)
+                                    .child(format!("+{}", diff.additions)),
+                            )
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .text_color(theme.danger_foreground)
+                                    .child(format!("-{}", diff.deletions)),
+                            )
                             .child(div().flex_1())
                             .child(
                                 Button::new("tab-diff-unified")
@@ -150,7 +161,7 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .rounded(theme.radius)
+                            .rounded(px(tokens::RADIUS_LG))
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
@@ -162,7 +173,12 @@ impl AppView {
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
                     return unavailable(cx);
                 };
-                div().size_full().min_h_0().p_2().child(Editor::new(&state).readonly(true).h_full()).into_any_element()
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .p(px(tokens::SPACE_2))
+                    .child(Editor::new(&state).readonly(true).h_full())
+                    .into_any_element()
             }
         }
     }
@@ -191,8 +207,8 @@ impl AppView {
 
 fn unavailable(cx: &mut Context<AppView>) -> AnyElement {
     div()
-        .p_4()
-        .text_sm()
+        .p(px(tokens::SPACE_4))
+        .text_ui()
         .text_color(cx.theme().muted_foreground)
         .child(t("files-preview-unavailable"))
         .into_any_element()

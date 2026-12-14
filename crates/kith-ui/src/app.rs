@@ -33,6 +33,14 @@ pub(super) struct CachedToolDiff {
     pub line_count: usize,
 }
 
+/// How wide the conversation and composer draw. Standard is OpenCode's 744 pt column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ConversationWidth {
+    #[default]
+    Standard,
+    Full,
+}
+
 pub struct AppView {
     _updates: Task<()>,
     #[cfg(feature = "gpui")]
@@ -40,6 +48,8 @@ pub struct AppView {
     pub(super) sidebar_open: bool,
     pub(super) drawer_open: bool,
     pub(super) drawer_tab: usize,
+    /// Conversation column width; K-190 wires this to the owner setting.
+    pub(super) conversation_width: ConversationWidth,
     pub(super) file_tree: FileTree,
     pub(super) file_tree_scroll: UniformListScrollHandle,
     pub(super) composer: Entity<TextareaState>,
@@ -79,8 +89,6 @@ pub struct AppView {
     pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
     /// Read-only file previews by absolute path, kept while their tabs may reopen.
     pub(super) file_previews: HashMap<PathBuf, Entity<gpui_kit::component::input::EditorState>>,
-    /// Inline diffs expanded under their tool cards in the conversation (K-172).
-    pub(super) inline_open: HashSet<ToolCallId>,
     /// Lines typed locally, removed when kithd echoes the same user text.
     pub(super) outgoing: Vec<String>,
     pub(super) live: Entity<TextViewState>,
@@ -160,6 +168,7 @@ impl AppView {
             sidebar_open: true,
             drawer_open: true,
             drawer_tab: 0,
+            conversation_width: ConversationWidth::Standard,
             file_tree: FileTree::default(),
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
@@ -191,7 +200,6 @@ impl AppView {
             tool_diffs: HashMap::new(),
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
-            inline_open: HashSet::new(),
             outgoing: Vec::new(),
             live,
             approval: None,
@@ -277,6 +285,10 @@ impl AppView {
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
         self.drawer_open = !self.drawer_open;
         cx.notify();
+    }
+
+    pub(super) fn conversation_full(&self) -> bool {
+        self.conversation_width == ConversationWidth::Full
     }
 
     pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {

@@ -1,5 +1,6 @@
 use super::i18n::t;
 use super::live::UiCmd;
+use crate::theme::{KithTextStyle as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -88,9 +89,10 @@ impl Render for QuestionForm {
         let free_text = allows_free_text(&self.question);
         let prompt = div()
             .id("question-details")
-            .max_h(px(200.))
+            .text_ui()
+            .max_h(px(tokens::QUESTION_PROMPT_MAX_HEIGHT))
             .overflow_y_scroll()
-            .text_sm()
+            .text_ui()
             .child(self.question.question.clone());
 
         let mut body = v_flex().gap_3().child(prompt);
@@ -134,7 +136,7 @@ impl Render for QuestionForm {
         );
 
         body.child(actions).when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_sm().text_color(cx.theme().danger).child(err.clone()))
+            el.child(div().text_ui().text_color(cx.theme().danger).child(err.clone()))
         })
     }
 }
