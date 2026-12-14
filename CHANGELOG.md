@@ -11,6 +11,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- The desktop and web clients use a new light and dark theme built from the OpenCode Desktop palette, with Inter for interface and body text and JetBrains Mono for code, both bundled with the app.
+
+### 简体中文
+
+- 桌面端和 Web 端改用基于 OpenCode Desktop 调色板的新浅色、深色主题；界面和正文使用内置的 Inter，代码使用内置的 JetBrains Mono。
+
 ## [v0.1.0-alpha.2] - 2026-12-14
 
 ### English

@@ -287,7 +287,7 @@ Paseo 只补 OpenCode 没有写成规则的部分（见「Components」末尾）
 - 输入框填充 `composer_fill`：深色用 layer-01，浅色用 bg-base（`OC:crates/opencode-ui/src/style.rs`）。
 - 行内代码底色：text-base 的 8% 透明。选区：text-accent 的 30% 透明。
 - 侧栏当前行底色 `row_active`：深色为 alpha-light-10，浅色为 overlay-hover。
-- diff 增删色取 syntax-diff-add / syntax-diff-delete，缺省时退回 success / danger。具体色值：TBD（需按主题解析）。
+- diff 增删色取 syntax-diff-add / syntax-diff-delete。OpenCode 默认主题（`oc-2`）解析后的值为：浅色 `#198b43` / `#b82d35`，深色 `#6bd586` / `#f17471`；与下面的 success-fg / danger-fg 相同，`crates/kith-ui/assets/theme/kith.json` 沿用这组值。
 
 Kith 不使用 OpenCode 为运行模式着色的那组 token（键名以模式名区分 build / plan 等），Kith 的工作模式用文字标签表示。
 
@@ -312,7 +312,8 @@ Kith 不使用 OpenCode 为运行模式着色的那组 token（键名以模式�
 - 界面字体：Inter 可变字体，随包内置（与 OpenCode 相同，见 `OC:apps/desktop/assets/fonts/InterVariable.ttf`）。
 - 等宽字体：JetBrains Mono，随包内置。OpenCode 自身用的等宽字体不同，这里是 Kith 的选择。
 - 中文字体回退：用系统字体，不内置。macOS 用 PingFang SC，Windows 用 Microsoft YaHei（微软雅黑），Linux 用 Noto Sans CJK SC；都没有时退回系统默认的无衬线中文字体。
-- 内置方式：桌面端把字体文件编进二进制并在启动时注册；Web 端随 WASM 一起提供字体文件。现状：Web 端（`crates/kith-web/fonts/`）已内置 Inter 和 JetBrains Mono 的 Regular 静态文件，另有 IBM Plex Sans 和 Noto Sans SC 子集；桌面端目前用系统字体。
+- 内置方式：桌面端把字体文件编进二进制并在启动时注册；Web 端随 WASM 一起提供字体文件。字体文件放在 `crates/kith-ui/assets/fonts/`，桌面端和 Web 端共用同一份注册逻辑（`kith_ui::theme::init`）。Web 端另带 Noto Sans SC 子集和 IBM Plex Sans 作为 CJK 回退。
+- GPUI 不支持 CSS 的字距（letter-spacing），`-0.04px` 暂不实现；字号和字重按上表。
 
 gpui-kit 0.13.0 默认字号为 16、等宽 13（`KIT:crates/component/src/theme/mod.rs`），比 OpenCode 的 13 / 14 大，需要在主题里改掉。
 
@@ -409,7 +410,9 @@ Kith 现状：`crates/kith-ui/src/drawer.rs`，宽 340（280–560），默认�
 
 - 工具调用全部放在会话流里，右侧面板去掉「工具」标签，只保留文件、审批、记忆三个标签。
 - 默认关闭（现状是默认打开），由标题栏按钮或快捷键打开。
-- 面板头部高 48 或 36：TBD；头部下只用一条 border-base 分隔线，不加阴影。
+- 面板头部高 48（实现时暂定：与标题栏高度统一）。
+- 默认关闭（现状是默认打开），由标题栏按钮或快捷键打开。
+- 头部下只用一条 border-base 分隔线，不加阴影。
 
 ### 设置
 
@@ -512,7 +515,7 @@ gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在�
 
 gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的 `colors` 下，键如 `background`、`sidebar.background`、`muted.foreground`（`KIT:crates/component/src/theme/default-theme.json`）。
 
-1. 新建 `crates/kith-ui/assets/theme/kith.json`，包含浅色、深色两个主题，通过 `ThemeRegistry::load_themes_from_str` 加载。字段映射如下：
+1. 新建 `crates/kith-ui/assets/theme/kith.json`，包含浅色、深色两个主题（`Kith Light` / `Kith Dark`），通过 `ThemeRegistry::load_themes_from_str` 加载。`kith_ui::theme::init` 在 `gpui_kit::init` 之后调用。字段映射如下：
 
 | gpui-kit 键                           | Kith token                                   |
 | ------------------------------------- | -------------------------------------------- |
@@ -542,7 +545,20 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 
 其余键（table、tab、chart 等）：TBD，按同一原则从语义色推导。`font.size` 设为 13，`radius` 6，`radius.lg` 8。
 
-2. 新建 `crates/kith-ui/src/theme/tokens.rs`：gpui-kit 主题没有的值（layer-02 到 layer-04、text-faint、border-muted / strong、overlay-pressed、尺寸、间距、字号样式）放在这里，定义为常量或一个 `KithTokens` 结构，按当前明暗模式返回颜色。界面代码只通过 token 取值。
+实现时暂定（K-185，写在 `kith.json` 里）：
+
+- `shadow` 设为 `false`：规范要求输入框和卡片优先用描边；gpui-kit 的阴影是布尔开关，关掉后组件不再画大阴影。
+- `primary.hover.background` / `primary.active.background`：浅色 `#0b34f4` / `#3250df`（blue-700 / blue-800），深色 `#3250df` / `#2c47c8`。
+- `secondary.hover.background` / `secondary.active.background`：浅色 layer-03 / layer-04，深色 grey-800 / grey-700。
+- `danger` / `success` / `warning` / `info` 的 hover / active 底色：取同色阶的下一档（red / green / yellow / blue 的 200 或 300、900 或 1200），与控件默认底色保持同一色族。
+- `scrollbar.background` 用透明色，滑块用 alpha-dark-20 / alpha-light-20，悬停用 alpha-dark-30 / alpha-light-30。
+- `switch.background` 用 layer-04，`slider.thumb.background` 用 text-contrast，`progress.bar.background` 用 bg-accent。
+- `tab` / `table` 的颜色与 `list` 相同；`table.head.foreground` 用 text-muted；`table.row.border` 用 border-muted。
+- `chart.1`–`chart.5` 依次用 blue-500、bg-accent、info-fg、success-fg、danger-fg；bullish / bearish 用 success-fg / danger-fg，grid 用 border-base。
+- 代码高亮的语法色取 OpenCode 默认主题 `oc-2` 解析后的值（`themes.json`）；diff 增删色同前。
+- `editor.gutter.background` 用 bg-deep，`hint` 用 purple-600 / purple-400。
+
+2. 新建 `crates/kith-ui/src/theme/tokens.rs`：gpui-kit 主题没有的值（layer-02 到 layer-04、text-faint、border-muted / strong、overlay-pressed、尺寸、间距、字号样式）放在这里。颜色由 `KithTokens::new(&Theme)` 按明暗模式返回，尺寸和字号是常量；界面代码通过 `KithTheme::kit()` 和 `KithTextStyle` 取值。
 3. 加一个测试：解析 `kith.json`，确认浅色和深色主题都能加载，并抽查上表中的几个颜色等于本文的值。
 4. 字体：内置 Inter 可变字体和 JetBrains Mono，放在 `crates/kith-ui/assets/fonts/`，桌面端和 Web 端启动时注册；主题 JSON 的 `font.family` 设为 `Inter`，`mono_font.family` 设为 `JetBrains Mono`，中文回退按「Typography」一节的系统字体。
 5. 对话宽度：新增用户设置，取值 `standard` / `full`，默认 `standard`；设置项放在设置 → 通用的外观部分。配置键名和存储位置按 `docs/data-model.md` 的约定确定。
@@ -561,9 +577,8 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 
 ## 待定事项
 
-以下是来源里没有找到确定值的地方，实现时不要自行填数：
+以下是来源里没有找到确定值的地方。已实现的值写在「Kith 主题 JSON 与 token 模块计划」里，标为「实现时暂定」。
 
-- diff 增删色（syntax-diff-add / syntax-diff-delete）的具体色值。
 - OpenCode 右侧面板的宽度；Kith 沿用现状 340（280–560）。
-- 右侧面板头部高度。
-- gpui-kit 主题 JSON 里其余颜色键（table、tab、chart 等）的取值。
+- gpui-kit 主题 JSON 里少数颜色键（table / tab / chart / switch 等）的参考值；K-185 按语义色推导，见上一节。
+- GPUI 不支持字距，`-0.04px` 暂不实现。

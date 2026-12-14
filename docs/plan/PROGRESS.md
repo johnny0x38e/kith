@@ -13,11 +13,23 @@
 
 **下一步**（顺序见 [ROADMAP §2.6](ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）
 
-1. 先做界面重做批次 K-185–K-190（按 [design.md](../design.md) 分六批：主题与 token、输入框、会话流、侧栏与标题栏、右侧面板、设置），见 [TASKS](TASKS.md) 的「界面重做批次」。2026-12-14 Johnny 决定界面先做。
+1. 界面重做批次 K-185–K-190：K-185 已完成，下一步 K-186（输入框），再依次做 K-187–K-190。见 [TASKS](TASKS.md) 的「界面重做批次」。
 2. 然后做 K-150（图片附件）和 K-154（长任务完成通知），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录试用结果。K-163、K-164 推迟。
 3. 沙箱后续：K-180（插件与 MCP 子进程）、K-181（Windows 网络强制）。K-179（后台 shell）要走同一套沙箱。K-158g、K-061、K-070 排期靠后。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
+
+---
+
+## 2026-12-15
+
+### K-185 界面重做 1：主题 JSON 与 token 模块
+
+- 新增 `crates/kith-ui/assets/theme/kith.json`（`Kith Light` / `Kith Dark`），按 [design.md](../design.md) 的语义色映射；`shadow` 关闭，其余 gpui-kit 键按语义色推导，推导值记在 design.md 的「实现时暂定」。
+- 新增 `crates/kith-ui/src/theme/tokens.rs`：层色、弱文字、弱边框、覆盖色、尺寸、间距和文字样式；视图通过 `KithTheme::kit()` 和 `KithTextStyle` 取值。
+- 内置 Inter Variable 4.1 和 JetBrains Mono 2.304（`crates/kith-ui/assets/fonts/`，附 OFL）。桌面端和 Web 端共用 `kith_ui::theme::init` 注册；Web 端只保留 Noto Sans SC 子集和 IBM Plex Sans 作 CJK 回退。
+- 浅色、深色主题的加载和颜色抽查有测试。`just ci` 通过（本机缺 GPUI 的 X11 / fontconfig 开发包，编译时用 `/tmp/opencode/sysroot` 提供 pkg-config，仓库未改）；本机 X11 下截了浅色和深色图。
+- 下一步：K-186 输入框。
 
 ---
 

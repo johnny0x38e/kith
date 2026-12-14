@@ -51,7 +51,10 @@ mod tabs;
 mod transcript;
 
 #[cfg(any(feature = "gpui", feature = "web"))]
-const TITLE_BAR_HEIGHT: f32 = 36.0;
+pub mod theme;
+
+#[cfg(any(feature = "gpui", feature = "web"))]
+const TITLE_BAR_HEIGHT: f32 = theme::tokens::TITLE_BAR_HEIGHT;
 
 #[cfg(any(feature = "gpui", feature = "web"))]
 fn title_bar() -> gpui_kit::component::TitleBar {
@@ -103,6 +106,7 @@ mod gpui_app {
     pub fn run() {
         gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
+            super::theme::init(cx);
             cx.bind_keys([KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None)]);
             super::i18n::apply_process_locale();
             let pinned = super::theme_env_override();
@@ -146,6 +150,7 @@ pub use gpui_app::run;
 pub fn open_web(cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     i18n::apply_process_locale();
+    theme::init(cx);
     cx.bind_keys([KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None)]);
     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
         cx.new(|cx| app::AppView::new(live::spawn_daemon(), window, cx))

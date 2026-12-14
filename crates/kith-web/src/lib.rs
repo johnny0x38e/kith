@@ -149,9 +149,7 @@ pub fn run(spike: bool) {
     let launch = move |cx: &mut App| {
         gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> = vec![
-            Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
             Cow::Borrowed(include_bytes!("../fonts/NotoSansSC-Regular-subset.ttf")),
-            Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Regular.ttf")),
             Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Regular.ttf")),
         ];
         if let Err(error) = cx.text_system().add_fonts(fonts) {
