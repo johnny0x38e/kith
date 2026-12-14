@@ -84,6 +84,11 @@ pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 pub const SETTINGS_ROW_PAD_Y: f32 = 20.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 
+pub const ICON_SIZE_SMALL: f32 = 14.;
+pub const FILE_TREE_ROW_HEIGHT: f32 = 26.;
+pub const FILE_TREE_INDENT: f32 = 6.;
+pub const FILE_TREE_INDENT_STEP: f32 = 14.;
+
 // MARK: Shapes
 
 pub const RADIUS_XS: f32 = 2.;

@@ -107,7 +107,10 @@ mod gpui_app {
         gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);
             super::theme::init(cx);
-            cx.bind_keys([KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None)]);
+            cx.bind_keys([
+                KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None),
+                KeyBinding::new(super::palette::DRAWER_SHORTCUT, super::palette::ToggleDrawer, None),
+            ]);
             super::i18n::apply_process_locale();
             let pinned = super::theme_env_override();
             super::apply_theme(pinned.unwrap_or(ThemeMode::Light), None, cx, pinned.is_some());
@@ -151,7 +154,10 @@ pub fn open_web(cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     i18n::apply_process_locale();
     theme::init(cx);
-    cx.bind_keys([KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None)]);
+    cx.bind_keys([
+        KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None),
+        KeyBinding::new(palette::DRAWER_SHORTCUT, palette::ToggleDrawer, None),
+    ]);
     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
         cx.new(|cx| app::AppView::new(live::spawn_daemon(), window, cx))
     })

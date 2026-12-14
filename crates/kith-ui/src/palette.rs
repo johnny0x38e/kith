@@ -7,9 +7,10 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::*;
 use std::rc::Rc;
 
-actions!(kith, [OpenPalette]);
+actions!(kith, [OpenPalette, ToggleDrawer]);
 
 pub(super) const SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+pub(super) const DRAWER_SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-shift-b" } else { "ctrl-shift-b" };
 
 struct RegisteredCommand {
     label: &'static str,
@@ -22,6 +23,7 @@ const COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
     RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
     RegisteredCommand { label: "palette-toggle-sidebar", run: |view, _, cx| view.toggle_sidebar(cx) },
+    RegisteredCommand { label: "palette-toggle-drawer", run: |view, _, cx| view.toggle_drawer(cx) },
     RegisteredCommand { label: "palette-toggle-work-mode", run: |view, _, cx| view.toggle_work_mode(cx) },
 ];
 

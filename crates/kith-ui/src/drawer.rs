@@ -1,16 +1,14 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::live::UiCmd;
+use crate::theme::{KithTextStyle as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::ops::Range;
@@ -34,10 +32,9 @@ fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote
     }))
 }
 
-pub(super) const DRAWER_TAB_TOOLS: usize = 0;
-pub(super) const DRAWER_TAB_FILES: usize = 1;
-pub(super) const DRAWER_TAB_APPROVALS: usize = 2;
-pub(super) const DRAWER_TAB_MEMORY: usize = 3;
+pub(super) const DRAWER_TAB_FILES: usize = 0;
+pub(super) const DRAWER_TAB_APPROVALS: usize = 1;
+pub(super) const DRAWER_TAB_MEMORY: usize = 2;
 
 impl AppView {
     pub(super) fn render_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -49,7 +46,6 @@ impl AppView {
             self.drawer_files(cx).into_any_element()
         } else {
             let body = match tab {
-                DRAWER_TAB_TOOLS => self.drawer_tools(cx).into_any_element(),
                 DRAWER_TAB_APPROVALS => self.drawer_approvals(cx).into_any_element(),
                 _ => self.drawer_memory(cx).into_any_element(),
             };
@@ -58,8 +54,8 @@ impl AppView {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px_4()
-                .pb_4()
+                .px(px(tokens::SPACE_4))
+                .pb(px(tokens::SPACE_4))
                 .child(body)
                 .into_any_element()
         };
@@ -67,26 +63,29 @@ impl AppView {
         v_flex()
             .size_full()
             .min_w_0()
-            .bg(theme.sidebar)
+            .bg(theme.background)
             .child(
                 h_flex()
-                    .h(px(48.))
+                    .h(px(tokens::DRAWER_HEADER_HEIGHT))
                     .flex_none()
-                    .px_4()
+                    .px(px(tokens::SPACE_4))
                     .items_center()
-                    .gap_2()
-                    .child(div().flex_1().text_sm().font_semibold().child(t("drawer-title")))
+                    .gap(px(tokens::SPACE_2))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().text_ui_medium().child(t("drawer-title")))
                     .child(
                         Button::new("drawer-close")
                             .ghost()
-                            .small()
+                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                             .icon(IconName::Close)
                             .tooltip(t("toolbar-drawer-hide"))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
                     ),
             )
             .child(
-                div().px_3().pb_2().child(
+                div().px(px(tokens::SPACE_3)).pt(px(tokens::SPACE_2)).child(
                     TabBar::new("drawer-tabs")
                         .underline()
                         .small()
@@ -101,7 +100,6 @@ impl AppView {
                             }
                             cx.notify();
                         }))
-                        .child(Tab::new().label(t("drawer-tab-tools")))
                         .child(Tab::new().label(t("drawer-tab-files")))
                         .child(Tab::new().label(if pending > 0 {
                             format!("{} {pending}", t("drawer-tab-approvals"))
@@ -120,9 +118,9 @@ impl AppView {
             return div()
                 .flex_1()
                 .min_h_0()
-                .px_4()
-                .pb_4()
-                .text_sm()
+                .px(px(tokens::SPACE_4))
+                .pb(px(tokens::SPACE_4))
+                .text_ui()
                 .text_color(theme.muted_foreground)
                 .child(t("files-no-cwd"))
                 .into_any_element();
@@ -136,8 +134,8 @@ impl AppView {
             div()
                 .flex_1()
                 .min_h_0()
-                .px_1()
-                .text_sm()
+                .px(px(tokens::SPACE_1))
+                .text_ui()
                 .text_color(theme.muted_foreground)
                 .child(t("files-empty"))
                 .into_any_element()
@@ -164,28 +162,30 @@ impl AppView {
                                         } else {
                                             IconName::ChevronRight
                                         })
-                                        .size(px(14.))
+                                        .size(px(tokens::ICON_SIZE_SMALL))
                                         .text_color(theme.muted_foreground)
                                         .into_any_element()
                                     } else {
-                                        div().w(px(14.)).flex_none().into_any_element()
+                                        div().w(px(tokens::ICON_SIZE_SMALL)).flex_none().into_any_element()
                                     };
                                     let kind_icon = Icon::new(if is_dir {
                                         if row.expanded { IconName::FolderOpen } else { IconName::FolderClosed }
                                     } else {
                                         IconName::File
                                     })
-                                    .size(px(14.))
+                                    .size(px(tokens::ICON_SIZE_SMALL))
                                     .text_color(theme.muted_foreground);
 
                                     let menu_path = row.rel_path.clone();
                                     let remote = this.file_tree.remote;
                                     let menu_view = cx.entity().downgrade();
                                     let item = ListItem::new(("file-tree-row", index))
-                                        .h(px(26.))
-                                        .rounded(theme.radius)
-                                        .pl(px(6. + row.depth as f32 * 14.))
-                                        .pr_2()
+                                        .h(px(tokens::FILE_TREE_ROW_HEIGHT))
+                                        .rounded(px(tokens::RADIUS_MD))
+                                        .pl(px(
+                                            tokens::FILE_TREE_INDENT + row.depth as f32 * tokens::FILE_TREE_INDENT_STEP
+                                        ))
+                                        .pr(px(tokens::SPACE_2))
                                         .accessibility_label(row.rel_path)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             if is_dir {
@@ -205,10 +205,10 @@ impl AppView {
                                                 .w_full()
                                                 .min_w_0()
                                                 .items_center()
-                                                .gap_1p5()
+                                                .gap(px(tokens::SPACE_1_5))
                                                 .child(leading)
                                                 .child(kind_icon)
-                                                .child(div().flex_1().min_w_0().truncate().text_sm().child(row.name)),
+                                                .child(div().flex_1().min_w_0().truncate().text_ui().child(row.name)),
                                         );
                                     if is_dir {
                                         return Some(div().child(item).into_any_element());
@@ -237,22 +237,20 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px_3()
-            .pb_3()
-            .gap_1p5()
+            .px(px(tokens::SPACE_3))
+            .pb(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_1_5))
             .child(
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .px_1()
+                    .px(px(tokens::SPACE_1))
                     .items_center()
-                    .gap_1()
+                    .gap(px(tokens::SPACE_1))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_xs().font_semibold().child(root_label))
-                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(root_path)),
+                        v_flex().flex_1().min_w_0().child(div().truncate().text_ui_medium().child(root_label)).child(
+                            div().truncate().text_ui_small().text_color(theme.muted_foreground).child(root_path),
+                        ),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -271,169 +269,23 @@ impl AppView {
                             })),
                     ),
             )
-            .child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-hint")))
-            .when_some(error, |el, msg| el.child(div().px_1().text_xs().text_color(theme.danger_foreground).child(msg)))
+            .child(
+                div().px(px(tokens::SPACE_1)).text_ui_small().text_color(theme.muted_foreground).child(t("files-hint")),
+            )
+            .when_some(error, |el, msg| {
+                el.child(div().px(px(tokens::SPACE_1)).text_ui_small().text_color(theme.danger_foreground).child(msg))
+            })
             .when(truncated, |el| {
-                el.child(div().px_1().text_xs().text_color(theme.muted_foreground).child(t("files-truncated")))
+                el.child(
+                    div()
+                        .px(px(tokens::SPACE_1))
+                        .text_ui_small()
+                        .text_color(theme.muted_foreground)
+                        .child(t("files-truncated")),
+                )
             })
             .child(body)
             .into_any_element()
-    }
-
-    fn drawer_tools(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let todos = self.transcript.todos.clone();
-        let lines = self.transcript.tools.clone();
-        if lines.is_empty() && todos.is_empty() {
-            return div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(t("drawer-tools-empty"))
-                .into_any_element();
-        }
-        let mut col = v_flex().gap_2();
-        if !todos.is_empty() {
-            let mut todo_box =
-                v_flex().w_full().gap_1().p_2().rounded(theme.radius).border_1().border_color(theme.border).child(
-                    div().text_xs().font_semibold().text_color(theme.muted_foreground).child(t("drawer-todos-title")),
-                );
-            for item in &todos {
-                let (marker, color) = match item.status {
-                    kith_protocol::event::TodoStatus::Pending => (t("todo-status-pending"), theme.muted_foreground),
-                    kith_protocol::event::TodoStatus::InProgress => (t("todo-status-in-progress"), theme.primary),
-                    kith_protocol::event::TodoStatus::Completed => {
-                        (t("todo-status-completed"), theme.success_foreground)
-                    }
-                };
-                todo_box = todo_box.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().text_xs().child(item.content.clone()))
-                        .child(div().flex_none().text_xs().text_color(color).child(marker)),
-                );
-            }
-            col = col.child(todo_box);
-        }
-        for (index, line) in lines.iter().enumerate() {
-            let status = if line.output.is_none() {
-                t("tool-status-running")
-            } else if line.error {
-                t("tool-status-error")
-            } else {
-                t("tool-status-done")
-            };
-            let mut card = v_flex().w_full().gap_1().child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new(("tool-details", index))
-                            .ghost()
-                            .small()
-                            .icon(if line.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .tooltip(if line.expanded { t("tool-collapse") } else { t("tool-expand") })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(line) = this.transcript.tools.get_mut(index) {
-                                    line.expanded = !line.expanded;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(line.name.clone()))
-                    .when(line.name == "edit" || line.name == "write", |row| {
-                        let id = line.id.clone();
-                        row.child(
-                            Button::new(("tool-open-tab", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::ExternalLink)
-                                .tooltip(t("tab-open-diff"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx))),
-                        )
-                    })
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
-            );
-            if line.expanded {
-                if let Some(diff) = self.tool_diff(&line.id, cx) {
-                    let mode = diff.state.read(cx).mode();
-                    let unified_state = diff.state.clone();
-                    let split_state = diff.state.clone();
-                    let height = (diff.line_count as f32 * 22.0 + 48.0).clamp(120.0, 260.0);
-                    card = card
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(t("diff-preview")))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.success_foreground)
-                                        .child(format!("+{}", diff.additions)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.danger_foreground)
-                                        .child(format!("-{}", diff.deletions)),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    Button::new(("tool-diff-unified", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(mode == DiffMode::Unified)
-                                        .label(t("diff-mode-unified"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new(("tool-diff-split", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(mode == DiffMode::Split)
-                                        .label(t("diff-mode-split"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(("tool-diff-view", index))
-                                .w_full()
-                                .h(px(height))
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(theme.border)
-                                .overflow_hidden()
-                                .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
-                        );
-                } else {
-                    card = card
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-input")))
-                        .child(div().text_sm().child(format!("{:#}", line.input)));
-                }
-                if let Some(output) = &line.output {
-                    card = card
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("tool-output")))
-                        .child(div().text_sm().child(output.clone()));
-                }
-            } else {
-                card = card
-                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line.detail.clone()));
-            }
-            col = col.child(card);
-        }
-        col.into_any_element()
     }
 
     fn drawer_approvals(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -441,19 +293,19 @@ impl AppView {
         let pending = self.transcript.pending.clone();
         if pending.is_empty() {
             return div()
-                .text_sm()
+                .text_ui()
                 .text_color(theme.muted_foreground)
                 .child(t("drawer-approvals-empty"))
                 .into_any_element();
         }
-        let mut col = v_flex().gap_2();
+        let mut col = v_flex().gap(px(tokens::SPACE_2));
         for request in pending {
             col = col.child(
                 v_flex()
                     .w_full()
-                    .gap_1()
-                    .child(div().text_sm().child(request.tool))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(request.summary)),
+                    .gap(px(tokens::SPACE_1))
+                    .child(div().text_ui().child(request.tool))
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(request.summary)),
             );
         }
         col.into_any_element()
@@ -461,13 +313,14 @@ impl AppView {
 
     fn drawer_memory(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let mut column =
-            v_flex().gap_2().child(div().text_xs().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
+        let mut column = v_flex()
+            .gap(px(tokens::SPACE_2))
+            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
         if let Some(error) = &self.memory_error {
-            column = column.child(div().text_xs().text_color(theme.danger_foreground).child(error.clone()));
+            column = column.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
         }
         if self.pending_memories.is_empty() {
-            column = column.child(div().text_sm().child(t("memory-pending-empty")));
+            column = column.child(div().text_ui().child(t("memory-pending-empty")));
         }
         for (index, memory) in self.pending_memories.iter().enumerate() {
             let id = memory.id.clone();
@@ -478,17 +331,17 @@ impl AppView {
                 kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
             };
             let mut card = v_flex()
-                .gap_1()
-                .rounded(theme.radius)
+                .gap(px(tokens::SPACE_1))
+                .rounded(px(tokens::RADIUS_MD))
                 .border_1()
                 .border_color(theme.border)
-                .p_2()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(scope));
+                .p(px(tokens::SPACE_2))
+                .child(div().text_ui_small().text_color(theme.muted_foreground).child(scope));
             if editing {
                 let save_id = id.clone();
                 card = card.child(Input::new(&self.memory_edit)).child(
                     h_flex()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_1))
                         .child(Button::new(("memory-save", index)).small().primary().label(t("memory-save")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let content = this.memory_edit.read(cx).value().trim().to_owned();
@@ -514,9 +367,9 @@ impl AppView {
                 let edit_id = id.clone();
                 let edit_content = content.clone();
                 let reject_id = id.clone();
-                card = card.child(div().text_sm().child(content)).child(
+                card = card.child(div().text_ui().child(content)).child(
                     h_flex()
-                        .gap_1()
+                        .gap(px(tokens::SPACE_1))
                         .child(
                             Button::new(("memory-confirm", index))
                                 .small()
@@ -922,17 +775,17 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        // Expand both tool cards in the activity drawer and verify diff rendering and mode toggle.
+        // Expand both file cards in the conversation and verify diff rendering and mode toggle.
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(app.read(cx).approval.is_none());
             assert!(!app.read(cx).transcript.prompts[0].is_pending());
-            window.click(("tool-details", 0usize), cx);
-            window.click(("tool-details", 1usize), cx);
+            window.click(("file-card-header", 0usize), cx);
+            window.click(("file-card-header", 1usize), cx);
             window.render_frame(cx);
-            assert!(window.try_find(("tool-diff-split", 0usize)).is_some());
-            assert!(window.try_find(("tool-diff-split", 1usize)).is_some());
-            window.click(("tool-diff-split", 1usize), cx);
+            assert!(window.try_find(("inline-diff-split", 0usize)).is_some());
+            assert!(window.try_find(("inline-diff-split", 1usize)).is_some());
+            window.click(("inline-diff-split", 1usize), cx);
             window.render_frame(cx);
         });
         cx.run_until_parked();

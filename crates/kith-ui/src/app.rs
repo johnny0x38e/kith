@@ -130,6 +130,7 @@ impl AppView {
         });
         let handle = window.window_handle();
         let view = cx.weak_entity();
+        let drawer_view = view.clone();
         if first {
             App::on_action(cx, move |_: &super::palette::OpenPalette, cx| {
                 if cx.active_window() == Some(handle) {
@@ -137,6 +138,16 @@ impl AppView {
                     cx.defer(move |cx| {
                         let _ = handle
                             .update(cx, |_, window, cx| view.update(cx, |view, cx| view.open_palette(window, cx)));
+                    });
+                }
+            });
+            App::on_action(cx, move |_: &super::palette::ToggleDrawer, cx| {
+                if cx.active_window() == Some(handle) {
+                    let view = drawer_view.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| view.toggle_drawer(cx));
+                        });
                     });
                 }
             });
@@ -167,7 +178,7 @@ impl AppView {
             #[cfg(feature = "gpui")]
             server: super::connection::Server::startup(),
             sidebar_open: true,
-            drawer_open: true,
+            drawer_open: false,
             drawer_tab: 0,
             conversation_width: ConversationWidth::Standard,
             file_tree: FileTree::default(),
@@ -886,8 +897,8 @@ impl Render for AppView {
                         .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))
                         .child(
                             resizable_panel()
-                                .size(px(340.))
-                                .size_range(px(280.)..px(560.))
+                                .size(px(tokens::DRAWER_WIDTH))
+                                .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
                                 .fixed()
                                 .visible(drawer_open)
                                 .child(self.render_drawer(cx)),
