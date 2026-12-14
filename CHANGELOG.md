@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Switch models in the composer and save thinking settings separately for each provider and model. Enable Command Code models in Settings and override capabilities when needed. Session model IDs and configuration now store provider and model separately. Existing pre-release databases need a fresh data directory.
+
 - Settings is organized into General, Models, Permissions, Plugins, Memory, Projects, Remote devices, and About. The Projects tab has a project picker and holds every per-project setting: project memory and whether to use global memory, project memories, plugin overrides, a read-only list of skills, default work mode, and sandbox override. The separate project settings page and its sidebar button are gone.
 - Interface language and color mode can follow the system, or be set to English, 简体中文, light, or dark.
 - Memory has a global switch and a per-project switch, and a project can follow, use, or skip the global layer. The memory row on the plugin page uses the same switches. `kith memory on|off` changes the global switch; add `--project` to change the project that contains the current directory.
@@ -23,6 +25,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - While a session runs, a status line above the input shows what it is doing and for how long. Choose how thinking is shown in Settings > General: expanded, folded when done (default), or a scrolling window.
 
 ### 简体中文
+
+- 可以在输入框旁切换模型，按服务商和模型分别保存思考设置。在设置页勾选要启用的 Command Code 模型，必要时手动覆盖能力。会话和配置分开保存服务商与模型 ID，使用旧预发布数据库的用户需换用新数据目录。
 
 - 设置分为通用、模型、权限、插件、记忆、项目、远程设备和关于。「项目」标签顶部可以选项目，下面是该项目的全部设置：项目记忆和是否使用全局记忆、项目记忆列表、插件覆盖、只读的 skills 列表、默认工作模式和沙箱覆盖。原来单独的项目设置页和侧栏按钮已去掉。
 - 界面语言和颜色模式可以跟随系统，也可以指定 English、简体中文、浅色或深色。

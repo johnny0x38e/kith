@@ -72,9 +72,11 @@ impl<'a> OwnerSessionRepository<'a> {
             serde_json::to_string(&session.owner_config).map_err(|err| StoreError::Invalid(err.to_string()))?;
         let (memory_project, memory_global) =
             self.starting_layers(session.parent_session_id, session.project_id, &session.owner_config)?;
+        let (provider, model) =
+            session.model.and_then(|s| s.split_once('/')).map_or((None, session.model), |(p, m)| (Some(p), Some(m)));
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at, memory_project, memory_global) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9,?11,?12)",
-            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, session.model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global)],
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9,?11,?12,?13)",
+            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global), provider],
         )?;
         Ok(())
     }
@@ -82,7 +84,7 @@ impl<'a> OwnerSessionRepository<'a> {
     pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -101,7 +103,7 @@ impl<'a> OwnerSessionRepository<'a> {
         limit: usize,
     ) -> Result<Vec<OwnerSession>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, model, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
             .query_map(

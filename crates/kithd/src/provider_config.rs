@@ -3,8 +3,8 @@
 use crate::API_KEYS_FILE;
 use crate::PROVIDERS_CONFIG_FILE;
 use kith_core::provider::{
-    ChatRequest, ModelInfo, Provider, ProviderEntryConfig, ProviderError, ProviderKind, ProviderRegistry,
-    ProvidersConfig, ThinkingMode, aggregator, anthropic, deepseek, parse_model_spec, registry::OPENAI_DEFAULT_MODEL,
+    ChatRequest, Provider, ProviderEntryConfig, ProviderError, ProviderKind, ProviderRegistry, ProvidersConfig,
+    ThinkingMode, aggregator, anthropic, deepseek, parse_model_spec, registry::OPENAI_DEFAULT_MODEL,
 };
 use kith_protocol::message::Message;
 use kith_protocol::provider::{
@@ -85,72 +85,66 @@ fn kind_name(kind: ProviderKind) -> &'static str {
     }
 }
 
-fn model_info(model: ModelInfo) -> ProviderModelInfo {
-    ProviderModelInfo {
-        id: model.id,
-        protocol: None,
-        context_window: model.context_window,
-        max_output: model.max_output,
-        supports_tools: model.supports_tools,
-        supports_images: model.supports_images,
-        supports_thinking: model.supports_thinking,
-    }
-}
-
-fn models_for(kind: ProviderKind) -> Vec<ProviderModelInfo> {
-    match kind {
-        ProviderKind::Anthropic => anthropic::models().into_iter().map(model_info).collect(),
-        ProviderKind::Deepseek => deepseek::models().into_iter().map(model_info).collect(),
-        ProviderKind::OpenaiCompat => vec![ProviderModelInfo {
-            id: OPENAI_DEFAULT_MODEL.into(),
-            protocol: None,
-            context_window: 128_000,
-            max_output: 16_384,
-            supports_tools: true,
-            supports_images: true,
-            supports_thinking: false,
-        }],
-        ProviderKind::Aggregator => Vec::new(),
-    }
-}
-
 fn models_for_entry(
     home: &Path,
     id: &str,
     kind: ProviderKind,
     entry: Option<&ProviderEntryConfig>,
+    prefs: &kith_protocol::owner::ModelPrefs,
 ) -> Vec<ProviderModelInfo> {
-    if kind != ProviderKind::Aggregator {
-        return models_for(kind);
+    use kith_core::provider::catalog;
+    use kith_protocol::reasoning::Source;
+    let mut models = BTreeMap::new();
+    if kind == ProviderKind::Aggregator && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        let discovered =
+            aggregator::read_model_cache(&home.join("cache").join(format!("models-{id}.json"))).unwrap_or_default();
+        for model in &discovered {
+            models.insert(model.id.clone(), aggregator::resolve_model(id, model));
+        }
+    } else {
+        for item in catalog::models(id) {
+            models.insert(item.info.id.clone(), item);
+        }
     }
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Vec::new();
+    if let Some(config) = entry {
+        if let Some(name) = &config.default_model {
+            models.entry(name.clone()).or_insert_with(|| catalog::lookup(id, name));
+        }
+        for (name, item) in &config.models {
+            let resolved = models.entry(name.clone()).or_insert_with(|| catalog::lookup(id, name));
+            resolved.protocol = Some(
+                match item.protocol {
+                    aggregator::ModelProtocol::Chat => "chat",
+                    aggregator::ModelProtocol::Messages => "messages",
+                }
+                .into(),
+            );
+            resolved.apply(&item.options, Source::User);
+        }
     }
-    let models =
-        aggregator::read_model_cache(&home.join("cache").join(format!("models-{id}.json"))).unwrap_or_default();
-    let overrides =
-        entry.map(|e| e.models.iter().map(|(id, item)| (id.clone(), item.protocol)).collect()).unwrap_or_default();
-    models
-        .iter()
-        .map(|model| {
-            let protocol = aggregator::select_protocol(&model.id, &overrides, &models);
-            ProviderModelInfo {
-                id: model.id.clone(),
-                protocol: Some(
-                    match protocol {
-                        aggregator::ModelProtocol::Chat => "chat",
-                        aggregator::ModelProtocol::Messages => "messages",
-                    }
-                    .into(),
-                ),
-                context_window: model.context_length,
-                max_output: 0,
-                supports_tools: true,
-                supports_images: false,
-                supports_thinking: false,
-            }
+    if let Some(overrides) = prefs.overrides.get(id) {
+        for (name, opts) in overrides {
+            models.entry(name.clone()).or_insert_with(|| catalog::lookup(id, name)).apply(opts, Source::User);
+        }
+    }
+    let first = match kind {
+        ProviderKind::Anthropic => anthropic::MODEL_SONNET,
+        ProviderKind::Deepseek => deepseek::MODEL_FLASH,
+        ProviderKind::OpenaiCompat => OPENAI_DEFAULT_MODEL,
+        ProviderKind::Aggregator => aggregator::COMMANDCODE_DEFAULT_MODEL,
+    };
+    let mut result: Vec<_> = models
+        .into_values()
+        .map(|item| ProviderModelInfo {
+            id: item.info.id,
+            protocol: item.protocol,
+            context_window: item.info.context_window,
+            max_output: item.info.max_output,
+            capabilities: item.info.capabilities,
         })
-        .collect()
+        .collect();
+    result.sort_by_key(|m| m.id != first);
+    result
 }
 
 fn default_env(kind: ProviderKind) -> &'static str {
@@ -162,7 +156,17 @@ fn default_env(kind: ProviderKind) -> &'static str {
     }
 }
 
-fn load_editable_config(home: &Path) -> anyhow::Result<ProvidersConfig> {
+pub(crate) fn load_editable_config(home: &Path) -> anyhow::Result<ProvidersConfig> {
+    let mut cfg = load_preset_config(home)?;
+    let path = home.join("config.toml");
+    if path.exists() {
+        let custom = ProvidersConfig::from_toml(&std::fs::read_to_string(path)?)?;
+        cfg.providers.extend(custom.providers);
+    }
+    Ok(cfg)
+}
+
+fn load_preset_config(home: &Path) -> anyhow::Result<ProvidersConfig> {
     let path = home.join(PROVIDERS_CONFIG_FILE);
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(ProvidersConfig::from_toml(&text)?),
@@ -180,6 +184,7 @@ fn has_key(keys: &BTreeMap<String, String>, env_name: &str) -> bool {
 pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
     let cfg = load_editable_config(home)?;
     let keys = load_api_keys(home)?;
+    let prefs = crate::load_owner_config(home)?.model;
     let default = cfg.default.clone();
     let default_parts = default.as_deref().map(parse_model_spec);
     let selected_default =
@@ -198,7 +203,7 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
         if selected {
             selected_assigned = true;
         }
-        let models = models_for_entry(home, catalog.id, catalog.kind, configured);
+        let models = models_for_entry(home, catalog.id, catalog.kind, configured, &prefs);
         let current_model = selected_default
             .as_ref()
             .filter(|(provider, _)| provider == catalog.id)
@@ -227,9 +232,9 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
             continue;
         }
         let env_name = entry.api_key_env.clone().unwrap_or_else(|| default_env(entry.kind).to_string());
-        let key_ready = has_key(&keys, &env_name);
+        let key_ready = !entry.require_api_key || has_key(&keys, &env_name);
         let selected = selected_default.as_ref().is_some_and(|(provider, _)| provider == id);
-        let models = models_for_entry(home, id, entry.kind, Some(entry));
+        let models = models_for_entry(home, id, entry.kind, Some(entry), &prefs);
         let current_model = selected_default
             .as_ref()
             .filter(|(provider, _)| provider == id)
@@ -278,10 +283,7 @@ pub async fn refresh_models(home: &Path, id: &str) -> anyhow::Result<ProviderSet
         BTreeMap::new(),
         Some(home.join("cache").join(format!("models-{id}.json"))),
     );
-    let models = provider.refresh_models(true).await;
-    if models.is_empty() {
-        anyhow::bail!("could not load the model list");
-    }
+    provider.try_refresh_models(true).await?;
     provider_settings(home)
 }
 
@@ -298,7 +300,7 @@ fn validate_model(model: &str) -> Result<(), String> {
 /// Save the selected provider/model and an optional API key. Keys go to `api_keys.toml`, never to
 /// `providers.toml` or SQLite.
 pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Result<ProviderSettings> {
-    let mut cfg = load_editable_config(home)?;
+    let cfg = load_editable_config(home)?;
     let catalog = catalog_entry(&request.provider);
     let existing = cfg.providers.get(&request.provider).cloned();
     if catalog.is_none() && existing.is_none() {
@@ -320,6 +322,11 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
         .and_then(|entry| entry.base_url.clone())
         .or_else(|| catalog.as_ref().map(|entry| entry.base_url.to_string()));
     let model = request.model.clone();
+    let prefs = crate::load_owner_config(home)?.model;
+    if !prefs.enabled(&request.provider, &model, kind != ProviderKind::Aggregator) {
+        anyhow::bail!("enable the model before making it the default");
+    }
+    let mut cfg = load_preset_config(home)?;
     cfg.providers.insert(
         request.provider.clone(),
         ProviderEntryConfig {
@@ -332,9 +339,14 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
             base_url,
             api_key_env: Some(api_key_env.clone()),
             default_model: Some(model.clone()),
-            require_api_key: true,
+            require_api_key: existing.as_ref().is_none_or(|e| e.require_api_key),
         },
     );
+    if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
+        for name in ProvidersConfig::from_toml(&text)?.providers.keys() {
+            cfg.providers.remove(name);
+        }
+    }
     cfg.default = Some(format!("{}/{}", request.provider, model));
     let text = toml::to_string_pretty(&cfg)?;
     crate::write_private_file(&home.join(PROVIDERS_CONFIG_FILE), &text)?;
@@ -511,7 +523,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join(PROVIDERS_CONFIG_FILE),
-            r#"default = "test/test-model"
+            r#"default = { provider = "test", model = "test-model" }
 
 [providers.test]
 kind = "openai_compat"
@@ -523,6 +535,73 @@ default_model = "test-model"
         .unwrap();
         let registry = crate::load_provider_registry(home.path()).unwrap();
         assert_eq!(registry.default_spec(), "unconfigured/unconfigured");
+    }
+
+    #[test]
+    fn discovery_conflict_and_manual_override_survive_reload() {
+        use kith_protocol::reasoning::{Capability, ReasoningOverride, Source};
+        let home = tempfile::tempdir().unwrap();
+        let id = "claude-sonnet-4-6";
+        std::fs::create_dir(home.path().join("cache")).unwrap();
+        std::fs::write(
+            home.path().join("cache/models-commandcode.json"),
+            r#"{"data":[{"id":"claude-sonnet-4-6","context_length":12345,"capabilities":{"reasoning":false}}]}"#,
+        )
+        .unwrap();
+        let read = || {
+            provider_settings(home.path())
+                .unwrap()
+                .providers
+                .into_iter()
+                .find(|p| p.id == "commandcode")
+                .unwrap()
+                .models
+                .remove(0)
+        };
+        assert_eq!(read().capabilities.reasoning, Capability::Unsupported { source: Source::Api });
+        let req = SaveProviderRequest { provider: "commandcode".into(), model: id.into(), api_key: None };
+        assert!(save_provider(home.path(), req.clone()).is_err());
+        let mut cfg = crate::load_owner_config(home.path()).unwrap();
+        let opts = cfg.model.options_mut("commandcode", id);
+        opts.enabled = Some(true);
+        opts.reasoning = Some(ReasoningOverride::Enabled(true));
+        crate::write_owner_config(home.path(), &cfg).unwrap();
+        save_provider(home.path(), req).unwrap();
+        assert_eq!(read().context_window, 12345);
+        assert!(matches!(read().capabilities.reasoning, Capability::Supported { source: Source::User, .. }));
+    }
+
+    #[test]
+    fn custom_provider_and_model_settings_survive_owner_save() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"
+            [providers.local]
+            kind = "openai_compat"
+            base_url = " http://LOCALHOST:8000/v1/ "
+            require_api_key = false
+            default_model = "vendor/name"
+            [providers.local.models."vendor/name"]
+            protocol = "chat"
+            context_window = 64000
+            reasoning = { kind = "effort", levels = ["none","medium"], default = "none" }
+            compatibility = { max_tokens_field = "max_completion_tokens" }
+            extra_body = { store = false }
+            [model.thinking.local]
+            "vendor/name" = { effort = "medium" }
+        "#,
+        )
+        .unwrap();
+        let cfg = crate::load_owner_config(home.path()).unwrap();
+        crate::write_owner_config(home.path(), &cfg).unwrap();
+        let saved = load_editable_config(home.path()).unwrap();
+        let provider = &saved.providers["local"];
+        assert_eq!(provider.base_url.as_deref(), Some("http://localhost:8000/v1"));
+        let mut body = serde_json::json!({"max_tokens":100});
+        provider.models["vendor/name"].apply_body(&mut body);
+        assert_eq!(body, serde_json::json!({"max_completion_tokens":100,"store":false}));
+        assert_eq!(crate::load_owner_config(home.path()).unwrap().model, cfg.model);
     }
 
     #[test]
@@ -539,6 +618,9 @@ default_model = "test-model"
     #[test]
     fn saving_aggregator_preserves_model_overrides_and_keeps_key_private() {
         let home = tempfile::tempdir().unwrap();
+        let mut config = kith_protocol::owner::OwnerConfig::default();
+        config.model.options_mut("commandcode", "vendor/model").enabled = Some(true);
+        crate::write_owner_config(home.path(), &config).unwrap();
         std::fs::write(
             home.path().join(PROVIDERS_CONFIG_FILE),
             r#"

@@ -20,6 +20,7 @@ CREATE TABLE sessions (
   title             TEXT,
   archived_at       INTEGER,
   cwd               TEXT,
+  provider          TEXT,
   model             TEXT,
   permission_mode   TEXT NOT NULL DEFAULT 'manual',
   work_mode         TEXT NOT NULL DEFAULT 'coding' CHECK (work_mode IN ('coding','office')),

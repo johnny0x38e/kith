@@ -382,3 +382,15 @@ settings-skill-scope-project = project
 settings-about-version = kithd { $version }
 settings-about-version-unknown = Version unavailable
 settings-about-connected = Connected to kithd
+
+model-default = Default
+model-off = Off
+model-on = On
+model-enabled = Enabled
+model-auto = Auto
+model-thinking = Thinking
+model-limits = Limits
+model-context = Context tokens
+model-output = Output tokens
+model-apply = Apply
+model-invalid-limit = Enter a positive integer or leave blank to inherit.

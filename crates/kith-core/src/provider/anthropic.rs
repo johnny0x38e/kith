@@ -25,32 +25,7 @@ pub const MODEL_OPUS: &str = "claude-opus-4-5";
 pub const MODEL_HAIKU: &str = "claude-haiku-4-5";
 
 pub fn models() -> Vec<ModelInfo> {
-    vec![
-        ModelInfo {
-            id: MODEL_SONNET.into(),
-            context_window: 200_000,
-            max_output: 64_000,
-            supports_tools: true,
-            supports_images: true,
-            supports_thinking: true,
-        },
-        ModelInfo {
-            id: MODEL_OPUS.into(),
-            context_window: 200_000,
-            max_output: 64_000,
-            supports_tools: true,
-            supports_images: true,
-            supports_thinking: true,
-        },
-        ModelInfo {
-            id: MODEL_HAIKU.into(),
-            context_window: 200_000,
-            max_output: 64_000,
-            supports_tools: true,
-            supports_images: true,
-            supports_thinking: true,
-        },
-    ]
+    [MODEL_SONNET, MODEL_OPUS, MODEL_HAIKU].into_iter().map(|id| super::catalog::lookup(PROVIDER_ID, id).info).collect()
 }
 
 #[derive(Clone)]
@@ -102,16 +77,22 @@ pub fn from_values(api_key: Option<String>, base_url: Option<String>) -> Result<
 pub struct AnthropicProvider {
     cfg: AnthropicConfig,
     client: reqwest::Client,
+    options: std::collections::BTreeMap<String, super::registry::ModelOverride>,
     headers: Vec<(String, String)>,
 }
 
 impl AnthropicProvider {
     pub fn new(cfg: AnthropicConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), headers: Vec::new() }
+        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default() }
     }
 
     pub fn with_client(cfg: AnthropicConfig, client: reqwest::Client) -> Self {
-        Self { cfg, client, headers: Vec::new() }
+        Self { cfg, client, headers: Vec::new(), options: Default::default() }
+    }
+
+    pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
+        self.options = options;
+        self
     }
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
@@ -136,11 +117,21 @@ impl Provider for AnthropicProvider {
     }
 
     fn models(&self) -> Vec<ModelInfo> {
-        self.cfg.models.clone()
+        let mut models = self.cfg.models.clone();
+        for (id, opts) in &self.options {
+            let mut item = super::catalog::lookup(&self.cfg.id, id);
+            item.apply(&opts.options, kith_protocol::reasoning::Source::User);
+            models.retain(|m| &m.id != id);
+            models.push(item.info);
+        }
+        models
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        let body = request::build_body(&req, &self.cfg.id);
+        let mut body = request::build_body(&req, &self.cfg.id);
+        if let Some(opts) = self.options.get(&req.model) {
+            opts.apply_body(&mut body);
+        }
         let mut request = self
             .client
             .post(self.endpoint())

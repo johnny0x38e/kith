@@ -31,8 +31,8 @@
 | `PUT /v1/plugins/{id}/global`                                   | 设置 / 清除全局开关覆盖                                                                                                                                       |
 | `PUT /v1/projects/{pid}/plugins/{id}`                           | 设置 / 清除项目开关覆盖（`{ enabled: bool\|null }`）                                                                                                          |
 | `POST /v1/plugins/{id}/enable`、`disable`、`reload`             | 启动、停止、重新加载插件进程                                                                                                                                  |
-| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话                                                                                                                            |
-| `GET` / `PATCH` / `DELETE /v1/sessions/{id}`                    | 会话快照（当前分支的消息和状态）/ 重命名、归档 / 删除                                                                                                         |
+| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话。`model` 为 `{provider, model}` 对象                                                                                       |
+| `GET` / `PATCH` / `DELETE /v1/sessions/{id}`                    | 会话快照（当前分支的消息和状态）/ 重命名、归档或用 `{provider, model}` 切换空闲会话的模型 / 删除                                                              |
 | `POST /v1/sessions/{id}/messages`                               | 发送消息，返回 202，事件走 SSE                                                                                                                                |
 | `GET /v1/sessions/{id}/events`                                  | SSE 事件流，`Last-Event-ID` 为会话内 `seq`，断线后补发                                                                                                        |
 | `POST /v1/sessions/{id}/steer`                                  | 转向：在下一个安全点插入一条消息                                                                                                                              |

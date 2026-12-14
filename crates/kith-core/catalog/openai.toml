@@ -1,0 +1,596 @@
+generated_from = "models.dev fe1b7f3e0293beed1b8aa896874b99050f3a7fe1 2026-12-14"
+
+[chat-latest]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-4.1"]
+context_window = 1047576
+images = true
+max_output = 32768
+protocol = "chat"
+reasoning = false
+tools = true
+
+["gpt-4.1-mini"]
+context_window = 1047576
+images = true
+max_output = 32768
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-4o]
+context_window = 128000
+images = true
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-4o-2024-08-06]
+context_window = 128000
+images = true
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-4o-2024-11-20]
+context_window = 128000
+images = true
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-4o-mini]
+context_window = 128000
+images = true
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-4o-mini-transcribe]
+context_window = 16000
+images = false
+max_output = 2000
+protocol = "chat"
+reasoning = false
+tools = false
+
+[gpt-4o-transcribe]
+context_window = 16000
+images = false
+max_output = 2000
+protocol = "chat"
+reasoning = false
+tools = false
+
+[gpt-4o-transcribe-diarize]
+context_window = 16000
+images = false
+max_output = 2000
+protocol = "chat"
+reasoning = false
+tools = false
+
+[gpt-5-search-api]
+context_window = 200000
+images = false
+max_output = 100000
+protocol = "chat"
+reasoning = false
+tools = false
+
+["gpt-5.1"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.1".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high"]
+
+["gpt-5.2"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.2".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.2-pro"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.2-pro".reasoning]
+kind = "effort"
+levels = ["medium", "high", "xhigh"]
+
+["gpt-5.3-codex"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.3-codex".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.4"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.4".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.4-mini"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.4-mini".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.4-nano"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.4-nano".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.4-pro"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.4-pro".reasoning]
+kind = "effort"
+levels = ["medium", "high", "xhigh"]
+
+["gpt-5.5"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.5".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh"]
+
+["gpt-5.5-pro"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.5-pro".reasoning]
+kind = "effort"
+levels = ["medium", "high", "xhigh"]
+
+["gpt-5.6"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.6".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-5.6-cyber"]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.6-cyber".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-5.6-luna"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.6-luna".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-5.6-sol"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.6-sol".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-5.6-terra"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-5.6-terra".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-astra]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-astra.reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-astra-healthcare]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-astra-healthcare.reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-cyber]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-cyber.reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-luna]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-luna.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-luna-healthcare]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-luna-healthcare.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[gpt-6-sol]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-6-sol.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.1-sol"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.1-sol".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.1-sol-healthcare"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.1-sol-healthcare".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.1-terra"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.1-terra".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.1-terra-healthcare"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.1-terra-healthcare".reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.2-astra"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.2-astra".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.2-astra-healthcare"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.2-astra-healthcare".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.2-sol"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.2-sol".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.2-sol-healthcare"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.2-sol-healthcare".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.3-astra"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.3-astra".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+["gpt-6.3-astra-healthcare"]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+["gpt-6.3-astra-healthcare".reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[gpt-audio]
+context_window = 128000
+images = false
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+["gpt-audio-1.5"]
+context_window = 128000
+images = false
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-audio-mini]
+context_window = 128000
+images = false
+max_output = 16384
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-daybreak-blue-latest]
+context_window = 1050000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-daybreak-blue-latest.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[gpt-daybreak-red-latest]
+context_window = 400000
+images = true
+max_output = 128000
+protocol = "chat"
+tools = true
+
+[gpt-daybreak-red-latest.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[gpt-live-1]
+context_window = 0
+images = false
+max_output = 0
+protocol = "chat"
+reasoning = false
+tools = true
+
+["gpt-live-1.1"]
+context_window = 0
+images = false
+max_output = 0
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-live-transcribe]
+context_window = 0
+images = false
+max_output = 0
+protocol = "chat"
+reasoning = false
+tools = false
+
+[gpt-realtime]
+context_window = 32000
+images = true
+max_output = 4096
+protocol = "chat"
+reasoning = false
+tools = true
+
+["gpt-realtime-1.5"]
+context_window = 32000
+images = true
+max_output = 4096
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-realtime-2]
+context_window = 128000
+images = true
+max_output = 32000
+protocol = "chat"
+tools = true
+
+[gpt-realtime-2.reasoning]
+kind = "effort"
+levels = ["minimal", "low", "medium", "high", "xhigh"]
+
+["gpt-realtime-2.1"]
+context_window = 128000
+images = true
+max_output = 32000
+protocol = "chat"
+tools = true
+
+["gpt-realtime-2.1".reasoning]
+kind = "effort"
+levels = ["minimal", "low", "medium", "high", "xhigh"]
+
+["gpt-realtime-2.1-mini"]
+context_window = 128000
+images = true
+max_output = 32000
+protocol = "chat"
+tools = true
+
+["gpt-realtime-2.1-mini".reasoning]
+kind = "effort"
+levels = ["minimal", "low", "medium", "high", "xhigh"]
+
+[gpt-realtime-mini]
+context_window = 32000
+images = true
+max_output = 4096
+protocol = "chat"
+reasoning = false
+tools = true
+
+[gpt-transcribe]
+context_window = 0
+images = false
+max_output = 0
+protocol = "chat"
+reasoning = false
+tools = false
+
+[omni-moderation-latest]
+context_window = 0
+images = true
+max_output = 0
+protocol = "chat"
+reasoning = false
+tools = false
+
+[text-embedding-3-large]
+context_window = 8191
+images = false
+max_output = 3072
+protocol = "chat"
+reasoning = false
+tools = false
+
+[text-embedding-3-small]
+context_window = 8191
+images = false
+max_output = 1536
+protocol = "chat"
+reasoning = false
+tools = false
+
+[text-embedding-ada-002]
+context_window = 8192
+images = false
+max_output = 1536
+protocol = "chat"
+reasoning = false
+tools = false

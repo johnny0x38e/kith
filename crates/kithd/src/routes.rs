@@ -60,6 +60,7 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
@@ -74,6 +75,7 @@ pub struct CreateSessionResponse {
     pub id: SessionId,
     pub project_id: ProjectId,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]
@@ -211,6 +213,8 @@ pub struct ListSessionsQuery {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct UpdateSessionRequest {
+    pub provider: Option<String>,
+    pub model: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -225,6 +229,7 @@ pub struct SessionSummary {
     pub title: Option<String>,
     pub archived_at: Option<i64>,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]
@@ -770,6 +775,9 @@ async fn update_session(
     Json(request): Json<UpdateSessionRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session = SessionId::new(id);
+    if let Some(model) = request.model {
+        state.sessions.select_model(&session, request.provider.unwrap_or_default(), model).await?;
+    }
     if let Some(title) = request.title {
         state.sessions.rename_session(&session, title).await?;
     }

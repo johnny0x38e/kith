@@ -187,7 +187,7 @@ async fn session_creation_and_errors_use_owner_authentication() {
         &app,
         Method::POST,
         "/v1/sessions",
-        Some(json!({"model":"custom-model", "permission_mode":"plan"})),
+        Some(json!({"model":{"model":"custom-model"}, "permission_mode":"plan"})),
         None,
     )
     .await;
@@ -465,14 +465,26 @@ async fn create_session_routes_to_selected_provider_and_rejects_unknown_provider
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
 
     // Unknown provider -> 400 Bad Request.
-    let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "model": "missing/m1" })), None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "model": {"provider":"missing","model":"m1"} })),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalid_request");
 
     // Explicitly selecting `secondary/m2` routes the turn to `p_secondary` with bare model `m2`.
-    let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "model": "secondary/m2" })), None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "model": {"provider":"secondary","model":"m2"} })),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     assert_eq!(created.model.as_deref(), Some("secondary/m2"));
@@ -496,6 +508,16 @@ async fn create_session_routes_to_selected_provider_and_rejects_unknown_provider
     let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(snap.messages.last().unwrap().text(), "from-secondary");
+    let path = format!("/v1/sessions/{}", created.id);
+    let (status, _) =
+        send_json(&app, Method::PATCH, &path, Some(json!({"provider":"fake","model":"vendor/m1"})), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, Method::GET, &path, None, None).await;
+    assert_eq!(body["model"], json!({"provider":"fake","model":"vendor/m1"}));
+    sessions.send_message(&created.id, "next".into()).await.unwrap();
+    sessions.wait_idle(&created.id).await;
+    assert_eq!(p_primary.requests()[0].model, "vendor/m1");
+    assert_eq!(p_primary.requests()[0].thinking, kith_core::provider::ThinkingMode::ProviderDefault);
 }
 
 #[tokio::test]
@@ -1020,7 +1042,7 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["default"], "deepseek/deepseek-flash");
+    assert_eq!(body["default"], json!({"provider":"deepseek","model":"deepseek-flash"}));
     assert!(body["providers"].as_array().unwrap().iter().any(|provider| provider["selected"] == true));
     let providers = std::fs::read_to_string(temp.path().join("providers.toml")).unwrap();
     assert!(!providers.contains("secret-key"));
@@ -1700,7 +1722,7 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     std::fs::write(
         temp.path().join("providers.toml"),
         format!(
-            "default = \"deepseek/deepseek-flash\"\n\n[providers.deepseek]\nkind = \"deepseek\"\nbase_url = \"{base_url}\"\napi_key_env = \"KITH_TEST_RELOAD_KEY_424242\"\ndefault_model = \"deepseek-flash\"\n"
+            "default = {{ provider = \"deepseek\", model = \"deepseek-flash\" }}\n\n[providers.deepseek]\nkind = \"deepseek\"\nbase_url = \"{base_url}\"\napi_key_env = \"KITH_TEST_RELOAD_KEY_424242\"\ndefault_model = \"deepseek-flash\"\n"
         ),
     )
     .unwrap();
@@ -1717,7 +1739,7 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     let (status, created) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let sid = created["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["model"], "unconfigured/unconfigured");
+    assert_eq!(created["model"], json!({"provider":"unconfigured","model":"unconfigured"}));
     // Load the live session while it is still unconfigured.
     send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
 
@@ -1730,15 +1752,15 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["default"], "deepseek/deepseek-flash");
+    assert_eq!(body["default"], json!({"provider":"deepseek","model":"deepseek-flash"}));
     assert_eq!(sessions.default_model_spec(), "deepseek/deepseek-flash");
 
     // The session created before the key existed shows and uses the new default.
     let (status, list) = send_json(&app, Method::GET, "/v1/sessions", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["sessions"][0]["model"], "deepseek/deepseek-flash", "{list}");
+    assert_eq!(list["sessions"][0]["model"], json!({"provider":"deepseek","model":"deepseek-flash"}), "{list}");
     let (_, snap) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
-    assert_eq!(snap["model"], "deepseek/deepseek-flash", "{snap}");
+    assert_eq!(snap["model"], json!({"provider":"deepseek","model":"deepseek-flash"}), "{snap}");
 
     let (status, _) =
         send_json(&app, Method::POST, &format!("/v1/sessions/{sid}/messages"), Some(json!({"text": "hi"})), None).await;
@@ -1752,7 +1774,7 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
     // A session created after saving uses the configured default too.
     let (status, created) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["model"], "deepseek/deepseek-flash");
+    assert_eq!(created["model"], json!({"provider":"deepseek","model":"deepseek-flash"}));
 }
 
 #[tokio::test]

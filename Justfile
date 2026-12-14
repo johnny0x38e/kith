@@ -80,3 +80,6 @@ web-build:
 web-spike-build:
     cargo build -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/debug/kith_web.wasm
+
+xtask *args:
+    cargo run -p kith-core --example xtask -- {{ args }}

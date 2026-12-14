@@ -51,9 +51,7 @@ pub struct RecordedModelInfo {
     pub id: String,
     pub context_window: u32,
     pub max_output: u32,
-    pub supports_tools: bool,
-    pub supports_images: bool,
-    pub supports_thinking: bool,
+    pub capabilities: kith_protocol::reasoning::Capabilities,
 }
 
 impl From<&ModelInfo> for RecordedModelInfo {
@@ -62,9 +60,7 @@ impl From<&ModelInfo> for RecordedModelInfo {
             id: m.id.clone(),
             context_window: m.context_window,
             max_output: m.max_output,
-            supports_tools: m.supports_tools,
-            supports_images: m.supports_images,
-            supports_thinking: m.supports_thinking,
+            capabilities: m.capabilities.clone(),
         }
     }
 }
@@ -75,9 +71,7 @@ impl From<&RecordedModelInfo> for ModelInfo {
             id: m.id.clone(),
             context_window: m.context_window,
             max_output: m.max_output,
-            supports_tools: m.supports_tools,
-            supports_images: m.supports_images,
-            supports_thinking: m.supports_thinking,
+            capabilities: m.capabilities.clone(),
         }
     }
 }

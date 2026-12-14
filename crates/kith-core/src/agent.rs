@@ -170,6 +170,8 @@ impl TokenPricing {
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     pub model: String,
+    pub thinking: crate::provider::ThinkingMode,
+    pub context_window: Option<u32>,
     pub system_prompt: String,
     /// Main session cap. Subagents use [`SubagentSpec::max_steps`], optionally clamped by
     /// [`Self::subagent_max_steps`].
@@ -196,6 +198,8 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             model: "mock-1".into(),
+            thinking: Default::default(),
+            context_window: None,
             system_prompt: "You are Kith, a capable assistant.".into(),
             max_steps: DEFAULT_MAX_STEPS,
             subagent_max_steps: None,
@@ -305,10 +309,13 @@ impl Agent {
     }
 
     fn window(&self) -> u64 {
+        if let Some(n) = self.config.context_window {
+            return u64::from(n);
+        }
         self.provider
             .models()
             .iter()
-            .find(|m| m.id == self.config.model)
+            .find(|m| m.id == self.config.model && m.context_window > 0)
             .map(|m| m.context_window as u64)
             .unwrap_or(UNKNOWN_CONTEXT_WINDOW)
     }
@@ -800,7 +807,7 @@ impl Agent {
             tools,
             max_tokens: self.config.max_tokens,
             temperature: None,
-            thinking: Default::default(),
+            thinking: self.config.thinking,
             end_user: None,
         }
     }

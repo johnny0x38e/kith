@@ -118,6 +118,7 @@ pub struct CreateSessionOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
@@ -132,6 +133,7 @@ pub struct CreatedSession {
     pub id: SessionId,
     pub project_id: ProjectId,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]
@@ -157,6 +159,7 @@ pub struct SessionSummary {
     #[serde(default)]
     pub archived_at: Option<i64>,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]
@@ -191,6 +194,7 @@ pub struct SessionSnapshot {
     pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]

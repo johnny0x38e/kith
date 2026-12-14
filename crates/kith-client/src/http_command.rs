@@ -5,9 +5,11 @@ use crate::ClientError;
 
 pub(crate) fn command_request(command: ClientCommand) -> Result<(&'static str, String, Option<Value>), ClientError> {
     let request = match command {
-        ClientCommand::CreateSession { cwd, model } => {
-            ("POST", "/v1/sessions".to_string(), Some(json!({"cwd": cwd, "model": model})))
-        }
+        ClientCommand::CreateSession { cwd, model } => (
+            "POST",
+            "/v1/sessions".to_string(),
+            Some(json!({"cwd": cwd, "model": model.as_deref().map(kith_protocol::provider::ModelIdentity::from_spec)})),
+        ),
         ClientCommand::SendMessage { session_id, text } => {
             ("POST", format!("/v1/sessions/{session_id}/messages"), Some(json!({"text": text})))
         }

@@ -15,9 +15,7 @@ pub struct ProviderModelInfo {
     pub protocol: Option<String>,
     pub context_window: u32,
     pub max_output: u32,
-    pub supports_tools: bool,
-    pub supports_images: bool,
-    pub supports_thinking: bool,
+    pub capabilities: crate::reasoning::Capabilities,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +33,7 @@ pub struct ProviderOption {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSettings {
+    #[serde(default, with = "identity")]
     pub default: Option<String>,
     pub providers: Vec<ProviderOption>,
 }
@@ -62,6 +61,44 @@ impl fmt::Debug for SaveProviderRequest {
 pub struct ProviderTestResult {
     pub ok: bool,
     pub message: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub model: String,
+}
+
+impl ModelIdentity {
+    pub fn from_spec(spec: &str) -> Self {
+        let (provider, model) = spec.split_once('/').map_or((None, spec), |(p, m)| (Some(p.to_owned()), m));
+        Self { provider, model: model.to_owned() }
+    }
+}
+
+/// The CLI accepts shorthand. Wire and file formats keep the two components separate.
+pub mod identity {
+    use super::{ModelIdentity, is_valid_model_id};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(spec: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        spec.as_deref().map(ModelIdentity::from_spec).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let Some(id) = Option::<ModelIdentity>::deserialize(d)? else { return Ok(None) };
+        if !is_valid_model_id(&id.model)
+            || id.provider.as_ref().is_some_and(|p| p.is_empty() || p.contains('/') || p.contains(char::is_whitespace))
+        {
+            return Err(serde::de::Error::custom("invalid model identity"));
+        }
+        match id.provider {
+            Some(p) => Ok(Some(format!("{p}/{}", id.model))),
+            None if id.model.contains('/') => Err(serde::de::Error::custom("provider required for model with slash")),
+            None => Ok(Some(id.model)),
+        }
+    }
 }
 
 #[cfg(test)]

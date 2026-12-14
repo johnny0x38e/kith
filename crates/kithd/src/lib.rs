@@ -10,7 +10,7 @@ pub mod session;
 pub mod tls;
 
 use kith_core::audit::now_ms;
-use kith_core::provider::{ProviderRegistry, ProvidersConfig};
+use kith_core::provider::ProviderRegistry;
 use kith_store::layout::DataLayout;
 use kith_store::{Store, StoreHandle};
 use std::path::{Path, PathBuf};
@@ -82,13 +82,7 @@ impl Drop for PidFileGuard {
 /// from process environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `KITH_MODEL`).
 /// API keys are read from environment variables only and are never persisted to SQLite.
 pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
-    let path = home.join(PROVIDERS_CONFIG_FILE);
-    let cfg = if path.exists() {
-        let text = std::fs::read_to_string(&path)?;
-        ProvidersConfig::from_toml(&text)?
-    } else {
-        ProvidersConfig::from_env()
-    };
+    let cfg = provider_config::load_editable_config(home)?;
     let keys = provider_config::load_api_keys(home)?;
     match ProviderRegistry::from_config_with_env_and_cache(
         &cfg,
@@ -138,7 +132,15 @@ pub fn write_private_file(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// Write owner settings to `<home>/config.toml`, replacing the file atomically.
 pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfig) -> anyhow::Result<()> {
-    let text = toml::to_string_pretty(config)?;
+    let mut values = toml::Table::try_from(config)?;
+    let path = home.join("config.toml");
+    if path.exists() {
+        let mut old: toml::Table = toml::from_str(&std::fs::read_to_string(path)?)?;
+        if let Some(providers) = old.remove("providers") {
+            values.insert("providers".into(), providers);
+        }
+    }
+    let text = toml::to_string_pretty(&values)?;
     write_private_file(&home.join("config.toml"), &text)
 }
 

@@ -10,8 +10,8 @@ locale = "zh-CN"
 [persona]
 system_prompt = "Keep answers concise."
 [model]
-default = "provider/model"
-compaction_model = "provider/summary"
+default = { provider = "provider", model = "model" }
+compaction_model = { provider = "provider", model = "summary" }
 [limits]
 max_steps = 42
 [memory]

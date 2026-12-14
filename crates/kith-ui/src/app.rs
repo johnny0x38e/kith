@@ -54,6 +54,7 @@ pub struct AppView {
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
     pub(super) providers: ProviderSettings,
+    pub(super) models_open: bool,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
     pub(super) pending_memories: Vec<MemoryRecord>,
@@ -153,6 +154,7 @@ impl AppView {
             rules: Vec::new(),
             devices: Vec::new(),
             plugins: Vec::new(),
+            models_open: false,
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),

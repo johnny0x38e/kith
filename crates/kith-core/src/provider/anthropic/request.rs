@@ -22,22 +22,22 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
     }
 
     let thinking_enabled = match req.thinking {
-        ThinkingMode::Effort(effort) => {
-            let desired: u32 = match effort {
-                ReasoningEffort::Low => 2_048,
-                ReasoningEffort::High => 8_192,
-                ReasoningEffort::Max => 16_384,
-            };
-            // Anthropic requires budget_tokens >= 1024 and strictly less than max_tokens.
-            let budget = desired.min(req.max_tokens.saturating_sub(1)).max(1024);
-            if req.max_tokens > 1024 {
-                body.insert("thinking".into(), json!({ "type": "enabled", "budget_tokens": budget }));
-                true
-            } else {
-                false
-            }
+        ThinkingMode::Budget(tokens) if (1024..req.max_tokens).contains(&tokens) => {
+            body.insert("thinking".into(), json!({ "type": "enabled", "budget_tokens": tokens }));
+            true
         }
-        ThinkingMode::Off | ThinkingMode::ProviderDefault => false,
+        ThinkingMode::Effort(ReasoningEffort::None) => {
+            body.insert("thinking".into(), json!({"type":"disabled"}));
+            false
+        }
+        ThinkingMode::On | ThinkingMode::Effort(_) => {
+            body.insert("thinking".into(), json!({"type":"adaptive"}));
+            if let ThinkingMode::Effort(level) = req.thinking {
+                body.insert("output_config".into(), json!({"effort":level}));
+            }
+            true
+        }
+        ThinkingMode::Budget(_) | ThinkingMode::Off | ThinkingMode::ProviderDefault => false,
     };
 
     // Extended thinking is incompatible with custom temperature values on Anthropic.

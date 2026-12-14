@@ -106,6 +106,11 @@ pub(super) enum UiCmd {
     SaveProvider(SaveProviderRequest),
     RefreshProviderModels(String),
     TestProvider(SaveProviderRequest),
+    SelectModel {
+        id: SessionId,
+        provider: String,
+        model: String,
+    },
     RenameSession {
         id: SessionId,
         title: String,
@@ -526,6 +531,17 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
+        UiCmd::SelectModel { id, provider, model } => {
+            match client.select_model(&id, &provider, &model).await {
+                Ok(()) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
         UiCmd::RenameSession { id, title } => {
             match client.rename_session(&id, &title).await {
                 Ok(()) => {
@@ -710,7 +726,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         }
         UiCmd::SaveConfig { config, dismiss } => {
             match client.save_owner_config(&config).await {
-                Ok(saved) => out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss }),
+                Ok(saved) => {
+                    out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss });
+                    let _ = publish_providers(client, out).await;
+                }
                 Err(err) => {
                     let message = super::i18n::localize_client_error(&err);
                     report_error(out, err);

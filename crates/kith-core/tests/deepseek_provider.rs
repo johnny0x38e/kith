@@ -297,7 +297,7 @@ fn deepseek_effort_maps_to_thinking_and_reasoning_effort() {
 }
 
 #[test]
-fn generic_openai_compat_never_sends_reasoning_or_thinking() {
+fn generic_openai_compat_preserves_effort_without_replaying_thoughts() {
     let cfg = CompatConfig {
         id: "openai".into(),
         base_url: "https://api.openai.com/v1".into(),
@@ -308,7 +308,7 @@ fn generic_openai_compat_never_sends_reasoning_or_thinking() {
     let body = request::build_body(&cfg, &req(vec![tool_spec("read")], ThinkingMode::Effort(ReasoningEffort::Max)));
     assert!(body["messages"].as_array().unwrap().iter().all(|m| m.get("reasoning_content").is_none()));
     assert!(body.get("thinking").is_none());
-    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(body["reasoning_effort"], "max");
     assert_eq!(body["temperature"], 0.3_f32);
     assert_eq!(body["max_tokens"], 9_999_999);
     assert!(body.get("user").is_some() && body.get("user_id").is_none());

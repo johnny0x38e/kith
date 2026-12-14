@@ -109,6 +109,7 @@ pub struct SessionSnapshot {
     pub project_id: ProjectId,
     pub title: Option<String>,
     pub cwd: Option<String>,
+    #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     #[serde(default)]
@@ -430,6 +431,7 @@ struct LiveSession {
     /// Base agent with built-in/memory tools and config hooks; dynamic plugin tools and hooks are
     /// attached from a fresh turn-start [`ActivePluginSnapshot`] via [`Self::turn_agent`].
     base_agent: Agent,
+    selection: tokio::sync::Mutex<Option<(Arc<dyn Provider>, String)>>,
     memory_pre_compact_hook: Option<Arc<dyn Hook>>,
     plugins: Arc<PluginManager>,
     title_provider: Option<Arc<dyn Provider>>,
@@ -498,6 +500,40 @@ impl LiveSession {
         }
         let plugin_snap = self.plugins.snapshot_for(&effective);
         let mut agent = self.base_agent.clone();
+        if let Some((provider, model)) = &*self.selection.lock().await {
+            agent.provider = Arc::clone(provider);
+            agent.config.model.clone_from(model);
+            agent.config.pricing = kith_core::TokenPricing::for_model(model);
+        }
+        let provider = agent.provider.id();
+        let model = &agent.config.model;
+        let prefs = self
+            .kith_home
+            .as_ref()
+            .and_then(|home| crate::load_owner_config(home).ok())
+            .map(|config| config.model)
+            .unwrap_or_else(|| state.owner_config.model.clone());
+        let mut resolved = kith_core::provider::catalog::lookup(provider, model);
+        if let Some(info) = agent.provider.models().into_iter().find(|m| m.id == *model) {
+            resolved.info = info;
+        }
+        if let Some(opts) = prefs.overrides.get(provider).and_then(|models| models.get(model)) {
+            resolved.apply(opts, kith_protocol::reasoning::Source::User);
+        }
+        let info = resolved.info;
+        agent.config.thinking = prefs.choice(provider, model, info.capabilities.reasoning.value());
+        if agent.config.thinking == ThinkingMode::Off {
+            agent.config.thinking = ThinkingMode::Effort(kith_core::provider::ReasoningEffort::None);
+        }
+        if info.context_window > 0 {
+            agent.config.context_window = Some(info.context_window);
+        }
+        if let ThinkingMode::Budget(tokens) = agent.config.thinking {
+            agent.config.max_tokens = agent.config.max_tokens.max(tokens.saturating_add(1));
+        }
+        if info.max_output > 0 {
+            agent.config.max_tokens = agent.config.max_tokens.min(info.max_output);
+        }
         agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
         if announce {
             let announced = std::mem::replace(
@@ -905,6 +941,9 @@ impl SessionManager {
             .providers()
             .resolve(requested_model.as_deref())
             .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        if !config.model.enabled(provider.id(), &bare_model, provider.id() != "commandcode") {
+            return Err(SessionError::Invalid("model disabled".into()));
+        }
         let root_str =
             root.to_str().ok_or_else(|| SessionError::Invalid("project path is not UTF-8".into()))?.to_owned();
         let project_name = root.file_name().and_then(|name| name.to_str()).unwrap_or(&root_str).to_owned();
@@ -1336,6 +1375,35 @@ impl SessionManager {
             .call(move |store| PermissionRuleRepository::new(&store.conn).list_for_session(&project, &session))
             .await?;
         Ok(rules.into_iter().map(|rule| Rule::new(rule.effect, rule.scope, &rule.action, &rule.resource)).collect())
+    }
+
+    pub async fn select_model(
+        &self,
+        session_id: &SessionId,
+        provider: String,
+        model: String,
+    ) -> Result<(), SessionError> {
+        if provider.is_empty() || provider.contains('/') || !kith_protocol::provider::is_valid_model_id(&model) {
+            return Err(SessionError::Invalid("invalid model".into()));
+        }
+        let spec = format!("{provider}/{model}");
+        let (adapter, _, _) =
+            self.providers().resolve(Some(&spec)).map_err(|e| SessionError::Invalid(e.to_string()))?;
+        let prefs = self.owner_config().await?.model;
+        if !prefs.enabled(&provider, &model, provider != "commandcode") {
+            return Err(SessionError::Invalid("model disabled".into()));
+        }
+        let live = self.get_or_load(session_id).await?;
+        let mut selection = live.selection.lock().await;
+        if live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running {
+            return Err(SessionError::Busy("session"));
+        }
+        let id = session_id.clone();
+        let saved = spec.clone();
+        self.inner.store.call(move |s| s.set_session_model(&id, &saved, now_ms())).await?;
+        *selection =
+            Some((Arc::new(RegistryProvider { registry: Arc::clone(&self.inner), spec, fallback: adapter }), model));
+        Ok(())
     }
 
     pub async fn rename_session(&self, session_id: &SessionId, title: String) -> Result<(), SessionError> {
@@ -2211,6 +2279,7 @@ impl SessionManager {
             approvals,
             questions,
             base_agent: agent,
+            selection: tokio::sync::Mutex::new(None),
             memory_pre_compact_hook,
             plugins: Arc::clone(&self.inner.plugins),
             title_provider,
