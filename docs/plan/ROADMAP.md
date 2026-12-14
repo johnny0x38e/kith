@@ -289,6 +289,7 @@ OpenRouter、OpenCode Zen / Go、办公插件和内置终端不影响 Beta 准�
     - OS 沙箱（2026-12-12 已实现，Q7）：macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token，约束 agent 的 bash；新安装默认开；插件进程（K-180）和 Windows 网络强制（K-181）仍待做；
     - 中转 provider（2026-12-11）：Command Code（含 Claude 和动态模型列表）、OpenRouter、OpenCode Zen / Go（K-160、K-161、K-163、K-164）；
     - 交互优化批次（2026-12-11，2026-12-13 确认并拆分）：侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关（K-170–K-176，三个 PR）；思考模式设置（K-177，含内置模型目录）；服务商 OAuth（K-182）。后续顺序见 §2.6。
+    - 界面重做批次（2026-12-14 新增）：按 [design.md](../design.md) 以 OpenCode Desktop 为基准重做客户端界面，分六批 K-185–K-190；
     - 工具补充（2026-12-11）：`web_search` 搜索工具、后台 shell 长任务执行与输出订阅（K-178、K-179）；LSP 语义导航暂不加；
     - 解除暂缓：图片附件 K-150、完成通知 K-154。
 - **完成标准**：浏览器里能完成一次对话；远程访问有 TLS 和可撤销的设备令牌；热替换插件不影响进行中的 turn；MCP server 能当插件用；关闭的插件不向 LLM 上下文加入任何工具、提示词或 skills；Auto 模式有可用的分类器；三个平台都有 OS 沙箱；Command Code 等中转 provider 可用；交互优化批次完成。
