@@ -11,6 +11,7 @@ pub mod deepseek;
 pub mod fake;
 pub mod openai_compat;
 pub mod registry;
+pub mod responses;
 pub mod retry;
 pub mod sse;
 

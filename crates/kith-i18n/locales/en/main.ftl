@@ -394,3 +394,16 @@ model-context = Context tokens
 model-output = Output tokens
 model-apply = Apply
 model-invalid-limit = Enter a positive integer or leave blank to inherit.
+
+## ChatGPT plan
+plan-login = Continue with ChatGPT
+plan-logout = Sign out of ChatGPT
+plan-using = Using ChatGPT plan
+plan-usage = Manage usage
+plan-active = Eligible OpenAI requests use your ChatGPT plan or credits. Manage usage in ChatGPT settings.
+plan-wait = Waiting for ChatGPT…
+plan-use-cli = Run kith auth login --no-browser on the daemon host to sign in.
+plan-signed-out = Signed out of ChatGPT.
+plan-revoke-failed = Local credentials cleared. Remote revocation was not confirmed. Disconnect Kith in ChatGPT settings.
+cli-plan-wait = Finish signing in with ChatGPT in your browser.
+cli-plan-link = Open the link below. For a remote daemon, first forward the callback port from your computer.

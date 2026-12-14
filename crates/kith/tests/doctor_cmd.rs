@@ -103,4 +103,16 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
     assert_eq!(offline_report.get("port").unwrap().status, CheckStatus::Warn);
     assert_eq!(offline_report.get("token").unwrap().status, CheckStatus::Fail);
     assert_eq!(offline_report.get("database").unwrap().status, CheckStatus::Fail);
+
+    // 5. ChatGPT OAuth credentials satisfy provider_key without any API key file.
+    let oauth_dir = tempfile::tempdir().unwrap();
+    kithd::write_private_file(
+        &oauth_dir.path().join("openai-oauth.json"),
+        r#"{"use_plan":true,"registration":{"host":"urn:uuid:test","client_id":"cid","subject":"sub"},"email":"user@example.org","tokens":{"access_token":"a","refresh_token":"r","id_token":"i","scope":"openid chatgpt.tokens.use.direct","expires_at":4102444800},"models":[{"slug":"gpt-5.2","display_name":"GPT-5.2","visibility":"list"}]}"#,
+    )
+    .unwrap();
+    let oauth_report = run_doctor(oauth_dir.path(), &offline_ep).await;
+    let check = oauth_report.get("provider_key").unwrap();
+    assert_eq!(check.status, CheckStatus::Ok, "detail: {}", check.detail);
+    assert!(check.detail.contains("ChatGPT"), "detail: {}", check.detail);
 }

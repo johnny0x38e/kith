@@ -4376,6 +4376,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "9.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
+dependencies = [
+ "base64 0.22.1",
+ "js-sys",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4407,6 +4420,7 @@ dependencies = [
  "kith-sandbox",
  "kith-store",
  "kithd",
+ "open",
  "serde",
  "serde_json",
  "sys-locale",
@@ -4559,6 +4573,7 @@ dependencies = [
  "kith-client",
  "kith-i18n",
  "kith-protocol",
+ "open",
  "serde",
  "serde_json",
  "sys-locale",
@@ -4585,11 +4600,13 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "futures",
  "getrandom 0.3.4",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonwebtoken",
  "kith-client",
  "kith-core",
  "kith-i18n",
@@ -4620,6 +4637,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

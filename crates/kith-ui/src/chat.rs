@@ -336,6 +336,15 @@ impl AppView {
         let mut row = h_flex().flex_wrap().gap_1();
         let mut list = v_flex().gap_1();
         let mut index = 0usize;
+        if self.providers.providers.iter().any(|p| p.id == provider && p.plan_account.is_some()) {
+            row = row.child(t("plan-using"));
+            #[cfg(not(target_family = "wasm"))]
+            {
+                row = row.child(Button::new("plan-usage").small().label(t("plan-usage")).on_click(|_, _, _| {
+                    let _ = open::that("https://chatgpt.com/#settings/Usage");
+                }));
+            }
+        }
         for option in &self.providers.providers {
             for item in &option.models {
                 if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
@@ -393,7 +402,7 @@ impl AppView {
                     }
                 }
                 if self.models_open
-                    && option.has_key
+                    && (option.has_key || option.plan_account.is_some())
                     && let Some(session) = self.current_session()
                 {
                     let id = session.id.clone();
@@ -402,7 +411,7 @@ impl AppView {
                         Button::new(("session-model", index))
                             .small()
                             .selected(option.id == provider && item.id == model)
-                            .label(model_label(&item.id, &option.id))
+                            .label(model_label(item.display_name.as_ref().unwrap_or(&item.id), &option.id))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.models_open = false;
                                 let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::SelectModel {

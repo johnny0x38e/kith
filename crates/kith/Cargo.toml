@@ -12,6 +12,7 @@ name = "kith"
 path = "src/main.rs"
 
 [dependencies]
+open = "5"
 kith-protocol.workspace = true
 kith-sandbox.workspace = true
 kith-client = { workspace = true, features = ["native"] }

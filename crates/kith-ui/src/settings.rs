@@ -20,8 +20,8 @@ pub(super) struct SettingsPage {
     model: Entity<InputState>,
     classifier_model: Entity<InputState>,
     mode: PermissionMode,
-    provider: String,
-    provider_model: Entity<InputState>,
+    pub(super) provider: String,
+    pub(super) provider_model: Entity<InputState>,
     models_open: bool,
     editing: Option<(String, String, Entity<InputState>, Entity<InputState>)>,
     pub(super) api_key: Entity<InputState>,
@@ -78,7 +78,7 @@ fn provider_request(
         return Err(t("settings-provider-invalid-model").to_string());
     }
     let api_key = api_key.trim();
-    if !option.has_key && api_key.is_empty() {
+    if option.plan_account.is_none() && !option.has_key && api_key.is_empty() {
         return Err(t("settings-provider-key-required").to_string());
     }
     Ok(SaveProviderRequest {
@@ -104,7 +104,11 @@ impl AppView {
     fn save_provider_settings(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &self.settings else { return };
         let model = page.provider_model.read(cx).value().to_string();
-        let api_key = page.api_key.read(cx).value().trim().to_owned();
+        let api_key = if self.providers.providers.iter().any(|p| p.id == page.provider && p.plan_account.is_some()) {
+            String::new()
+        } else {
+            page.api_key.read(cx).value().trim().to_owned()
+        };
         match provider_request(&self.providers, &page.provider, &model, &api_key) {
             Ok(request) => {
                 if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err()
@@ -429,8 +433,13 @@ impl AppView {
             let id = option.id.clone();
             let model = option.current_model.clone();
             let needs_models = option.kind == "aggregator" && option.models.is_empty();
-            let key_status =
-                if option.has_key { t("settings-provider-key-set") } else { t("settings-provider-no-key") };
+            let key_status = if option.plan_account.is_some() {
+                t("plan-using")
+            } else if option.has_key {
+                t("settings-provider-key-set")
+            } else {
+                t("settings-provider-no-key")
+            };
             provider_buttons = provider_buttons.child(
                 Button::new(("provider", index))
                     .small()
@@ -452,7 +461,51 @@ impl AppView {
         }
 
         let selected_provider = self.providers.providers.iter().find(|option| option.id == page.provider);
+        let account = selected_provider.and_then(|p| p.plan_account.clone());
         let mut model_picker = v_flex().gap_1();
+        if page.provider == "openai" {
+            if let Some(email) = &account {
+                model_picker = model_picker.child(format!("ChatGPT · {email}")).child(t("plan-active"));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let login = account.is_none();
+                let label = if login { t("plan-login") } else { t("plan-logout") };
+                let mut actions = h_flex().gap_2().child(Button::new("chatgpt").small().label(label).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.provider_message = Some(t("plan-wait").to_string());
+                        }
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
+                        cx.notify();
+                    }),
+                ));
+                if account.is_some() {
+                    actions = actions.child(
+                        Button::new("settings-plan-usage").small().label(t("plan-usage")).on_click(|_, _, _| {
+                            let _ = open::that("https://chatgpt.com/#settings/Usage");
+                        }),
+                    );
+                }
+                model_picker = model_picker.child(actions);
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                if account.is_some() {
+                    model_picker = model_picker.child(Button::new("chatgpt").small().label(t("plan-logout")).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.provider_message = Some(t("plan-wait").to_string());
+                            }
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(false));
+                            cx.notify();
+                        }),
+                    ));
+                } else {
+                    model_picker = model_picker.child(t("plan-use-cli"));
+                }
+            }
+        }
         if let Some(option) = selected_provider {
             let id = option.id.clone();
             model_picker = model_picker.child(
@@ -466,7 +519,7 @@ impl AppView {
                             cx.notify();
                         },
                     )))
-                    .when(option.kind == "aggregator", |row| {
+                    .when(option.kind == "aggregator" || option.plan_account.is_some(), |row| {
                         row.child(
                             Button::new("refresh-provider-models").small().label(t("settings-model-refresh")).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -485,7 +538,11 @@ impl AppView {
                 let mut list = v_flex().gap_1();
                 for (index, model) in option.models.iter().enumerate() {
                     let id = model.id.clone();
-                    let label = format!("{} · {}", model.id, model.protocol.as_deref().unwrap_or("chat"));
+                    let label = format!(
+                        "{} · {}",
+                        model.display_name.as_ref().unwrap_or(&model.id),
+                        model.protocol.as_deref().unwrap_or("chat")
+                    );
                     let provider = option.id.clone();
                     let enabled = self.owner_config.model.enabled(&provider, &id, option.kind != "aggregator");
                     let key = (provider.clone(), id.clone());
@@ -739,20 +796,21 @@ impl AppView {
                     .child(t("settings-provider-model"))
                     .child(Input::new(&page.provider_model))
                     .child(model_picker)
-                    .child(t("settings-api-key"))
-                    .child(Input::new(&page.api_key))
+                    .when(account.is_none(), |el| el.child(t("settings-api-key")).child(Input::new(&page.api_key)))
                     .when_some(page.provider_message.as_ref(), |el, message| {
                         el.child(div().text_xs().child(message.clone()))
                     })
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                Button::new("test-provider")
-                                    .small()
-                                    .label(t("settings-provider-test"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
-                            )
+                            .when(account.is_none(), |el| {
+                                el.child(
+                                    Button::new("test-provider")
+                                        .small()
+                                        .label(t("settings-provider-test"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
+                                )
+                            })
                             .child(
                                 Button::new("save-provider")
                                     .small()

@@ -307,6 +307,7 @@ pub(crate) fn is_sensitive_secret_file(path: &Path) -> bool {
             | "id_ecdsa"
             | "id_dsa"
             | "api_keys.toml"
+            | "openai-oauth.json"
             | ".netrc"
             | ".npmrc"
             | ".pypirc"

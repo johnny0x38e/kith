@@ -1,0 +1,14 @@
+{
+    "jwt": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxvY2FsLXRlc3QifQ.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6ImxvY2FsLXRlc3Qtc3ViamVjdCIsImF1ZCI6ImxvY2FsLXRlc3QtY2xpZW50Iiwibm9uY2UiOiJsb2NhbC10ZXN0LW5vbmNlIiwiZXhwIjo0MTAyNDQ0ODAwfQ.H8gTVtogO8YYFlKDvbtUxf-Dm3JaGv60sjrss16xoGcLQlN54e0v0kBEDny6yu9aEffIzoApKrSsMathLdwvoyARFe0oKYKpvWVI9KT0jsBOjSCf1qLcS7-qstFHg2mu76_NoI_0I2DMi5x3aPqz8qiKGhdjcnzp-WP_3s9G8ct_a2wcYWAhPKTdAdh8ZESFMzlmlriIyaoDcOCafjfJMo5sVb5Tv39MwwwYYnny_ww0rg9kZgpyMtKrZUJMfYhjJx4zaxMTWFnBkZCp0cgqZBlrw-ZPH5XZs2sTLlbM5mC6DDuPCkbLTL9zs75QE38Bs5v1dtXypNj08TYcCngBDQ",
+    "keys": {
+        "keys": [
+            {
+                "kid": "local-test",
+                "kty": "RSA",
+                "alg": "RS256",
+                "e": "AQAB",
+                "n": "y-ltnJ9ozlEE72IsHrTrQMKp7dtm-0nD_21mwt6Kp2Li4I85a0ACLJ2n9dq9VaNvLPKe3Get6IkzjTyZX_Ds1iqLs9_g3-dTIKZISY5tw8KMtYWHIShewgGl6kU09Lu7JlgySOBavAxNZO4YlsPFZdbCB5U3bm0DWK-LFUzJXZSHQ2Ne1ab-UVvXpjxP4Bf7gpM67468nq_DUstiFDWjmf35_tG72l6Iv8uwKyi43dLMFnV1GGRNDpn5Gzv7z_0M68ZAclHl7nVqvgQiBy_3No-9wzAhAbWZecrRUbiqf6NR76R2DjwBvfr49Re-aoNGnaiTP2V7JafHZoY75UQUdw"
+            }
+        ]
+    }
+}

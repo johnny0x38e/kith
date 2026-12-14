@@ -245,6 +245,14 @@ enum SessionCmd {
 
 #[derive(Subcommand)]
 enum AuthCmd {
+    /// Connect this daemon to your ChatGPT plan.
+    Login {
+        /// Print the sign-in link without opening the browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Revoke the ChatGPT session and clear local credentials.
+    Logout,
     /// Set or replace the owner login password (Argon2id).
     SetPassword {
         /// Read the password from standard input instead of prompting.
@@ -724,6 +732,47 @@ async fn main() -> ExitCode {
                         }
                     }
                 }
+                AuthCmd::Login { no_browser } => {
+                    let result = async {
+                        let start = client.start_chatgpt_login().await?;
+                        if no_browser || open::that(&start.url).is_err() {
+                            let port = start.port;
+                            println!(
+                                "{}\nssh -N -L {port}:127.0.0.1:{port} <host>\n{}",
+                                i18n.t(locale, "cli-plan-link"),
+                                start.url
+                            );
+                        } else {
+                            println!("{}", i18n.t(locale, "cli-plan-wait"));
+                        }
+                        client.finish_chatgpt_login(&start.id).await
+                    }
+                    .await;
+                    match result {
+                        Ok(_) => {
+                            println!("{}", i18n.t(locale, "plan-active"));
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => {
+                            eprintln!("{}", kith::localize_client_error(locale, &e));
+                            ExitCode::from(1)
+                        }
+                    }
+                }
+                AuthCmd::Logout => match client.logout_chatgpt().await {
+                    Ok(true) => {
+                        println!("{}", i18n.t(locale, "plan-signed-out"));
+                        ExitCode::SUCCESS
+                    }
+                    Ok(false) => {
+                        eprintln!("{}", i18n.t(locale, "plan-revoke-failed"));
+                        ExitCode::from(1)
+                    }
+                    Err(e) => {
+                        eprintln!("{}", kith::localize_client_error(locale, &e));
+                        ExitCode::from(1)
+                    }
+                },
                 AuthCmd::ClearPassword => match client.clear_owner_password().await {
                     Ok(()) => {
                         println!("{}", i18n.t(locale, "cli-auth-password-cleared"));
