@@ -23,7 +23,7 @@
 
 ## 2026-12-15
 
-### K-185 界面重做 1：主题 JSON 与 token 模块
+### K-185 界面重做 1：主题 JSON 与 token 模块（`6cbf617`）
 
 - 新增 `crates/kith-ui/assets/theme/kith.json`（`Kith Light` / `Kith Dark`），按 [design.md](../design.md) 的语义色映射；`shadow` 关闭，其余 gpui-kit 键按语义色推导，推导值记在 design.md 的「实现时暂定」。
 - 新增 `crates/kith-ui/src/theme/tokens.rs`：层色、弱文字、弱边框、覆盖色、尺寸、间距和文字样式；视图通过 `KithTheme::kit()` 和 `KithTextStyle` 取值。
