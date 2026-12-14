@@ -13,7 +13,7 @@
 
 **下一步**（顺序见 [ROADMAP §2.6](ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）
 
-1. K-177 已在本地分支完成。下一项是 K-182（OpenAI OAuth），先读 architecture §10.2 末尾的登录说明，再做 Responses 适配器。K-163、K-164 排在 K-182 之后。
+1. K-177 和 K-182（OpenAI ChatGPT OAuth 与 Responses 适配器）已在本地分支完成。下一项是 K-163（OpenRouter）和 K-164（OpenCode Zen / Go）。
 2. 沙箱后续：K-180（插件与 MCP 子进程）、K-181（Windows 网络强制）；K-179（后台 shell）要走同一套沙箱。K-163、K-164 之后是 K-150、K-154。K-158g、K-061、K-070 排期靠后。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
@@ -21,6 +21,12 @@
 ---
 
 ## 2026-12-14
+
+### K-182 OpenAI ChatGPT OAuth 与 Responses 适配器（`027d7e5`）
+
+- 按 OpenAI 官方「Sign in with ChatGPT」开源应用规范实现了 PKCE 公开客户端动态注册、本机回调监听、JWKS 验签、`GET /v1/models` 订阅模型发现、带文件锁的自动续期（含 401 强制刷新重试）与登出撤销；凭据保存在 `openai-oauth.json`（0600），客户端不接触令牌。
+- 在 `kith-core` 新增无状态 Responses API 适配器（`store = false`、命名空间工具调用、推理摘要与加密推理块同源回放、上下文超限映射）；桌面设置页与 `kith auth login [--no-browser]` / `logout` 接入登录流程，Web 设置页显示订阅状态并支持退出登录，`kith doctor` 识别 OAuth 凭据。登出后不静默回退到 `OPENAI_API_KEY`。
+- Ubuntu 上通过全套检查（`fmt-check`、`lint`、`test`、`check-desktop`、`check-wasm`）。所有 OAuth 与 Responses 流程用离线模拟服务验证，未调用线上账号。
 
 ### K-177 思考模式与模型目录（`e409a7e`）
 
