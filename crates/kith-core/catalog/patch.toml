@@ -1,0 +1,22 @@
+[anthropic.claude-sonnet-4-5]
+protocol = "messages"
+context_window = 200000
+max_output = 64000
+images = true
+tools = true
+reasoning = { kind = "budget", min = 1024, max = 63999, default = 2048 }
+
+[anthropic.claude-opus-4-5]
+base = { provider = "anthropic", model = "claude-sonnet-4-5" }
+
+[anthropic.claude-haiku-4-5]
+base = { provider = "anthropic", model = "claude-sonnet-4-5" }
+
+[deepseek.deepseek-flash]
+reasoning = { kind = "effort", levels = ["none", "low", "high", "max"], default = "high" }
+
+[deepseek.deepseek-v4-flash]
+reasoning = { kind = "effort", levels = ["none", "low", "high", "max"], default = "high" }
+
+[deepseek.deepseek-v4-pro]
+reasoning = { kind = "effort", levels = ["none", "low", "high", "max"], default = "high" }

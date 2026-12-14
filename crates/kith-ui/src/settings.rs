@@ -23,6 +23,7 @@ pub(super) struct SettingsPage {
     provider: String,
     provider_model: Entity<InputState>,
     models_open: bool,
+    editing: Option<(String, String, Entity<InputState>, Entity<InputState>)>,
     pub(super) api_key: Entity<InputState>,
     pub(super) provider_message: Option<String>,
     pub(super) device_label: Entity<InputState>,
@@ -232,6 +233,7 @@ impl AppView {
             provider,
             provider_model,
             models_open: false,
+            editing: None,
             api_key,
             provider_message: None,
             device_label,
@@ -438,6 +440,7 @@ impl AppView {
                         if let Some(page) = &mut this.settings {
                             page.provider = id.clone();
                             page.models_open = false;
+                            page.editing = None;
                             page.provider_model.update(cx, |state, cx| state.set_value(model.clone(), window, cx));
                         }
                         if needs_models {
@@ -450,9 +453,7 @@ impl AppView {
 
         let selected_provider = self.providers.providers.iter().find(|option| option.id == page.provider);
         let mut model_picker = v_flex().gap_1();
-        if let Some(option) = selected_provider
-            && option.kind == "aggregator"
-        {
+        if let Some(option) = selected_provider {
             let id = option.id.clone();
             model_picker = model_picker.child(
                 h_flex()
@@ -465,30 +466,105 @@ impl AppView {
                             cx.notify();
                         },
                     )))
-                    .child(Button::new("refresh-provider-models").small().label(t("settings-model-refresh")).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id.clone())).is_err()
-                                && let Some(page) = &mut this.settings
-                            {
-                                page.provider_message = Some(t("settings-link-closed").to_string());
-                            }
-                            cx.notify();
-                        }),
-                    )),
+                    .when(option.kind == "aggregator", |row| {
+                        row.child(
+                            Button::new("refresh-provider-models").small().label(t("settings-model-refresh")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id.clone())).is_err()
+                                        && let Some(page) = &mut this.settings
+                                    {
+                                        page.provider_message = Some(t("settings-link-closed").to_string());
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
             );
             if page.models_open {
                 let mut list = v_flex().gap_1();
                 for (index, model) in option.models.iter().enumerate() {
                     let id = model.id.clone();
                     let label = format!("{} · {}", model.id, model.protocol.as_deref().unwrap_or("chat"));
-                    list = list.child(Button::new(("model-choice", index)).small().label(label).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if let Some(page) = &mut this.settings {
+                    let provider = option.id.clone();
+                    let enabled = self.owner_config.model.enabled(&provider, &id, option.kind != "aggregator");
+                    let key = (provider.clone(), id.clone());
+                    let toggle = Button::new(("enable-model", index))
+                        .small()
+                        .selected(enabled)
+                        .label(t("model-enabled"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.owner_config.model.options_mut(&key.0, &key.1).enabled = Some(!enabled);
+                            this.save_owner_config(false, cx);
+                            cx.notify();
+                        }));
+                    let mut line = h_flex().flex_wrap().gap_1().child(toggle);
+                    if enabled {
+                        let key = (provider.clone(), id.clone());
+                        let context = model.context_window.to_string();
+                        let output = model.max_output.to_string();
+                        line = line.child(Button::new(("limits", index)).small().label(t("model-limits")).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let opts =
+                                    this.owner_config.model.overrides.get(&key.0).and_then(|models| models.get(&key.1));
+                                let context_input = cx.new(|cx| {
+                                    InputState::new(window, cx).placeholder(context.clone()).default_value(
+                                        opts.and_then(|o| o.context_window).map(|n| n.to_string()).unwrap_or_default(),
+                                    )
+                                });
+                                let output_input = cx.new(|cx| {
+                                    InputState::new(window, cx).placeholder(output.clone()).default_value(
+                                        opts.and_then(|o| o.max_output).map(|n| n.to_string()).unwrap_or_default(),
+                                    )
+                                });
+                                if let Some(page) = &mut this.settings {
+                                    page.editing = Some((key.0.clone(), key.1.clone(), context_input, output_input));
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    if enabled {
+                        let key = (provider.clone(), id.clone());
+                        let overridden = self
+                            .owner_config
+                            .model
+                            .overrides
+                            .get(&provider)
+                            .and_then(|models| models.get(&id))
+                            .and_then(|m| m.reasoning.as_ref());
+                        let label = match overridden {
+                            None => "model-auto",
+                            Some(kith_protocol::reasoning::ReasoningOverride::Enabled(false)) => "model-off",
+                            Some(_) => "model-on",
+                        };
+                        line = line.child(
+                            Button::new(("reasoning-override", index))
+                                .small()
+                                .label(format!("{} · {}", t("model-thinking"), t(label)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    use kith_protocol::reasoning::ReasoningOverride;
+                                    let opts = this.owner_config.model.options_mut(&key.0, &key.1);
+                                    opts.reasoning = match opts.reasoning {
+                                        None => Some(ReasoningOverride::Enabled(true)),
+                                        Some(ReasoningOverride::Enabled(true)) => {
+                                            Some(ReasoningOverride::Enabled(false))
+                                        }
+                                        _ => None,
+                                    };
+                                    this.save_owner_config(false, cx);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    list = list.child(line.child(Button::new(("model-choice", index)).small().label(label).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            if enabled && let Some(page) = &mut this.settings {
                                 page.provider_model.update(cx, |state, cx| state.set_value(id.clone(), window, cx));
                                 page.models_open = false;
                             }
                             cx.notify();
-                        },
+                        }),
                     )));
                 }
                 model_picker =
@@ -496,6 +572,63 @@ impl AppView {
             }
         }
 
+        if let Some((provider, model, context, output)) = &page.editing {
+            let key = (provider.clone(), model.clone());
+            let fast = self
+                .owner_config
+                .model
+                .overrides
+                .get(provider)
+                .and_then(|items| items.get(model))
+                .and_then(|opts| opts.fast);
+            let fast_label = match fast {
+                None => "model-auto",
+                Some(true) => "model-on",
+                Some(false) => "model-off",
+            };
+            model_picker = model_picker
+                .child(model.clone())
+                .child(t("model-context"))
+                .child(Input::new(context))
+                .child(t("model-output"))
+                .child(Input::new(output))
+                .child(Button::new("model-fast").small().label(format!("Fast · {}", t(fast_label))).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.owner_config.model.options_mut(&key.0, &key.1).fast = match fast {
+                            None => Some(true),
+                            Some(true) => Some(false),
+                            Some(false) => None,
+                        };
+                        this.save_owner_config(false, cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(Button::new("apply-model").small().label(t("model-apply")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let Some(page) = &mut this.settings else { return };
+                        let Some((provider, model, context, output)) = &page.editing else { return };
+                        let parse = |input: &Entity<InputState>| {
+                            let s = input.read(cx).value();
+                            if s.trim().is_empty() {
+                                Some(None)
+                            } else {
+                                s.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some)
+                            }
+                        };
+                        if let (Some(context_window), Some(max_output)) = (parse(context), parse(output)) {
+                            let opts = this.owner_config.model.options_mut(provider, model);
+                            opts.context_window = context_window;
+                            opts.max_output = max_output;
+                            page.editing = None;
+                            page.provider_message = None;
+                            this.save_owner_config(false, cx);
+                        } else {
+                            page.provider_message = Some(t("model-invalid-limit").to_string());
+                        }
+                        cx.notify();
+                    },
+                )));
+        }
         let tab = page.tab;
         let general = tab == SettingsTab::General;
         let model_tab = tab == SettingsTab::Model;

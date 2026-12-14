@@ -6,6 +6,7 @@
 pub mod aggregator;
 pub mod anthropic;
 pub mod cassette;
+pub mod catalog;
 pub mod deepseek;
 pub mod fake;
 pub mod openai_compat;
@@ -34,29 +35,10 @@ pub struct ModelInfo {
     pub id: String,
     pub context_window: u32,
     pub max_output: u32,
-    pub supports_tools: bool,
-    pub supports_images: bool,
-    pub supports_thinking: bool,
+    pub capabilities: kith_protocol::reasoning::Capabilities,
 }
 
-/// Reasoning effort requested from the model. Adapters map it onto what the vendor accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningEffort {
-    Low,
-    High,
-    Max,
-}
-
-/// Whether (and how hard) the model should think. Not every model supports it; unsupported
-/// settings are ignored by the adapter rather than rejected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThinkingMode {
-    /// Send nothing; the vendor default applies (DeepSeek: thinking on, effort `high`).
-    #[default]
-    ProviderDefault,
-    Off,
-    Effort(ReasoningEffort),
-}
+pub use kith_protocol::reasoning::{ReasoningEffort, ThinkingMode};
 
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
@@ -144,9 +126,7 @@ impl Provider for MockProvider {
             id: "mock-1".into(),
             context_window: self.window,
             max_output: 4096,
-            supports_tools: true,
-            supports_images: false,
-            supports_thinking: false,
+            capabilities: Default::default(),
         }]
     }
 

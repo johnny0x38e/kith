@@ -163,10 +163,15 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
         }],
         max_tokens: 4096,
         temperature: Some(0.5),
-        thinking: ThinkingMode::Effort(ReasoningEffort::Low),
+        thinking: ThinkingMode::Budget(2048),
         end_user: Some("u1".into()),
     };
 
+    let mut adaptive = req.clone();
+    adaptive.thinking = ThinkingMode::Effort(ReasoningEffort::Xhigh);
+    let mapped = request::build_body(&adaptive, "anthropic");
+    assert_eq!(mapped["output_config"]["effort"], "xhigh");
+    assert_eq!(mapped["thinking"]["type"], "adaptive");
     let body = request::build_body(&req, "anthropic");
     assert_eq!(body["model"], "claude-sonnet-4-5");
     assert_eq!(

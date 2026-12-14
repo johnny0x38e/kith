@@ -13,36 +13,32 @@ pub struct Persona {
     pub system_prompt: String,
 }
 
-/// Thinking/reasoning preference, mapped onto the provider's own knob by the adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingSetting {
-    #[default]
-    Default,
-    Off,
-    Low,
-    High,
-    Max,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelPrefs {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub overrides:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::reasoning::ModelOptions>>,
     /// `provider/model`, e.g. `deepseek/deepseek-flash`. `None` leaves the model unspecified.
     #[serde(default)]
+    #[serde(with = "crate::provider::identity")]
     pub default: Option<String>,
     /// Optional `provider/model` (or bare model id) used for compaction summaries and
     /// `PreCompact` memory extraction. `None` = reuse the session's active model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::provider::identity")]
     pub compaction_model: Option<String>,
     /// Optional cheap `provider/model` used to title new sessions. Titles fall back to the first
     /// user sentence when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::provider::identity")]
     pub title_model: Option<String>,
     /// Optional classifier `provider/model`. When absent, use the session's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "crate::provider::identity")]
     pub classifier_model: Option<String>,
-    #[serde(default)]
-    pub thinking: ThinkingSetting,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub thinking:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, crate::reasoning::ThinkingMode>>,
 }
 
 /// Optional caps applied when a session is created.
@@ -253,6 +249,30 @@ impl MemoryPrefs {
     /// Project layer follows `memory_enabled`. Global layer follows `use_global`, or this switch when unset.
     pub fn layers(self, memory_enabled: bool, use_global: Option<bool>) -> crate::memory::MemoryLayers {
         crate::memory::MemoryLayers { project: memory_enabled, global: use_global.unwrap_or(self.global) }
+    }
+}
+
+impl ModelPrefs {
+    pub fn enabled(&self, provider: &str, model: &str, default: bool) -> bool {
+        self.overrides.get(provider).and_then(|items| items.get(model)).and_then(|m| m.enabled).unwrap_or(default)
+    }
+
+    pub fn options_mut(&mut self, provider: &str, model: &str) -> &mut crate::reasoning::ModelOptions {
+        self.overrides.entry(provider.into()).or_default().entry(model.into()).or_default()
+    }
+
+    pub fn choice(
+        &self,
+        provider: &str,
+        model: &str,
+        reasoning: Option<&crate::reasoning::Reasoning>,
+    ) -> crate::reasoning::ThinkingMode {
+        self.thinking
+            .get(provider)
+            .and_then(|items| items.get(model))
+            .copied()
+            .filter(|mode| reasoning.is_some_and(|desc| desc.accepts(*mode)))
+            .unwrap_or_default()
     }
 }
 

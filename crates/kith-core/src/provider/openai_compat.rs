@@ -93,12 +93,18 @@ impl fmt::Debug for CompatConfig {
 pub struct OpenAiCompatProvider {
     cfg: CompatConfig,
     client: reqwest::Client,
+    options: std::collections::BTreeMap<String, super::registry::ModelOverride>,
     headers: Vec<(String, String)>,
 }
 
 impl OpenAiCompatProvider {
     pub fn new(cfg: CompatConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), headers: Vec::new() }
+        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default() }
+    }
+
+    pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
+        self.options = options;
+        self
     }
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
@@ -122,11 +128,29 @@ impl Provider for OpenAiCompatProvider {
     }
 
     fn models(&self) -> Vec<ModelInfo> {
-        self.cfg.models.clone()
+        let mut models = self.cfg.models.clone();
+        for (id, opts) in &self.options {
+            let mut item = super::catalog::lookup(&self.cfg.id, id);
+            item.apply(&opts.options, kith_protocol::reasoning::Source::User);
+            models.retain(|m| &m.id != id);
+            models.push(item.info);
+        }
+        models
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        let body = request::build_body(&self.cfg, &req);
+        let mut body =
+            if self.options.get(&req.model).is_some_and(|opts| opts.compatibility.contains_key("reasoning_field")) {
+                let mut config = self.cfg.clone();
+                config.quirks.reasoning_replay = ReasoningReplay::WhenToolsPresent;
+                config.quirks.thinking_default_on = true;
+                request::build_body(&config, &req)
+            } else {
+                request::build_body(&self.cfg, &req)
+            };
+        if let Some(opts) = self.options.get(&req.model) {
+            opts.apply_body(&mut body);
+        }
         let mut http = self.client.post(self.url()).json(&body);
         if let Some(key) = &self.cfg.api_key {
             http = http.bearer_auth(key);

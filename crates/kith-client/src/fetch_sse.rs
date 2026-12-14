@@ -79,6 +79,18 @@ impl FetchSse {
         self.json("GET", "/v1/config", None).await
     }
 
+    pub async fn select_model(&self, session: &SessionId, provider: &str, model: &str) -> Result<(), ClientError> {
+        self.request(
+            "PATCH",
+            &format!("/v1/sessions/{session}"),
+            Some(json!({ "provider": provider, "model": model })),
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn rename_session(&self, session: &SessionId, title: &str) -> Result<(), ClientError> {
         self.request("PATCH", &format!("/v1/sessions/{session}"), Some(json!({ "title": title })), None, None).await?;
         Ok(())

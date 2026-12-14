@@ -6,9 +6,7 @@
       "id": "deepseek-flash",
       "context_window": 1000000,
       "max_output": 393216,
-      "supports_tools": true,
-      "supports_images": true,
-      "supports_thinking": true
+      "capabilities": {}
     }
   ],
   "exchanges": [

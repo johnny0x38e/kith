@@ -133,9 +133,7 @@ impl Provider for FakeProvider {
             id: "mock-1".into(),
             context_window: self.window,
             max_output: 4096,
-            supports_tools: true,
-            supports_images: false,
-            supports_thinking: false,
+            capabilities: Default::default(),
         }]
     }
 

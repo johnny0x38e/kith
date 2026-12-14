@@ -1,0 +1,49 @@
+generated_from = "models.dev fe1b7f3e0293beed1b8aa896874b99050f3a7fe1 2026-12-14"
+
+[deepseek-flash]
+context_window = 1048576
+images = true
+max_output = 393216
+protocol = "chat"
+tools = true
+
+[deepseek-flash.reasoning]
+default = "high"
+kind = "effort"
+levels = ["none", "low", "high", "max"]
+
+[deepseek-v4-flash]
+context_window = 1048576
+images = true
+max_output = 393216
+protocol = "chat"
+tools = true
+
+[deepseek-v4-flash.reasoning]
+default = "high"
+kind = "effort"
+levels = ["none", "low", "high", "max"]
+
+[deepseek-v4-flash-vision-exp]
+context_window = 1048576
+images = true
+max_output = 393216
+protocol = "chat"
+tools = true
+
+[deepseek-v4-flash-vision-exp.reasoning]
+default = "high"
+kind = "effort"
+levels = ["none", "low", "high", "max"]
+
+[deepseek-v4-pro]
+context_window = 1048576
+images = false
+max_output = 393216
+protocol = "chat"
+tools = true
+
+[deepseek-v4-pro.reasoning]
+default = "high"
+kind = "effort"
+levels = ["none", "low", "high", "max"]

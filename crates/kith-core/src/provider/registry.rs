@@ -35,6 +35,59 @@ pub enum ProviderKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
     pub protocol: ModelProtocol,
+    #[serde(flatten)]
+    pub options: kith_protocol::reasoning::ModelOptions,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compatibility: BTreeMap<String, String>,
+}
+
+impl ModelOverride {
+    pub fn apply_body(&self, body: &mut serde_json::Value) {
+        let Some(fields) = body.as_object_mut() else { return };
+        if let Some(field) = self.compatibility.get("max_tokens_field")
+            && let Some(n) = fields.remove("max_tokens")
+        {
+            fields.insert(field.clone(), n);
+        }
+        if let Some(field) = self.compatibility.get("reasoning_field")
+            && let Some(messages) = fields.get_mut("messages").and_then(serde_json::Value::as_array_mut)
+        {
+            for msg in messages.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+                if let Some(reasoning) = msg.remove("reasoning_content") {
+                    msg.insert(field.clone(), reasoning);
+                }
+            }
+        }
+        for (key, value) in &self.extra_body {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+pub fn normalize_base_url(raw: &str) -> Result<String, ProviderError> {
+    let invalid = || ProviderError::Other("invalid provider base_url".into());
+    let raw = raw.trim();
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return Err(invalid());
+    }
+    let authority = raw.split_once("://").ok_or_else(invalid)?.1.split('/').next().unwrap_or_default();
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    if authority.is_empty() || authority.contains('@') || url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid());
+    }
+    let host = url.host_str().ok_or_else(invalid)?;
+    let local = host == "localhost"
+        || match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+            Err(_) => false,
+        };
+    if !(url.scheme() == "https" || url.scheme() == "http" && local) {
+        return Err(invalid());
+    }
+    Ok(url.as_str().strip_suffix('/').unwrap_or(url.as_str()).into())
 }
 
 fn default_require_api_key() -> bool {
@@ -69,6 +122,7 @@ pub struct ProviderEntryConfig {
 pub struct ProvidersConfig {
     /// Default `provider/model` spec (e.g. `deepseek/deepseek-flash`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(with = "kith_protocol::provider::identity")]
     pub default: Option<String>,
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderEntryConfig>,
@@ -76,7 +130,12 @@ pub struct ProvidersConfig {
 
 impl ProvidersConfig {
     pub fn from_toml(text: &str) -> Result<Self, ProviderError> {
-        toml::from_str(text).map_err(|e| ProviderError::Other(format!("invalid providers config: {e}")))
+        let mut cfg: Self =
+            toml::from_str(text).map_err(|e| ProviderError::Other(format!("invalid providers config: {e}")))?;
+        for entry in cfg.providers.values_mut() {
+            entry.base_url = entry.base_url.as_deref().map(normalize_base_url).transpose()?;
+        }
+        Ok(cfg)
     }
 
     /// Auto-discover configured providers from process environment variables (`DEEPSEEK_API_KEY`,
@@ -239,6 +298,20 @@ impl ProviderRegistry {
 
         let mut providers: BTreeMap<String, Arc<dyn Provider>> = BTreeMap::new();
         for (name, entry) in &cfg.providers {
+            if name.is_empty() || name.contains('/') || name.contains(char::is_whitespace) {
+                return Err(ProviderError::Other("invalid provider id".into()));
+            }
+            for (id, config) in &entry.models {
+                if !kith_protocol::provider::is_valid_model_id(id)
+                    || matches!(
+                        (entry.kind, config.protocol),
+                        (ProviderKind::Anthropic, ModelProtocol::Chat)
+                            | (ProviderKind::OpenaiCompat | ProviderKind::Deepseek, ModelProtocol::Messages)
+                    )
+                {
+                    return Err(ProviderError::Other(format!("invalid model or protocol for {name}/{id}")));
+                }
+            }
             let provider = build_provider(name, entry, &env, cache)?;
             providers.insert(name.clone(), provider);
         }
@@ -331,6 +404,7 @@ fn build_provider<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
+    let base_url = entry.base_url.as_deref().map(normalize_base_url).transpose()?;
     let key_env = entry.api_key_env.as_deref().unwrap_or(match entry.kind {
         ProviderKind::Anthropic => anthropic::API_KEY_ENV,
         ProviderKind::Deepseek => deepseek::API_KEY_ENV,
@@ -345,20 +419,20 @@ where
     match entry.kind {
         ProviderKind::Anthropic => {
             let key = api_key.unwrap_or_default();
-            let mut cfg = anthropic::config(key, entry.base_url.clone());
+            let mut cfg = anthropic::config(key, base_url);
             cfg.id = name.to_string();
-            Ok(Arc::new(AnthropicProvider::new(cfg)))
+            Ok(Arc::new(AnthropicProvider::new(cfg).with_options(entry.models.clone())))
         }
         ProviderKind::Deepseek => {
-            let mut cfg = deepseek::config(api_key, entry.base_url.clone());
+            let mut cfg = deepseek::config(api_key, base_url);
             cfg.id = name.to_string();
-            Ok(Arc::new(OpenAiCompatProvider::new(cfg)))
+            Ok(Arc::new(OpenAiCompatProvider::new(cfg).with_options(entry.models.clone())))
         }
         ProviderKind::OpenaiCompat => {
-            let base_url = entry.base_url.clone().unwrap_or_else(|| OPENAI_BASE_URL.into());
+            let base_url = base_url.unwrap_or_else(|| OPENAI_BASE_URL.into());
             let cfg =
                 CompatConfig { id: name.to_string(), base_url, api_key, models: Vec::new(), quirks: Quirks::generic() };
-            Ok(Arc::new(OpenAiCompatProvider::new(cfg)))
+            Ok(Arc::new(OpenAiCompatProvider::new(cfg).with_options(entry.models.clone())))
         }
         ProviderKind::Aggregator => {
             let preset = entry
@@ -369,12 +443,13 @@ where
             if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 return Err(ProviderError::Other(format!("invalid provider id `{name}`")));
             }
-            let base = entry.base_url.clone().unwrap_or_else(|| preset.base_url.into());
+            let base = base_url.unwrap_or_else(|| preset.base_url.into());
             let overrides = entry.models.iter().map(|(id, entry)| (id.clone(), entry.protocol)).collect();
             let cache_path = cache.map(|path| path.join(format!("models-{name}.json")));
             let headers = preset.extra_headers.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
             Ok(Arc::new(
                 AggregatorProvider::new(name.into(), base, api_key.unwrap_or_default(), overrides, cache_path)
+                    .with_options(entry.models.clone())
                     .with_headers(headers)
                     .with_messages_bearer_auth(preset.messages_bearer_auth),
             ))
@@ -386,6 +461,24 @@ where
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn validates_provider_urls() {
+        assert_eq!(normalize_base_url(" HTTPS://EXAMPLE.COM/v1// ").unwrap(), "https://example.com/v1/");
+        for valid in ["http://[::1]:1234", "http://192.168.1.1", "http://localhost"] {
+            assert!(normalize_base_url(valid).is_ok());
+        }
+        for bad in [
+            "http://example.com",
+            "https://a:b@host",
+            "https://host/?q",
+            "https://host/#a",
+            "https://h ost",
+            "ftp://localhost",
+        ] {
+            assert!(normalize_base_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn model_spec_splits_at_the_first_slash() {
@@ -400,7 +493,7 @@ mod tests {
     fn aggregator_config_reads_preset_and_model_overrides() {
         let cfg = ProvidersConfig::from_toml(
             r#"
-            default = "commandcode/claude-model"
+            default = { provider = "commandcode", model = "claude-model" }
             [providers.commandcode]
             kind = "aggregator"
             preset = "commandcode"
@@ -457,7 +550,7 @@ mod tests {
     #[test]
     fn toml_config_supports_keyless_local_openai_compat_and_rejects_missing_required_key() {
         let toml_text = r#"
-default = "ollama/qwen2.5-coder"
+default = { provider = "ollama", model = "qwen2.5-coder" }
 
 [providers.ollama]
 kind = "openai_compat"

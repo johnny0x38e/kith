@@ -1,0 +1,173 @@
+generated_from = "models.dev fe1b7f3e0293beed1b8aa896874b99050f3a7fe1 2026-12-14"
+
+[claude-fable-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-fable-5.reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[claude-fable-5-1]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-fable-5-1.reasoning]
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[claude-fable-5-2]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-fable-5-2.reasoning]
+default = "high"
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[claude-haiku-4-5]
+context_window = 200000
+images = true
+max_output = 64000
+protocol = "messages"
+tools = true
+
+[claude-haiku-4-5-20251001]
+context_window = 200000
+images = true
+max_output = 64000
+protocol = "messages"
+tools = true
+
+[claude-haiku-5-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-haiku-5-5.reasoning]
+default = "medium"
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[claude-opus-4-5]
+context_window = 200000
+images = true
+max_output = 64000
+protocol = "messages"
+tools = true
+
+[claude-opus-4-5.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high"]
+
+[claude-opus-4-5-20251101]
+context_window = 200000
+images = true
+max_output = 64000
+protocol = "messages"
+tools = true
+
+[claude-opus-4-5-20251101.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high"]
+
+[claude-opus-4-6]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-opus-4-6.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "max"]
+
+[claude-opus-4-7]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-opus-4-7.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[claude-opus-4-8]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-opus-4-8.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[claude-opus-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-opus-5.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[claude-opus-5-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-opus-5-5.reasoning]
+default = "medium"
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]
+
+[claude-sonnet-4-6]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-sonnet-4-6.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "max"]
+
+[claude-sonnet-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-sonnet-5.reasoning]
+kind = "effort"
+levels = ["none", "low", "medium", "high", "xhigh", "max"]
+
+[claude-sonnet-5-5]
+context_window = 1000000
+images = true
+max_output = 128000
+protocol = "messages"
+tools = true
+
+[claude-sonnet-5-5.reasoning]
+default = "high"
+kind = "effort"
+levels = ["low", "medium", "high", "xhigh", "max"]

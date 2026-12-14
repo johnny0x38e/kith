@@ -43,7 +43,8 @@ pub fn sanitize_end_user(id: &str) -> String {
 pub fn thinking_enabled(cfg: &CompatConfig, req: &ChatRequest) -> bool {
     match req.thinking {
         ThinkingMode::Off => false,
-        ThinkingMode::Effort(_) => cfg.quirks.thinking_param,
+        ThinkingMode::Effort(ReasoningEffort::None) => false,
+        ThinkingMode::On | ThinkingMode::Budget(_) | ThinkingMode::Effort(_) => true,
         ThinkingMode::ProviderDefault => cfg.quirks.thinking_default_on,
     }
 }
@@ -69,7 +70,8 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
         .models
         .iter()
         .find(|m| m.id == req.model)
-        .map_or(req.max_tokens, |m| req.max_tokens.min(m.max_output.max(1)));
+        .filter(|m| m.max_output > 0)
+        .map_or(req.max_tokens, |m| req.max_tokens.min(m.max_output));
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
     body.insert("messages".into(), Value::Array(messages));
@@ -93,30 +95,27 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
     }
     if cfg.quirks.thinking_param {
         match req.thinking {
-            ThinkingMode::ProviderDefault => {}
-            ThinkingMode::Off => {
+            ThinkingMode::ProviderDefault | ThinkingMode::Budget(_) => {}
+            ThinkingMode::On => {
+                body.insert("thinking".into(), json!({"type":"enabled"}));
+            }
+            ThinkingMode::Off | ThinkingMode::Effort(ReasoningEffort::None) => {
                 body.insert("thinking".into(), json!({"type": "disabled"}));
             }
             ThinkingMode::Effort(e) => {
                 body.insert("thinking".into(), json!({"type": "enabled"}));
-                body.insert("reasoning_effort".into(), json!(effort_str(e)));
+                body.insert("reasoning_effort".into(), json!(e));
             }
         }
+    } else if req.thinking == ThinkingMode::On {
+        body.insert("thinking".into(), json!({"type":"enabled"}));
     } else if let ThinkingMode::Effort(e) = req.thinking {
-        body.insert("reasoning_effort".into(), json!(if e == ReasoningEffort::Max { "high" } else { effort_str(e) }));
+        body.insert("reasoning_effort".into(), json!(e));
     }
     if let (Some(field), Some(user)) = (cfg.quirks.end_user_field, &req.end_user) {
         body.insert(field.into(), json!(sanitize_end_user(user)));
     }
     Value::Object(body)
-}
-
-fn effort_str(e: ReasoningEffort) -> &'static str {
-    match e {
-        ReasoningEffort::Low => "low",
-        ReasoningEffort::High => "high",
-        ReasoningEffort::Max => "max",
-    }
 }
 
 fn convert_message(m: &Message, replay_origin: Option<(&str, &str)>, out: &mut Vec<Value>) {

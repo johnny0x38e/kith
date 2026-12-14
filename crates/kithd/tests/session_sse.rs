@@ -107,9 +107,7 @@ impl Provider for GatedProvider {
             id: "mock-1".into(),
             context_window: 100_000,
             max_output: 4096,
-            supports_tools: true,
-            supports_images: false,
-            supports_thinking: false,
+            capabilities: Default::default(),
         }]
     }
 

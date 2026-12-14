@@ -56,6 +56,26 @@ pub struct DiscoveredModel {
     pub context_length: u32,
     #[serde(default)]
     pub supported_endpoints: Vec<String>,
+    #[serde(default, deserialize_with = "read_capabilities")]
+    pub capabilities: kith_protocol::reasoning::ModelOptions,
+}
+
+fn read_capabilities<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<kith_protocol::reasoning::ModelOptions, D::Error> {
+    use kith_protocol::reasoning::{ModelOptions, ReasoningOverride};
+    let raw = serde_json::Value::deserialize(d)?;
+    let flag = |name: &str| raw[name].as_bool().or_else(|| raw[name]["supported"].as_bool());
+    let reasoning = serde_json::from_value(raw["reasoning"].clone())
+        .ok()
+        .or_else(|| flag("reasoning").map(ReasoningOverride::Enabled));
+    Ok(ModelOptions {
+        tools: flag("tools"),
+        images: flag("images"),
+        fast: flag("fast"),
+        reasoning,
+        ..Default::default()
+    })
 }
 
 #[derive(Deserialize)]
@@ -67,7 +87,29 @@ pub fn parse_models(data: &str) -> Result<Vec<DiscoveredModel>, serde_json::Erro
     serde_json::from_str::<ModelList>(data).map(|list| list.data)
 }
 
-pub fn select_protocol(
+pub fn resolve_model(provider: &str, model: &DiscoveredModel) -> super::catalog::Resolved {
+    let mut resolved = super::catalog::lookup(provider, &model.id);
+    resolved.apply(&model.capabilities, kith_protocol::reasoning::Source::Api);
+    if model.context_length > 0 {
+        resolved.info.context_window = model.context_length;
+    }
+    if !model.supported_endpoints.is_empty() {
+        resolved.protocol = Some(
+            if model.supported_endpoints.iter().any(|s| s == "/messages")
+                && !model.supported_endpoints.iter().any(|s| s == "/chat/completions")
+            {
+                "messages"
+            } else {
+                "chat"
+            }
+            .into(),
+        );
+    }
+    resolved
+}
+
+fn select_protocol(
+    provider: &str,
     model: &str,
     overrides: &BTreeMap<String, ModelProtocol>,
     discovered: &[DiscoveredModel],
@@ -75,13 +117,12 @@ pub fn select_protocol(
     if let Some(protocol) = overrides.get(model) {
         return *protocol;
     }
-    if let Some(info) = discovered.iter().find(|item| item.id == model)
-        && !info.supported_endpoints.iter().any(|endpoint| endpoint == "/chat/completions")
-        && info.supported_endpoints.iter().any(|endpoint| endpoint == "/messages")
-    {
-        return ModelProtocol::Messages;
-    }
-    ModelProtocol::Chat
+    let item = discovered
+        .iter()
+        .find(|m| m.id == model)
+        .map(|m| resolve_model(provider, m))
+        .unwrap_or_else(|| super::catalog::lookup(provider, model));
+    if item.protocol.as_deref() == Some("messages") { ModelProtocol::Messages } else { ModelProtocol::Chat }
 }
 
 /// Load cached model data even when it is stale; the caller can refresh it asynchronously.
@@ -139,6 +180,12 @@ impl AggregatorProvider {
         }
     }
 
+    pub fn with_options(mut self, options: BTreeMap<String, super::registry::ModelOverride>) -> Self {
+        self.messages = self.messages.with_options(options.clone());
+        self.chat = self.chat.with_options(options);
+        self
+    }
+
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.chat = self.chat.with_headers(headers.clone());
         self.messages = self.messages.with_headers(headers);
@@ -151,6 +198,13 @@ impl AggregatorProvider {
     }
 
     pub async fn refresh_models(&self, force: bool) -> Vec<DiscoveredModel> {
+        match self.try_refresh_models(force).await {
+            Ok(models) => models,
+            Err(_) => self.discovered.lock().await.clone(),
+        }
+    }
+
+    pub async fn try_refresh_models(&self, force: bool) -> Result<Vec<DiscoveredModel>, ProviderError> {
         let mut models = self.discovered.lock().await;
         if !force
             && let Some(path) = self.cache_path.as_deref()
@@ -158,28 +212,42 @@ impl AggregatorProvider {
             && let Some(cached) = read_model_cache(path)
         {
             *models = cached;
-            return models.clone();
+            return Ok(models.clone());
         }
-        let fetch = async {
-            let response = self.client.get(&self.models_url).send().await.ok()?;
-            if !response.status().is_success() {
-                return None;
-            }
-            response.text().await.ok()
-        };
-        if let Ok(Some(body)) = tokio::time::timeout(Duration::from_secs(10), fetch).await
-            && let Ok(fetched) = parse_models(&body)
-            && !fetched.is_empty()
+        let response = self
+            .client
+            .get(&self.models_url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| ProviderError::Transport("model discovery failed".into()))?;
+        if !response.status().is_success() {
+            return Err(discovery_error(response.status().as_u16()));
+        }
+        let body = response.text().await.map_err(|_| ProviderError::Transport("model list unavailable".into()))?;
+        let fetched = parse_models(&body).map_err(|_| ProviderError::Other("invalid model list".into()))?;
+        if fetched.is_empty() {
+            return Err(ProviderError::Other("empty model list".into()));
+        }
+        if let Some(path) = &self.cache_path
+            && let Some(parent) = path.parent()
         {
-            if let Some(path) = &self.cache_path
-                && let Some(parent) = path.parent()
-                && std::fs::create_dir_all(parent).is_ok()
-            {
-                let _ = std::fs::write(path, body);
-            }
-            *models = fetched;
+            std::fs::create_dir_all(parent)
+                .and_then(|_| std::fs::write(path, body))
+                .map_err(|e| ProviderError::Other(format!("model cache: {e}")))?;
         }
-        models.clone()
+        *models = fetched;
+        Ok(models.clone())
+    }
+}
+
+pub fn discovery_error(status: u16) -> ProviderError {
+    match status {
+        401 | 403 => ProviderError::Auth(format!("HTTP {status}")),
+        404 => ProviderError::Other("model endpoint not found (404)".into()),
+        429 => ProviderError::RateLimited(None),
+        500..=599 => ProviderError::Transport(format!("server error HTTP {status}")),
+        _ => ProviderError::Other(format!("HTTP {status}")),
     }
 }
 
@@ -195,21 +263,14 @@ impl Provider for AggregatorProvider {
             .and_then(read_model_cache)
             .unwrap_or_default()
             .into_iter()
-            .filter(|model| model.context_length > 0)
-            .map(|model| ModelInfo {
-                id: model.id,
-                context_window: model.context_length,
-                max_output: 0,
-                supports_tools: true,
-                supports_images: false,
-                supports_thinking: false,
-            })
+            .map(|model| resolve_model(&self.id, &model).info)
             .collect()
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
         let models = self.refresh_models(false).await;
-        match select_protocol(&req.model, &self.overrides, &models) {
+        let protocol = select_protocol(&self.id, &req.model, &self.overrides, &models);
+        match protocol {
             ModelProtocol::Chat => self.chat.stream(req).await,
             ModelProtocol::Messages => self.messages.stream(req).await,
         }
@@ -221,14 +282,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discovery_keeps_explicit_false_distinct_from_an_omitted_field() {
+        let models = parse_models(r#"{"data":[{"id":"a","capabilities":{"reasoning":{"supported":false},"tools":{"supported":true}}},{"id":"b","capabilities":null}]}"#).unwrap();
+        assert_eq!(models[0].capabilities.reasoning, Some(kith_protocol::reasoning::ReasoningOverride::Enabled(false)));
+        assert_eq!(models[0].capabilities.tools, Some(true));
+        assert!(models[1].capabilities.reasoning.is_none());
+    }
+
+    #[test]
+    fn model_errors_only_use_status() {
+        assert!(matches!(discovery_error(403), ProviderError::Auth(_)));
+        assert!(matches!(discovery_error(429), ProviderError::RateLimited(None)));
+        assert!(matches!(discovery_error(503), ProviderError::Transport(_)));
+        assert!(discovery_error(404).to_string().contains("endpoint"));
+    }
+
+    #[test]
     fn parses_real_model_list_and_selects_protocol_with_overrides() {
         let models = parse_models(include_str!("../../tests/fixtures/commandcode-models.json")).unwrap();
         assert!(models.iter().any(|model| model.id == "deepseek/deepseek-v4-flash"));
         let mut overrides = BTreeMap::new();
-        assert_eq!(select_protocol("claude-sonnet-4-6", &overrides, &models), ModelProtocol::Messages);
-        assert_eq!(select_protocol("deepseek/deepseek-v4-flash", &overrides, &models), ModelProtocol::Chat);
-        assert_eq!(select_protocol("unknown/model", &overrides, &models), ModelProtocol::Chat);
+        assert_eq!(select_protocol("commandcode", "claude-sonnet-4-6", &overrides, &models), ModelProtocol::Messages);
+        assert_eq!(
+            select_protocol("commandcode", "deepseek/deepseek-v4-flash", &overrides, &models),
+            ModelProtocol::Chat
+        );
+        assert_eq!(select_protocol("commandcode", "unknown/model", &overrides, &models), ModelProtocol::Chat);
         overrides.insert("claude-sonnet-4-6".into(), ModelProtocol::Chat);
-        assert_eq!(select_protocol("claude-sonnet-4-6", &overrides, &models), ModelProtocol::Chat);
+        assert_eq!(select_protocol("commandcode", "claude-sonnet-4-6", &overrides, &models), ModelProtocol::Chat);
     }
 }

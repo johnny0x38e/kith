@@ -127,6 +127,17 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn select_model(&self, session: &SessionId, provider: &str, model: &str) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.patch(self.url(&format!("/v1/sessions/{session}"))))
+            .json(&json!({ "provider": provider, "model": model }))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn rename_session(&self, session: &SessionId, title: &str) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.patch(self.url(&format!("/v1/sessions/{session}"))))

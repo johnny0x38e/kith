@@ -329,6 +329,102 @@ impl AppView {
             .child(column)
     }
 
+    fn model_controls(&self, spec: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        use kith_protocol::reasoning::{Reasoning, ThinkingMode};
+        let (provider, model) = spec.split_once('/').unwrap_or(("", spec));
+        let prefs = &self.owner_config.model;
+        let mut row = h_flex().flex_wrap().gap_1();
+        let mut list = v_flex().gap_1();
+        let mut index = 0usize;
+        for option in &self.providers.providers {
+            for item in &option.models {
+                if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
+                    continue;
+                }
+                if option.id == provider
+                    && item.id == model
+                    && let Some(desc) = item.capabilities.reasoning.value()
+                {
+                    let selected = prefs.choice(provider, model, Some(desc));
+                    let mut choices = vec![(ThinkingMode::ProviderDefault, t("model-default").to_string())];
+                    match desc {
+                        Reasoning::Toggle { .. } => choices.extend([
+                            (ThinkingMode::Off, t("model-off").to_string()),
+                            (ThinkingMode::On, t("model-on").to_string()),
+                        ]),
+                        Reasoning::Effort { levels, .. } => choices.extend(
+                            levels
+                                .choices()
+                                .iter()
+                                .map(|level| (ThinkingMode::Effort(*level), format!("{level:?}").to_lowercase())),
+                        ),
+                        Reasoning::Budget { min, max, default } => {
+                            choices.push((ThinkingMode::Off, t("model-off").to_string()));
+                            let mut values = vec![*min, *default, *max, 2048, 4096, 8192, 16384];
+                            if let ThinkingMode::Budget(n) = selected {
+                                values.push(n);
+                            }
+                            values.sort_unstable();
+                            values.dedup();
+                            choices.extend(
+                                values
+                                    .into_iter()
+                                    .filter(|n| (*min..=*max).contains(n))
+                                    .map(|n| (ThinkingMode::Budget(n), n.to_string())),
+                            );
+                        }
+                    }
+                    for (i, (choice, label)) in choices.into_iter().enumerate() {
+                        let key = (provider.to_owned(), model.to_owned());
+                        row = row.child(
+                            Button::new(("effort", i)).small().selected(choice == selected).label(label).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.owner_config
+                                        .model
+                                        .thinking
+                                        .entry(key.0.clone())
+                                        .or_default()
+                                        .insert(key.1.clone(), choice);
+                                    this.save_owner_config(false, cx);
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                    }
+                }
+                if self.models_open
+                    && option.has_key
+                    && let Some(session) = self.current_session()
+                {
+                    let id = session.id.clone();
+                    let key = (option.id.clone(), item.id.clone());
+                    list = list.child(
+                        Button::new(("session-model", index))
+                            .small()
+                            .selected(option.id == provider && item.id == model)
+                            .label(model_label(&item.id, &option.id))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.models_open = false;
+                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::SelectModel {
+                                    id: id.clone(),
+                                    provider: key.0.clone(),
+                                    model: key.1.clone(),
+                                });
+                                cx.notify();
+                            })),
+                    );
+                    index += 1;
+                }
+            }
+        }
+        v_flex()
+            .gap_1()
+            .when(self.models_open, |el| {
+                el.child(div().id("session-models").max_h(px(210.)).overflow_y_scroll().child(list))
+            })
+            .child(row)
+    }
+
     fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
@@ -359,6 +455,7 @@ impl AppView {
                 .border_color(theme.border)
                 .bg(theme.background)
                 .shadow_sm()
+                .child(self.model_controls(&model, cx))
                 .child(Textarea::new(&self.composer).bordered(false).appearance(false))
                 .child(
                     h_flex()
@@ -367,7 +464,15 @@ impl AppView {
                         .child(Button::new("attach").ghost().small().icon(IconName::Plus).tooltip(t("chat-attach")))
                         .child(div().flex_1())
                         .when(!model.is_empty(), |row| {
-                            row.child(div().text_xs().text_color(theme.muted_foreground).child(model))
+                            let (provider, id) = model.split_once('/').unwrap_or(("", &model));
+                            row.child(
+                                Button::new("choose-model").ghost().small().label(model_label(id, provider)).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.models_open = !this.models_open;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
                         })
                         .child(
                             Button::new("send")
@@ -380,6 +485,17 @@ impl AppView {
                 ),
         )
     }
+}
+
+fn model_label(model: &str, provider: &str) -> String {
+    let name = match provider {
+        "openai" => "OpenAI",
+        "commandcode" => "Command Code",
+        "deepseek" => "DeepSeek",
+        "anthropic" => "Anthropic",
+        other => other,
+    };
+    format!("{model} · {name}")
 }
 
 fn user_message(text: &str) -> impl IntoElement {

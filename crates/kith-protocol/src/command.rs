@@ -20,6 +20,7 @@ pub enum QueuedKind {
 pub enum ClientCommand {
     CreateSession {
         cwd: Option<String>,
+        #[serde(with = "crate::provider::identity")]
         model: Option<String>,
     },
     SendMessage {

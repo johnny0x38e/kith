@@ -76,9 +76,7 @@ impl Provider for GatedProvider {
             id: "mock-1".into(),
             context_window: 100_000,
             max_output: 4096,
-            supports_tools: true,
-            supports_images: false,
-            supports_thinking: false,
+            capabilities: Default::default(),
         }]
     }
 
@@ -629,12 +627,60 @@ async fn owner_memory_setting_controls_tools_and_prompt_injection() {
 }
 
 #[tokio::test]
+async fn thinking_is_resolved_again_for_each_turn() {
+    use kith_core::provider::{ProviderRegistry, ReasoningEffort, ThinkingMode};
+    let env = TestEnv::new();
+    let model = "vendor/model";
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::text("first"),
+        FakeOutcome::text("second"),
+        FakeOutcome::text("third"),
+    ]));
+    let mut config = SessionManagerConfig::with_providers(ProviderRegistry::single(provider.clone(), model));
+    config.default_cwd = env.work_dir.clone();
+    config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
+    let manager = SessionManager::new(env.store.clone(), config);
+    let session = manager.create_session(Default::default()).await.unwrap();
+    let path = env._tmp.path().join("config.toml");
+    for (index, capability) in
+        ["", r#"reasoning = { kind = "effort", levels = ["none","high"], default = "none" }"#, "reasoning = false"]
+            .into_iter()
+            .enumerate()
+    {
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+            [model.thinking.fake]
+            "vendor/model" = {{ effort = "high" }}
+            [model.overrides.fake."vendor/model"]
+            {capability}
+        "#
+            ),
+        )
+        .unwrap();
+        manager.send_message(&session.id, "hello".into()).await.unwrap();
+        manager.wait_idle(&session.id).await;
+        let req = &provider.requests()[index];
+        assert_eq!(req.model, model);
+        assert_eq!(
+            req.thinking,
+            if index == 1 { ThinkingMode::Effort(ReasoningEffort::High) } else { ThinkingMode::ProviderDefault }
+        );
+    }
+}
+
+#[tokio::test]
 async fn auto_classifier_uses_configured_provider_or_session_model() {
     use kith_core::provider::ProviderRegistry;
 
     for independent in [false, true] {
         let env = TestEnv::new();
-        let config = if independent { "[model]\nclassifier_model = \"cheap/reviewer\"\n" } else { "" };
+        let config = if independent {
+            "[model]\nclassifier_model = { provider = \"cheap\", model = \"reviewer\" }\n"
+        } else {
+            ""
+        };
         std::fs::write(env._tmp.path().join("config.toml"), config).unwrap();
         let mut main_script = vec![FakeOutcome::tool("c1", "write", json!({"path":"result.txt","content":"ok"}))];
         if !independent {
@@ -681,7 +727,7 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     let raw_store = Store::open(layout.db_path()).unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
-        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n",
+        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n",
     )
     .unwrap();
     let store = StoreHandle::spawn(raw_store).unwrap();
@@ -752,7 +798,7 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
         .unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
-        "[model]\ncompaction_model = \"cheap/mini-1\"\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\n",
+        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\n",
     )
     .unwrap();
     let meta2 = mgr.create_session(CreateSessionParams::default()).await.unwrap();

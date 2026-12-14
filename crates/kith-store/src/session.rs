@@ -126,9 +126,10 @@ impl Store {
     /// Replace the stored `provider/model` spec. Used when a session still says `unconfigured`
     /// after a real provider has been configured.
     pub fn set_session_model(&self, id: &SessionId, model: &str, now: i64) -> Result<()> {
+        let (provider, model) = model.split_once('/').map_or((None, model), |(p, m)| (Some(p), m));
         let n = self.conn.execute(
-            "UPDATE sessions SET model = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id.as_str(), model, now],
+            "UPDATE sessions SET model = ?2, updated_at = ?3, provider = ?4 WHERE id = ?1",
+            params![id.as_str(), model, now, provider],
         )?;
         if n == 0 {
             return Err(StoreError::NotFound("session"));

@@ -32,24 +32,7 @@ pub const MODEL_FLASH: &str = "deepseek-flash";
 pub const MODEL_PRO: &str = "deepseek-v4-pro";
 
 pub fn models() -> Vec<ModelInfo> {
-    vec![
-        ModelInfo {
-            id: MODEL_FLASH.into(),
-            context_window: 1_000_000,
-            max_output: 393_216,
-            supports_tools: true,
-            supports_images: true,
-            supports_thinking: true,
-        },
-        ModelInfo {
-            id: MODEL_PRO.into(),
-            context_window: 1_000_000,
-            max_output: 393_216,
-            supports_tools: true,
-            supports_images: false,
-            supports_thinking: true,
-        },
-    ]
+    [MODEL_FLASH, MODEL_PRO].into_iter().map(|id| super::catalog::lookup(PROVIDER_ID, id).info).collect()
 }
 
 pub fn config(api_key: Option<String>, base_url: Option<String>) -> CompatConfig {

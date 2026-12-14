@@ -373,3 +373,15 @@ settings-skill-scope-project = 项目
 settings-about-version = kithd { $version }
 settings-about-version-unknown = 无法取得版本
 settings-about-connected = 已连接 kithd
+
+model-default = 默认
+model-off = 关闭
+model-on = 开启
+model-enabled = 启用
+model-auto = 自动
+model-thinking = 思考
+model-limits = 上限
+model-context = 上下文 token 上限
+model-output = 输出 token 上限
+model-apply = 应用
+model-invalid-limit = 请输入正整数，留空则沿用目录值。
