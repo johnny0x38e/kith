@@ -10,6 +10,7 @@ use std::sync::Arc;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use gpui_kit::*;
+use kith_ui::theme::tokens;
 use wasm_bindgen::prelude::*;
 
 #[path = "../../kith-ui/src/spike.rs"]
@@ -132,7 +133,7 @@ thread_local! {
 }
 
 fn title_bar() -> TitleBar {
-    TitleBar::new().h(px(36.)).pt(px(1.))
+    TitleBar::new().h(px(tokens::TITLE_BAR_HEIGHT)).pt(px(1.))
 }
 
 /// Start the browser interface or the rendering spike.

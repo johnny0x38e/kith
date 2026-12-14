@@ -16,12 +16,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The desktop and web clients use a new light and dark theme built from the OpenCode Desktop palette, with Inter for interface and body text and JetBrains Mono for code, both bundled with the app.
 - The composer has one toolbar: attach, provider / model, reasoning effort, and send or stop. The model button opens a searchable picker grouped by provider, effort opens a menu, and the Default effort label stays hidden until the composer is hovered. The input uses the 10 px composer surface without a shadow.
 - The conversation uses a centered 744 px column with a full-width option. User messages sit in a right-aligned bubble, every tool call appears as a 28 px row in the transcript, edit and write calls show a file card with the inline diff, and thinking folds into the same kind of row. Approvals and questions render as layer-1 cards.
+- The title bar is 48 px on macOS and 44 px elsewhere and keeps only the sidebar toggle, the session title, and the side panel toggle. Search and theme switching live in the command palette and Settings. The sidebar defaults to 240 px, puts session actions in the right-click menu, and ends with a connection dot and the server name instead of the fixed avatar. Clicking the server name on desktop switches between local and the saved remote server or opens connection settings.
 
 ### 简体中文
 
 - 桌面端和 Web 端改用基于 OpenCode Desktop 调色板的新浅色、深色主题；界面和正文使用内置的 Inter，代码使用内置的 JetBrains Mono。
 - 输入框底部只留一排操作：附件、提供方 / 模型、推理强度和发送或停止。模型按钮打开按服务商分组、可搜索的选择框，推理强度打开菜单；档位为「默认」时文字先隐藏，鼠标移到输入框上才显示。输入框改成 10 像素圆角，不再用阴影。
 - 会话默认居中显示，列宽 744 像素，也可以切成全宽。用户消息在右侧气泡里，所有工具调用都回到会话流，显示为 28 像素高的行；edit 和 write 显示成带内嵌 diff 的文件卡片；思考过程折叠成同样的行。审批和提问用第 1 层底色的卡片。
+- 标题栏在 macOS 上高 48 像素，其他平台 44 像素，只留侧栏开关、会话标题和右侧面板开关；搜索和主题切换移到命令面板与设置。侧栏默认 240 像素宽，会话操作放进右键菜单，底部改成连接状态点和服务器名，去掉了固定头像。桌面端点击服务器名可在本机和已保存的远程服务之间切换，或打开连接设置。
 
 ## [v0.1.0-alpha.2] - 2026-12-14
 

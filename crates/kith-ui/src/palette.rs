@@ -1,6 +1,7 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::live::session_label;
+use crate::theme::tokens;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::*;
@@ -72,8 +73,8 @@ impl AppView {
             if let Some(group) = &slash_group {
                 command = command.group(group.clone());
             }
-            let command =
-                command.empty(|_, _, _| div().p_3().child(t("palette-empty"))).on_confirm(move |path, window, cx| {
+            let command = command.empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("palette-empty"))).on_confirm(
+                move |path, window, cx| {
                     let _ = view.update(cx, |view, cx| {
                         if !view.transcript.pending.is_empty() {
                             return;
@@ -102,7 +103,8 @@ impl AppView {
                             _ => {}
                         }
                     });
-                });
+                },
+            );
             dialog.title(t("toolbar-search")).child(command)
         });
         focus.focus(window, cx);

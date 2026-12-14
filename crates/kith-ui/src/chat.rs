@@ -9,14 +9,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, Theme, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::ToolCallId;
@@ -30,17 +27,39 @@ impl AppView {
         let show_link = !link.is_empty();
         let mut column = v_flex().size_full().min_w_0();
         if show_link {
-            let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().muted_foreground };
-            column = column.child(div().flex_none().px_4().py_1().text_xs().text_color(color).child(link));
+            let color = if self.link_is_error() { cx.theme().danger_foreground } else { cx.theme().muted_foreground };
+            column = column.child(
+                div()
+                    .flex_none()
+                    .px(px(tokens::SPACE_4))
+                    .py(px(tokens::SPACE_1))
+                    .text_ui_small()
+                    .text_color(color)
+                    .child(link),
+            );
         }
         if self.current.is_some() {
+            let session = self.current_session().cloned();
+            let mut controls = h_flex().gap(px(tokens::SPACE_1)).items_center();
+            if let Some(session) = &session {
+                controls = controls.child(Tag::secondary().small().child(t(mode_key(session.permission_mode)))).child(
+                    Button::new("work-mode")
+                        .ghost()
+                        .small()
+                        .label(t(work_mode_key(session.work_mode)))
+                        .tooltip(t("toolbar-work-mode"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_work_mode(cx))),
+                );
+            }
             column = column.child(
                 h_flex()
                     .flex_none()
                     .h(px(tokens::TAB_BAR_HEIGHT))
                     .px(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_2))
                     .items_center()
-                    .child(self.render_tab_bar(cx)),
+                    .child(div().flex_1().min_w_0().child(self.render_tab_bar(cx)))
+                    .child(controls),
             );
         }
         match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
@@ -274,81 +293,40 @@ impl AppView {
     }
 
     pub(super) fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let title = if self.settings.is_some() {
             t("sidebar-settings").to_string()
+        } else if self.session_actions.is_some() {
+            t("session-actions").to_string()
         } else {
             self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string())
         };
-        let mode = self.current_session().map(|session| session.permission_mode).unwrap_or(PermissionMode::Manual);
         let drawer_open = self.drawer_open;
-        let dark = theme.is_dark();
-
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_2()
-            .gap_2()
+            .px(px(tokens::SPACE_2))
+            .gap(px(tokens::SPACE_2))
             .items_center()
             .child(
                 Button::new("sidebar-toggle")
                     .ghost()
-                    .small()
+                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
                     .selected(self.sidebar_open)
                     .icon(if self.sidebar_open { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
                     .tooltip(if self.sidebar_open { t("toolbar-sidebar-hide") } else { t("toolbar-sidebar-show") })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
-            .child(div().flex_1().min_w_0().truncate().text_sm().font_semibold().child(title))
-            .when(self.settings.is_none(), |bar| bar.child(Tag::secondary().small().child(t(mode_key(mode)))))
-            .when_some(self.current_session().map(|s| s.work_mode).filter(|_| self.settings.is_none()), |bar, work| {
-                bar.child(
-                    Button::new("work-mode")
-                        .ghost()
-                        .small()
-                        .label(t(work_mode_key(work)))
-                        .tooltip(t("toolbar-work-mode"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_work_mode(cx))),
-                )
-            })
-            .when(self.settings.is_none() && self.current.is_some(), |bar| {
-                bar.child(
-                    Button::new("session-actions")
-                        .ghost()
-                        .small()
-                        .label("…")
-                        .tooltip(t("session-actions"))
-                        .on_click(cx.listener(|this, _, window, cx| this.show_session_actions(window, cx))),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        Button::new("palette")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Search)
-                            .tooltip(t("toolbar-search"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
-                    )
-                    .when_some(Keystroke::parse(super::palette::SHORTCUT).ok(), |el, ks| el.child(Kbd::new(ks))),
-            )
-            .child(
-                Button::new("theme")
-                    .ghost()
-                    .small()
-                    .icon(if dark { IconName::Sun } else { IconName::Moon })
-                    .tooltip(if dark { t("toolbar-theme-light") } else { t("toolbar-theme-dark") })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-            )
+            .child(div().flex_1().min_w_0().truncate().text_ui_medium().child(title))
             .when(self.settings.is_none(), |bar| {
                 bar.child(
                     Button::new("drawer")
                         .ghost()
-                        .small()
+                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                        .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                        .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
                         .selected(drawer_open)
                         .icon(if drawer_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
                         .tooltip(if drawer_open { t("toolbar-drawer-hide") } else { t("toolbar-drawer-show") })

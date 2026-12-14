@@ -5,6 +5,7 @@ use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::question::QuestionForm;
 use super::transcript::{self, Transcript};
+use crate::theme::tokens;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::diff::{DiffFile, DiffState};
@@ -876,8 +877,8 @@ impl Render for AppView {
                     h_resizable("main-split")
                         .child(
                             resizable_panel()
-                                .size(px(272.))
-                                .size_range(px(220.)..px(360.))
+                                .size(px(tokens::SIDEBAR_WIDTH))
+                                .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
                                 .fixed()
                                 .visible(self.sidebar_open)
                                 .child(self.render_sidebar(cx)),

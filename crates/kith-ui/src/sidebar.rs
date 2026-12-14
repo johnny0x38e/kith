@@ -2,14 +2,18 @@ use super::app::AppView;
 use super::i18n::t;
 use super::live::{UiCmd, session_label};
 use super::settings_config::SettingsTab;
-use gpui_kit::component::avatar::Avatar;
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+#[cfg(feature = "gpui")]
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+#[cfg(feature = "web")]
+use gpui_kit::component::v_flex;
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -142,11 +146,51 @@ impl AppView {
             groups.push(SidebarGroup::new(t("sidebar-sessions")).child(unlisted));
         }
 
-        let status = if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() };
+        let kit = theme.kit();
+        let connecting = self.link == t("link-connecting").as_ref();
+        let dot = if self.link_is_error() {
+            kit.status_unreachable
+        } else if connecting {
+            kit.status_unknown
+        } else {
+            kit.status_healthy
+        };
         #[cfg(feature = "gpui")]
-        let status: SharedString =
-            if self.server.remote { format!("{status} · {}", self.server.url).into() } else { status };
-        let status_color = if self.link_is_error() { theme.danger_foreground } else { theme.muted_foreground };
+        let server_name = if self.server.remote { self.server.url.clone() } else { t("server-local").to_string() };
+        #[cfg(not(feature = "gpui"))]
+        let server_name = t("app-name").to_string();
+        #[cfg(feature = "gpui")]
+        let status = {
+            let menu_view = view.clone();
+            let remote_url = self.server.remote_profile().map(|server| server.url);
+            let current_remote = self.server.remote;
+            Button::new("server-status")
+                .ghost()
+                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                .justify_start()
+                .px(px(tokens::SPACE_1))
+                .rounded(px(tokens::RADIUS_MD))
+                .tooltip(if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() })
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_2))
+                        .items_center()
+                        .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
+                        .child(div().min_w_0().truncate().text_ui().child(server_name)),
+                )
+                .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, remote_url.as_deref(), current_remote))
+                .into_any_element()
+        };
+        #[cfg(not(feature = "gpui"))]
+        let status = h_flex()
+            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+            .px(px(tokens::SPACE_1))
+            .gap(px(tokens::SPACE_2))
+            .items_center()
+            .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
+            .child(div().min_w_0().truncate().text_ui().child(server_name))
+            .into_any_element();
 
         Sidebar::new("sidebar")
             .border_r_0()
@@ -155,13 +199,14 @@ impl AppView {
                 SidebarHeader::new().child(
                     h_flex()
                         .w_full()
-                        .gap_2()
+                        .gap(px(tokens::SPACE_2))
                         .items_center()
-                        .child(div().flex_1().text_base().font_semibold().child(t("app-name")))
+                        .child(div().flex_1().text_ui_medium().child(t("app-name")))
                         .child(
                             Button::new("add-project")
                                 .ghost()
-                                .small()
+                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                                 .icon(IconName::FolderOpen)
                                 .tooltip(t("sidebar-add-project"))
                                 .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx))),
@@ -169,7 +214,8 @@ impl AppView {
                         .child(
                             Button::new("new-session")
                                 .ghost()
-                                .small()
+                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                                 .icon(IconName::Plus)
                                 .tooltip(t("sidebar-new-session"))
                                 .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
@@ -181,20 +227,14 @@ impl AppView {
                 SidebarFooter::new().child(
                     h_flex()
                         .w_full()
-                        .gap_2()
+                        .gap(px(tokens::SPACE_1))
                         .items_center()
-                        .child(Avatar::new().name("Johnny").small())
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().child("Johnny"))
-                                .child(div().text_xs().text_color(status_color).child(status)),
-                        )
+                        .child(div().flex_1().min_w_0().child(status))
                         .child(
                             Button::new("settings")
                                 .ghost()
-                                .small()
+                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                                 .icon(IconName::Settings)
                                 .tooltip(t("sidebar-settings"))
                                 .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
@@ -214,25 +254,16 @@ impl AppView {
         let badge = session_badge(session);
         let menu_session = session.clone();
         let menu_view = view.clone();
-        let hover_session = session.clone();
-        let hover_view = view.clone();
         SidebarMenuItem::new(session_label(session))
             .id(SharedString::from(format!("session-{}", session.id)))
-            .pl(px(28.))
+            .pl(px(tokens::SIDEBAR_SESSION_INDENT))
             .active(active)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(id.clone(), cx)))
             .suffix(move |_, _| {
-                let session = hover_session.clone();
-                let view = hover_view.clone();
-                h_flex().gap_1().items_center().when_some(badge, |row, badge| row.child(badge_tag(badge, None))).child(
-                    Button::new(SharedString::from(format!("session-menu-{}", session.id)))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Ellipsis)
-                        .tooltip(t("session-actions"))
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .dropdown_menu(move |menu, _, _| session_menu(menu, &view, &session)),
-                )
+                h_flex()
+                    .gap(px(tokens::SPACE_1))
+                    .items_center()
+                    .when_some(badge, |row, badge| row.child(badge_tag(badge, None)))
             })
             .context_menu(move |menu, _, _| session_menu(menu, &menu_view, &menu_session))
     }
@@ -283,7 +314,7 @@ impl AppView {
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(div().text_sm().child(t("sidebar-add-project-hint")))
+                            .child(div().text_ui().child(t("sidebar-add-project-hint")))
                             .child(Input::new(&input)),
                     )
                     .button_props(DialogButtonProps::default().ok_text(t("sidebar-add-project")).show_cancel(true))
@@ -390,6 +421,8 @@ fn session_menu(menu: PopupMenu, view: &WeakEntity<AppView>, session: &SessionSu
     let archived = session.archived_at.is_some();
     let delete_view = view.clone();
     let delete_session = session.clone();
+    let actions_view = view.clone();
+    let actions_session = session.id.clone();
     menu.item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
         let session = rename_session.clone();
         let _ = rename_view.update(cx, |this, cx| this.rename_session_dialog(session, window, cx));
@@ -402,10 +435,42 @@ fn session_menu(menu: PopupMenu, view: &WeakEntity<AppView>, session: &SessionSu
             });
         },
     ))
+    .item(PopupMenuItem::new(t("session-actions")).on_click(move |_, window, cx| {
+        let id = actions_session.clone();
+        let _ = actions_view.update(cx, |this, cx| {
+            this.open_session(id, cx);
+            this.show_session_actions(window, cx);
+        });
+    }))
     .separator()
     .item(PopupMenuItem::new(t("session-delete")).danger().on_click(move |_, window, cx| {
         let session = delete_session.clone();
         let _ = delete_view.update(cx, |this, cx| this.confirm_delete_session(session, window, cx));
+    }))
+}
+
+#[cfg(feature = "gpui")]
+fn server_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<AppView>,
+    remote_url: Option<&str>,
+    current_remote: bool,
+) -> PopupMenu {
+    let local_view = view.clone();
+    let mut menu =
+        menu.item(PopupMenuItem::new(t("server-local")).checked(!current_remote).on_click(move |_, window, cx| {
+            let _ = local_view.update(cx, |this, cx| this.switch_server(false, window, cx));
+        }));
+    if let Some(url) = remote_url {
+        let label = url.to_string();
+        let remote_view = view.clone();
+        menu = menu.item(PopupMenuItem::new(label).checked(current_remote).on_click(move |_, window, cx| {
+            let _ = remote_view.update(cx, |this, cx| this.switch_server(true, window, cx));
+        }));
+    }
+    let manage_view = view.clone();
+    menu.separator().item(PopupMenuItem::new(t("server-manage")).on_click(move |_, window, cx| {
+        let _ = manage_view.update(cx, |this, cx| this.open_settings_at(SettingsTab::Connection, None, window, cx));
     }))
 }
 

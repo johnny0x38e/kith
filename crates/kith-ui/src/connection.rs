@@ -1,6 +1,7 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, kith_home};
+use super::settings_config::SettingsTab;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
@@ -88,6 +89,13 @@ impl Server {
         Ok(())
     }
 
+    /// The saved remote server, when the profile has both an address and a token.
+    pub(super) fn remote_profile(&self) -> Option<Server> {
+        let url = HttpSseTransport::server_origin(&self.url)?;
+        let token = self.token.trim();
+        (!url.is_empty() && !token.is_empty()).then(|| Server { remote: true, url, token: token.to_owned() })
+    }
+
     pub fn client(&self) -> Result<HttpSseTransport, String> {
         let endpoint = if self.remote {
             let base_url = HttpSseTransport::server_origin(&self.url).ok_or_else(|| t("server-invalid").to_string())?;
@@ -160,6 +168,28 @@ impl ConnectionForm {
 }
 
 impl AppView {
+    /// Switch between the local daemon and the saved remote server from the sidebar status menu.
+    pub(super) fn switch_server(&mut self, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let candidate = if remote {
+            match self.server.remote_profile() {
+                Some(server) => server,
+                None => {
+                    self.open_settings_at(SettingsTab::Connection, None, window, cx);
+                    return;
+                }
+            }
+        } else {
+            Server { remote: false, ..self.server.clone() }
+        };
+        if let Err(error) = candidate.save(&kith_home()) {
+            self.link = error.to_string();
+            cx.notify();
+            return;
+        }
+        *self = Self::init_view(live::spawn_server(candidate.clone()), false, window, cx);
+        self.server = candidate;
+    }
+
     fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.as_mut() else { return };
         let form = &mut page.connection;
