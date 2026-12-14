@@ -8,12 +8,12 @@
 **在哪里**
 
 - 方向（2026-12-09 定，不再改变）和里程碑见 [ROADMAP](ROADMAP.md)，任务数和状态见 [TASKS](TASKS.md) 的统计表，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M0–M3.5 已完成（M3 剩 K-061、K-070），M4 进行中。
-- 最近合入 main：K-173、K-174（内嵌审批与提问、运行状态行与思考过程显示，PR #12）、K-170–K-172（项目侧栏、标签页、内嵌 diff，`f55054e`）、K-175、K-176（设置分标签、记忆开关、语言和颜色跟随系统，`3e60671`）、K-097–K-099（OS 沙箱，PR #8）、K-088（Auto 分类器，PR #7）、K-087（MCP 适配器）、K-160 / K-161（Command Code provider）。
+- 最新预发布版 [v0.1.0-alpha.2](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.2) 包含桌面端远程连接和两类安装包。
 - 用户可见的改动写进 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
 
 **下一步**（顺序见 [ROADMAP §2.6](ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）
 
-1. K-157 提前到 `v0.1.0-alpha.2`。发布后先做 K-150（图片附件）和 K-154（长任务完成通知），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录试用结果。K-163、K-164 推迟。
+1. 先做 K-150（图片附件）和 K-154（长任务完成通知），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录试用结果。K-163、K-164 推迟。
 2. 沙箱后续：K-180（插件与 MCP 子进程）、K-181（Windows 网络强制）。K-179（后台 shell）要走同一套沙箱。K-158g、K-061、K-070 排期靠后。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
@@ -26,7 +26,9 @@
 
 - Johnny 确认 Desktop 和 Server 两类安装包。K-157、K-106 和 M5 统一按 [ROADMAP §2.8](ROADMAP.md#28-安装包) 验收。
 
-### K-157 两类安装包与预发布
+### K-157 两类安装包与预发布（`75de8ac`）
+
+- [GitHub Actions](https://github.com/johnny0x38e/kith/actions/runs/49286812481) 已发布八个包，下载后 SHA-256 校验全部通过。四个平台都验证了 CLI、服务启动和 Web 资源。桌面图形界面的实际安装和日用体验留待试用验证。
 
 - 确认保留 `alpha.1` 标签，`alpha.2` 用 GitHub Actions 构建 Desktop 和 Server。Fedora 本地验证了两类包解压安装、CLI 鉴权、服务启动和 Web 资源读取。
 
