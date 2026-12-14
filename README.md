@@ -7,9 +7,16 @@
 - 命令行、HTTP API 和环境变量一览：[`docs/reference.md`](docs/reference.md)。
 - 版本变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-## 从源码运行 / Run from source
+## 下载安装
 
-目前没有预编译的安装包，只能从源码构建，下面的步骤以 `main` 为准。
+从 [GitHub Releases](https://github.com/johnny0x38e/kith/releases) 下载对应平台和架构的压缩包，用 `SHA256SUMS` 核对后解压。Apple 芯片选 `macos-arm64`，Intel Mac 选 `macos-x86_64`。已有旧版数据时，先备份并为新版指定新的 `KITH_HOME`。预发布版不迁移旧库。
+
+- Desktop 包在 macOS 上把 `Kith.app` 拖入「应用程序」后打开。内测版未经公证，若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。Linux 和 Windows 运行 `kith-desktop`。
+- Server 包直接运行 `kithd`，在同一目录用 `kith` 管理服务。浏览器访问 `http://127.0.0.1:7433`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+
+也可在解压目录执行 `sh install.sh` 或在 Windows PowerShell 执行 `./install.ps1`，脚本会显示安装位置。移动时请保留整个应用包或解压目录。
+
+## 从源码运行 / Run from source
 
 ### 先决条件
 

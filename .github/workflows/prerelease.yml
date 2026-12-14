@@ -1,0 +1,159 @@
+name: Prerelease
+run-name: Package ${{ inputs.tag }} from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: New prerelease tag matching the workspace version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: prerelease-${{ inputs.tag }}
+
+env:
+  TAG: ${{ inputs.tag }}
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 2
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check version and reject existing tags
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+$ ]]
+          grep -Fx "version = \"${TAG#v}\"" Cargo.toml
+          grep -F "## [$TAG]" CHANGELOG.md
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then exit 1; fi
+
+  web:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the shared browser resources
+        run: |
+          tool=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl --fail --location --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$tool.tar.gz" -o bindgen.tar.gz
+          echo '9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  bindgen.tar.gz' | sha256sum -c
+          tar xzf bindgen.tar.gz "$tool/wasm-bindgen"
+          cargo build --release --locked -p kith-web --target wasm32-unknown-unknown
+          "$tool/wasm-bindgen" --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: crates/kith-web/www/pkg
+          if-no-files-found: error
+          retention-days: 3
+
+  native:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: macos-15-intel, platform: macos-x86_64 }
+          - { os: ubuntu-24.04, platform: linux-x86_64 }
+          - { os: windows-2025, platform: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev \
+            libegl1-mesa-dev libgbm-dev clang cmake
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile the three programs
+        run: |
+          cargo build --locked --release -p kith -p kithd -p kith-desktop --features kith-desktop/gpui
+          ext=''
+          if [[ $RUNNER_OS == Windows ]]; then ext=.exe; fi
+          tar -cf native.tar -C target/release "kith$ext" "kithd$ext" "kith-desktop$ext"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.platform }}
+          path: native.tar
+          retention-days: 3
+
+  package:
+    needs: [web, native]
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.platform }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: crates/kith-web/www/pkg
+      - name: Package and test Desktop and Server
+        run: |
+          mkdir native
+          tar -xf native.tar -C native
+          bash packaging/package.sh '${{ matrix.platform }}' "${TAG#v}" native
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.platform }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+      - name: Publish all eight packages as one prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for edition in Desktop Server; do
+            for platform in macos-arm64 macos-x86_64 linux-x86_64 windows-x86_64; do
+              ext=zip
+              if [[ $platform == linux-* ]]; then ext=tar.gz; fi
+              test -s "dist/Kith-$edition-${TAG#v}-$platform.$ext"
+            done
+          done
+          (cd dist && sha256sum Kith-* > SHA256SUMS)
+          awk -v tag="[$TAG]" '$1=="##" { if (found) exit; found=($2==tag); next } found' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)'
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --title "Kith $TAG" --notes-file notes.md

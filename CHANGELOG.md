@@ -11,7 +11,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.2] - 2026-12-14
+
 ### English
+
+- Download Desktop for the full app or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. Extract the archive and open `Kith.app` on macOS, run `kith-desktop` on Linux or Windows, or start `kithd` for Server. These builds lack publisher signatures and macOS notarization. Keep your previous data directory and use a fresh `KITH_HOME` for this release.
 
 - Desktop can test, save and switch between local and remote servers. Browse projects and preview files and changes on the connected server.
 
@@ -28,6 +32,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - While a session runs, a status line above the input shows what it is doing and for how long. Choose how thinking is shown in Settings > General: expanded, folded when done (default), or a scrolling window.
 
 ### 简体中文
+
+- Desktop 包含桌面客户端，Server 适合无图形环境的机器。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。解压后，macOS 打开 `Kith.app`，Linux 和 Windows 运行 `kith-desktop`，Server 运行 `kithd`。内测包没有发行者签名或 macOS 公证。请保留旧数据目录，用新的 `KITH_HOME` 试用本版。
 
 - 桌面端可以测试、保存和切换本机与远程服务。连接远程服务后，可浏览服务器上的项目目录、预览文件和查看改动。
 

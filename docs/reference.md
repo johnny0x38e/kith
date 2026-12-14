@@ -58,7 +58,7 @@
 | `--allow-remote`          | 允许监听非回环地址，必须同时给 TLS 证书、私钥并有有效鉴权，否则启动失败 |
 | `--tls-cert`、`--tls-key` | PEM 证书和私钥，必须成对给出                                            |
 | `--allowed-hosts <a,b>`   | 允许的 `Host` 主机名，逗号分隔，可重复                                  |
-| `--web-dir <目录>`        | Web 静态资源目录，默认 `<数据目录>/web`                                 |
+| `--web-dir <目录>`        | Web 静态资源目录，默认查找顺序见 [Web 部署](web.md)                     |
 
 ## 3. 命令行 `kith`
 
@@ -98,7 +98,7 @@
 | `KITHD_TLS_CERT`、`KITHD_TLS_KEY`            | kithd               | 同 `--tls-cert`、`--tls-key`                                                                     |
 | `KITHD_ALLOWED_HOSTS`                        | kithd               | 逗号分隔的允许主机名，与 `--allowed-hosts` 合并                                                  |
 | `KITHD_CORS_ORIGINS`                         | kithd               | 逗号分隔的跨域来源白名单；默认不返回 CORS 授权，见 [`web.md`](web.md)                            |
-| `KITH_WEB_DIR`                               | kithd               | Web 静态资源目录，`--web-dir` 优先，默认 `<数据目录>/web`                                        |
+| `KITH_WEB_DIR`                               | kithd               | Web 静态资源目录，`--web-dir` 优先                                                               |
 | `KITHD_LOG`                                  | kithd               | 日志过滤，缺省读 `RUST_LOG`，再缺省为 `info`                                                     |
 | `KITHD_LOG_MAX_BYTES`、`KITHD_LOG_MAX_FILES` | kithd               | 单个日志文件上限（不小于 1024 字节）和保留的轮转文件数；文件在 `<数据目录>/logs/`                |
 | `KITH_MODEL`                                 | kithd               | 没有 `providers.toml` 时覆盖默认模型                                                             |

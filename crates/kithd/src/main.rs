@@ -16,6 +16,13 @@ use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+fn packaged_web_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    let dir = if bin.ends_with("Contents/MacOS") { bin.parent()?.join("Resources/web") } else { bin.join("web") };
+    dir.join("index.html").is_file().then_some(dir)
+}
+
 fn default_home() -> PathBuf {
     if let Ok(p) = std::env::var("KITH_HOME")
         && !p.trim().is_empty()
@@ -153,8 +160,11 @@ async fn main() -> anyhow::Result<()> {
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
     let sessions = SessionManager::new(store.clone(), session_cfg);
-    let web_dir =
-        cli.web_dir.or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from)).unwrap_or_else(|| home.join("web"));
+    let web_dir = cli
+        .web_dir
+        .or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from))
+        .or_else(packaged_web_dir)
+        .unwrap_or_else(|| home.join("web"));
     let mut auth = AuthConfig::with_store(token, store);
     auth.set_tls_enabled(tls_acceptor.is_some());
     let mut allowed_hosts = cli.allowed_hosts;
