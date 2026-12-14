@@ -7,10 +7,13 @@ mod bootstrap;
 fn main() {
     let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
     if !spike {
-        let cfg = bootstrap::BootstrapConfig::from_env();
-        if let bootstrap::BootstrapOutcome::Failed(reason) = bootstrap::ensure_daemon_running(&cfg) {
-            eprintln!("kith-desktop: could not auto-start kithd ({reason})");
-        }
+        kith_ui::configure_desktop(|| {
+            let mut cfg = bootstrap::BootstrapConfig::from_env();
+            cfg.base_url = "http://127.0.0.1:7433".into();
+            if let bootstrap::BootstrapOutcome::Failed(reason) = bootstrap::ensure_daemon_running(&cfg) {
+                eprintln!("kith-desktop: could not auto-start kithd ({reason})");
+            }
+        });
     }
     kith_ui::run();
 }

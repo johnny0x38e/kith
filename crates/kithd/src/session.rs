@@ -29,7 +29,9 @@ use kith_protocol::context::{
 };
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
 use kith_protocol::extensions::SessionExtensions;
-use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{
+    CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId, ToolCallId,
+};
 use kith_protocol::message::Message;
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
@@ -183,6 +185,8 @@ struct EventHubInner {
 /// non-blocking mutex so durable writes and live broadcasts observe identical ordering, and a
 /// subscriber joining with `after_seq` never misses an event between replay and live handoff.
 pub struct EventHub {
+    preview_root: Option<(String, Option<PathBuf>)>,
+    previews: Mutex<VecDeque<(ToolCallId, Option<String>)>>,
     session_id: SessionId,
     store: StoreHandle,
     inner: Mutex<EventHubInner>,
@@ -193,6 +197,8 @@ impl EventHub {
         let (tx, _) = broadcast::channel(capacity.max(1));
         Self {
             session_id: session_id.clone(),
+            preview_root: None,
+            previews: Mutex::default(),
             store,
             inner: Mutex::new(EventHubInner { sequencer: EventSequencer::new(session_id, last_seq), tx }),
         }
@@ -225,6 +231,25 @@ impl EventHub {
 impl EventSink for EventHub {
     fn emit(&self, mut event: AgentEvent) {
         kith_core::redact::redact_event(&mut event);
+        // A client receiving the SSE event can already be too late to read the old file.
+        // Keep a small in-memory window outside the event log and the sequencer lock.
+        if let Some((cwd, home)) = &self.preview_root
+            && let AgentEvent::ItemStarted {
+                item: kith_protocol::event::ItemStart::ToolCall { name, input, tool_call_id },
+                ..
+            } = &event
+            && name == "write"
+            && let Some(path) = input.get("path").and_then(serde_json::Value::as_str)
+        {
+            let req = kith_protocol::files::Browse::Preview { session: self.session_id.clone(), path: path.to_owned() };
+            let result = crate::files::browse(req, Some(cwd), home.as_deref());
+            let mut cache = self.previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|(id, _)| id != tool_call_id);
+            if let Ok(kith_protocol::files::Contents::Text { text }) = result {
+                cache.push_front((tool_call_id.clone(), text));
+                cache.truncate(8);
+            }
+        }
         let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let envelope = guard.sequencer.wrap(event, now_ms());
         if envelope.event.is_durable() {
@@ -760,6 +785,18 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    pub(crate) fn before_write(&self, session: &SessionId, tool: &ToolCallId) -> Option<Option<String>> {
+        let live =
+            self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session).cloned()?;
+        live.hub
+            .previews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(id, _)| id == tool)
+            .map(|(_, text)| text.clone())
+    }
+
     pub fn home(&self) -> Option<std::path::PathBuf> {
         self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
     }
@@ -2118,12 +2155,14 @@ impl SessionManager {
             sandbox_override,
             memory_layers,
         } = inputs;
-        let hub = Arc::new(EventHub::new(
+        let mut hub = EventHub::new(
             meta.id.clone(),
             meta.last_event_seq,
             self.inner.store.clone(),
             self.inner.config.event_channel_capacity,
-        ));
+        );
+        hub.preview_root = meta.cwd.clone().map(|cwd| (cwd, self.home()));
+        let hub = Arc::new(hub);
         let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
         let questions = Arc::new(SessionQuestionBroker::new());
@@ -2519,7 +2558,7 @@ async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str
 }
 
 /// Expand a leading `~` to the home directory so typed paths work from the web client.
-fn expand_home(raw: &str) -> PathBuf {
+pub(crate) fn expand_home(raw: &str) -> PathBuf {
     let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     if raw == "~" {
         return home().unwrap_or_else(|| PathBuf::from(raw));

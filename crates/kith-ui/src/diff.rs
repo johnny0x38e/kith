@@ -57,8 +57,9 @@ pub fn build_tool_diff(
             let new_string = input.get("new_string").and_then(Value::as_str)?;
             let replace_all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
 
-            if read_disk
-                && let Some(full_before) = read_local_file(raw_path, cwd)
+            if let Some(full_before) = before_override
+                .map(str::to_owned)
+                .or_else(|| read_disk.then(|| read_local_file(raw_path, cwd)).flatten())
                 && let Some(full_after) = apply_edit_preview(&full_before, old_string, new_string, replace_all)
             {
                 return Some(build_unified_diff(&display_path, Some(&full_before), &full_after));

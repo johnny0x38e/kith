@@ -11,7 +11,11 @@ mod app;
 mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
+#[cfg(feature = "gpui")]
+mod connection;
 mod copy_cache;
+#[cfg(feature = "gpui")]
+pub use connection::configure_desktop;
 mod diff;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod drawer;
@@ -31,6 +35,8 @@ mod palette;
 mod prompt_cards;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod question;
+#[cfg(feature = "gpui")]
+mod remote_files;
 mod run_status;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod session_actions;

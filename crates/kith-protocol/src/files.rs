@@ -1,0 +1,25 @@
+use crate::ids::{SessionId, ToolCallId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Browse {
+    Folders { path: String },
+    Tree { session: SessionId, path: String },
+    Preview { session: SessionId, path: String },
+    Before { session: SessionId, tool: ToolCallId },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Contents {
+    Directory { path: String, parent: Option<String>, entries: Vec<FileEntry>, truncated: bool },
+    Text { text: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub rel_path: String,
+    pub name: String,
+    pub is_dir: bool,
+}

@@ -34,6 +34,9 @@ pub(super) struct CachedToolDiff {
 }
 
 pub struct AppView {
+    _updates: Task<()>,
+    #[cfg(feature = "gpui")]
+    pub(super) server: super::connection::Server,
     pub(super) sidebar_open: bool,
     pub(super) drawer_open: bool,
     pub(super) drawer_tab: usize,
@@ -96,7 +99,16 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub(super) fn new((cmd_tx, mut updates): live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(link: live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::init_view(link, true, window, cx)
+    }
+
+    pub(super) fn init_view(
+        (cmd_tx, mut updates): live::DaemonLink,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
         let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
@@ -106,15 +118,17 @@ impl AppView {
         });
         let handle = window.window_handle();
         let view = cx.weak_entity();
-        App::on_action(cx, move |_: &super::palette::OpenPalette, cx| {
-            if cx.active_window() == Some(handle) {
-                let view = view.clone();
-                cx.defer(move |cx| {
-                    let _ =
-                        handle.update(cx, |_, window, cx| view.update(cx, |view, cx| view.open_palette(window, cx)));
-                });
-            }
-        });
+        if first {
+            App::on_action(cx, move |_: &super::palette::OpenPalette, cx| {
+                if cx.active_window() == Some(handle) {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle
+                            .update(cx, |_, window, cx| view.update(cx, |view, cx| view.open_palette(window, cx)));
+                    });
+                }
+            });
+        }
         let theme_env = super::theme_env_override();
         let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
         super::apply_theme(initial, Some(window), cx, theme_env.is_some());
@@ -128,16 +142,18 @@ impl AppView {
             });
         });
         let live = cx.new(|cx| TextViewState::markdown("", cx));
-        cx.spawn_in(window, async move |this, cx| {
+        let updates_task = cx.spawn_in(window, async move |this, cx| {
             while let Some((epoch, update)) = updates.next().await {
                 if this.update_in(cx, |view, window, cx| view.apply_update(epoch, update, window, cx)).is_err() {
                     break;
                 }
             }
-        })
-        .detach();
+        });
 
         Self {
+            _updates: updates_task,
+            #[cfg(feature = "gpui")]
+            server: super::connection::Server::startup(),
             sidebar_open: true,
             drawer_open: true,
             drawer_tab: 0,
@@ -274,6 +290,13 @@ impl AppView {
 
     fn set_file_tree_cwd(&mut self, cwd: Option<&str>) {
         let root = cwd.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
+        #[cfg(feature = "gpui")]
+        {
+            self.file_tree.remote = self.server.remote;
+            if self.server.remote && root.is_some() && self.file_tree.root() != root.as_deref() {
+                self.load_tree("");
+            }
+        }
         self.file_tree.set_root(root);
     }
 
@@ -314,8 +337,11 @@ impl AppView {
         self.epoch = self.epoch.saturating_add(1);
         self.current = Some(id.clone());
         self.reset_transcript(cx);
-        self.sync_file_tree_from_session();
+        if self.file_tree.remote {
+            self.file_tree.set_root(None);
+        }
         let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
+        self.sync_file_tree_from_session();
         cx.notify();
     }
 
@@ -352,7 +378,10 @@ impl AppView {
         }
         let line = self.transcript.tool_by_id(id)?.clone();
         let cwd = self.file_tree.root();
-        let read_disk = line.output.is_none();
+        let read_disk = !self.file_tree.remote && line.output.is_none();
+        if self.file_tree.remote && line.name == "write" && line.before.is_none() && !line.new_file {
+            return None;
+        }
         let tool_diff = diff::build_tool_diff(&line.name, &line.input, cwd, line.before.as_deref(), read_disk)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
         let line_count = tool_diff.patch.lines().count();
@@ -363,14 +392,18 @@ impl AppView {
         Some(cached)
     }
 
-    fn build_approval_diff(
+    pub(super) fn build_approval_diff(
         &self,
         request: &kith_protocol::permission::PermissionRequest,
         cx: &mut Context<Self>,
     ) -> Option<ApprovalDiff> {
         let line = self.transcript.tool_by_id(&request.tool_call_id)?;
         let cwd = self.file_tree.root();
-        let tool_diff = diff::build_tool_diff(&request.tool, &line.input, cwd, line.before.as_deref(), true)?;
+        if self.file_tree.remote && line.name == "write" && line.before.is_none() && !line.new_file {
+            return None;
+        }
+        let tool_diff =
+            diff::build_tool_diff(&request.tool, &line.input, cwd, line.before.as_deref(), !self.file_tree.remote)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
         let state = cx.new(|cx| DiffState::new(files, cx));
         Some(ApprovalDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions })
@@ -388,6 +421,15 @@ impl AppView {
             self.approval = None;
         }
         if let (Some(request), Some(session)) = (self.transcript.pending.first().cloned(), self.current.clone()) {
+            #[cfg(feature = "gpui")]
+            if self.server.remote
+                && let Some(line) = self.transcript.tool_by_id(&request.tool_call_id)
+                && line.name == "edit"
+                && line.before.is_none()
+                && let Some(path) = line.input.get("path").and_then(serde_json::Value::as_str)
+            {
+                self.load_preview(path, Some(request.tool_call_id.clone()));
+            }
             let approval_diff = self.build_approval_diff(&request, cx);
             self.approval =
                 Some(cx.new(|cx| ApprovalForm::new(request, session, approval_diff, self.cmd_tx.clone(), window, cx)));
@@ -474,6 +516,12 @@ impl AppView {
             return;
         }
         match update {
+            #[cfg(feature = "gpui")]
+            UiUpdate::Browsed(req, tool, result) => {
+                self.receive_files(req, tool, result, window, cx);
+                cx.notify();
+                return;
+            }
             UiUpdate::ApprovalResult { id, result } => match result {
                 Ok(()) => self.transcript.pending.retain(|req| req.id != id),
                 Err(error) => {
@@ -712,6 +760,14 @@ impl AppView {
                 self.outgoing.clear();
                 self.tool_diffs.clear();
                 self.transcript.apply_snapshot(&snap);
+                #[cfg(feature = "gpui")]
+                if self.server.remote {
+                    self.approval = None;
+                    for line in self.transcript.tools.iter().rev().filter(|line| line.name == "write").take(8) {
+                        self.load_before(&line.id);
+                    }
+                    self.refresh_preview();
+                }
                 self.run_status = super::run_status::RunStatus::from_status(&snap.status);
                 self.thinking_open.clear();
                 self.thinking_secs.clear();
@@ -758,7 +814,12 @@ impl AppView {
                     ..
                 } = &env.event
                 {
-                    if name == "write"
+                    #[cfg(feature = "gpui")]
+                    if self.server.remote && name == "write" {
+                        self.load_before(tool_call_id);
+                    }
+                    if !self.file_tree.remote
+                        && name == "write"
                         && let Some(raw_path) = input.get("path").and_then(serde_json::Value::as_str)
                         && let Some(before) = diff::read_local_file(raw_path, self.file_tree.root())
                     {

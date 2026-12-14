@@ -1,0 +1,255 @@
+use super::app::AppView;
+use super::i18n::{localize_client_error, t};
+use super::live::{self, kith_home};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
+use kith_client::{Endpoint, HttpSseTransport};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+const FILE: &str = "desktop-server.json";
+#[cfg(test)]
+mod tests {
+    use super::{FILE, HttpSseTransport, Server};
+
+    #[test]
+    fn server_profile_is_private_and_bound_to_one_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let remote = Server { remote: true, url: "http://127.0.0.1:17433".into(), token: "device".into() };
+        remote.save(home.path()).unwrap();
+        let path = home.path().join(FILE);
+        let restored: Server = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(remote == restored);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+        for invalid in
+            ["http://192.168.1.4:7433", "https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"]
+        {
+            assert!(HttpSseTransport::server_origin(invalid).is_none());
+        }
+        for valid in [&remote.url[..], "https://kith.example.com:7433", "http://[::1]:17433"] {
+            assert_eq!(HttpSseTransport::server_origin(valid).as_deref(), Some(valid));
+        }
+    }
+}
+static START_LOCAL: OnceLock<fn()> = OnceLock::new();
+
+pub fn configure_desktop(start_local: fn()) {
+    let _ = START_LOCAL.set(start_local);
+    if !Server::startup().remote {
+        start_local();
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Server {
+    pub remote: bool,
+    pub url: String,
+    token: String,
+}
+
+impl Server {
+    pub fn startup() -> Self {
+        static STARTUP: OnceLock<Server> = OnceLock::new();
+        STARTUP.get_or_init(Self::load).clone()
+    }
+
+    fn load() -> Self {
+        if let Ok(raw) = std::env::var("KITH_URL")
+            && !raw.trim().is_empty()
+        {
+            let url = HttpSseTransport::server_origin(&raw).unwrap_or_default();
+            return Self {
+                remote: url != Endpoint::default().base_url || std::env::var_os("KITH_TOKEN").is_some(),
+                url,
+                token: std::env::var("KITH_TOKEN").unwrap_or_default(),
+            };
+        }
+        match std::fs::read(kith_home().join(FILE)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            data => data
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_else(|| Self { remote: true, ..Self::default() }),
+        }
+    }
+
+    fn save(&self, home: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(home)?;
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.as_file().sync_all()?;
+        file.persist(home.join(FILE))?;
+        Ok(())
+    }
+
+    pub fn client(&self) -> Result<HttpSseTransport, String> {
+        let endpoint = if self.remote {
+            let base_url = HttpSseTransport::server_origin(&self.url).ok_or_else(|| t("server-invalid").to_string())?;
+            if self.token.trim().is_empty() {
+                return Err(t("server-missing-token").to_string());
+            }
+            Endpoint { base_url, token: Some(self.token.trim().into()) }
+        } else {
+            let token = std::env::var("KITH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty() && std::env::var_os("KITH_URL").is_none())
+                .or_else(|| std::fs::read_to_string(kith_home().join("token")).ok());
+            Endpoint { token: token.map(|s| s.trim().to_owned()), ..Endpoint::default() }
+        };
+        HttpSseTransport::desktop(endpoint).map_err(|e| localize_client_error(&e))
+    }
+
+    fn test(&self) -> Result<(), String> {
+        if !self.remote
+            && let Some(start) = START_LOCAL.get()
+        {
+            start();
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let client = self.client()?;
+            tokio::time::timeout(Duration::from_secs(10), client.list_projects())
+                .await
+                .map_err(|_| t("server-timeout").to_string())?
+                .map_err(|e| localize_client_error(&e))?;
+            Ok(())
+        })
+    }
+}
+
+pub(super) struct ConnectionForm {
+    remote: bool,
+    url: Entity<InputState>,
+    token: Entity<InputState>,
+    message: String,
+    pending: Option<Task<()>>,
+}
+
+impl ConnectionForm {
+    pub fn new(server: &Server, window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        Self {
+            remote: server.remote,
+            url: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://kith.example.com:7433")
+                    .default_value(server.url.clone())
+            }),
+            token: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("kith_dev_…")),
+            message: String::new(),
+            pending: None,
+        }
+    }
+
+    fn candidate(&self, active: &Server, cx: &App) -> Server {
+        if !self.remote {
+            return Server { remote: false, ..active.clone() };
+        }
+        let url = HttpSseTransport::server_origin(&self.url.read(cx).value()).unwrap_or_default();
+        let mut token = self.token.read(cx).value().trim().to_owned();
+        if token.is_empty() && url == active.url {
+            token.clone_from(&active.token);
+        }
+        Server { remote: true, url, token }
+    }
+}
+
+impl AppView {
+    fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.settings.as_mut() else { return };
+        let form = &mut page.connection;
+        let candidate = form.candidate(&self.server, cx);
+        let target = candidate.clone();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(target.test());
+        });
+        form.message = t("link-connecting").to_string();
+        form.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err(t("settings-link-closed").to_string()));
+            let _ = this.update_in(cx, |view, window, cx| {
+                let Some(page) = view.settings.as_mut() else { return };
+                let form = &mut page.connection;
+                cx.notify();
+                if form.candidate(&view.server, cx) != candidate {
+                    form.message.clear();
+                    return;
+                }
+                if let Err(err) = result {
+                    form.message = err;
+                    return;
+                }
+                if !save {
+                    form.message = t("settings-provider-connected").to_string();
+                    return;
+                }
+                if let Err(err) = candidate.save(&kith_home()) {
+                    form.message = err.to_string();
+                    return;
+                }
+                *view = Self::init_view(live::spawn_server(candidate.clone()), false, window, cx);
+                view.server = candidate;
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
+        let mut modes = h_flex().gap_2();
+        for (remote, key) in [(false, "server-local"), (true, "server-remote")] {
+            modes = modes.child(Button::new(key).small().label(t(key)).selected(form.remote == remote).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(page) = this.settings.as_mut() {
+                        page.connection.remote = remote;
+                        page.connection.message.clear();
+                        page.connection.pending = None;
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+        let current = if self.server.remote { self.server.url.clone() } else { Endpoint::default().base_url };
+        let mut body = v_flex()
+            .gap_2()
+            .child(format!(
+                "{} · {current}",
+                if self.link.is_empty() { t("app-connected") } else { t("link-connecting") }
+            ))
+            .child(modes);
+        if std::env::var_os("KITH_URL").is_some() {
+            body = body.child(t("server-env"));
+        }
+        if form.remote {
+            body = body
+                .child(t("server-url"))
+                .child(Input::new(&form.url))
+                .child(t("server-token"))
+                .child(Input::new(&form.token))
+                .child(t("server-hint"));
+        }
+        body.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("test-server")
+                        .small()
+                        .label(t("settings-provider-test"))
+                        .on_click(cx.listener(|this, _, window, cx| this.check_server(false, window, cx))),
+                )
+                .child(
+                    Button::new("save-server")
+                        .primary()
+                        .small()
+                        .label(t("server-save"))
+                        .on_click(cx.listener(|this, _, window, cx| this.check_server(true, window, cx))),
+                ),
+        )
+        .child(form.message.clone())
+        .into_any_element()
+    }
+}

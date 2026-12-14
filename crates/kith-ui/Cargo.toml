@@ -11,7 +11,7 @@ publish.workspace = true
 default = []
 ui-tests = ["gpui", "gpui-kit/test-support"]
 # Real views. Off by default so `cargo check --workspace` does not pull GPUI.
-gpui = ["dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "kith-client/native", "gpui-kit/syntect", "gpui-kit/x11"]
+gpui = ["dep:gpui-kit", "dep:tokio", "dep:futures", "dep:serde", "dep:tempfile", "kith-client/desktop", "gpui-kit/syntect", "gpui-kit/x11"]
 web = ["dep:gpui-kit", "dep:futures", "dep:serde", "dep:gloo-timers", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]

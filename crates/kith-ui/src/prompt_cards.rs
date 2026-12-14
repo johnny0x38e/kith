@@ -260,9 +260,10 @@ mod tests {
         UiUpdate::Event(EventEnvelope { session_id: SessionId::new("s1"), seq, ts: 0, event })
     }
 
-    fn open(
-        cx: &mut TestAppContext,
-    ) -> (Entity<AppView>, &mut VisualTestContext, UnboundedSender<(u64, UiUpdate)>, UnboundedReceiver<UiCmd>) {
+    type TestWindow<'a> =
+        (Entity<AppView>, &'a mut VisualTestContext, UnboundedSender<(u64, UiUpdate)>, UnboundedReceiver<UiCmd>);
+
+    fn open(cx: &mut TestAppContext) -> TestWindow<'_> {
         cx.update(gpui_kit::init);
         let (cmd_tx, cmd_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
@@ -272,7 +273,8 @@ mod tests {
             app = Some(view.clone());
             gpui_kit::base::Root::new(view, window, cx)
         });
-        (app.unwrap(), cx, update_tx, cmd_rx)
+        let Some(app) = app else { panic!("test window did not create the application view") };
+        (app, cx, update_tx, cmd_rx)
     }
 
     #[gpui::test]

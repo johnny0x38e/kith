@@ -12,13 +12,7 @@ pub const MAX_DIR_ENTRIES: usize = 1000;
 /// Cap raw entries inspected per directory before sorting so huge untracked folders cannot stall the UI.
 const MAX_SCAN_ENTRIES: usize = MAX_DIR_ENTRIES * 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileEntry {
-    /// Path relative to the root directory, normalized with `/` separators.
-    pub rel_path: String,
-    pub name: String,
-    pub is_dir: bool,
-}
+use kith_protocol::files::FileEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleRow {
@@ -31,6 +25,7 @@ pub struct VisibleRow {
 
 #[derive(Debug, Default)]
 pub struct FileTree {
+    pub remote: bool,
     root: Option<PathBuf>,
     children: HashMap<String, Vec<FileEntry>>,
     expanded: BTreeSet<String>,
@@ -80,7 +75,7 @@ impl FileTree {
         self.truncated = false;
         self.rows.clear();
 
-        if self.root.is_some() {
+        if self.root.is_some() && !self.remote {
             self.load_dir("");
             self.rebuild_rows();
         }
@@ -88,6 +83,13 @@ impl FileTree {
 
     /// Re-read the root and any directories that are still expanded.
     pub fn refresh(&mut self) {
+        if self.remote {
+            self.children.clear();
+            self.rows.clear();
+            self.error = None;
+            self.truncated = false;
+            return;
+        }
         if self.root.is_none() {
             self.children.clear();
             self.expanded.clear();
@@ -129,7 +131,7 @@ impl FileTree {
             return;
         }
         self.error = None;
-        if !self.children.contains_key(rel_path) && !self.load_dir(rel_path) {
+        if !self.remote && !self.children.contains_key(rel_path) && !self.load_dir(rel_path) {
             return;
         }
         self.expanded.insert(rel_path.to_owned());
@@ -141,6 +143,37 @@ impl FileTree {
         self.children
             .get(parent)
             .is_some_and(|entries| entries.iter().any(|entry| entry.is_dir && entry.rel_path == rel_path))
+    }
+
+    #[cfg(feature = "gpui")]
+    pub fn receive(&mut self, path: String, result: Result<kith_protocol::files::Contents, String>) -> Vec<String> {
+        let mut reload = Vec::new();
+        match result {
+            Ok(kith_protocol::files::Contents::Directory { entries, truncated, .. }) => {
+                for entry in &entries {
+                    if entry.is_dir
+                        && self.expanded.contains(&entry.rel_path)
+                        && !self.children.contains_key(&entry.rel_path)
+                    {
+                        reload.push(entry.rel_path.clone());
+                    }
+                }
+                self.truncated |= truncated;
+                self.children.insert(path, entries);
+            }
+            Err(err) => {
+                self.expanded.remove(&path);
+                self.error = Some(err);
+            }
+            _ => {}
+        }
+        self.rebuild_rows();
+        reload
+    }
+
+    #[cfg(feature = "gpui")]
+    pub fn needs_load(&self, path: &str) -> bool {
+        self.remote && self.expanded.contains(path) && !self.children.contains_key(path)
     }
 
     fn load_dir(&mut self, rel_dir: &str) -> bool {

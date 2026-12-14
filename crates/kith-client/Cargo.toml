@@ -11,6 +11,7 @@ publish.workspace = true
 default = []
 # Native HTTP+SSE transport backed by reqwest. Kept opt-in so wasm32 builds never pull reqwest.
 native = ["dep:reqwest"]
+desktop = ["native", "reqwest/rustls-tls-native-roots"]
 
 [dependencies]
 kith-protocol.workspace = true

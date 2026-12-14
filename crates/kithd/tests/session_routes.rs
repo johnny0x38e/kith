@@ -1818,6 +1818,64 @@ async fn saving_a_provider_key_takes_effect_without_restarting_kithd() {
 }
 
 #[tokio::test]
+async fn remote_diff_uses_content_captured_before_overwrite() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("read-1", "read", json!({"path":"note.txt"})),
+        FakeOutcome::tool("tc-1", "write", json!({"path":"note.txt","content":"after"})),
+        FakeOutcome::text("done"),
+    ])));
+    let app = env.app();
+    let file = env.work.join("note.txt");
+    std::fs::write(&file, "before").unwrap();
+    let (_, created) =
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"manual"})), None).await;
+    let session: CreateSessionResponse = serde_json::from_value(created).unwrap();
+    let id = session.id;
+    let _ = send_json(&app, Method::POST, &format!("/v1/sessions/{id}/messages"), Some(json!({"text":"write"})), None)
+        .await;
+    let pid = wait_for_pending_permission(&app, id.as_str(), None).await;
+    let _ = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{id}/permissions/{pid}"),
+        Some(serde_json::to_value(PermissionReply::AllowOnce).unwrap()),
+        None,
+    )
+    .await;
+    env.sessions.wait_idle(&id).await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "after");
+    let (_, result) =
+        send_json(&app, Method::POST, "/v1/browse", Some(json!({"kind":"before","session":id,"tool":"tc-1"})), None)
+            .await;
+    assert_eq!(result["text"], "before");
+}
+
+#[tokio::test]
+async fn desktop_browses_authenticated_server_files_within_session() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let repo = env.work.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "from A").unwrap();
+    std::fs::write(repo.join(".gitignore"), "target\n").unwrap();
+    std::fs::create_dir(repo.join("target")).unwrap();
+    let folders = json!({"kind":"folders", "path":env.work});
+    let (status, _) = send_json(&app, Method::POST, "/v1/browse", Some(folders.clone()), Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, dirs) = send_json(&app, Method::POST, "/v1/browse", Some(folders), None).await;
+    assert_eq!(dirs["entries"][0]["name"], "repo");
+    let (_, session) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":repo})), None).await;
+    let request = |kind: &str, path: &str| Some(json!({"kind":kind,"session":session["id"],"path":path}));
+    let (_, tree) = send_json(&app, Method::POST, "/v1/browse", request("tree", ""), None).await;
+    assert_eq!(tree["entries"][0]["name"], "src");
+    assert!(!tree["entries"].as_array().unwrap().iter().any(|e| e["name"] == "target"));
+    let (_, file) = send_json(&app, Method::POST, "/v1/browse", request("preview", "src/main.rs"), None).await;
+    assert_eq!(file["text"], "from A");
+    let (status, _) = send_json(&app, Method::POST, "/v1/browse", request("preview", "../outside"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();

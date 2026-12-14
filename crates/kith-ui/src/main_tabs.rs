@@ -38,6 +38,8 @@ impl AppView {
         if let Some(tabs) = self.current_tabs_mut() {
             tabs.open(kind);
         }
+        #[cfg(feature = "gpui")]
+        self.refresh_preview();
         cx.notify();
     }
 
@@ -45,6 +47,8 @@ impl AppView {
         if let Some(tabs) = self.current_tabs_mut() {
             tabs.select(index);
         }
+        #[cfg(feature = "gpui")]
+        self.refresh_preview();
         cx.notify();
     }
 
@@ -57,6 +61,9 @@ impl AppView {
 
     /// Open a file from the tree with the system's default application (desktop only).
     pub(super) fn open_external(&self, rel_path: &str, cx: &mut Context<Self>) {
+        if self.file_tree.remote {
+            return;
+        }
         if let Some(root) = self.file_tree.root() {
             cx.open_with_system(&root.join(rel_path));
         }
@@ -170,6 +177,9 @@ impl AppView {
         let key = root.join(rel_path);
         if let Some(state) = self.file_previews.get(&key) {
             return Some(state.clone());
+        }
+        if self.file_tree.remote {
+            return None;
         }
         let text = super::diff::read_local_file(rel_path, Some(&root))?;
         let language = preview_language(rel_path);

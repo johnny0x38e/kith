@@ -10,6 +10,7 @@ pub mod context;
 pub mod error;
 pub mod event;
 pub mod extensions;
+pub mod files;
 pub mod ids;
 pub mod locale;
 pub mod memory;

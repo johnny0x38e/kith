@@ -18,8 +18,9 @@ pub(super) struct ToolLine {
     pub name: String,
     pub detail: String,
     pub input: serde_json::Value,
-    /// Original file content captured before a `write` call mutates disk, when readable locally.
+    /// Original content from the machine running the tool.
     pub before: Option<String>,
+    pub new_file: bool,
     pub output: Option<String>,
     pub expanded: bool,
     pub error: bool,
@@ -277,6 +278,7 @@ impl Transcript {
             detail: brief_input(input),
             input: input.clone(),
             before: None,
+            new_file: false,
             output: None,
             expanded: false,
             error: false,
@@ -498,6 +500,7 @@ mod tests {
                 detail: String::new(),
                 input: serde_json::Value::Null,
                 before: None,
+                new_file: false,
                 output: None,
                 expanded: false,
                 error: false,

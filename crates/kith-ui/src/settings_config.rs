@@ -11,6 +11,8 @@ use kith_protocol::permission::PermissionMode;
 #[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 pub(super) enum SettingsTab {
     General,
+    #[cfg(feature = "gpui")]
+    Connection,
     Model,
     Permissions,
     Plugins,
@@ -22,8 +24,10 @@ pub(super) enum SettingsTab {
 
 /// Tabs in display order with their Fluent label keys.
 #[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
-pub(super) const SETTINGS_TABS: [(SettingsTab, &str); 8] = [
+pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::General, "settings-tab-general"),
+    #[cfg(feature = "gpui")]
+    (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Model, "settings-tab-model"),
     (SettingsTab::Permissions, "settings-tab-permissions"),
     (SettingsTab::Plugins, "settings-tab-plugins"),

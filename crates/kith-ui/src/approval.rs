@@ -24,7 +24,7 @@ pub(super) struct ApprovalForm {
     pub request: PermissionRequest,
     // Child requests are resolved through the parent session's approval broker.
     pub(super) session: SessionId,
-    diff: Option<ApprovalDiff>,
+    pub(super) diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
     rule_scope: RuleScope,

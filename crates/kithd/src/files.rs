@@ -1,0 +1,145 @@
+use kith_protocol::files::{Browse, Contents, FileEntry};
+use std::io::{self, Read};
+use std::path::{Component, Path};
+
+const LIMIT: usize = 1000;
+const MAX_BYTES: u64 = 512 * 1024;
+
+fn denied() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "path unavailable for preview")
+}
+
+pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io::Result<Contents> {
+    let private = home.map(Path::canonicalize).transpose()?;
+    let private = private.as_deref();
+    if let Browse::Folders { path } = req {
+        let dir = crate::session::expand_home(&path);
+        if !dir.is_absolute() {
+            return Err(denied());
+        }
+        let dir = dir.canonicalize()?;
+        return list(&dir, &dir, true, private);
+    }
+    let root = Path::new(cwd.ok_or_else(denied)?).canonicalize()?;
+    let (raw, preview) = match req {
+        Browse::Tree { path, .. } => (path, false),
+        Browse::Preview { path, .. } => (path, true),
+        Browse::Folders { .. } | Browse::Before { .. } => return Err(denied()),
+    };
+    let path = Path::new(&raw);
+    let rel = if path.is_absolute() { path.strip_prefix(&root).map_err(|_| denied())? } else { path };
+    let mut target = root.clone();
+    for part in rel.components() {
+        if part == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(name) = part else { return Err(denied()) };
+        if name == ".git" {
+            return Err(denied());
+        }
+        target.push(name);
+        if private.is_some_and(|p| target.starts_with(p)) {
+            return Err(denied());
+        }
+        match target.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return Err(denied()),
+            Err(err) if preview && err.kind() == io::ErrorKind::NotFound => return Ok(Contents::Text { text: None }),
+            result => {
+                result?;
+            }
+        }
+    }
+    if !target.canonicalize()?.starts_with(&root) {
+        return Err(denied());
+    }
+    if !preview {
+        return list(&root, &target, false, private);
+    }
+    let meta = target.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err(denied());
+    }
+    let mut text = String::new();
+    std::fs::File::open(target)?.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_BYTES || text.contains('\0') {
+        return Err(denied());
+    }
+    Ok(Contents::Text { text: Some(text) })
+}
+
+fn list(root: &Path, dir: &Path, folders: bool, private: Option<&Path>) -> io::Result<Contents> {
+    if !dir.is_dir() || private.is_some_and(|p| dir.starts_with(p)) {
+        return Err(denied());
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let walk = ignore::WalkBuilder::new(dir)
+        .max_depth(Some(1))
+        .standard_filters(!folders)
+        .hidden(false)
+        .require_git(false)
+        .build();
+    for (index, entry) in walk.enumerate() {
+        if index > LIMIT * 4 {
+            truncated = true;
+            break;
+        }
+        let entry = entry.map_err(io::Error::other)?;
+        if entry.depth() == 0 || entry.file_name() == ".git" || private.is_some_and(|p| entry.path().starts_with(p)) {
+            continue;
+        }
+        let Some(kind) = entry.file_type() else { continue };
+        if !(kind.is_dir() || !folders && kind.is_file()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str() else { continue };
+        let rel_path = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(|_| denied())?
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        entries.push(FileEntry { rel_path, name: name.into(), is_dir: kind.is_dir() });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
+    truncated |= entries.len() > LIMIT;
+    entries.truncate(LIMIT);
+    Ok(Contents::Directory {
+        path: dir.display().to_string(),
+        parent: dir.parent().map(|p| p.display().to_string()),
+        entries,
+        truncated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kith_protocol::ids::SessionId;
+
+    #[test]
+    fn preview_is_scoped_and_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("private");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join("token"), "secret").unwrap();
+        std::fs::write(root.join("file"), "server").unwrap();
+        std::fs::write(root.join("big"), vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
+        let preview = |path: &str| {
+            browse(Browse::Preview { session: SessionId::new("s"), path: path.into() }, root.to_str(), Some(&home))
+        };
+        assert!(matches!(preview("file"), Ok(Contents::Text { text: Some(s) }) if s == "server"));
+        assert!(matches!(preview("new"), Ok(Contents::Text { text: None })));
+        for path in ["../file", "private/token", "big", "/outside"] {
+            assert!(preview(path).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, root.join("link")).unwrap();
+            assert!(preview("link/token").is_err());
+        }
+    }
+}

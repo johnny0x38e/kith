@@ -143,6 +143,9 @@ impl AppView {
         }
 
         let status = if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() };
+        #[cfg(feature = "gpui")]
+        let status: SharedString =
+            if self.server.remote { format!("{status} · {}", self.server.url).into() } else { status };
         let status_color = if self.link_is_error() { theme.danger } else { theme.muted_foreground };
 
         Sidebar::new("sidebar")
@@ -243,6 +246,12 @@ impl AppView {
 
     /// Desktop picks a folder with the system dialog; the browser types a path on the kithd machine.
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "gpui")]
+        if self.server.remote {
+            self.open_settings_at(SettingsTab::Projects, None, window, cx);
+            self.browse_folder("~".into());
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             let _ = window;
@@ -290,7 +299,7 @@ impl AppView {
         }
     }
 
-    fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
         if self.cmd_tx.unbounded_send(UiCmd::AddProject(path)).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
@@ -413,7 +422,7 @@ mod tests {
 
     #[gpui::test]
     fn new_session_uses_selected_project_and_current_session_project(cx: &mut TestAppContext) {
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
         let (tx, mut commands) = unbounded();
         let (_updates, rx) = unbounded();
         let mut app = None;

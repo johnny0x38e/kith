@@ -26,6 +26,7 @@
 | `GET /v1/memory`、`GET /v1/memory/pending`                      | 记忆列表 / 待审记忆                                                                                                                                           |
 | `PATCH /v1/memory/{id}`                                         | 修改记忆的内容和标签，或确认 / 拒绝（归档）一条待审记忆                                                                                                       |
 | `GET /v1/projects`                                              | 项目列表，按最近使用排序                                                                                                                                      |
+| `POST /v1/browse`                                               | 需要鉴权。`folders` 按 `path` 列服务器目录，`tree` 和 `preview` 按 `session`、`path` 返回会话目录列表和文本，`before` 按 `session`、`tool` 取写入前的内容。   |
 | `POST /v1/projects`                                             | 按路径登记项目（`{ path }`，kithd 所在机器上的绝对路径，`~` 展开为主目录；Git 子目录和链接工作树登记主工作树）；新登记返回 `201`，已登记返回 `200` 和已有项目 |
 | `PATCH /v1/projects/{id}`                                       | 改项目默认工作模式、沙箱覆盖、项目记忆开关和「使用全局记忆」覆盖                                                                                              |
 | `GET /v1/plugins`                                               | 插件列表，带全局 / 项目覆盖和生效状态（可带 `project`、`work_mode` 参数）                                                                                     |
@@ -82,29 +83,29 @@
 
 ## 4. 环境变量
 
-| 变量                                         | 谁读                | 作用                                                                              |
-| -------------------------------------------- | ------------------- | --------------------------------------------------------------------------------- |
-| `KITH_HOME`                                  | kithd、kith、桌面端 | 数据目录，默认 `~/.kith`；`--home` 优先                                           |
-| `KITH_URL`                                   | kith、桌面端        | kithd 地址，默认 `http://127.0.0.1:7433`                                          |
-| `KITH_TOKEN`                                 | kith、桌面端        | Bearer 令牌；缺省读 `<数据目录>/token`                                            |
-| `KITH_LOCALE`                                | kith、桌面端        | 显式指定界面语言（`en` 或 `zh-CN`），优先于 `config.toml` 和系统语言              |
-| `KITH_NO_AUTOSTART`                          | 桌面端              | 设为 `1` 时，桌面端找不到 kithd 也不自动启动它                                    |
-| `KITHD_BIN`                                  | 桌面端              | 自动启动时用的 `kithd` 可执行文件路径                                             |
-| `KITH_PROTO_THEME`                           | 桌面端              | `dark` 或 `light`：启动时钉住颜色，直到用户改颜色模式                             |
-| `KITH_SPIKE`                                 | 桌面端              | 非 `0` / `false` 时显示渲染 spike 而不是正式界面                                  |
-| `KITHD_LISTEN`                               | kithd               | 监听地址，`--listen` 优先                                                         |
-| `KITHD_ALLOW_REMOTE`                         | kithd               | `1` / `true` / `yes` 等同 `--allow-remote`                                        |
-| `KITHD_TLS_CERT`、`KITHD_TLS_KEY`            | kithd               | 同 `--tls-cert`、`--tls-key`                                                      |
-| `KITHD_ALLOWED_HOSTS`                        | kithd               | 逗号分隔的允许主机名，与 `--allowed-hosts` 合并                                   |
-| `KITHD_CORS_ORIGINS`                         | kithd               | 逗号分隔的跨域来源白名单；默认不返回 CORS 授权，见 [`web.md`](web.md)             |
-| `KITH_WEB_DIR`                               | kithd               | Web 静态资源目录，`--web-dir` 优先，默认 `<数据目录>/web`                         |
-| `KITHD_LOG`                                  | kithd               | 日志过滤，缺省读 `RUST_LOG`，再缺省为 `info`                                      |
-| `KITHD_LOG_MAX_BYTES`、`KITHD_LOG_MAX_FILES` | kithd               | 单个日志文件上限（不小于 1024 字节）和保留的轮转文件数；文件在 `<数据目录>/logs/` |
-| `KITH_MODEL`                                 | kithd               | 没有 `providers.toml` 时覆盖默认模型                                              |
-| `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`      | kithd               | DeepSeek 的 key 与地址                                                            |
-| `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`    | kithd               | Anthropic 的 key 与地址                                                           |
-| `OPENAI_API_KEY`、`OPENAI_BASE_URL`          | kithd               | OpenAI 兼容服务的 key 与地址                                                      |
-| `CMD_API_KEY`                                | kithd               | Command Code 的 key                                                               |
-| `KITH_SANDBOX_HELPER`                        | kithd、kith         | 指定沙箱 helper 可执行文件（开发和测试用）                                        |
+| 变量                                         | 谁读                | 作用                                                                                             |
+| -------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
+| `KITH_HOME`                                  | kithd、kith、桌面端 | 数据目录，默认 `~/.kith`；`--home` 优先                                                          |
+| `KITH_URL`                                   | kith、桌面端        | kithd 地址，默认 `http://127.0.0.1:7433`。桌面端启动时优先使用环境变量，其次用已保存的连接       |
+| `KITH_TOKEN`                                 | kith、桌面端        | Bearer 令牌。桌面端通过 `KITH_URL` 指定远程服务时须同时提供。远程服务不会使用本机的 `token` 文件 |
+| `KITH_LOCALE`                                | kith、桌面端        | 显式指定界面语言（`en` 或 `zh-CN`），优先于 `config.toml` 和系统语言                             |
+| `KITH_NO_AUTOSTART`                          | 桌面端              | 设为 `1` 时，桌面端找不到 kithd 也不自动启动它                                                   |
+| `KITHD_BIN`                                  | 桌面端              | 自动启动时用的 `kithd` 可执行文件路径                                                            |
+| `KITH_PROTO_THEME`                           | 桌面端              | `dark` 或 `light`：启动时钉住颜色，直到用户改颜色模式                                            |
+| `KITH_SPIKE`                                 | 桌面端              | 非 `0` / `false` 时显示渲染 spike 而不是正式界面                                                 |
+| `KITHD_LISTEN`                               | kithd               | 监听地址，`--listen` 优先                                                                        |
+| `KITHD_ALLOW_REMOTE`                         | kithd               | `1` / `true` / `yes` 等同 `--allow-remote`                                                       |
+| `KITHD_TLS_CERT`、`KITHD_TLS_KEY`            | kithd               | 同 `--tls-cert`、`--tls-key`                                                                     |
+| `KITHD_ALLOWED_HOSTS`                        | kithd               | 逗号分隔的允许主机名，与 `--allowed-hosts` 合并                                                  |
+| `KITHD_CORS_ORIGINS`                         | kithd               | 逗号分隔的跨域来源白名单；默认不返回 CORS 授权，见 [`web.md`](web.md)                            |
+| `KITH_WEB_DIR`                               | kithd               | Web 静态资源目录，`--web-dir` 优先，默认 `<数据目录>/web`                                        |
+| `KITHD_LOG`                                  | kithd               | 日志过滤，缺省读 `RUST_LOG`，再缺省为 `info`                                                     |
+| `KITHD_LOG_MAX_BYTES`、`KITHD_LOG_MAX_FILES` | kithd               | 单个日志文件上限（不小于 1024 字节）和保留的轮转文件数；文件在 `<数据目录>/logs/`                |
+| `KITH_MODEL`                                 | kithd               | 没有 `providers.toml` 时覆盖默认模型                                                             |
+| `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`      | kithd               | DeepSeek 的 key 与地址                                                                           |
+| `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`    | kithd               | Anthropic 的 key 与地址                                                                          |
+| `OPENAI_API_KEY`、`OPENAI_BASE_URL`          | kithd               | OpenAI 兼容服务的 key 与地址                                                                     |
+| `CMD_API_KEY`                                | kithd               | Command Code 的 key                                                                              |
+| `KITH_SANDBOX_HELPER`                        | kithd、kith         | 指定沙箱 helper 可执行文件（开发和测试用）                                                       |
 
 API key 来自环境变量或 `api_keys.toml`（权限 0600），不进数据库，也不进 `config.toml`，见 architecture §10。没有 `providers.toml` 时，kithd 按 `ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY` 是否设置自动发现 provider；Command Code 要在设置页配置，规则见 `crates/kith-core/src/provider/registry.rs`。

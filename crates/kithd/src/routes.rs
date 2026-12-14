@@ -400,6 +400,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/memory/pending", get(pending_memories))
         .route("/v1/memory/{id}", patch(update_memory))
         .route("/v1/projects", get(list_projects).post(add_project))
+        .route("/v1/browse", post(browse))
         .route("/v1/projects/{id}", patch(update_project))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
@@ -478,6 +479,39 @@ async fn version() -> Json<Value> {
         "protocol": kith_protocol::PROTOCOL_VERSION,
         "plugin_api": kith_plugin_api::manifest::PLUGIN_API_VERSION,
     }))
+}
+
+async fn browse(
+    State(state): State<AppState>,
+    Json(req): Json<kith_protocol::files::Browse>,
+) -> Result<Json<kith_protocol::files::Contents>, ApiError> {
+    use kith_protocol::files::Browse;
+    let cwd = match &req {
+        Browse::Before { session, tool } => {
+            let text =
+                state.sessions.before_write(session, tool).ok_or_else(|| ApiError::NotFound("write preview".into()))?;
+            return Ok(Json(kith_protocol::files::Contents::Text { text }));
+        }
+        Browse::Folders { .. } => None,
+        Browse::Tree { session, .. } | Browse::Preview { session, .. } => {
+            let id = session.clone();
+            state
+                .sessions
+                .store()
+                .call(move |s| {
+                    Ok(kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn)
+                        .get(&id)?
+                        .and_then(|row| row.cwd))
+                })
+                .await?
+        }
+    };
+    let home = state.sessions.home();
+    tokio::task::spawn_blocking(move || crate::files::browse(req, cwd.as_deref(), home.as_deref()))
+        .await
+        .map_err(|err| ApiError::BadRequest(err.to_string()))?
+        .map(Json)
+        .map_err(|err| ApiError::BadRequest(err.to_string()))
 }
 
 async fn list_projects(State(state): State<AppState>) -> Result<Json<ListProjectsResponse>, ApiError> {

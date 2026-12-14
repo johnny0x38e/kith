@@ -14,6 +14,10 @@ use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
 
 pub(super) struct SettingsPage {
+    #[cfg(feature = "gpui")]
+    pub(super) connection: super::connection::ConnectionForm,
+    #[cfg(feature = "gpui")]
+    pub(super) picker: super::remote_files::FolderPicker,
     pub(super) tab: SettingsTab,
     /// Project shown in the Projects tab.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
@@ -229,6 +233,10 @@ impl AppView {
         let current = self.current_session().map(|session| session.project_id.clone());
         let project_id = settings_project(&self.projects, None, current.as_ref());
         self.settings = Some(SettingsPage {
+            #[cfg(feature = "gpui")]
+            connection: super::connection::ConnectionForm::new(&self.server, window, cx),
+            #[cfg(feature = "gpui")]
+            picker: super::remote_files::FolderPicker::new(window, cx),
             tab: SettingsTab::General,
             project_id,
             model,
@@ -696,7 +704,7 @@ impl AppView {
         let devices = tab == SettingsTab::Devices;
         let about = tab == SettingsTab::About;
         let mut tabs = h_flex().gap_1().flex_wrap();
-        for (index, (tab, key)) in SETTINGS_TABS.into_iter().enumerate() {
+        for (index, (tab, key)) in SETTINGS_TABS.iter().copied().enumerate() {
             tabs = tabs.child(
                 Button::new(("settings-tab", index))
                     .small()
@@ -777,11 +785,11 @@ impl AppView {
         let connection =
             if self.link.is_empty() { t("settings-about-connected").to_string() } else { self.link.clone() };
 
-        let mut body = v_flex()
-            .p_5()
-            .gap_3()
-            .child(div().font_semibold().child(t("sidebar-settings")))
-            .child(tabs)
+        let body = v_flex().p_5().gap_3().child(div().font_semibold().child(t("sidebar-settings"))).child(tabs);
+        #[cfg(feature = "gpui")]
+        let body =
+            body.when(tab == SettingsTab::Connection, |body| body.child(self.connection_panel(&page.connection, cx)));
+        let mut body = body
             .when(general, |el| {
                 el.child(t("settings-language"))
                     .child(languages)
@@ -926,6 +934,10 @@ impl AppView {
             body = body.child(self.render_plugin_rows(None, cx));
         }
         if projects_tab {
+            #[cfg(feature = "gpui")]
+            if self.server.remote {
+                body = body.child(self.folder_panel(&page.picker, cx));
+            }
             body = body.child(self.render_projects_tab(cx));
         }
         div()

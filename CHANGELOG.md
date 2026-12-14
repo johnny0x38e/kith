@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Desktop can test, save and switch between local and remote servers. Browse projects and preview files and changes on the connected server.
+
 - Sign in with ChatGPT for the `openai` provider using an OpenAI Responses API adapter (`kith auth login [--no-browser]` / `kith auth logout` and Settings > Models). Credentials are stored in `openai-oauth.json` (`0600`), refresh automatically, and do not fall back to `OPENAI_API_KEY` after sign-out until you explicitly switch back in Settings.
 - Switch models in the composer and save thinking settings separately for each provider and model. Enable Command Code models in Settings and override capabilities when needed. Session model IDs and configuration now store provider and model separately. Existing pre-release databases need a fresh data directory.
 
@@ -26,6 +28,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - While a session runs, a status line above the input shows what it is doing and for how long. Choose how thinking is shown in Settings > General: expanded, folded when done (default), or a scrolling window.
 
 ### 简体中文
+
+- 桌面端可以测试、保存和切换本机与远程服务。连接远程服务后，可浏览服务器上的项目目录、预览文件和查看改动。
 
 - `openai` 服务商支持使用 ChatGPT 订阅登录并走 OpenAI Responses API（`kith auth login [--no-browser]` / `kith auth logout` 以及「设置 > 模型」）。令牌保存在 `openai-oauth.json`（0600）并自动续期；登出后不会静默回退到 `OPENAI_API_KEY`，需在设置页重新登录或显式切回 API key。
 - 可以在输入框旁切换模型，按服务商和模型分别保存思考设置。在设置页勾选要启用的 Command Code 模型，必要时手动覆盖能力。会话和配置分开保存服务商与模型 ID，使用旧预发布数据库的用户需换用新数据目录。

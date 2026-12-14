@@ -31,7 +31,7 @@ kithd \
 ```
 
 - 打开 `https://kith.example.com:7433/`，用 owner 口令或设备令牌登录；会话 Cookie 自动带 `HttpOnly; SameSite=Strict; Secure`。
-- 远程 CLI / 桌面端连接：`kith --url https://kith.example.com:7433 --token kith_dev_... chat`。
+- 远程 CLI 用 `kith --url https://kith.example.com:7433 --token kith_dev_... chat`。桌面端见[从另一台电脑连接](../README.md#从另一台电脑连接)。
 
 ### 方式二：反向代理终止 TLS（Caddy / Nginx）
 

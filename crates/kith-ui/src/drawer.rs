@@ -16,14 +16,14 @@ use gpui_kit::*;
 use std::ops::Range;
 
 /// Right-click menu on a file row: reference it in the composer, or open it outside Kith.
-fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str) -> PopupMenu {
+fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote: bool) -> PopupMenu {
     let reference_view = view.clone();
     let reference_path = rel_path.to_owned();
     let menu = menu.item(PopupMenuItem::new(t("files-reference")).on_click(move |_, window, cx| {
         let path = reference_path.clone();
         let _ = reference_view.update(cx, |this, cx| this.reference_file(&path, window, cx));
     }));
-    if cfg!(target_family = "wasm") {
+    if cfg!(target_family = "wasm") || remote {
         return menu;
     }
     let external_view = view.clone();
@@ -179,6 +179,7 @@ impl AppView {
                                     .text_color(theme.muted_foreground);
 
                                     let menu_path = row.rel_path.clone();
+                                    let remote = this.file_tree.remote;
                                     let menu_view = cx.entity().downgrade();
                                     let item = ListItem::new(("file-tree-row", index))
                                         .h(px(26.))
@@ -189,6 +190,10 @@ impl AppView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             if is_dir {
                                                 this.file_tree.toggle_dir(&rel_path);
+                                                #[cfg(feature = "gpui")]
+                                                if this.file_tree.needs_load(&rel_path) {
+                                                    this.load_tree(&rel_path);
+                                                }
                                                 cx.notify();
                                             } else {
                                                 let _ = window;
@@ -212,7 +217,9 @@ impl AppView {
                                         div()
                                             .id(("file-tree-menu", index))
                                             .child(item)
-                                            .context_menu(move |menu, _, _| file_menu(menu, &menu_view, &menu_path))
+                                            .context_menu(move |menu, _, _| {
+                                                file_menu(menu, &menu_view, &menu_path, remote)
+                                            })
                                             .into_any_element(),
                                     )
                                 })
@@ -255,6 +262,11 @@ impl AppView {
                             .tooltip(t("files-refresh"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.file_tree.refresh();
+                                #[cfg(feature = "gpui")]
+                                if this.file_tree.remote {
+                                    this.load_tree("");
+                                    this.refresh_preview();
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -561,8 +573,71 @@ mod tests {
     }
 
     #[gpui::test]
+    fn remote_tree_ignores_local_files_and_old_connection_updates(cx: &mut TestAppContext) {
+        use kith_protocol::files::{Browse, Contents, FileEntry};
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("local-only"), "B").unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (old_tx, old_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx.clone(), old_rx), window, cx));
+            view.update(cx, |view, cx| {
+                *view = AppView::init_view((cmd_tx, rx), false, window, cx);
+                view.server.remote = true;
+            });
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("remote", repo.path())]))).unwrap();
+        cx.run_until_parked();
+        let _ = old_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("stale", repo.path())])));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = app.read(cx);
+            assert_eq!(view.current.as_ref().unwrap().as_str(), "remote");
+            assert!(view.file_tree.rows().is_empty());
+        });
+        let session = SessionId::new("remote");
+        let entry = FileEntry { rel_path: "server.rs".into(), name: "server.rs".into(), is_dir: false };
+        let tree = Contents::Directory {
+            path: repo.path().display().to_string(),
+            parent: None,
+            entries: vec![entry],
+            truncated: false,
+        };
+        let req = Browse::Tree { session: session.clone(), path: String::new() };
+        tx.unbounded_send((0, UiUpdate::Browsed(req, None, Ok(tree)))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(app.read(cx).file_tree.rows()[0].name, "server.rs");
+            app.update(cx, |view, cx| view.open_file_tab("server.rs", cx));
+            window.render_frame(cx);
+        });
+        let req = Browse::Preview { session, path: "server.rs".into() };
+        let preview = Contents::Text { text: Some("fn remote() {}".into()) };
+        tx.unbounded_send((0, UiUpdate::Browsed(req, None, Ok(preview)))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(app.read(cx).file_previews.contains_key(&repo.path().join("server.rs")));
+            app.update(cx, |view, cx| view.add_project(window, cx));
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                view.open_settings_at(crate::settings_config::SettingsTab::Connection, None, window, cx);
+            });
+            window.render_frame(cx);
+            window.click("server-local", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).server.remote);
+        });
+    }
+
+    #[gpui::test]
     fn clicking_tree_rows_expands_directories_and_opens_preview_tabs(cx: &mut TestAppContext) {
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
 
         let repo_a = tempfile::tempdir().unwrap();
         fs::create_dir(repo_a.path().join("src")).unwrap();
@@ -672,7 +747,7 @@ mod tests {
         use kith_protocol::permission::{PermissionRequest, Risk};
         use serde_json::json;
 
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
 
         let repo = tempfile::tempdir().unwrap();
         fs::write(repo.path().join("lib.rs"), "pub fn greet() -> &'static str {\n    \"old\"\n}\n").unwrap();
@@ -867,7 +942,7 @@ mod tests {
         use kith_protocol::message::{ContentBlock, Message, Role};
         use serde_json::json;
 
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
         let repo = tempfile::tempdir().unwrap();
         let (cmd_tx, _cmd_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();

@@ -1,17 +1,20 @@
-//! Background connection to a local `kithd`.
+//! Background connection to the selected `kithd`.
 //!
 //! GPUI's executor is not asked to run `reqwest`. A dedicated tokio thread owns the HTTP client and
 //! talks to the view through `futures` channels, which any waker can poll. The browser build must
 //! not enable this path: `kith-client/native` pulls reqwest.
 
+use super::connection::Server;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
-use kith_client::{ClientError, CreatedSession, Endpoint, HttpSseTransport, SessionSnapshot, SessionSummary};
+use kith_client::{ClientError, CreatedSession, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
+use kith_protocol::files::{Browse, Contents};
+use kith_protocol::ids::ToolCallId;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
@@ -27,6 +30,7 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
+    Browse(Browse, Option<ToolCallId>),
     Send(String),
     SetMode {
         id: SessionId,
@@ -148,6 +152,7 @@ pub(super) enum UiCmd {
 
 #[derive(Debug)]
 pub(super) enum UiUpdate {
+    Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
     Mode(kith_client::SetModeResult),
@@ -202,6 +207,10 @@ pub(super) fn session_label(session: &SessionSummary) -> String {
 pub(super) type DaemonLink = (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>);
 
 pub(super) fn spawn_daemon() -> DaemonLink {
+    spawn_server(Server::startup())
+}
+
+pub(super) fn spawn_server(server: Server) -> DaemonLink {
     let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
     let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
     let _ = std::thread::Builder::new().name("kith-ui-link".into()).spawn(move || {
@@ -209,24 +218,9 @@ pub(super) fn spawn_daemon() -> DaemonLink {
             let _ = ui_tx.unbounded_send((0, UiUpdate::Link("failed to start the background runtime".into())));
             return;
         };
-        rt.block_on(daemon_loop(cmd_rx, ui_tx));
+        rt.block_on(daemon_loop(cmd_rx, ui_tx, server));
     });
     (cmd_tx, ui_rx)
-}
-
-/// Same home and token rules as the `kith` CLI (`KITH_HOME`, `KITH_TOKEN`, `KITH_URL`).
-fn endpoint() -> Endpoint {
-    let home = kith_home();
-    let explicit = std::env::var("KITH_TOKEN").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let token = explicit.or_else(|| {
-        std::fs::read_to_string(home.join("token")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-    });
-    let base_url = std::env::var("KITH_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:7433".into());
-    Endpoint { base_url, token }
 }
 
 pub(super) fn kith_home() -> PathBuf {
@@ -367,6 +361,15 @@ async fn memory_action(client: &HttpSseTransport, out: &LinkOut, current: &Sessi
 
 async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
     match cmd {
+        UiCmd::Browse(req, tool) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client.browse(&req).await.map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::Browsed(req, tool, result));
+            });
+            CmdEffect::Stay
+        }
         UiCmd::SetMode { id, mode } => {
             match client.set_mode(&id, mode).await {
                 Ok(result) => out.send(UiUpdate::Mode(result)),
@@ -783,9 +786,12 @@ async fn follow(
     mut current: SessionId,
     mut after: u64,
 ) {
-    loop {
+    while !out.tx.is_closed() {
         let mut stream = match client.subscribe_events(&current, Some(after)).await {
-            Ok(stream) => stream,
+            Ok(stream) => {
+                out.send(UiUpdate::Link(String::new()));
+                stream
+            }
             Err(err) => {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -849,10 +855,17 @@ async fn follow(
     }
 }
 
-async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>) {
-    let client = HttpSseTransport::new(endpoint());
+async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>, server: Server) {
     let mut out = LinkOut { tx, epoch: 0 };
-    loop {
+    while !out.tx.is_closed() {
+        let client = match server.client() {
+            Ok(client) => client,
+            Err(message) => {
+                out.send(UiUpdate::Link(message));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
         match connect(&client, &out).await {
             Ok(current) => {
                 let after = open_and_publish(&client, &current, &out).await.unwrap_or(0);

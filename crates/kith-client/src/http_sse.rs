@@ -47,6 +47,33 @@ struct ListRulesBody {
 }
 
 impl HttpSseTransport {
+    pub fn desktop(endpoint: Endpoint) -> Result<Self, ClientError> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .read_timeout(std::time::Duration::from_secs(45))
+            .build()
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Ok(Self::with_client(endpoint, client))
+    }
+
+    pub fn server_origin(raw: &str) -> Option<String> {
+        let url = reqwest::Url::parse(raw.trim()).ok()?;
+        let host = url.host_str()?;
+        let local = host == "localhost"
+            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        if !(url.scheme() == "https" || local && url.scheme() == "http")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+        {
+            return None;
+        }
+        Some(url.origin().ascii_serialization())
+    }
+
     pub fn new(endpoint: Endpoint) -> Self {
         Self { endpoint, client: reqwest::Client::new() }
     }
@@ -103,6 +130,19 @@ impl HttpSseTransport {
         let body: ListProjectsBody =
             Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
         Ok(body.projects)
+    }
+
+    pub async fn browse(
+        &self,
+        req: &kith_protocol::files::Browse,
+    ) -> Result<kith_protocol::files::Contents, ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/browse")))
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
     /// Register a project directory on the kithd machine (`POST /v1/projects`). An already
