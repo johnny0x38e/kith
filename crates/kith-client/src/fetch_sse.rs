@@ -186,6 +186,10 @@ impl FetchSse {
         self.json("GET", "/v1/providers", None).await
     }
 
+    pub async fn logout_chatgpt(&self) -> Result<bool, ClientError> {
+        self.json("POST", "/v1/providers/openai/logout", None).await
+    }
+
     pub async fn refresh_provider_models(&self, provider: &str) -> Result<ProviderSettings, ClientError> {
         self.json("POST", "/v1/providers/models/refresh", Some(serde_json::json!({"provider": provider}))).await
     }

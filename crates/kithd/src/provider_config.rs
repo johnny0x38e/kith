@@ -136,6 +136,7 @@ fn models_for_entry(
     let mut result: Vec<_> = models
         .into_values()
         .map(|item| ProviderModelInfo {
+            display_name: None,
             id: item.info.id,
             protocol: item.protocol,
             context_window: item.info.context_window,
@@ -215,6 +216,7 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
             })
             .unwrap_or_default();
         providers.push(ProviderOption {
+            plan_account: None,
             id: catalog.id.to_string(),
             kind: kind_name(catalog.kind).to_string(),
             base_url: configured
@@ -243,6 +245,7 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
             .or_else(|| models.first().map(|model| model.id.clone()))
             .unwrap_or_default();
         providers.push(ProviderOption {
+            plan_account: None,
             id: id.clone(),
             kind: kind_name(entry.kind).to_string(),
             base_url: entry.base_url.clone().unwrap_or_else(|| {
@@ -261,12 +264,17 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
             current_model,
         });
     }
-    Ok(ProviderSettings { default, providers })
+    let mut settings = ProviderSettings { default, providers };
+    crate::oauth::settings(home, &mut settings)?;
+    Ok(settings)
 }
 
 pub async fn refresh_models(home: &Path, id: &str) -> anyhow::Result<ProviderSettings> {
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || id.is_empty() {
         anyhow::bail!("invalid provider id");
+    }
+    if id == "openai" && crate::oauth::refresh_models(home).await? {
+        return provider_settings(home);
     }
     let cfg = load_editable_config(home)?;
     let entry = cfg.providers.get(id);
@@ -325,6 +333,9 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
     let prefs = crate::load_owner_config(home)?.model;
     if !prefs.enabled(&request.provider, &model, kind != ProviderKind::Aggregator) {
         anyhow::bail!("enable the model before making it the default");
+    }
+    if request.provider == "openai" {
+        crate::oauth::check_selection(home, &model, request.api_key.as_deref().is_some_and(|s| !s.trim().is_empty()))?;
     }
     let mut cfg = load_preset_config(home)?;
     cfg.providers.insert(

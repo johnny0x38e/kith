@@ -10,6 +10,8 @@ pub fn is_valid_model_id(model: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
@@ -20,6 +22,8 @@ pub struct ProviderModelInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderOption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_account: Option<String>,
     pub id: String,
     /// Adapter kind: `anthropic`, `deepseek` or `openai_compat`.
     pub kind: String,
@@ -55,6 +59,13 @@ impl fmt::Debug for SaveProviderRequest {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .finish()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginStart {
+    pub id: String,
+    pub url: String,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1051,6 +1051,46 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
 }
 
 #[tokio::test]
+async fn openai_oauth_routes_require_owner_auth_and_cancel_pending_login() {
+    let temp = tempfile::tempdir().unwrap();
+    let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
+
+    for path in ["/v1/providers/openai/login", "/v1/providers/openai/finish", "/v1/providers/openai/logout"] {
+        let body = (path.ends_with("/finish")).then(|| json!("attempt-id"));
+        let (status, _) = send_json(&app, Method::POST, path, body, Some(false)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} must require owner auth");
+    }
+
+    let (status, started) = send_json(&app, Method::POST, "/v1/providers/openai/login", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = started["id"].as_str().unwrap().to_string();
+    let url = started["url"].as_str().unwrap();
+    assert!(url.starts_with("https://auth.openai.com/api/accounts/authorize?"));
+    assert!(started["port"].as_u64().unwrap() > 0);
+
+    // Waiting on `finish` must not block `logout` (which cancels the pending login attempt).
+    let app_for_finish = app.clone();
+    let finish_task = tokio::spawn(async move {
+        send_json(&app_for_finish, Method::POST, "/v1/providers/openai/finish", Some(json!(id)), None).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (logout_status, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        send_json(&app, Method::POST, "/v1/providers/openai/logout", None, None),
+    )
+    .await
+    .expect("logout must not deadlock while finish is waiting");
+    assert_eq!(logout_status, StatusCode::OK);
+
+    let (finish_status, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), finish_task).await.unwrap().unwrap();
+    assert_eq!(finish_status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn auto_mode_can_be_selected_for_a_session() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();

@@ -284,19 +284,29 @@ async fn check_token(
 
 async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool) -> DoctorCheck {
     let keys_path = home.join("api_keys.toml");
-    let perm_warn = file_mode_too_open(&keys_path)
-        .map(|mode| format!(" (warning: {} has mode {:04o}, expected 0600)", keys_path.display(), mode));
+    let oauth_path = home.join("openai-oauth.json");
+    let mut perm_warns = Vec::new();
+    for path in [&keys_path, &oauth_path] {
+        if let Some(mode) = file_mode_too_open(path) {
+            perm_warns.push(format!("{} has mode {:04o}, expected 0600", path.display(), mode));
+        }
+    }
+    let perm_warn = (!perm_warns.is_empty()).then(|| format!(" (warning: {})", perm_warns.join("; ")));
 
     if authed {
         match client.provider_settings().await {
             Ok(settings) => {
-                let configured: Vec<&str> =
-                    settings.providers.iter().filter(|p| p.has_key).map(|p| p.id.as_str()).collect();
+                let configured: Vec<String> = settings
+                    .providers
+                    .iter()
+                    .filter(|p| p.has_key || p.plan_account.is_some())
+                    .map(|p| if p.plan_account.is_some() { format!("{} (ChatGPT)", p.id) } else { p.id.clone() })
+                    .collect();
                 if configured.is_empty() {
                     return DoctorCheck {
                         name: "provider_key",
                         status: CheckStatus::Fail,
-                        detail: "no provider API key configured; set an API key in Settings or environment".into(),
+                        detail: "no provider credentials configured; add an API key or sign in with ChatGPT".into(),
                     };
                 }
                 let default_spec = settings.default.as_deref().unwrap_or("none");
@@ -307,7 +317,10 @@ async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool
                 return DoctorCheck {
                     name: "provider_key",
                     status,
-                    detail: format!("default={default_spec}; keys present for [{}]{suffix}", configured.join(", ")),
+                    detail: format!(
+                        "default={default_spec}; credentials present for [{}]{suffix}",
+                        configured.join(", ")
+                    ),
                 };
             }
             Err(err) => {
@@ -320,7 +333,7 @@ async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool
         }
     }
 
-    // Offline fallback: check well-known env vars and `<home>/api_keys.toml`.
+    // Offline fallback: check well-known env vars, `<home>/api_keys.toml`, and `<home>/openai-oauth.json`.
     let mut found = Vec::new();
     for env_name in ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
         if std::env::var(env_name).ok().is_some_and(|v| !v.trim().is_empty()) {
@@ -337,18 +350,32 @@ async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool
             }
         }
     }
+    if let Ok(text) = fs::read_to_string(&oauth_path)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        && value.get("tokens").is_some_and(serde_json::Value::is_object)
+    {
+        found.push("openai (ChatGPT)".into());
+    }
     if found.is_empty() {
         DoctorCheck {
             name: "provider_key",
             status: CheckStatus::Fail,
-            detail: format!("no provider API key found in env or {}", keys_path.display()),
+            detail: format!(
+                "no provider credentials found in env, {}, or {}",
+                keys_path.display(),
+                oauth_path.display()
+            ),
         }
     } else {
         let (status, suffix) = match perm_warn {
             Some(warn) => (CheckStatus::Warn, warn),
             None => (CheckStatus::Ok, String::new()),
         };
-        DoctorCheck { name: "provider_key", status, detail: format!("keys present: [{}]{suffix}", found.join(", ")) }
+        DoctorCheck {
+            name: "provider_key",
+            status,
+            detail: format!("credentials present: [{}]{suffix}", found.join(", ")),
+        }
     }
 }
 

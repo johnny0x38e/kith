@@ -536,6 +536,27 @@ impl AppView {
                     }
                 }
             }
+            UiUpdate::PlanChanged(result) => {
+                let message = match result {
+                    Ok((settings, key)) => {
+                        self.providers = settings;
+                        if let Some(page) = &mut self.settings
+                            && page.provider == "openai"
+                            && let Some(option) = self.providers.providers.iter().find(|p| p.id == "openai")
+                        {
+                            page.provider_model
+                                .update(cx, |state, cx| state.set_value(option.current_model.clone(), window, cx));
+                        }
+                        t(key).to_string()
+                    }
+                    Err(message) => message,
+                };
+                if let Some(page) = &mut self.settings {
+                    page.provider_message = Some(message);
+                } else {
+                    self.link = message;
+                }
+            }
             UiUpdate::ProviderSettings(settings) => self.providers = settings,
             UiUpdate::ProviderModelsRefreshed(result) => match result {
                 Ok(settings) => {

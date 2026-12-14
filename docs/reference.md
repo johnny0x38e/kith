@@ -20,7 +20,8 @@
 | `GET /v1/rules`、`DELETE /v1/rules/{id}`                        | 权限规则列表 / 删除                                                                                                                                           |
 | `GET` / `PUT /v1/providers`                                     | 读取 / 保存 provider 设置（含 API key，写入 `api_keys.toml`）                                                                                                 |
 | `POST /v1/providers/test`                                       | 测试 provider 连接                                                                                                                                            |
-| `POST /v1/providers/models/refresh`                             | 刷新聚合 provider 的模型列表                                                                                                                                  |
+| `POST /v1/providers/openai/login`、`finish`、`logout`           | 发起、等待完成和退出 OpenAI ChatGPT OAuth 登录（由 kithd 监听本机回调并保存令牌）                                                                             |
+| `POST /v1/providers/models/refresh`                             | 刷新聚合 provider 或 ChatGPT OAuth 的模型列表                                                                                                                 |
 | `GET /v1/usage`                                                 | 用量与费用，按会话 / 项目 / 总体汇总                                                                                                                          |
 | `GET /v1/memory`、`GET /v1/memory/pending`                      | 记忆列表 / 待审记忆                                                                                                                                           |
 | `PATCH /v1/memory/{id}`                                         | 修改记忆的内容和标签，或确认 / 拒绝（归档）一条待审记忆                                                                                                       |
@@ -72,6 +73,7 @@
 | `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled`         | 查看或修改全局 OS 沙箱                                                                |
 | `memory on\|off [--project]`                                                      | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                           |
 | `plugin list` / `enable` / `disable` / `reset` / `reload`                         | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目        |
+| `auth login [--no-browser]` / `logout`                                            | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示       |
 | `auth set-password` / `clear-password` / `device create\|list\|revoke`            | owner 口令和设备令牌                                                                  |
 | `daemon start` / `stop` / `status` / `install` / `uninstall`                      | 启停 `kithd`；`install` 把它装成用户级系统服务（launchd / systemd --user / 计划任务） |
 | `doctor [--json]`                                                                 | 检查 kithd、端口、令牌、API key 和数据库                                              |

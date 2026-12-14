@@ -237,6 +237,40 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    async fn plan_action<T: serde::de::DeserializeOwned>(
+        &self,
+        action: &str,
+        id: Option<&str>,
+    ) -> Result<T, ClientError> {
+        let request = self.with_auth(self.client.post(self.url(&format!("/v1/providers/openai/{action}"))));
+        let response = match id {
+            Some(id) => request.json(id),
+            None => request,
+        }
+        .send()
+        .await
+        .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(response).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn start_chatgpt_login(&self) -> Result<kith_protocol::provider::LoginStart, ClientError> {
+        let start: kith_protocol::provider::LoginStart = self.plan_action("login", None).await?;
+        if !start.url.starts_with("https://auth.openai.com/api/accounts/authorize?")
+            || start.url.chars().any(char::is_control)
+        {
+            return Err(ClientError::Transport("invalid authorization URL".into()));
+        }
+        Ok(start)
+    }
+
+    pub async fn finish_chatgpt_login(&self, id: &str) -> Result<bool, ClientError> {
+        self.plan_action("finish", Some(id)).await
+    }
+
+    pub async fn logout_chatgpt(&self) -> Result<bool, ClientError> {
+        self.plan_action("logout", None).await
+    }
+
     pub async fn provider_settings(&self) -> Result<ProviderSettings, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/providers")))

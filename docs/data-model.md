@@ -48,18 +48,18 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 **原则：所有「行」的事实来源是 SQLite；文件只放不适合进行的东西，以及可手改的配置和记忆镜像。**
 
-| 数据                                  | 存放                                                                                                            | 说明                                                                                     |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| 项目                                  | SQLite `projects`                                                                                               | 按 Git 根登记，非 Git 目录按工作目录登记（K-128）                                        |
-| 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                          | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering                      |
-| 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                                  | 见 §6                                                                                    |
-| 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                                 | 唯一的行为记录                                                                           |
-| 用量                                  | SQLite `usage_records`（追加式）                                                                                | 每次模型响应写入，含 token 与费用；支持会话 / 项目 / 总体汇总                            |
-| 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                                    | 见 §5                                                                                    |
-| 插件                                  | SQLite `plugins`（manifest、已授予能力、全局开关）、`plugin_kv`、`project_plugin_overrides`（按项目的开关覆盖） | 开关见 §6.1                                                                              |
-| **owner 配置**                        | **文件 `config.toml` 为准**                                                                                     | 见 §7                                                                                    |
-| provider 配置                         | `providers.toml`                                                                                                | 密钥不进 SQLite、不进配置文件；API key 存 `api_keys.toml`（0600）或环境变量（K-134）     |
-| 附件、大输出、导出                    | 文件系统                                                                                                        | 目录见下；`projects/<id>/sessions/` 预留，目前没有代码往里写，超长工具输出落系统临时文件 |
+| 数据                                  | 存放                                                                                                            | 说明                                                                                                                                                |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 项目                                  | SQLite `projects`                                                                                               | 按 Git 根登记，非 Git 目录按工作目录登记（K-128）                                                                                                   |
+| 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                          | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering                                                                                 |
+| 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                                  | 见 §6                                                                                                                                               |
+| 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                                 | 唯一的行为记录                                                                                                                                      |
+| 用量                                  | SQLite `usage_records`（追加式）                                                                                | 每次模型响应写入，含 token 与费用；支持会话 / 项目 / 总体汇总                                                                                       |
+| 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                                    | 见 §5                                                                                                                                               |
+| 插件                                  | SQLite `plugins`（manifest、已授予能力、全局开关）、`plugin_kv`、`project_plugin_overrides`（按项目的开关覆盖） | 开关见 §6.1                                                                                                                                         |
+| **owner 配置**                        | **文件 `config.toml` 为准**                                                                                     | 见 §7                                                                                                                                               |
+| provider 配置                         | `providers.toml`                                                                                                | 密钥不进 SQLite、不进配置文件；API key 存 `api_keys.toml`（0600）或环境变量（K-134），ChatGPT OAuth 注册与令牌存 `openai-oauth.json`（0600，K-182） |
+| 附件、大输出、导出                    | 文件系统                                                                                                        | 目录见下；`projects/<id>/sessions/` 预留，目前没有代码往里写，超长工具输出落系统临时文件                                                            |
 
 ### 目录布局
 
@@ -70,6 +70,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   config.toml  owner 配置
   providers.toml  provider 配置
   api_keys.toml  API key（0600，不进版本控制）
+  openai-oauth.json  OpenAI ChatGPT OAuth 注册、令牌与订阅模型列表（0600，不进版本控制）
   cache/models-<provider_id>.json  聚合 provider 模型列表缓存（K-161）
   logs/  kithd 滚动日志
   memory/MEMORY.md  全局记忆镜像
@@ -80,7 +81,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   web/  Web 静态资源（可选）
 ```
 
-- `config.toml`、`providers.toml`、`api_keys.toml` 在设置页保存之后才出现。
+- `config.toml`、`providers.toml`、`api_keys.toml` 在设置页保存之后才出现；`openai-oauth.json` 在发起 ChatGPT 登录之后才出现。
 - 记忆镜像放在 `KITH_HOME` 下而不是代码仓库里，避免把记忆提交进别人的仓库。项目目录里不写 kith 的文件。
 - 目录名是**不可变 ID**，必须通过 `safe_segment` 校验（拒绝 `..`、分隔符、空串），改名不搬目录。
 

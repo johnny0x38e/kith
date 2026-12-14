@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod logging;
+mod oauth;
 pub mod plugins;
 pub mod project;
 pub mod provider_config;
@@ -82,14 +83,18 @@ impl Drop for PidFileGuard {
 /// from process environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `KITH_MODEL`).
 /// API keys are read from environment variables only and are never persisted to SQLite.
 pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
-    let cfg = provider_config::load_editable_config(home)?;
+    let mut cfg = provider_config::load_editable_config(home)?;
+    let plan = oauth::configure(home, &mut cfg)?;
     let keys = provider_config::load_api_keys(home)?;
     match ProviderRegistry::from_config_with_env_and_cache(
         &cfg,
         move |name| std::env::var(name).ok().or_else(|| keys.get(name).cloned()),
         Some(&home.join("cache")),
     ) {
-        Ok(registry) => Ok(registry),
+        Ok(registry) => Ok(match plan {
+            Some(p) => registry.with_provider("openai", p),
+            None => registry,
+        }),
         // Start so the settings page can store the missing key; turns explain the missing provider.
         Err(kith_core::provider::ProviderError::Auth(message)) => {
             tracing::warn!(%message, "provider key missing; starting without a configured provider");

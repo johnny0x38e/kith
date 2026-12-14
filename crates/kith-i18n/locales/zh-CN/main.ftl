@@ -385,3 +385,16 @@ model-context = 上下文 token 上限
 model-output = 输出 token 上限
 model-apply = 应用
 model-invalid-limit = 请输入正整数，留空则沿用目录值。
+
+## ChatGPT 订阅
+plan-login = 使用 ChatGPT 登录
+plan-logout = 退出 ChatGPT 登录
+plan-using = 正在使用 ChatGPT 订阅
+plan-usage = 管理用量
+plan-active = 符合条件的 OpenAI 请求使用 ChatGPT 订阅额度或余额。可在 ChatGPT 设置中管理用量。
+plan-wait = 正在等待 ChatGPT…
+plan-use-cli = 在 kithd 所在机器运行 kith auth login --no-browser 登录。
+plan-signed-out = 已退出 ChatGPT 登录。
+plan-revoke-failed = 已清除本机凭据，无法确认远程授权是否撤销。请在 ChatGPT 设置中断开 Kith。
+cli-plan-wait = 请在浏览器中完成 ChatGPT 登录。
+cli-plan-link = 请打开下方链接。若 kithd 在远程机器上，先在本机转发回调端口。

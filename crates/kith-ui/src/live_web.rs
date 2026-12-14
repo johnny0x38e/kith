@@ -103,6 +103,7 @@ pub(super) enum UiCmd {
         label: String,
     },
     RevokeDevice(String),
+    ChatGpt(bool),
     SaveProvider(SaveProviderRequest),
     RefreshProviderModels(String),
     TestProvider(SaveProviderRequest),
@@ -162,6 +163,7 @@ pub(super) enum UiUpdate {
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
+    PlanChanged(Result<(ProviderSettings, &'static str), String>),
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
@@ -703,6 +705,24 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             let result =
                 client.refresh_provider_models(&provider).await.map_err(|err| super::i18n::localize_client_error(&err));
             out.send(UiUpdate::ProviderModelsRefreshed(result));
+            CmdEffect::Stay
+        }
+        UiCmd::ChatGpt(login) => {
+            let result = async {
+                let message = if login {
+                    return Err(ClientError::Transport(super::i18n::t("plan-use-cli").to_string()));
+                } else if client.logout_chatgpt().await? {
+                    "plan-signed-out"
+                } else {
+                    "plan-revoke-failed"
+                };
+                Ok::<_, ClientError>((client.provider_settings().await?, message))
+            }
+            .await;
+            if result.is_ok() {
+                let _ = publish_sessions(client, out).await;
+            }
+            out.send(UiUpdate::PlanChanged(result.map_err(|err| super::i18n::localize_client_error(&err))));
             CmdEffect::Stay
         }
         UiCmd::SaveProvider(request) => {

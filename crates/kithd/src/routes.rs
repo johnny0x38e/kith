@@ -41,12 +41,13 @@ use tower_http::services::{ServeDir, ServeFile};
 /// Shared state passed to API route handlers.
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) login: crate::oauth::LoginSlot,
     pub sessions: SessionManager,
 }
 
 impl AppState {
     pub fn new(sessions: SessionManager) -> Self {
-        Self { sessions }
+        Self { sessions, login: Default::default() }
     }
 }
 
@@ -390,6 +391,9 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/rules/{id}", delete(delete_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
         .route("/v1/providers/test", post(test_provider))
+        .route("/v1/providers/openai/login", post(crate::oauth::begin))
+        .route("/v1/providers/openai/finish", post(crate::oauth::finish))
+        .route("/v1/providers/openai/logout", post(crate::oauth::logout))
         .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
         .route("/v1/memory", get(list_memories))
@@ -702,6 +706,13 @@ async fn refresh_provider_models(
     let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
     let settings =
         crate::provider_config::refresh_models(&home, id).await.map_err(|err| ApiError::BadRequest(err.to_string()))?;
+    if id == "openai" {
+        let reload_home = home.clone();
+        if let Ok(Ok(registry)) = tokio::task::spawn_blocking(move || crate::load_provider_registry(&reload_home)).await
+        {
+            state.sessions.set_providers(registry);
+        }
+    }
     Ok(Json(settings))
 }
 

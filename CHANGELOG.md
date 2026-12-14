@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Sign in with ChatGPT for the `openai` provider using an OpenAI Responses API adapter (`kith auth login [--no-browser]` / `kith auth logout` and Settings > Models). Credentials are stored in `openai-oauth.json` (`0600`), refresh automatically, and do not fall back to `OPENAI_API_KEY` after sign-out until you explicitly switch back in Settings.
 - Switch models in the composer and save thinking settings separately for each provider and model. Enable Command Code models in Settings and override capabilities when needed. Session model IDs and configuration now store provider and model separately. Existing pre-release databases need a fresh data directory.
 
 - Settings is organized into General, Models, Permissions, Plugins, Memory, Projects, Remote devices, and About. The Projects tab has a project picker and holds every per-project setting: project memory and whether to use global memory, project memories, plugin overrides, a read-only list of skills, default work mode, and sandbox override. The separate project settings page and its sidebar button are gone.
@@ -26,6 +27,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- `openai` 服务商支持使用 ChatGPT 订阅登录并走 OpenAI Responses API（`kith auth login [--no-browser]` / `kith auth logout` 以及「设置 > 模型」）。令牌保存在 `openai-oauth.json`（0600）并自动续期；登出后不会静默回退到 `OPENAI_API_KEY`，需在设置页重新登录或显式切回 API key。
 - 可以在输入框旁切换模型，按服务商和模型分别保存思考设置。在设置页勾选要启用的 Command Code 模型，必要时手动覆盖能力。会话和配置分开保存服务商与模型 ID，使用旧预发布数据库的用户需换用新数据目录。
 
 - 设置分为通用、模型、权限、插件、记忆、项目、远程设备和关于。「项目」标签顶部可以选项目，下面是该项目的全部设置：项目记忆和是否使用全局记忆、项目记忆列表、插件覆盖、只读的 skills 列表、默认工作模式和沙箱覆盖。原来单独的项目设置页和侧栏按钮已去掉。
