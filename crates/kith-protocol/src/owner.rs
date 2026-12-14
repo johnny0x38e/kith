@@ -111,6 +111,8 @@ pub struct OwnerConfig {
     pub color_mode: ColorMode,
     #[serde(default, skip_serializing_if = "thinking_display_is_default")]
     pub thinking_display: ThinkingDisplay,
+    #[serde(default, skip_serializing_if = "conversation_width_is_standard")]
+    pub conversation_width: ConversationWidth,
     #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
@@ -126,6 +128,19 @@ pub struct OwnerConfig {
     /// OS sandbox for shell commands. Missing files and missing keys enable it.
     #[serde(default)]
     pub sandbox: SandboxPrefs,
+}
+
+/// How wide the conversation column draws. `Standard` is the 744 pt centered column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationWidth {
+    #[default]
+    Standard,
+    Full,
+}
+
+fn conversation_width_is_standard(width: &ConversationWidth) -> bool {
+    *width == ConversationWidth::Standard
 }
 
 /// Network allowlist settings for the built-in `web_fetch` tool.
@@ -287,6 +302,16 @@ mod tests {
         assert!(!serde_json::to_string(&config).unwrap().contains("thinking_display"));
         let ticker: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"ticker"}"#).unwrap();
         assert_eq!(ticker.thinking_display, ThinkingDisplay::Ticker);
+    }
+
+    #[test]
+    fn conversation_width_defaults_to_standard_and_is_omitted() {
+        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.conversation_width, ConversationWidth::Standard);
+        assert!(!serde_json::to_string(&config).unwrap().contains("conversation_width"));
+        let full: OwnerConfig = serde_json::from_str(r#"{"conversation_width":"full"}"#).unwrap();
+        assert_eq!(full.conversation_width, ConversationWidth::Full);
+        assert!(serde_json::to_string(&full).unwrap().contains(r#""conversation_width":"full""#));
     }
 
     #[test]

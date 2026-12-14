@@ -4,6 +4,7 @@ use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::question::QuestionForm;
+use super::settings_config::settings_project;
 use super::transcript::{self, Transcript};
 use crate::theme::tokens;
 use futures::StreamExt;
@@ -19,7 +20,7 @@ use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
-use kith_protocol::owner::{ColorMode, OwnerConfig};
+use kith_protocol::owner::{ColorMode, ConversationWidth, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
@@ -32,14 +33,6 @@ pub(super) struct CachedToolDiff {
     pub additions: usize,
     pub deletions: usize,
     pub line_count: usize,
-}
-
-/// How wide the conversation and composer draw. Standard is OpenCode's 744 pt column.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ConversationWidth {
-    #[default]
-    Standard,
-    Full,
 }
 
 pub struct AppView {
@@ -180,7 +173,7 @@ impl AppView {
             sidebar_open: true,
             drawer_open: false,
             drawer_tab: 0,
-            conversation_width: ConversationWidth::Standard,
+            conversation_width: ConversationWidth::default(),
             file_tree: FileTree::default(),
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
@@ -234,6 +227,7 @@ impl AppView {
 
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
         self.owner_config = config;
+        self.conversation_width = self.owner_config.conversation_width;
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
         self.composer.update(cx, |state, cx| state.set_placeholder(t("chat-placeholder"), window, cx));
         self.paint_saved_theme(window, cx);
@@ -301,6 +295,13 @@ impl AppView {
 
     pub(super) fn conversation_full(&self) -> bool {
         self.conversation_width == ConversationWidth::Full
+    }
+
+    pub(super) fn set_conversation_width(&mut self, width: ConversationWidth, cx: &mut Context<Self>) {
+        self.conversation_width = width;
+        self.owner_config.conversation_width = width;
+        self.save_owner_config(false, cx);
+        cx.notify();
     }
 
     pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {
@@ -592,7 +593,15 @@ impl AppView {
                 }
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
-            UiUpdate::Projects(projects) => self.projects = projects,
+            UiUpdate::Projects(projects) => {
+                self.projects = projects;
+                let current = self.current_session().map(|session| session.project_id.clone());
+                if let Some(page) = &mut self.settings
+                    && page.project_id.is_none()
+                {
+                    page.project_id = settings_project(&self.projects, None, current.as_ref());
+                }
+            }
             UiUpdate::Rules(rules) => self.rules = rules,
             UiUpdate::Devices(devices) => self.devices = devices,
             UiUpdate::DeviceIssued(result) => {
@@ -633,7 +642,18 @@ impl AppView {
                     self.link = message;
                 }
             }
-            UiUpdate::ProviderSettings(settings) => self.providers = settings,
+            UiUpdate::ProviderSettings(settings) => {
+                self.providers = settings;
+                if let Some(page) = &mut self.settings
+                    && (page.provider.is_empty()
+                        || !self.providers.providers.iter().any(|provider| provider.id == page.provider))
+                    && let Some(first) = self.providers.providers.first()
+                {
+                    page.provider = first.id.clone();
+                    page.provider_model
+                        .update(cx, |state, cx| state.set_value(first.current_model.clone(), window, cx));
+                }
+            }
             UiUpdate::ProviderModelsRefreshed(result) => match result {
                 Ok(settings) => {
                     self.providers = settings;
@@ -872,7 +892,7 @@ impl Render for AppView {
         let theme = cx.theme().clone();
         let drawer_open = self.drawer_open && self.settings.is_none();
         let center = match &self.settings {
-            Some(page) => self.render_settings(page, cx),
+            Some(page) => self.render_settings(page, window, cx),
             None => match &self.session_actions {
                 Some(page) => self.render_session_actions(page, cx),
                 None => self.render_main(window, cx).into_any_element(),

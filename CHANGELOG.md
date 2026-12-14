@@ -18,6 +18,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The conversation uses a centered 744 px column with a full-width option. User messages sit in a right-aligned bubble, every tool call appears as a 28 px row in the transcript, edit and write calls show a file card with the inline diff, and thinking folds into the same kind of row. Approvals and questions render as layer-1 cards.
 - The title bar is 48 px on macOS and 44 px elsewhere and keeps only the sidebar toggle, the session title, and the side panel toggle. Search and theme switching live in the command palette and Settings. The sidebar defaults to 240 px, puts session actions in the right-click menu, and ends with a connection dot and the server name instead of the fixed avatar. Clicking the server name on desktop switches between local and the saved remote server or opens connection settings.
 - The right panel starts closed and has Files, Approvals, and Memory tabs only; tool calls live in the conversation. Open it from the title bar button, `Ctrl+Shift+B` / `Cmd+Shift+B`, or the command palette. Its header has a single border line and no shadow.
+- Settings uses a left navigation rail and grouped cards: each row has a title, an optional description, and a control on the right. Options use switches and menus instead of rows of buttons. A new Conversation width setting switches the conversation and composer between the standard 744 px column and full width.
 
 ### 简体中文
 
@@ -26,6 +27,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 会话默认居中显示，列宽 744 像素，也可以切成全宽。用户消息在右侧气泡里，所有工具调用都回到会话流，显示为 28 像素高的行；edit 和 write 显示成带内嵌 diff 的文件卡片；思考过程折叠成同样的行。审批和提问用第 1 层底色的卡片。
 - 标题栏在 macOS 上高 48 像素，其他平台 44 像素，只留侧栏开关、会话标题和右侧面板开关；搜索和主题切换移到命令面板与设置。侧栏默认 240 像素宽，会话操作放进右键菜单，底部改成连接状态点和服务器名，去掉了固定头像。桌面端点击服务器名可在本机和已保存的远程服务之间切换，或打开连接设置。
 - 右侧面板默认关闭，只保留文件、审批、记忆三个标签；工具调用都在会话流里。用标题栏按钮、`Ctrl+Shift+B` / `Cmd+Shift+B` 或命令面板打开。面板头部只有一条分隔线，没有阴影。
+- 设置改成左侧导航加右侧分组卡片：每行左侧是标题和说明，右侧是控件；选项使用开关或菜单，不再用一排按钮表示当前值。新增「对话宽度」设置，可在标准 744 像素列和全宽之间切换。
 
 ## [v0.1.0-alpha.2] - 2026-12-14
 

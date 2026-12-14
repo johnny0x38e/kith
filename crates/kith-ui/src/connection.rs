@@ -1,10 +1,12 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, kith_home};
+use super::settings::{choice, settings_card, settings_choice_button, settings_row};
 use super::settings_config::SettingsTab;
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
 use std::sync::OnceLock;
@@ -230,41 +232,73 @@ impl AppView {
     }
 
     pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
-        let mut modes = h_flex().gap_2();
-        for (remote, key) in [(false, "server-local"), (true, "server-remote")] {
-            modes = modes.child(Button::new(key).small().label(t(key)).selected(form.remote == remote).on_click(
-                cx.listener(move |this, _, _, cx| {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let current = if self.server.remote { self.server.url.clone() } else { Endpoint::default().base_url };
+        let remote = form.remote;
+        let mode_label = if remote { t("server-remote") } else { t("server-local") };
+        let modes = vec![
+            choice(
+                t("server-local"),
+                !remote,
+                cx.listener(|this, _, _, cx| {
                     if let Some(page) = this.settings.as_mut() {
-                        page.connection.remote = remote;
+                        page.connection.remote = false;
                         page.connection.message.clear();
                         page.connection.pending = None;
-                        cx.notify();
                     }
+                    cx.notify();
                 }),
+            ),
+            choice(
+                t("server-remote"),
+                remote,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(page) = this.settings.as_mut() {
+                        page.connection.remote = true;
+                        page.connection.message.clear();
+                        page.connection.pending = None;
+                    }
+                    cx.notify();
+                }),
+            ),
+        ];
+        let mut rows = vec![settings_row(
+            &theme,
+            t("settings-tab-server"),
+            Some(SharedString::from(current)),
+            settings_choice_button("server-mode", mode_label, modes),
+        )];
+        if remote {
+            rows.push(settings_row(
+                &theme,
+                t("server-url"),
+                None,
+                Input::new(&form.url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+            ));
+            rows.push(settings_row(
+                &theme,
+                t("server-token"),
+                Some(t("server-hint")),
+                Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
             ));
         }
-        let current = if self.server.remote { self.server.url.clone() } else { Endpoint::default().base_url };
-        let mut body = v_flex()
-            .gap_2()
-            .child(format!(
-                "{} · {current}",
-                if self.link.is_empty() { t("app-connected") } else { t("link-connecting") }
-            ))
-            .child(modes);
         if std::env::var_os("KITH_URL").is_some() {
-            body = body.child(t("server-env"));
+            rows.push(
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.muted_foreground)
+                    .child(t("server-env"))
+                    .into_any_element(),
+            );
         }
-        if form.remote {
-            body = body
-                .child(t("server-url"))
-                .child(Input::new(&form.url))
-                .child(t("server-token"))
-                .child(Input::new(&form.token))
-                .child(t("server-hint"));
-        }
-        body.child(
+        rows.push(
             h_flex()
-                .gap_2()
+                .w_full()
+                .justify_end()
+                .gap(px(tokens::SPACE_2))
+                .py(px(tokens::SETTINGS_ROW_PAD_Y))
                 .child(
                     Button::new("test-server")
                         .small()
@@ -277,9 +311,19 @@ impl AppView {
                         .small()
                         .label(t("server-save"))
                         .on_click(cx.listener(|this, _, window, cx| this.check_server(true, window, cx))),
-                ),
-        )
-        .child(form.message.clone())
-        .into_any_element()
+                )
+                .into_any_element(),
+        );
+        if !form.message.is_empty() {
+            rows.push(
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.muted_foreground)
+                    .child(form.message.clone())
+                    .into_any_element(),
+            );
+        }
+        settings_card(&theme, &kit, t("settings-tab-server").into(), rows)
     }
 }

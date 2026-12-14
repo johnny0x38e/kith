@@ -494,9 +494,9 @@ mod tests {
                 view.open_settings_at(crate::settings_config::SettingsTab::Connection, None, window, cx);
             });
             window.render_frame(cx);
-            window.click("server-local", cx);
+            app.update(cx, |view, cx| view.switch_server(false, window, cx));
             window.render_frame(cx);
-            assert!(app.read(cx).server.remote);
+            assert!(!app.read(cx).server.remote);
         });
     }
 

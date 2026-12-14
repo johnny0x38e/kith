@@ -82,6 +82,8 @@ pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const SETTINGS_CARD_RADIUS: f32 = 8.;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 pub const SETTINGS_ROW_PAD_Y: f32 = 20.;
+pub const SETTINGS_ROW_DESC_LINE_HEIGHT: f32 = 18.;
+pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;

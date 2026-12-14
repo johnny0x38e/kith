@@ -124,18 +124,19 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 7. owner 配置（`config.toml`）
 
-| 段                 | 内容                                                                                                                                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `locale`           | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                                                               |
-| `color_mode`       | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                                                     |
-| `thinking_display` | 思考过程的显示方式：`expanded`（完全展开）、`collapse`（缺省，思考完折叠）、`ticker`（固定高度的滚动窗口，思考完折叠）。缺省时不写（K-174）                                                |
-| `persona`          | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                                                               |
-| `model`            | 默认模型 `default`、按模型保存的 `thinking`、能力和启用状态 `overrides`、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 分类器模型 `classifier_model`（留空使用会话主模型） |
-| `limits`           | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                                                                 |
-| `memory`           | `global`（全局记忆开关，默认开，K-176）、`auto_adopt`（默认关）、`recall_limit`（每次注入的记忆条数上限，默认 8）                                                                          |
-| `permissions`      | 默认权限模式                                                                                                                                                                               |
-| `sandbox`          | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                                                    |
-| `web_fetch`        | `allowed_domains`：`web_fetch` 的域名白名单（精确主机如 `docs.rs`，或 `*.rust-lang.org`）；为空时允许任何公网主机，回环、内网、链路本地和云元数据地址始终拒绝（K-142）                     |
+| 段                   | 内容                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `locale`             | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                                                               |
+| `color_mode`         | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                                                     |
+| `thinking_display`   | 思考过程的显示方式：`expanded`（完全展开）、`collapse`（缺省，思考完折叠）、`ticker`（固定高度的滚动窗口，思考完折叠）。缺省时不写（K-174）                                                |
+| `conversation_width` | 会话列宽：`standard`（缺省，744 居中）或 `full`（占满中间区域）。缺省时不写（K-190）                                                                                                       |
+| `persona`            | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                                                               |
+| `model`              | 默认模型 `default`、按模型保存的 `thinking`、能力和启用状态 `overrides`、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 分类器模型 `classifier_model`（留空使用会话主模型） |
+| `limits`             | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                                                                 |
+| `memory`             | `global`（全局记忆开关，默认开，K-176）、`auto_adopt`（默认关）、`recall_limit`（每次注入的记忆条数上限，默认 8）                                                                          |
+| `permissions`        | 默认权限模式                                                                                                                                                                               |
+| `sandbox`            | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                                                    |
+| `web_fetch`          | `allowed_domains`：`web_fetch` 的域名白名单（精确主机如 `docs.rs`，或 `*.rust-lang.org`）；为空时允许任何公网主机，回环、内网、链路本地和云元数据地址始终拒绝（K-142）                     |
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。模型能力和思考设置每轮重新读取。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
