@@ -32,6 +32,9 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
     Send(String),
+    Interrupt {
+        id: SessionId,
+    },
     SetMode {
         id: SessionId,
         mode: kith_protocol::permission::PermissionMode,
@@ -465,6 +468,13 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             } else {
                 out.send(UiUpdate::Link(String::new()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Interrupt { id } => {
+            match client.interrupt(&id).await {
+                Ok(_) => out.send(UiUpdate::Link(String::new())),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }

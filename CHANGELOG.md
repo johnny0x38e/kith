@@ -14,10 +14,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 ### English
 
 - The desktop and web clients use a new light and dark theme built from the OpenCode Desktop palette, with Inter for interface and body text and JetBrains Mono for code, both bundled with the app.
+- The composer has one toolbar: attach, provider / model, reasoning effort, and send or stop. The model button opens a searchable picker grouped by provider, effort opens a menu, and the Default effort label stays hidden until the composer is hovered. The input uses the 10 px composer surface without a shadow.
 
 ### 简体中文
 
 - 桌面端和 Web 端改用基于 OpenCode Desktop 调色板的新浅色、深色主题；界面和正文使用内置的 Inter，代码使用内置的 JetBrains Mono。
+- 输入框底部只留一排操作：附件、提供方 / 模型、推理强度和发送或停止。模型按钮打开按服务商分组、可搜索的选择框，推理强度打开菜单；档位为「默认」时文字先隐藏，鼠标移到输入框上才显示。输入框改成 10 像素圆角，不再用阴影。
 
 ## [v0.1.0-alpha.2] - 2026-12-14
 

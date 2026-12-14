@@ -10,7 +10,7 @@ use gpui_kit::App;
 use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
 use std::borrow::Cow;
 
-pub use tokens::{KithTextStyle as _, KithTheme as _, KithTokens};
+pub use tokens::{KithTextStyle, KithTheme, KithTokens};
 
 const THEME_JSON: &str = include_str!("../assets/theme/kith.json");
 pub const LIGHT_THEME_NAME: &str = "Kith Light";

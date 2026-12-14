@@ -1,20 +1,27 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::live::session_label;
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::message::{Message as ChatBubble, MessageAlignment, MessageContent};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::permission::PermissionMode;
+use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 
 impl AppView {
     pub(super) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -30,7 +37,7 @@ impl AppView {
         }
         match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
             Some(kind) => column.child(div().flex_1().min_h_0().child(self.render_tab_content(&kind, window, cx))),
-            None => column.child(self.render_conversation(cx)).child(self.render_composer(cx)),
+            None => column.child(self.render_conversation(cx)).child(self.render_composer(window, cx)),
         }
     }
 
@@ -329,182 +336,340 @@ impl AppView {
             .child(column)
     }
 
-    fn model_controls(&self, spec: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        use kith_protocol::reasoning::{Reasoning, ThinkingMode};
-        let (provider, model) = spec.split_once('/').unwrap_or(("", spec));
+    /// Open the searchable model picker. Models are grouped by provider and limited to what the
+    /// composer can actually switch to.
+    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session_id) = self.current.clone() else { return };
+        let current = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let prefs = &self.owner_config.model;
-        let mut row = h_flex().flex_wrap().gap_1();
-        let mut list = v_flex().gap_1();
-        let mut index = 0usize;
-        if self.providers.providers.iter().any(|p| p.id == provider && p.plan_account.is_some()) {
-            row = row.child(t("plan-using"));
-            #[cfg(not(target_family = "wasm"))]
-            {
-                row = row.child(Button::new("plan-usage").small().label(t("plan-usage")).on_click(|_, _, _| {
-                    let _ = open::that("https://chatgpt.com/#settings/Usage");
-                }));
-            }
-        }
+        let mut groups = Vec::new();
+        let mut targets: Vec<Vec<(String, String)>> = Vec::new();
         for option in &self.providers.providers {
+            if !(option.has_key || option.plan_account.is_some()) {
+                continue;
+            }
+            let mut items = Vec::new();
+            let mut section = Vec::new();
             for item in &option.models {
                 if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
                     continue;
                 }
-                if option.id == provider
-                    && item.id == model
-                    && let Some(desc) = item.capabilities.reasoning.value()
-                {
-                    let selected = prefs.choice(provider, model, Some(desc));
-                    let mut choices = vec![(ThinkingMode::ProviderDefault, t("model-default").to_string())];
-                    match desc {
-                        Reasoning::Toggle { .. } => choices.extend([
-                            (ThinkingMode::Off, t("model-off").to_string()),
-                            (ThinkingMode::On, t("model-on").to_string()),
-                        ]),
-                        Reasoning::Effort { levels, .. } => choices.extend(
-                            levels
-                                .choices()
-                                .iter()
-                                .map(|level| (ThinkingMode::Effort(*level), format!("{level:?}").to_lowercase())),
-                        ),
-                        Reasoning::Budget { min, max, default } => {
-                            choices.push((ThinkingMode::Off, t("model-off").to_string()));
-                            let mut values = vec![*min, *default, *max, 2048, 4096, 8192, 16384];
-                            if let ThinkingMode::Budget(n) = selected {
-                                values.push(n);
-                            }
-                            values.sort_unstable();
-                            values.dedup();
-                            choices.extend(
-                                values
-                                    .into_iter()
-                                    .filter(|n| (*min..=*max).contains(n))
-                                    .map(|n| (ThinkingMode::Budget(n), n.to_string())),
-                            );
-                        }
-                    }
-                    for (i, (choice, label)) in choices.into_iter().enumerate() {
-                        let key = (provider.to_owned(), model.to_owned());
-                        row = row.child(
-                            Button::new(("effort", i)).small().selected(choice == selected).label(label).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.owner_config
-                                        .model
-                                        .thinking
-                                        .entry(key.0.clone())
-                                        .or_default()
-                                        .insert(key.1.clone(), choice);
-                                    this.save_owner_config(false, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                    }
-                }
-                if self.models_open
-                    && (option.has_key || option.plan_account.is_some())
-                    && let Some(session) = self.current_session()
-                {
-                    let id = session.id.clone();
-                    let key = (option.id.clone(), item.id.clone());
-                    list = list.child(
-                        Button::new(("session-model", index))
-                            .small()
-                            .selected(option.id == provider && item.id == model)
-                            .label(model_label(item.display_name.as_ref().unwrap_or(&item.id), &option.id))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.models_open = false;
-                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::SelectModel {
-                                    id: id.clone(),
-                                    provider: key.0.clone(),
-                                    model: key.1.clone(),
-                                });
-                                cx.notify();
-                            })),
-                    );
-                    index += 1;
-                }
+                let label = item.display_name.as_ref().unwrap_or(&item.id).to_string();
+                let selected = current == format!("{}/{}", option.id, item.id);
+                items.push(CommandItem::new().label(label).checked(selected));
+                section.push((option.id.clone(), item.id.clone()));
+            }
+            if !items.is_empty() {
+                groups.push(CommandGroup::new().label(provider_label(&option.id)).items(items));
+                targets.push(section);
             }
         }
-        v_flex()
-            .gap_1()
-            .when(self.models_open, |el| {
-                el.child(div().id("session-models").max_h(px(210.)).overflow_y_scroll().child(list))
-            })
-            .child(row)
+        let targets = std::rc::Rc::new(targets);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.focus_handle(cx);
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let targets = targets.clone();
+            let view = view.clone();
+            let session_id = session_id.clone();
+            let mut command = Command::new(&state)
+                .placeholder(t("model-search"))
+                .aria_label(t("settings-model-picker"))
+                .empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("model-empty")));
+            for group in groups.clone() {
+                command = command.group(group);
+            }
+            let command = command.on_confirm(move |path, window, cx| {
+                let Some((provider, model)) = targets.get(path.section).and_then(|section| section.get(path.row))
+                else {
+                    return;
+                };
+                let provider = provider.clone();
+                let model = model.clone();
+                let session_id = session_id.clone();
+                let _ = view.update(cx, |view, cx| {
+                    window.close_dialog(cx);
+                    if view
+                        .cmd_tx
+                        .unbounded_send(super::live::UiCmd::SelectModel { id: session_id, provider, model })
+                        .is_err()
+                    {
+                        view.link = t("settings-link-closed").to_string();
+                    }
+                    cx.notify();
+                });
+            });
+            dialog.title(t("settings-model-picker")).child(command)
+        });
+        focus.focus(window, cx);
     }
 
-    fn render_composer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The selected model's reasoning choices, or `None` when the model does not support them.
+    fn effort_choices(&self, spec: &str) -> Option<EffortChoices> {
+        let (provider, model) = spec.split_once('/')?;
+        let option = self.providers.providers.iter().find(|option| option.id == provider)?;
+        let item = option.models.iter().find(|item| item.id == model)?;
+        let desc = item.capabilities.reasoning.value()?;
+        let selected = self.owner_config.model.choice(provider, model, Some(desc));
+        let mut choices = vec![(ThinkingMode::ProviderDefault, t("model-default"))];
+        match desc {
+            Reasoning::Toggle { .. } => {
+                choices.extend([(ThinkingMode::Off, t("model-off")), (ThinkingMode::On, t("model-on"))])
+            }
+            Reasoning::Effort { levels, .. } => {
+                choices.extend(
+                    levels
+                        .choices()
+                        .iter()
+                        .map(|level| (ThinkingMode::Effort(*level), reasoning_label(ThinkingMode::Effort(*level)))),
+                );
+            }
+            Reasoning::Budget { min, default, max } => {
+                choices.push((ThinkingMode::Off, t("model-off")));
+                let mut values = vec![*min, *default, *max, 2048, 4096, 8192, 16384];
+                if let ThinkingMode::Budget(n) = selected {
+                    values.push(n);
+                }
+                values.sort_unstable();
+                values.dedup();
+                choices.extend(
+                    values
+                        .into_iter()
+                        .filter(|n| (*min..=*max).contains(n))
+                        .map(|n| (ThinkingMode::Budget(n), format!("{n}").into())),
+                );
+            }
+        }
+        Some(EffortChoices { selected, label: reasoning_label(selected), choices })
+    }
+
+    fn model_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (provider, model) = spec.split_once('/')?;
         let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let display = self
+            .providers
+            .providers
+            .iter()
+            .find(|option| option.id == provider)
+            .and_then(|option| option.models.iter().find(|item| item.id == model))
+            .and_then(|item| item.display_name.clone())
+            .unwrap_or_else(|| model.to_string());
+        let label = h_flex()
+            .items_center()
+            .gap(px(tokens::SPACE_1))
+            .text_ui()
+            .child(div().text_color(kit.text_faint).child(provider_label(provider)))
+            .child(div().text_color(kit.text_faint).child("/"))
+            .child(div().text_color(theme.muted_foreground).child(display))
+            .child(Icon::new(IconName::ChevronDown).size(px(tokens::SPACE_4)).text_color(theme.muted_foreground));
+        Some(
+            Button::new("choose-model")
+                .ghost()
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
+                .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .tooltip(t("settings-model-picker"))
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| this.open_model_picker(window, cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn effort_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let effort = self.effort_choices(spec)?;
+        let theme = cx.theme().clone();
+        let shown =
+            !matches!(effort.selected, ThinkingMode::ProviderDefault) || self.composer_hovered || self.effort_menu_open;
+        let view = cx.entity().downgrade();
+        let key = spec.to_string();
+        let selected = effort.selected;
+        let choices = effort.choices.clone();
+        let label = effort.label.clone();
+        Some(
+            Button::new("effort")
+                .ghost()
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
+                .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .opacity(if shown { 1. } else { 0. })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+                        .text_ui()
+                        .text_color(theme.muted_foreground)
+                        .child(label)
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(tokens::SPACE_4))
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for (mode, label) in choices.iter().cloned() {
+                        let view = view.clone();
+                        let key = key.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(label).checked(mode == selected).on_click(move |_, _, cx| {
+                                let key = key.clone();
+                                let _ = view.update(cx, |view, cx| {
+                                    let Some((provider, model)) = key.split_once('/') else { return };
+                                    view.owner_config
+                                        .model
+                                        .thinking
+                                        .entry(provider.to_string())
+                                        .or_default()
+                                        .insert(model.to_string(), mode);
+                                    view.save_owner_config(false, cx);
+                                    cx.notify();
+                                });
+                            }));
+                    }
+                    menu
+                })
+                .on_open_change(cx.listener(|this, open, _, cx| {
+                    this.effort_menu_open = *open;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
+        let running = self.run_status.is_running();
+        if running {
+            let id = self.current.clone();
+            Button::new("stop")
+                .small()
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .icon(IconName::Square)
+                .tooltip(t("chat-interrupt"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(id) = id.clone() else { return };
+                    if this.cmd_tx.unbounded_send(super::live::UiCmd::Interrupt { id }).is_err() {
+                        this.link = t("settings-link-closed").to_string();
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        } else {
+            Button::new("send")
+                .primary()
+                .small()
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .icon(IconName::ArrowUp)
+                .tooltip(t("chat-send"))
+                .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
+                .into_any_element()
+        }
+    }
+
+    fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let status = self.render_run_status(cx);
         let hint = self.render_pending_hint(cx);
+        let focused = self.composer.focus_handle(cx).is_focused(window);
         let above = (status.is_some() || hint.is_some()).then(|| {
             h_flex()
                 .w_full()
-                .max_w(px(768.))
+                .max_w(px(tokens::COMPOSER_STANDARD_WIDTH))
                 .mx_auto()
-                .px_2()
-                .pb_1()
-                .gap_2()
+                .pb(px(tokens::SPACE_1))
+                .gap(px(tokens::SPACE_2))
                 .items_center()
                 .children(status)
                 .child(div().flex_1())
                 .children(hint)
         });
-        div().w_full().flex_none().px_6().pb_5().children(above).child(
-            v_flex()
-                .w_full()
-                .max_w(px(768.))
-                .mx_auto()
-                .gap_1()
-                .p_2()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .shadow_sm()
-                .child(self.model_controls(&model, cx))
-                .child(Textarea::new(&self.composer).bordered(false).appearance(false))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Button::new("attach").ghost().small().icon(IconName::Plus).tooltip(t("chat-attach")))
-                        .child(div().flex_1())
-                        .when(!model.is_empty(), |row| {
-                            let (provider, id) = model.split_once('/').unwrap_or(("", &model));
-                            row.child(
-                                Button::new("choose-model").ghost().small().label(model_label(id, provider)).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.models_open = !this.models_open;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                        })
-                        .child(
-                            Button::new("send")
-                                .primary()
-                                .small()
-                                .icon(IconName::ArrowUp)
-                                .tooltip(t("chat-send"))
-                                .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx))),
-                        ),
-                ),
-        )
+        let toolbar = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_1))
+            .child(
+                Button::new("attach")
+                    .ghost()
+                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                    .icon(IconName::Plus)
+                    .tooltip(t("chat-attach")),
+            )
+            .children(self.model_trigger(&model, cx))
+            .children(self.effort_trigger(&model, cx))
+            .child(div().flex_1())
+            .child(self.send_or_stop(cx));
+        div()
+            .id("composer")
+            .w_full()
+            .flex_none()
+            .pb(px(tokens::COMPOSER_DOCK_SIDE))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if this.composer_hovered != *hovered {
+                    this.composer_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .children(above)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(tokens::COMPOSER_STANDARD_WIDTH))
+                    .mx_auto()
+                    .gap(px(tokens::SPACE_1))
+                    .p(px(tokens::SPACE_2))
+                    .rounded(px(tokens::COMPOSER_RADIUS))
+                    .border_1()
+                    .border_color(if focused { theme.ring } else { theme.border })
+                    .bg(kit.composer_fill)
+                    .child(
+                        Textarea::new(&self.composer)
+                            .bordered(false)
+                            .appearance(false)
+                            .max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
+                    )
+                    .child(toolbar),
+            )
     }
 }
 
-fn model_label(model: &str, provider: &str) -> String {
-    let name = match provider {
-        "openai" => "OpenAI",
-        "commandcode" => "Command Code",
-        "deepseek" => "DeepSeek",
-        "anthropic" => "Anthropic",
-        other => other,
-    };
-    format!("{model} · {name}")
+fn provider_label(provider: &str) -> String {
+    match provider {
+        "openai" => "OpenAI".into(),
+        "commandcode" => "Command Code".into(),
+        "deepseek" => "DeepSeek".into(),
+        "anthropic" => "Anthropic".into(),
+        "opencode" => "OpenCode Zen".into(),
+        "openrouter" => "OpenRouter".into(),
+        other => other.to_string(),
+    }
+}
+
+fn reasoning_label(mode: ThinkingMode) -> SharedString {
+    match mode {
+        ThinkingMode::ProviderDefault => t("model-default"),
+        ThinkingMode::Off => t("model-off"),
+        ThinkingMode::On => t("model-on"),
+        ThinkingMode::Effort(level) => format!("{level:?}").into(),
+        ThinkingMode::Budget(tokens) => format!("{tokens}").into(),
+    }
+}
+
+struct EffortChoices {
+    selected: ThinkingMode,
+    label: SharedString,
+    choices: Vec<(ThinkingMode, SharedString)>,
 }
 
 fn user_message(text: &str) -> impl IntoElement {

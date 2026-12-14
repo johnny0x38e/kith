@@ -24,6 +24,9 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Send(String),
+    Interrupt {
+        id: SessionId,
+    },
     Logout,
     SetMode {
         id: SessionId,
@@ -440,6 +443,13 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                 report_error(out, err);
             } else {
                 out.send(UiUpdate::Link(String::new()));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Interrupt { id } => {
+            match client.interrupt(&id).await {
+                Ok(_) => out.send(UiUpdate::Link(String::new())),
+                Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }
