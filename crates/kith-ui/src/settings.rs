@@ -13,9 +13,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::owner::{AppIcon, ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
+use kith_protocol::owner::{AccentColor, AppIcon, ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
 use kith_protocol::permission::{PermissionMode, RuleScope};
-use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
 use std::rc::Rc;
 
@@ -27,14 +26,8 @@ pub(super) struct SettingsPage {
     pub(super) tab: SettingsTab,
     /// Project shown in the Projects tab.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
-    model: Entity<InputState>,
-    classifier_model: Entity<InputState>,
+    pub(super) models: super::model_settings::ModelSettingsState,
     mode: PermissionMode,
-    pub(super) provider: String,
-    pub(super) provider_model: Entity<InputState>,
-    editing: Option<(String, String, Entity<InputState>, Entity<InputState>)>,
-    pub(super) api_key: Entity<InputState>,
-    pub(super) provider_message: Option<String>,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_message: Option<String>,
     pub(super) error: Option<String>,
@@ -65,30 +58,7 @@ const MODES: [PermissionMode; 5] = [
     PermissionMode::DontAsk,
 ];
 
-fn provider_request(
-    settings: &kith_protocol::provider::ProviderSettings,
-    provider: &str,
-    model: &str,
-    api_key: &str,
-) -> Result<SaveProviderRequest, String> {
-    let Some(option) = settings.providers.iter().find(|option| option.id == provider) else {
-        return Err(t("settings-provider-invalid").to_string());
-    };
-    if !kith_protocol::provider::is_valid_model_id(model) {
-        return Err(t("settings-provider-invalid-model").to_string());
-    }
-    let api_key = api_key.trim();
-    if option.plan_account.is_none() && !option.has_key && api_key.is_empty() {
-        return Err(t("settings-provider-key-required").to_string());
-    }
-    Ok(SaveProviderRequest {
-        provider: provider.to_string(),
-        model: model.to_string(),
-        api_key: (!api_key.is_empty()).then(|| api_key.to_string()),
-    })
-}
-
-fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
+pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
     t_args(
         "settings-usage-line",
         &[
@@ -98,56 +68,6 @@ fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
             ("cost", kith_i18n::FluentValue::from(format!("{:.4}", summary.cost_usd).as_str())),
         ],
     )
-}
-
-impl AppView {
-    fn save_provider_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
-        let model = page.provider_model.read(cx).value().to_string();
-        let api_key = if self.providers.providers.iter().any(|p| p.id == page.provider && p.plan_account.is_some()) {
-            String::new()
-        } else {
-            page.api_key.read(cx).value().trim().to_owned()
-        };
-        match provider_request(&self.providers, &page.provider, &model, &api_key) {
-            Ok(request) => {
-                if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err()
-                    && let Some(page) = &mut self.settings
-                {
-                    page.provider_message = Some(t("settings-link-closed").to_string());
-                }
-            }
-            Err(message) => {
-                if let Some(page) = &mut self.settings {
-                    page.provider_message = Some(message);
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn test_provider_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.settings else { return };
-        let model = page.provider_model.read(cx).value().to_string();
-        let api_key = page.api_key.read(cx).value().trim().to_owned();
-        match provider_request(&self.providers, &page.provider, &model, &api_key) {
-            Ok(request) => {
-                if self.cmd_tx.unbounded_send(UiCmd::TestProvider(request)).is_err()
-                    && let Some(page) = &mut self.settings
-                {
-                    page.provider_message = Some(t("settings-link-closed").to_string());
-                } else if let Some(page) = &mut self.settings {
-                    page.provider_message = Some(t("settings-provider-testing").to_string());
-                }
-            }
-            Err(message) => {
-                if let Some(page) = &mut self.settings {
-                    page.provider_message = Some(message);
-                }
-            }
-        }
-        cx.notify();
-    }
 }
 
 impl AppView {
@@ -211,28 +131,12 @@ impl AppView {
     }
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let model = self.owner_config.model.default.clone().unwrap_or_default();
-        let model = cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(model));
-        let classifier = self.owner_config.model.classifier_model.clone().unwrap_or_default();
-        let classifier_model =
-            cx.new(|cx| InputState::new(window, cx).placeholder("provider/model").default_value(classifier));
         let mode = self.owner_config.permissions.mode;
-        let selected = self
-            .providers
-            .providers
-            .iter()
-            .find(|provider| provider.selected)
-            .or_else(|| self.providers.providers.first());
-        let provider = selected.map(|provider| provider.id.clone()).unwrap_or_default();
-        let needs_models = selected.is_some_and(|provider| provider.kind == "aggregator" && provider.models.is_empty());
-        let provider_model = selected.map(|provider| provider.current_model.clone()).unwrap_or_default();
-        let provider_model =
-            cx.new(|cx| InputState::new(window, cx).placeholder("model").default_value(provider_model));
-        let api_key = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-api-key-placeholder")));
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
         let current = self.current_session().map(|session| session.project_id.clone());
         let project_id = settings_project(&self.projects, None, current.as_ref());
+        let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
             connection: super::connection::ConnectionForm::new(&self.server, window, cx),
@@ -240,14 +144,8 @@ impl AppView {
             picker: super::remote_files::FolderPicker::new(window, cx),
             tab: SettingsTab::General,
             project_id,
-            model,
-            classifier_model,
+            models,
             mode,
-            provider,
-            provider_model,
-            editing: None,
-            api_key,
-            provider_message: None,
             device_label,
             device_message: None,
             error: None,
@@ -255,9 +153,6 @@ impl AppView {
             sandbox_network: self.owner_config.sandbox.network,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
-        if needs_models && let Some(page) = &self.settings {
-            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(page.provider.clone()));
-        }
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
         self.refresh_plugins();
@@ -280,29 +175,15 @@ impl AppView {
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
-        let input = page.model.read(cx).value();
-        let spec: &str = input.as_ref();
-        let classifier_input = page.classifier_model.read(cx).value();
-        let classifier: &str = classifier_input.as_ref();
-        if [spec, classifier].into_iter().any(|value| {
-            !value.is_empty()
-                && !value.split_once('/').is_some_and(|(p, m)| {
-                    !p.is_empty() && !p.contains(char::is_whitespace) && kith_protocol::provider::is_valid_model_id(m)
-                })
-        }) {
-            page.error = Some(t("settings-invalid-model").to_string());
-        } else {
-            let mut config = updated_config(
-                self.owner_config.clone(),
-                (!spec.is_empty()).then(|| spec.to_owned()),
-                page.mode,
-                page.sandbox_enabled,
-                page.sandbox_network,
-            );
-            config.model.classifier_model = (!classifier.is_empty()).then(|| classifier.to_owned());
-            if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: true }).is_err() {
-                page.error = Some(t("settings-link-closed").to_string());
-            }
+        let config = updated_config(
+            self.owner_config.clone(),
+            self.owner_config.model.default.clone(),
+            page.mode,
+            page.sandbox_enabled,
+            page.sandbox_network,
+        );
+        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: true }).is_err() {
+            page.error = Some(t("settings-link-closed").to_string());
         }
         cx.notify();
     }
@@ -353,8 +234,7 @@ impl AppView {
                     }
                 }),
             );
-        let narrow = width < tokens::SETTINGS_NARROW_BREAKPOINT;
-        let mut card = div()
+        let card = div()
             .id("settings-modal")
             .test_support()
             .occlude()
@@ -373,24 +253,8 @@ impl AppView {
                     cx.notify();
                 }
             }))
-            .child(self.render_settings(page, window, cx));
-        if !narrow {
-            card = card.child(
-                Button::new("settings-close-modal")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Close)
-                    .tooltip(t("settings-close"))
-                    .absolute()
-                    .top(px(tokens::SPACE_2))
-                    .right(px(tokens::SPACE_3))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        let card = card.focus_trap("modal-focus-trap", &self.settings_focus);
+            .child(self.render_settings(page, window, cx))
+            .focus_trap("modal-focus-trap", &self.settings_focus);
         v_flex()
             .id("settings-layer")
             .test_support()
@@ -417,13 +281,15 @@ impl AppView {
             .collect();
         let cards = self.settings_cards(page, &theme, &kit, cx);
         let mut content = v_flex()
+            .id("settings-content")
+            .test_support()
             .w_full()
             .max_w(px(tokens::SETTINGS_PAGE_MAX_WIDTH + 2. * tokens::SETTINGS_CONTENT_INSET))
             .mx_auto()
             .px(px(tokens::SETTINGS_CONTENT_INSET))
-            .py(px(tokens::SPACE_6))
-            .gap(px(tokens::SPACE_4))
-            .child(div().id("settings-title").test_support().text_heading_1().child(title.clone()));
+            .pt(px(tokens::SPACE_4))
+            .pb(px(tokens::SPACE_6))
+            .gap(px(tokens::SPACE_4));
         if let Some(error) = page.error.as_ref() {
             content = content.child(div().text_ui().text_color(theme.danger_foreground).child(error.clone()));
         }
@@ -447,13 +313,12 @@ impl AppView {
                         .px(px(tokens::SPACE_2))
                         .gap(px(tokens::SPACE_2))
                         .items_center()
-                        .border_b_1()
-                        .border_color(theme.border)
                         .child(
                             Button::new("settings-back")
                                 .ghost()
                                 .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                                 .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                .rounded(px(tokens::RADIUS_PILL))
                                 .icon(IconName::ChevronLeft)
                                 .tooltip(t("settings-close"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -471,6 +336,7 @@ impl AppView {
                                 .ghost()
                                 .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                                 .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                .rounded(px(tokens::RADIUS_PILL))
                                 .icon(IconName::Close)
                                 .tooltip(t("settings-close"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -507,10 +373,10 @@ impl AppView {
                                 .items_center()
                                 .child(
                                     Icon::new(IconName::Settings)
-                                        .size(px(tokens::ICON_SIZE_SMALL + 2.))
+                                        .size(px(tokens::ICON_SIZE_SMALL))
                                         .text_color(theme.muted_foreground),
                                 )
-                                .child(div().text_heading_1().child(t("sidebar-settings"))),
+                                .child(div().text_heading_3().child(t("sidebar-settings"))),
                         )
                         .child(
                             v_flex()
@@ -522,19 +388,21 @@ impl AppView {
                                 .py(px(tokens::SPACE_1))
                                 .gap(px(tokens::SPACE_1))
                                 .children(SETTINGS_TABS.iter().copied().map(|(tab, key)| {
+                                    let active = page.tab == tab;
                                     h_flex()
                                         .id(("settings-nav", tab as usize))
                                         .test_support()
-                                        .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                        .h(px(tokens::SIDEBAR_ROW_HEIGHT + 2.))
                                         .w_full()
                                         .items_center()
-                                        .rounded(px(tokens::RADIUS_MD))
-                                        .px(px(tokens::SPACE_2))
+                                        .rounded_full()
+                                        .px(px(tokens::SPACE_3))
                                         .cursor_pointer()
-                                        .text_ui()
-                                        .when(page.tab == tab, |row| row.bg(theme.sidebar_accent))
-                                        .when(page.tab != tab, |row| {
-                                            row.hover(|this| this.bg(theme.sidebar_accent.opacity(0.7)))
+                                        .when(active, |row| row.text_ui_medium().bg(theme.sidebar_accent))
+                                        .when(!active, |row| {
+                                            row.text_ui().text_color(theme.muted_foreground).hover(|this| {
+                                                this.bg(theme.sidebar_accent.opacity(0.65)).text_color(theme.foreground)
+                                            })
                                         })
                                         .child(t(key))
                                         .on_click(cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx)))
@@ -542,7 +410,37 @@ impl AppView {
                                 })),
                         ),
                 )
-                .child(div().flex_1().min_h_0().h_full().overflow_y_scrollbar().id("settings-scroll").child(content))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .h_full()
+                        .child(
+                            h_flex()
+                                .h(px(tokens::TITLE_BAR_HEIGHT))
+                                .flex_none()
+                                .pl(px(tokens::SETTINGS_CONTENT_INSET))
+                                .pr(px(tokens::SPACE_2 + 2.))
+                                .items_center()
+                                .justify_between()
+                                .child(div().id("settings-title").test_support().text_heading_2().child(title))
+                                .child(
+                                    Button::new("settings-close-modal")
+                                        .ghost()
+                                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                                        .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                                        .rounded(px(tokens::RADIUS_PILL))
+                                        .icon(IconName::Close)
+                                        .tooltip(t("settings-close"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll").child(content)),
+                )
                 .into_any_element()
         }
     }
@@ -556,7 +454,8 @@ impl AppView {
     ) -> Vec<AnyElement> {
         match page.tab {
             SettingsTab::General => self.general_cards(page, theme, kit, cx),
-            SettingsTab::Model => self.model_cards(page, theme, kit, cx),
+            SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
+            SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(page, theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Memory => {
@@ -608,6 +507,35 @@ impl AppView {
             .child(if code { div().text_code(cx.theme()).child("Aa 01") } else { div().text_ui().child("Aa 01") })
             .child(settings_choice_button(id, format!("{current} px"), choices))
             .into_any_element()
+    }
+
+    fn accent_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let dark = theme.is_dark();
+        let mut choices = h_flex().items_center().gap(px(tokens::SPACE_2));
+        for accent in AccentColor::ALL {
+            let selected = self.owner_config.accent_color == accent;
+            let label = t(accent_key(accent));
+            let swatch = crate::theme::accent_swatch(accent, dark);
+            choices = choices.child(
+                Button::new(("accent-choice", accent as usize))
+                    .ghost()
+                    .size(px(28.))
+                    .p_0()
+                    .rounded(px(tokens::RADIUS_PILL))
+                    .border_2()
+                    .border_color(if selected { theme.foreground } else { theme.border })
+                    .toggled(selected)
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .child(div().size(px(16.)).rounded_full().bg(swatch))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.owner_config.accent_color != accent {
+                            this.set_accent_color(accent, window, cx);
+                        }
+                    })),
+            );
+        }
+        choices.into_any_element()
     }
 
     fn icon_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -793,6 +721,12 @@ impl AppView {
                     None,
                     settings_choice_button("setting-color", color_label, colors),
                 ),
+                settings_row(
+                    theme,
+                    t("settings-accent-color"),
+                    Some(t("settings-accent-color-hint")),
+                    self.accent_picker(theme, cx),
+                ),
                 settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
                 settings_row(
                     theme,
@@ -837,8 +771,7 @@ impl AppView {
                     theme,
                     t("settings-logout"),
                     None,
-                    Button::new("logout")
-                        .small()
+                    pill(Button::new("logout"))
                         .label(t("settings-logout"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
@@ -852,462 +785,6 @@ impl AppView {
             cards
         };
         let _ = page;
-        cards
-    }
-
-    fn model_cards(
-        &self,
-        page: &SettingsPage,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let selected = self.providers.providers.iter().find(|option| option.id == page.provider);
-        let provider_label = selected.map(|option| provider_name(&option.id)).unwrap_or_else(|| "—".into());
-        let providers = self
-            .providers
-            .providers
-            .iter()
-            .map(|option| {
-                let id = option.id.clone();
-                let model = option.current_model.clone();
-                let needs_models = option.kind == "aggregator" && option.models.is_empty();
-                let key_status = if option.plan_account.is_some() {
-                    t("plan-using")
-                } else if option.has_key {
-                    t("settings-provider-key-set")
-                } else {
-                    t("settings-provider-no-key")
-                };
-                let selected = page.provider == option.id;
-                choice(
-                    SharedString::from(format!("{} · {key_status}", provider_name(&option.id))),
-                    selected,
-                    cx.listener(move |this, _, window, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.provider = id.clone();
-                            page.editing = None;
-                            page.provider_model.update(cx, |state, cx| state.set_value(model.clone(), window, cx));
-                        }
-                        if needs_models {
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id.clone()));
-                        }
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
-        let mut model_choices = Vec::new();
-        let mut model_label = t("settings-model-picker");
-        if let Some(option) = selected {
-            let provider = option.id.clone();
-            for (index, item) in option.models.iter().enumerate() {
-                if !self.owner_config.model.enabled(&provider, &item.id, option.kind != "aggregator") {
-                    continue;
-                }
-                let id = item.id.clone();
-                let label: SharedString = item.display_name.as_ref().unwrap_or(&item.id).clone().into();
-                if item.id == option.current_model {
-                    model_label = label.clone();
-                }
-                model_choices.push(choice(
-                    label,
-                    item.id == option.current_model,
-                    cx.listener(move |this, _, window, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.provider_model.update(cx, |state, cx| state.set_value(id.clone(), window, cx));
-                        }
-                        cx.notify();
-                    }),
-                ));
-                let _ = index;
-            }
-        }
-        let provider_controls = h_flex().gap(px(tokens::SPACE_2)).items_center().when(
-            selected.is_some_and(|option| option.kind == "aggregator" || option.plan_account.is_some()),
-            |row| {
-                row.child(Button::new("refresh-provider-models").small().label(t("settings-model-refresh")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &this.settings {
-                            let id = page.provider.clone();
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(id));
-                        }
-                        cx.notify();
-                    }),
-                ))
-            },
-        );
-        let mut provider_rows = vec![
-            settings_row(
-                theme,
-                t("settings-provider-current"),
-                None,
-                settings_choice_button("setting-provider", provider_label, providers),
-            ),
-            settings_row(
-                theme,
-                t("settings-provider-model"),
-                None,
-                h_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .items_center()
-                    .child(settings_choice_button("setting-model", model_label, model_choices))
-                    .child(provider_controls)
-                    .into_any_element(),
-            ),
-            settings_row(
-                theme,
-                t("settings-model-id"),
-                Some(t("settings-model-id-hint")),
-                Input::new(&page.provider_model).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ),
-        ];
-        let account = selected.and_then(|option| option.plan_account.clone());
-        if account.is_none() {
-            provider_rows.push(settings_row(
-                theme,
-                t("settings-api-key"),
-                Some(t("settings-api-key-placeholder")),
-                Input::new(&page.api_key).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ));
-        }
-        provider_rows.push(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_end()
-                .gap(px(tokens::SPACE_2))
-                .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .when(account.is_none(), |row| {
-                    row.child(
-                        Button::new("test-provider")
-                            .small()
-                            .label(t("settings-provider-test"))
-                            .on_click(cx.listener(|this, _, _, cx| this.test_provider_settings(cx))),
-                    )
-                })
-                .child(
-                    Button::new("save-provider")
-                        .small()
-                        .primary()
-                        .label(t("settings-provider-save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_provider_settings(cx))),
-                )
-                .into_any_element(),
-        );
-        if let Some(message) = page.provider_message.as_ref() {
-            provider_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.muted_foreground)
-                    .child(message.clone())
-                    .into_any_element(),
-            );
-        }
-        let mut cards = vec![settings_card(theme, kit, t("settings-provider"), provider_rows)];
-        if page.provider == "openai" {
-            let mut rows = Vec::new();
-            if let Some(email) = account.as_ref() {
-                rows.push(settings_row(
-                    theme,
-                    "ChatGPT",
-                    Some(SharedString::from(format!("{email} · {}", t("plan-active")))),
-                    div().into_any_element(),
-                ));
-            } else {
-                rows.push(settings_row(theme, "ChatGPT", Some(t("plan-use-cli")), div().into_any_element()));
-            }
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let login = account.is_none();
-                let label = if login { t("plan-login") } else { t("plan-logout") };
-                let mut actions = h_flex().gap(px(tokens::SPACE_2)).child(
-                    Button::new("chatgpt").small().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.provider_message = Some(t("plan-wait").to_string());
-                        }
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
-                        cx.notify();
-                    })),
-                );
-                if account.is_some() {
-                    actions = actions.child(
-                        Button::new("settings-plan-usage").small().label(t("plan-usage")).on_click(|_, _, _| {
-                            let _ = open::that("https://chatgpt.com/#settings/Usage");
-                        }),
-                    );
-                }
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap(px(tokens::SPACE_2))
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .child(actions)
-                        .into_any_element(),
-                );
-            }
-            #[cfg(target_family = "wasm")]
-            if account.is_some() {
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .child(Button::new("chatgpt").small().label(t("plan-logout")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.provider_message = Some(t("plan-wait").to_string());
-                                }
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(false));
-                                cx.notify();
-                            },
-                        )))
-                        .into_any_element(),
-                );
-            }
-            cards.push(settings_card(theme, kit, "ChatGPT".into(), rows));
-        }
-        cards.push(settings_card(
-            theme,
-            kit,
-            t("settings-new"),
-            vec![
-                settings_row(
-                    theme,
-                    t("settings-default-model"),
-                    Some(t("settings-model-hint")),
-                    Input::new(&page.model).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-classifier-model"),
-                    Some(t("settings-classifier-hint")),
-                    Input::new(&page.classifier_model).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-                ),
-            ],
-        ));
-        cards.push(settings_card(
-            theme,
-            kit,
-            t("settings-usage"),
-            vec![
-                settings_row(
-                    theme,
-                    t("cli-usage-session"),
-                    Some(usage_line(t("cli-usage-session").as_str(), &self.current_usage)),
-                    div().into_any_element(),
-                ),
-                settings_row(
-                    theme,
-                    t("cli-usage-project"),
-                    Some(usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)),
-                    div().into_any_element(),
-                ),
-            ],
-        ));
-        if let Some(option) = selected {
-            let mut rows = Vec::new();
-            let provider = option.id.clone();
-            for (index, item) in option.models.iter().enumerate() {
-                let id = item.id.clone();
-                let enabled = self.owner_config.model.enabled(&provider, &id, option.kind != "aggregator");
-                let key = (provider.clone(), id.clone());
-                let overridden = self
-                    .owner_config
-                    .model
-                    .overrides
-                    .get(&key.0)
-                    .and_then(|models| models.get(&key.1))
-                    .and_then(|model| model.reasoning.as_ref());
-                let reasoning_label = match overridden {
-                    None => t("model-auto"),
-                    Some(kith_protocol::reasoning::ReasoningOverride::Enabled(false)) => t("model-off"),
-                    Some(_) => t("model-on"),
-                };
-                let reasoning_choices = vec![
-                    choice(
-                        t("model-auto"),
-                        overridden.is_none(),
-                        cx.listener({
-                            let provider = key.0.clone();
-                            let model = key.1.clone();
-                            move |this, _, _, cx| {
-                                this.owner_config.model.options_mut(&provider, &model).reasoning = None;
-                                this.save_owner_config(false, cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                    choice(
-                        t("model-on"),
-                        matches!(overridden, Some(kith_protocol::reasoning::ReasoningOverride::Enabled(true))),
-                        cx.listener({
-                            let provider = key.0.clone();
-                            let model = key.1.clone();
-                            move |this, _, _, cx| {
-                                use kith_protocol::reasoning::ReasoningOverride;
-                                this.owner_config.model.options_mut(&provider, &model).reasoning =
-                                    Some(ReasoningOverride::Enabled(true));
-                                this.save_owner_config(false, cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                    choice(
-                        t("model-off"),
-                        matches!(overridden, Some(kith_protocol::reasoning::ReasoningOverride::Enabled(false))),
-                        cx.listener({
-                            let provider = key.0.clone();
-                            let model = key.1.clone();
-                            move |this, _, _, cx| {
-                                use kith_protocol::reasoning::ReasoningOverride;
-                                this.owner_config.model.options_mut(&provider, &model).reasoning =
-                                    Some(ReasoningOverride::Enabled(false));
-                                this.save_owner_config(false, cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                ];
-                let label: SharedString = item.display_name.as_ref().unwrap_or(&item.id).clone().into();
-                let description =
-                    format!("{} · {}k ctx", item.protocol.as_deref().unwrap_or("chat"), item.context_window / 1000);
-                rows.push(settings_row(
-                    theme,
-                    label,
-                    Some(description.into()),
-                    h_flex()
-                        .gap(px(tokens::SPACE_2))
-                        .items_center()
-                        .child(settings_switch(("model-enabled", index), enabled, cx, {
-                            let provider = provider.clone();
-                            let model = id.clone();
-                            move |this, value, _, cx| {
-                                this.owner_config.model.options_mut(&provider, &model).enabled = Some(value);
-                                this.save_owner_config(false, cx);
-                                cx.notify();
-                            }
-                        }))
-                        .child(Button::new(("limits", index)).ghost().small().label(t("model-limits")).on_click(
-                            cx.listener({
-                                let key = (provider.clone(), id.clone());
-                                let context = item.context_window.to_string();
-                                let output = item.max_output.to_string();
-                                move |this, _, window, cx| {
-                                    let opts = this
-                                        .owner_config
-                                        .model
-                                        .overrides
-                                        .get(&key.0)
-                                        .and_then(|models| models.get(&key.1));
-                                    let context_input = cx.new(|cx| {
-                                        InputState::new(window, cx).placeholder(context.clone()).default_value(
-                                            opts.and_then(|o| o.context_window)
-                                                .map(|n| n.to_string())
-                                                .unwrap_or_default(),
-                                        )
-                                    });
-                                    let output_input = cx.new(|cx| {
-                                        InputState::new(window, cx).placeholder(output.clone()).default_value(
-                                            opts.and_then(|o| o.max_output).map(|n| n.to_string()).unwrap_or_default(),
-                                        )
-                                    });
-                                    if let Some(page) = &mut this.settings {
-                                        page.editing =
-                                            Some((key.0.clone(), key.1.clone(), context_input, output_input));
-                                    }
-                                    cx.notify();
-                                }
-                            }),
-                        ))
-                        .child(settings_choice_button(("reasoning", index), reasoning_label, reasoning_choices))
-                        .into_any_element(),
-                ));
-            }
-            if !rows.is_empty() {
-                cards.push(settings_card(theme, kit, t("settings-model-options"), rows));
-            }
-        }
-        if let Some((provider, model, context, output)) = &page.editing {
-            let key = (provider.clone(), model.clone());
-            let fast = self
-                .owner_config
-                .model
-                .overrides
-                .get(provider)
-                .and_then(|items| items.get(model))
-                .and_then(|opts| opts.fast);
-            let fast_label = match fast {
-                None => t("model-auto"),
-                Some(true) => t("model-on"),
-                Some(false) => t("model-off"),
-            };
-            let rows = vec![
-                settings_row(
-                    theme,
-                    t("model-context"),
-                    None,
-                    Input::new(context).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-                ),
-                settings_row(
-                    theme,
-                    t("model-output"),
-                    None,
-                    Input::new(output).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-                ),
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(tokens::SPACE_2))
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .child(
-                        Button::new("model-fast").small().label(format!("Fast · {}", t(fast_label.as_ref()))).on_click(
-                            cx.listener({
-                                let provider = key.0.clone();
-                                let model = key.1.clone();
-                                move |this, _, _, cx| {
-                                    this.owner_config.model.options_mut(&provider, &model).fast = match fast {
-                                        None => Some(true),
-                                        Some(true) => Some(false),
-                                        Some(false) => None,
-                                    };
-                                    this.save_owner_config(false, cx);
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .child(Button::new("apply-model").small().primary().label(t("model-apply")).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            let Some(page) = &mut this.settings else { return };
-                            let Some((provider, model, context, output)) = &page.editing else { return };
-                            let parse = |input: &Entity<InputState>| {
-                                let value = input.read(cx).value();
-                                if value.trim().is_empty() {
-                                    Some(None)
-                                } else {
-                                    value.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some)
-                                }
-                            };
-                            if let (Some(context_window), Some(max_output)) = (parse(context), parse(output)) {
-                                let opts = this.owner_config.model.options_mut(provider, model);
-                                opts.context_window = context_window;
-                                opts.max_output = max_output;
-                                page.editing = None;
-                                this.save_owner_config(false, cx);
-                            } else {
-                                page.provider_message = Some(t("model-invalid-limit").to_string());
-                            }
-                            cx.notify();
-                        },
-                    )))
-                    .into_any_element(),
-            ];
-            cards.push(settings_card(theme, kit, t("model-limits"), rows));
-        }
         cards
     }
 
@@ -1391,8 +868,7 @@ impl AppView {
                 .justify_end()
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
                 .child(
-                    Button::new("save-settings")
-                        .small()
+                    pill(Button::new("save-settings"))
                         .primary()
                         .label(t("settings-save"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
@@ -1446,9 +922,8 @@ impl AppView {
                 theme,
                 SharedString::from(format!("{} · {} · {}", t(scope_key(rule.scope)), rule.action, rule.resource)),
                 None,
-                Button::new(("delete-rule", index))
+                pill(Button::new(("delete-rule", index)))
                     .ghost()
-                    .small()
                     .label(t("settings-rule-delete"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
@@ -1494,7 +969,7 @@ impl AppView {
                 card = card.child(Input::new(&self.memory_edit)).child(
                     h_flex()
                         .gap(px(tokens::SPACE_1))
-                        .child(Button::new(("memory-save", index)).small().primary().label(t("memory-save")).on_click(
+                        .child(pill(Button::new(("memory-save", index))).primary().label(t("memory-save")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let content = this.memory_edit.read(cx).value().trim().to_owned();
                                 if this
@@ -1507,7 +982,7 @@ impl AppView {
                                 cx.notify();
                             }),
                         ))
-                        .child(Button::new(("memory-cancel", index)).small().label(t("memory-cancel")).on_click(
+                        .child(pill(Button::new(("memory-cancel", index))).label(t("memory-cancel")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.editing_memory = None;
                                 cx.notify();
@@ -1523,27 +998,25 @@ impl AppView {
                     h_flex()
                         .gap(px(tokens::SPACE_1))
                         .child(
-                            Button::new(("memory-confirm", index))
-                                .small()
-                                .primary()
-                                .label(t("memory-confirm"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            pill(Button::new(("memory-confirm", index))).primary().label(t("memory-confirm")).on_click(
+                                cx.listener(move |this, _, _, cx| {
                                     if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
                                         this.memory_error = Some(t("settings-link-closed").to_string());
                                     }
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
-                        .child(Button::new(("memory-edit", index)).small().label(t("memory-edit")).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        .child(pill(Button::new(("memory-edit", index))).label(t("memory-edit")).on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.editing_memory = Some(edit_id.clone());
                                 this.memory_edit.update(cx, |state, cx| {
                                     state.set_value(edit_content.clone(), window, cx);
                                 });
                                 cx.notify();
-                            }),
-                        ))
-                        .child(Button::new(("memory-reject", index)).small().label(t("memory-reject")).on_click(
+                            },
+                        )))
+                        .child(pill(Button::new(("memory-reject", index))).label(t("memory-reject")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
                                     this.memory_error = Some(t("settings-link-closed").to_string());
@@ -1598,9 +1071,8 @@ impl AppView {
                 theme,
                 SharedString::from(item.content.clone()),
                 None,
-                Button::new(("memory-delete", index))
+                pill(Button::new(("memory-delete", index)))
                     .ghost()
-                    .small()
                     .label(t("settings-memory-delete"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(id.clone())).is_err() {
@@ -1633,8 +1105,8 @@ impl AppView {
                 .items_center()
                 .child(Input::new(&page.device_label).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
                 .child(
-                    Button::new("create-device")
-                        .small()
+                    pill(Button::new("create-device"))
+                        .primary()
                         .label(t("settings-device-create"))
                         .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
                 )
@@ -1664,9 +1136,8 @@ impl AppView {
                 if revoked {
                     div().into_any_element()
                 } else {
-                    Button::new(("revoke-device", index))
+                    pill(Button::new(("revoke-device", index)))
                         .ghost()
-                        .small()
                         .label(t("settings-device-revoke"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.cmd_tx.unbounded_send(UiCmd::RevokeDevice(id.clone())).is_err() {
@@ -2029,20 +1500,28 @@ pub(super) fn choice(
     (label.into(), selected, Rc::new(handler))
 }
 
+pub(super) fn pill(button: Button) -> Button {
+    button
+        .small()
+        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+        .rounded(px(tokens::RADIUS_PILL))
+}
+
 pub(super) fn settings_choice_button(
     id: impl Into<ElementId>,
     current: impl Into<SharedString>,
     choices: Vec<SettingsChoice>,
 ) -> AnyElement {
     Button::new(id)
-        .ghost()
-        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-        .pl(px(tokens::SPACE_2))
-        .pr(px(tokens::SPACE_1 + tokens::SPACE_0_5))
-        .gap(px(tokens::SPACE_1))
-        .rounded(px(tokens::RADIUS_MD))
-        .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui().child(current.into()))
-        .child(Icon::new(IconName::ChevronDown).size(px(tokens::SPACE_4)))
+        .outline()
+        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .pl(px(tokens::SPACE_3))
+        .pr(px(tokens::SPACE_2))
+        .gap(px(tokens::SPACE_1_5))
+        .rounded(px(tokens::RADIUS_PILL))
+        .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui_small().child(current.into()))
+        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
         .dropdown_menu(move |menu, _, _| {
             let mut menu = menu;
             for (label, selected, handler) in &choices {
@@ -2058,7 +1537,7 @@ pub(super) fn settings_choice_button(
         .into_any_element()
 }
 
-fn settings_switch(
+pub(super) fn settings_switch(
     id: impl Into<ElementId>,
     checked: bool,
     cx: &mut Context<AppView>,
@@ -2076,6 +1555,16 @@ fn settings_switch(
 }
 
 pub(super) fn settings_card(theme: &Theme, kit: &KithTokens, title: SharedString, rows: Vec<AnyElement>) -> AnyElement {
+    settings_card_with_header(theme, kit, title, None, rows)
+}
+
+pub(super) fn settings_card_with_header(
+    theme: &Theme,
+    kit: &KithTokens,
+    title: SharedString,
+    header_action: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
     let mut card = v_flex()
         .w_full()
         .max_w(px(tokens::SETTINGS_CARD_WIDTH))
@@ -2085,20 +1574,29 @@ pub(super) fn settings_card(theme: &Theme, kit: &KithTokens, title: SharedString
         .border_color(kit.border_muted)
         .overflow_hidden()
         .child(
-            div()
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::SPACE_3))
                 .px(px(tokens::SETTINGS_CARD_PAD_X))
-                .pt(px(tokens::SETTINGS_ROW_PAD_Y))
-                .pb(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_3))
                 .border_b_1()
-                .border_color(theme.border)
-                .text_ui_medium()
-                .child(title),
+                .border_color(kit.border_muted)
+                .child(
+                    div()
+                        .text_ui_small()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(title),
+                )
+                .when_some(header_action, |header, action| header.child(action)),
         );
     for (index, row) in rows.into_iter().enumerate() {
         card = card.child(
             div()
                 .px(px(tokens::SETTINGS_CARD_PAD_X))
-                .when(index > 0, |row| row.border_t_1().border_color(theme.border))
+                .when(index > 0, |row| row.border_t_1().border_color(kit.border_muted))
                 .child(row),
         );
     }
@@ -2111,6 +1609,7 @@ pub(super) fn settings_row(
     description: Option<SharedString>,
     control: AnyElement,
 ) -> AnyElement {
+    let faint = theme.kit().text_faint;
     h_flex()
         .w_full()
         .items_center()
@@ -2121,14 +1620,23 @@ pub(super) fn settings_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(tokens::SPACE_1))
+                .gap(px(tokens::SPACE_0_5))
                 .child(div().text_ui_medium().child(title.into()))
                 .when_some(description, |column, description| {
-                    column.child(div().text_ui().text_color(theme.muted_foreground).child(description))
+                    column.child(div().text_caption().text_color(faint).child(description))
                 }),
         )
         .child(div().flex_none().child(control))
         .into_any_element()
+}
+
+fn accent_key(accent: AccentColor) -> &'static str {
+    match accent {
+        AccentColor::Ink => "settings-accent-ink",
+        AccentColor::Vermilion => "settings-accent-vermilion",
+        AccentColor::Slate => "settings-accent-slate",
+        AccentColor::Sage => "settings-accent-sage",
+    }
 }
 
 fn tab_label(tab: SettingsTab) -> SharedString {
@@ -2139,7 +1647,7 @@ fn tab_label(tab: SettingsTab) -> SharedString {
         .unwrap_or_else(|| t("sidebar-settings"))
 }
 
-fn provider_name(provider: &str) -> SharedString {
+pub(super) fn provider_name(provider: &str) -> SharedString {
     match provider {
         "openai" => "OpenAI",
         "commandcode" => "Command Code",
@@ -2169,6 +1677,51 @@ mod tests {
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
+
+    #[gpui::test]
+    fn accent_color_changes_apply_palette_and_save_without_dismissing_settings(cx: &mut TestAppContext) {
+        use super::{AccentColor, UiCmd};
+        use gpui_kit::component::{Theme, try_parse_color};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).owner_config.accent_color, AccentColor::Ink);
+            for (accent, light_primary) in [
+                (AccentColor::Vermilion, "#c45134"),
+                (AccentColor::Slate, "#3d5a80"),
+                (AccentColor::Sage, "#386654"),
+                (AccentColor::Ink, "#1c1b1a"),
+            ] {
+                window.click(("accent-choice", accent as usize), cx);
+                window.render_frame(cx);
+                assert_eq!(app.read(cx).owner_config.accent_color, accent);
+                assert!(app.read(cx).settings.is_some());
+                if !Theme::global(cx).is_dark() {
+                    assert_eq!(Theme::global(cx).primary, try_parse_color(light_primary).unwrap());
+                }
+                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.accent_color),
+                    _ => None,
+                });
+                assert_eq!(saved, Some(accent));
+            }
+        });
+    }
 
     #[gpui::test]
     fn app_icon_changes_save_without_dismissing_settings(cx: &mut TestAppContext) {
@@ -2252,13 +1805,18 @@ mod tests {
             window.click("settings-title", cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_some());
+            let title_top = window.find("settings-title").bounds().top();
+            let before = window.find("settings-content").bounds().top();
+            window.scroll("settings-content", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("settings-title").bounds().top(), title_top);
+            assert!(window.find("settings-content").bounds().top() < before);
             window.click(("settings-nav", SettingsTab::Model as usize), cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Model));
-            let before = window.find("settings-title").bounds().top();
-            window.scroll("settings-title", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
+            window.click(("settings-nav", SettingsTab::Usage as usize), cx);
             window.render_frame(cx);
-            assert!(window.try_find("settings-title").expect("settings title").bounds().top() < before);
+            assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Usage));
 
             window.click_at("settings-backdrop", point(px(8.), px(8.)), cx);
             window.render_frame(cx);

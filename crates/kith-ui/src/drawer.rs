@@ -505,6 +505,24 @@ mod tests {
             window.render_frame(cx);
             let after = window.find("conversation-pane").bounds();
             assert!(after.size.width > before.size.width, "{before:?} -> {after:?}");
+            // Dragging the split handle far left clamps at CONVERSATION_SPLIT_MIN_WIDTH.
+            let handle = gpui::point(after.right() - gpui::px(1.), after.center().y);
+            window.drag(handle, gpui::point(after.left() + gpui::px(100.), handle.y), cx);
+            window.render_frame(cx);
+            let clamped = window.find("conversation-pane").bounds();
+            assert!(
+                clamped.size.width >= gpui::px(crate::theme::tokens::CONVERSATION_SPLIT_MIN_WIDTH - 1.),
+                "{clamped:?}"
+            );
+            // In split mode the conversation is already visible, so clicking its title is a no-op.
+            window.click("session-title", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("preview-layout").is_some());
+            assert!(window.try_find("conversation-pane").is_some());
+            // In full preview mode, clicking the session title returns to chat without closing tabs.
+            window.click("preview-layout", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).preview_layout(), PreviewLayout::Full);
             window.click("session-title", cx);
             window.render_frame(cx);
             assert!(window.try_find("preview-layout").is_none());

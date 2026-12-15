@@ -163,7 +163,7 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
         }],
         max_tokens: 4096,
         temperature: Some(0.5),
-        thinking: ThinkingMode::Budget(2048),
+        thinking: ThinkingMode::Effort(ReasoningEffort::High),
         end_user: Some("u1".into()),
     };
 
@@ -178,7 +178,8 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
         body["system"],
         json!([{ "type": "text", "text": "Be concise.", "cache_control": { "type": "ephemeral" } }])
     );
-    assert_eq!(body["thinking"], json!({ "type": "enabled", "budget_tokens": 2048 }));
+    assert_eq!(body["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(body["output_config"], json!({ "effort": "high" }));
     // Temperature is omitted when extended thinking is enabled.
     assert!(body.get("temperature").is_none());
     assert_eq!(body["metadata"]["user_id"], "u1");

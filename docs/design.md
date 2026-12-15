@@ -30,68 +30,68 @@ colors:
         alpha-light-16: "#ffffff29"
         alpha-light-20: "#ffffff33"
     light:
-        bg-base: "#f8f8f8"
-        bg-deep: "{colors.palette.grey-100}"
-        layer-01: "{colors.palette.grey-100}"
-        layer-02: "{colors.palette.grey-200}"
-        layer-03: "{colors.palette.grey-300}"
-        layer-04: "{colors.palette.grey-400}"
-        bg-accent: "#3b5cf6"
-        text-base: "{colors.palette.grey-1100}"
-        text-muted: "{colors.palette.grey-700}"
-        text-faint: "{colors.palette.grey-600}"
-        text-accent: "#3b5cf6"
-        text-contrast: "{colors.palette.grey-50}"
-        icon-base: "{colors.palette.grey-800}"
-        icon-muted: "{colors.palette.grey-600}"
-        icon-faint: "{colors.palette.grey-500}"
-        border-muted: "{colors.palette.alpha-dark-8}"
-        border-base: "{colors.palette.alpha-dark-10}"
-        border-strong: "{colors.palette.alpha-dark-20}"
-        border-focus: "#7698fd"
-        overlay-hover: "{colors.palette.alpha-dark-4}"
-        overlay-pressed: "{colors.palette.alpha-dark-8}"
-        overlay-scrim: "{colors.palette.alpha-dark-40}"
+        bg-base: "#f8f7f5"
+        bg-deep: "#eeece8"
+        layer-01: "#fcfbfa"
+        layer-02: "#f1efec"
+        layer-03: "#e8e5e0"
+        layer-04: "#dcd8d2"
+        bg-accent: "#1c1b1a"
+        text-base: "#171615"
+        text-muted: "#63615e"
+        text-faint: "#63615ec2"
+        text-accent: "#2b2927"
+        text-contrast: "#faf9f7"
+        icon-base: "#32302e"
+        icon-muted: "#63615e"
+        icon-faint: "#9e9a94"
+        border-muted: "#17161510"
+        border-base: "#17161517"
+        border-strong: "#1716152b"
+        border-focus: "#8a8680"
+        overlay-hover: "#1716150a"
+        overlay-pressed: "#17161514"
+        overlay-scrim: "#1413125c"
         success-fg: "#198b43"
-        warning-fg: "#cb9f34"
+        warning-fg: "#b5851d"
         danger-fg: "#b82d35"
-        info-fg: "#3250df"
+        info-fg: "#3d5a80"
         success-bg: "#e7f9ea"
         warning-bg: "#fefaec"
         danger-bg: "#fceceb"
-        info-bg: "#ecf1fe"
+        info-bg: "#eef2f7"
         danger-border: "#f2bbb7"
     dark:
-        bg-base: "{colors.palette.grey-1100}"
-        bg-deep: "{colors.palette.grey-1200}"
-        layer-01: "{colors.palette.grey-1000}"
-        layer-02: "{colors.palette.grey-900}"
-        layer-03: "{colors.palette.grey-800}"
-        layer-04: "{colors.palette.grey-700}"
-        bg-accent: "#3b5cf6"
-        text-base: "{colors.palette.grey-100}"
-        text-muted: "{colors.palette.grey-500}"
-        text-faint: "{colors.palette.grey-600}"
-        text-accent: "#a2bcff"
-        text-contrast: "{colors.palette.grey-50}"
-        icon-base: "{colors.palette.grey-400}"
-        icon-muted: "{colors.palette.grey-600}"
-        icon-faint: "{colors.palette.grey-700}"
-        border-muted: "{colors.palette.alpha-light-8}"
-        border-base: "{colors.palette.alpha-light-10}"
-        border-strong: "{colors.palette.alpha-light-20}"
-        border-focus: "#a2bcff"
-        overlay-hover: "{colors.palette.alpha-light-6}"
-        overlay-pressed: "{colors.palette.alpha-light-10}"
-        overlay-scrim: "{colors.palette.alpha-dark-60}"
+        bg-base: "#161617"
+        bg-deep: "#101011"
+        layer-01: "#1f1f21"
+        layer-02: "#29292c"
+        layer-03: "#333337"
+        layer-04: "#45454a"
+        bg-accent: "#e8e6e1"
+        text-base: "#f4f3ef"
+        text-muted: "#9e9b96"
+        text-faint: "#9e9b96c2"
+        text-accent: "#d6d3cd"
+        text-contrast: "#161617"
+        icon-base: "#d6d3cd"
+        icon-muted: "#9e9b96"
+        icon-faint: "#6e6b66"
+        border-muted: "#ffffff12"
+        border-base: "#ffffff17"
+        border-strong: "#ffffff2e"
+        border-focus: "#9e9b96"
+        overlay-hover: "#ffffff0f"
+        overlay-pressed: "#ffffff1a"
+        overlay-scrim: "#00000099"
         success-fg: "#6bd586"
         warning-fg: "#f2cf76"
         danger-fg: "#f17471"
-        info-fg: "#7698fd"
+        info-fg: "#88a9d1"
         success-bg: "#14361d"
         warning-bg: "#4b4025"
         danger-bg: "#461516"
-        info-bg: "#021945"
+        info-bg: "#172233"
         danger-border: "#97252b"
 typography:
     ui:
@@ -111,6 +111,11 @@ typography:
         fontSize: 13px
         fontWeight: 440
         lineHeight: 20px
+    caption:
+        fontFamily: Inter
+        fontSize: 12px
+        fontWeight: 440
+        lineHeight: 17px
     body:
         fontFamily: Inter
         fontSize: 14px
@@ -150,9 +155,11 @@ rounded:
     md: 6px
     lg: 8px
     xl: 10px
-    row: 6px
-    panel: 10px
-    composer: 10px
+    card: 12px
+    modal: 16px
+    bubble: 16px
+    composer: 20px
+    pill: 999px
 spacing:
     unit: 4px
     row-gap: 4px
@@ -415,7 +422,7 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 现状：`crates/kith-ui/src/settings.rs` 与 `settings_config.rs`，标签为通用、连接（仅桌面端）、模型、权限、插件、记忆、项目、设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
+Kith 现状：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签为通用、连接（仅桌面端）、模型、用量、权限、插件、记忆、项目、设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 

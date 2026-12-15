@@ -23,10 +23,22 @@
 
 ## 2026-12-15
 
+### K-200 协同主题配色与界面精致打磨
+
+- `kith-protocol` 新增 `AccentColor`（`ink` / `vermilion` / `slate` / `sage`，默认炭墨 `ink`），`kith.json` 与 `theme.rs` 为四套配色分别配齐明暗两套画布、侧栏、卡片、边界、焦点环与主控件色调（含暗色模式下鲜明的色温与边框微光层次）；`KithTokens` 派生层色改由当前主题自动继承。在「设置 → 通用 → 外观」加入 4 色圆形色块选择器，点击即时切换并保存。
+- 重做主界面输入框与预览顶栏（`chat.rs`、`chrome.rs`、`drawer.rs`）：固定为双层 20 px 圆角卡片，权限模式从输入框上方移入左下角工具栏并改为可点击切换的胶囊下拉（带状态点），`提供方 / 模型` 放宽展示上限且工具栏不折行，半屏会话最小宽度提升至 440 px，发送/停止改为 32 px 圆形按钮，对话流底部增加 32 px 留白、用户消息气泡改为 16 px 圆角；分屏左侧会话标题改为静态不可点，完整预览模式在会话标题与右侧内容标签之间加竖向细分隔线。
+- 细化设置弹窗（`settings.rs`、`model_settings.rs`、`connection.rs`、`tokens.rs`）：新增 12 px `text_caption` 说明字级与 `text_faint` 颜色拉开主次层级，收紧设置卡片行距至 14 px、圆角至 12 px、左侧导航栏至 228 px，右侧改用无底线固定顶栏与右下/右上等距贴合的关闭按钮，统一所有下拉、分段切换与操作按钮为 30 px 胶囊造型，支持的思考档位改为复选框组，修正服务商就绪状态点颜色过淡的问题。
+
+### K-199 模型设置交互重做与用量标签
+
+- 「设置 → 模型」重构为总览页加服务商详情页：总览页保留全局默认对话模型和 Auto 权限分类器（共用可搜索模型选择器、即选即存）与服务商状态列表；点击进入详情页管理认证（OpenAI 区分 ChatGPT 订阅与 API Key，密钥输入框支持掩码、测试连接、单独保存与清除，不再强改默认模型或要求先启用模型）和模型列表（支持搜索、全部/已启用筛选、刷新与手动增删自定义模型 ID）。
+- 详情页模型参数改为在当前行正下方原地展开编辑，明确展示目录识别结果，支持上下文与最大输出上限、单模型协议覆盖、思考能力（默认 / 不支持 / 含 `none` 的自定义档位）以及工具调用、图片输入和快速模式三态覆盖。
+- 新增自定义服务商的界面创建、编辑、删除（`DELETE /v1/providers/{id}`）及 OpenAI 兼容服务商的 `/models` 拉取，保存后热重载 `kithd` 注册表。用量统计从模型页移出，放入独立的「用量」标签页。本机 `cargo test -p kith-ui --features ui-tests`（68 项）与全套 `just ci` 均通过。
+
 ### 发布 v0.1.0-alpha.4
 
 - 版本升到 `0.1.0-alpha.4`，CHANGELOG 记入工作区、预览布局、顶栏合并、设置弹窗、应用图标和原生桌面安装包变更。
-- 通过 `Prerelease` workflow 从 `main` 发布 `v0.1.0-alpha.4`：macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm` 和四平台 Server 压缩包共 9 个包及 `SHA256SUMS`。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
+- Prerelease [run 49563630289](https://github.com/johnny0x38e/kith/actions/runs/49563630289) 成功，发布 [v0.1.0-alpha.4](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.4)：macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm` 和四平台 Server 压缩包共 9 个包及 `SHA256SUMS`。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
 
 ### K-198 原生桌面安装包格式
 

@@ -169,13 +169,19 @@ impl AppView {
         let theme_env = super::theme_env_override();
         super::app_icon::apply(Default::default(), window);
         let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
-        super::apply_theme(initial, Some(window), cx, theme_env.is_some());
+        super::apply_theme(
+            kith_protocol::owner::AccentColor::default(),
+            initial,
+            Some(window),
+            cx,
+            theme_env.is_some(),
+        );
         let theme_view = cx.weak_entity();
         let theme_sub = window.observe_window_appearance(move |window, cx| {
             let mode = ThemeMode::from(window.appearance());
             let _ = theme_view.update(cx, |this, cx| {
                 if this.theme_env.is_none() && this.owner_config.color_mode == ColorMode::System {
-                    super::apply_theme(mode, None, cx, false);
+                    super::apply_theme(this.owner_config.accent_color, mode, None, cx, false);
                     super::theme::apply_sizes(this.owner_config.display, cx);
                 }
             });
@@ -275,13 +281,24 @@ impl AppView {
                 ColorMode::System => (ThemeMode::from(window.appearance()), false),
             }
         };
-        super::apply_theme(mode, Some(window), cx, lock);
+        super::apply_theme(self.owner_config.accent_color, mode, Some(window), cx, lock);
         super::theme::apply_sizes(self.owner_config.display, cx);
     }
 
     pub(super) fn set_color_mode(&mut self, mode: ColorMode, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_env = None;
         self.owner_config.color_mode = mode;
+        self.paint_saved_theme(window, cx);
+        self.save_owner_config(false, cx);
+    }
+
+    pub(super) fn set_accent_color(
+        &mut self,
+        accent: kith_protocol::owner::AccentColor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.owner_config.accent_color = accent;
         self.paint_saved_theme(window, cx);
         self.save_owner_config(false, cx);
     }
@@ -698,22 +715,24 @@ impl AppView {
                 }
             }
             UiUpdate::PlanChanged(result) => {
-                let message = match result {
+                let (message, is_error) = match result {
                     Ok((settings, key)) => {
                         self.providers = settings;
                         if let Some(page) = &mut self.settings
-                            && page.provider == "openai"
                             && let Some(option) = self.providers.providers.iter().find(|p| p.id == "openai")
                         {
-                            page.provider_model
-                                .update(cx, |state, cx| state.set_value(option.current_model.clone(), window, cx));
+                            page.models.openai_auth = if option.plan_account.is_some() {
+                                super::model_settings::OpenAiAuthTab::Plan
+                            } else {
+                                super::model_settings::OpenAiAuthTab::ApiKey
+                            };
                         }
-                        t(key).to_string()
+                        (t(key).to_string(), false)
                     }
-                    Err(message) => message,
+                    Err(message) => (message, true),
                 };
                 if let Some(page) = &mut self.settings {
-                    page.provider_message = Some(message);
+                    page.models.set_status(message, is_error);
                 } else {
                     self.link = message;
                 }
@@ -721,39 +740,62 @@ impl AppView {
             UiUpdate::ProviderSettings(settings) => {
                 self.providers = settings;
                 if let Some(page) = &mut self.settings
-                    && (page.provider.is_empty()
-                        || !self.providers.providers.iter().any(|provider| provider.id == page.provider))
-                    && let Some(first) = self.providers.providers.first()
+                    && let super::model_settings::ModelView::Provider(ref id) = page.models.view
+                    && !self.providers.providers.iter().any(|provider| provider.id == *id)
                 {
-                    page.provider = first.id.clone();
-                    page.provider_model
-                        .update(cx, |state, cx| state.set_value(first.current_model.clone(), window, cx));
+                    page.models.return_to_overview();
                 }
             }
             UiUpdate::ProviderModelsRefreshed(result) => match result {
                 Ok(settings) => {
                     self.providers = settings;
                     if let Some(page) = &mut self.settings {
-                        page.provider_message = None;
+                        page.models.clear_status();
                     }
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {
-                        page.provider_message = Some(message);
+                        page.models.set_status(message, true);
                     }
                 }
             },
             UiUpdate::ProviderSaved(result) => match result {
                 Ok(settings) => {
                     self.providers = settings;
-                    if let Some(page) = &mut self.settings {
-                        page.provider_message = Some(t("settings-provider-saved").to_string());
-                        page.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                    let pending = self.settings.as_mut().and_then(|page| page.models.pending_open_provider.take());
+                    if let Some(id) = pending
+                        && let Some(option) = self.providers.providers.iter().find(|p| p.id == id).cloned()
+                    {
+                        let should_refresh = option.supports_discovery && option.has_key;
+                        if let Some(page) = &mut self.settings {
+                            page.models.open_provider_detail(&option, window, cx);
+                            page.models.set_status(t("settings-provider-saved").to_string(), false);
+                        }
+                        if should_refresh {
+                            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(option.id));
+                        }
+                    } else if let Some(page) = &mut self.settings {
+                        page.models.set_status(t("settings-provider-saved").to_string(), false);
+                        page.models.api_key.update(cx, |state, cx| state.set_value("", window, cx));
                     }
                 }
                 Err(message) => {
                     if let Some(page) = &mut self.settings {
-                        page.provider_message = Some(message);
+                        page.models.pending_open_provider = None;
+                        page.models.set_status(message, true);
+                    }
+                }
+            },
+            UiUpdate::ProviderDeleted(result) => match result {
+                Ok(settings) => {
+                    self.providers = settings;
+                    if let Some(page) = &mut self.settings {
+                        page.models.return_to_overview();
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.models.set_status(message, true);
                     }
                 }
             },
@@ -838,19 +880,26 @@ impl AppView {
             },
             UiUpdate::ProviderTest(result) => {
                 if let Some(page) = &mut self.settings {
-                    page.provider_message = Some(match result {
-                        Ok(result) if result.ok => t("settings-provider-connected").to_string(),
-                        Ok(result) => t_args(
-                            "settings-provider-failed",
-                            &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
-                        )
-                        .to_string(),
-                        Err(message) => t_args(
-                            "settings-provider-failed",
-                            &[("message", kith_i18n::FluentValue::from(message.as_str()))],
-                        )
-                        .to_string(),
-                    });
+                    let (msg, is_err) = match result {
+                        Ok(result) if result.ok => (t("settings-provider-connected").to_string(), false),
+                        Ok(result) => (
+                            t_args(
+                                "settings-provider-failed",
+                                &[("message", kith_i18n::FluentValue::from(result.message.as_str()))],
+                            )
+                            .to_string(),
+                            true,
+                        ),
+                        Err(message) => (
+                            t_args(
+                                "settings-provider-failed",
+                                &[("message", kith_i18n::FluentValue::from(message.as_str()))],
+                            )
+                            .to_string(),
+                            true,
+                        ),
+                    };
+                    page.models.set_status(msg, is_err);
                 }
             }
             UiUpdate::OwnerConfig(config) => {

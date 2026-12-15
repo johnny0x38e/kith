@@ -128,6 +128,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `locale`             | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                                                                  |
 | `color_mode`         | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                                                        |
+| `accent_color`       | 主题配色：`ink`（炭墨，缺省时省略）、`vermilion`（朱砂）、`slate`（靛青）、`sage`（青黛）。明暗模式下同步调整画布底色、侧栏底色与强调色（K-200）                                              |
 | `app_icon`           | `flying`（墨燕，缺省时省略）或 `perched`（幼燕）。独立于 `color_mode`（K-196）                                                                                                                |
 | `thinking_display`   | 思考过程的显示方式：`expanded`（完全展开）、`collapse`（缺省，思考完折叠）、`ticker`（固定高度的滚动窗口，思考完折叠）。缺省时不写（K-174）                                                   |
 | `conversation_width` | 会话列宽：`standard`（缺省，744 居中）或 `full`（占满中间区域）。缺省时不写（K-190）                                                                                                          |
@@ -174,9 +175,9 @@ extra_body = { store = false }
 compatibility = { max_tokens_field = "max_completion_tokens" }
 ```
 
-`model.thinking` 可以填 `"provider_default"`、`"on"`、`"off"`、`{ effort = "high" }` 或 `{ budget = 2048 }`。选项不在模型支持范围内时不发送推理参数。能力来源和优先级见 [架构 §10.2](architecture.md)。
+`model.thinking` 可以填 `"provider_default"`、`"on"`、`"off"` 或 `{ effort = "high" }`。选项不在模型支持范围内时不发送推理参数。能力来源和优先级见 [架构 §10.2](architecture.md)。
 
-`model.overrides` 只写要修改的字段。除示例外还有 `context_window`、`tools`、`images`、`fast` 和 `reasoning`。推理能力可以填布尔值、示例中的档位表、`{ kind = "toggle", default = false }` 或 `{ kind = "budget", min = 1024, max = 8191, default = 2048 }`。任意档位写作 `levels = "any"`。
+`model.overrides` 只写要修改的字段。除示例外还有 `context_window`、`tools`、`images`、`fast` 和 `reasoning`。推理能力可以填布尔值、示例中的档位表或 `{ kind = "toggle", default = false }`。任意档位写作 `levels = "any"`。
 
 自定义服务商也可用 `kind = "anthropic"` 配合 `protocol = "messages"`。密钥只填环境变量名。修改服务商定义后重启 kithd。设置页保存其他偏好时保留 `providers` 表。
 

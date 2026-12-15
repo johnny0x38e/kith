@@ -1,4 +1,4 @@
-//! Kith's gpui-kit theme, bundled fonts, and the tokens the theme file cannot express.
+//! Kith's gpui-kit theme, bundled fonts, coordinated accent palettes, and extra tokens.
 //!
 //! Call [`init`] right after `gpui_kit::init`, before the first frame. It registers Inter and
 //! JetBrains Mono and installs the `Kith Light` / `Kith Dark` themes from
@@ -6,15 +6,338 @@
 
 pub mod tokens;
 
-use gpui_kit::App;
-use gpui_kit::component::{Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
+use gpui_kit::{App, Hsla, SharedString, Window, rgba};
+use kith_protocol::owner::AccentColor;
 use std::borrow::Cow;
+use std::rc::Rc;
 
 pub use tokens::{KithTextStyle, KithTheme, KithTokens};
 
 const THEME_JSON: &str = include_str!("../assets/theme/kith.json");
 pub const LIGHT_THEME_NAME: &str = "Kith Light";
 pub const DARK_THEME_NAME: &str = "Kith Dark";
+
+/// Full surface + accent specification applied over the base Kith light/dark theme config.
+struct AccentPalette {
+    background: &'static str,
+    sidebar: &'static str,
+    muted: &'static str,
+    muted_foreground: &'static str,
+    border: &'static str,
+    input_border: &'static str,
+    sidebar_border: &'static str,
+    accent: &'static str,
+    sidebar_accent: &'static str,
+    secondary: &'static str,
+    secondary_hover: &'static str,
+    secondary_active: &'static str,
+    primary: &'static str,
+    primary_foreground: &'static str,
+    primary_hover: &'static str,
+    primary_active: &'static str,
+    ring: &'static str,
+    link: &'static str,
+    link_hover: &'static str,
+    link_active: &'static str,
+    selection: &'static str,
+    drop_target: &'static str,
+    switch: &'static str,
+    switch_thumb: &'static str,
+}
+
+const VERMILION_LIGHT: AccentPalette = AccentPalette {
+    background: "#fbf7f3",
+    sidebar: "#f2e9e1",
+    muted: "#fffdfc",
+    muted_foreground: "#6f6058",
+    border: "#4a25181a",
+    input_border: "#4a251822",
+    sidebar_border: "#4a251816",
+    accent: "#c451340f",
+    sidebar_accent: "#c451341a",
+    secondary: "#f3e9e0",
+    secondary_hover: "#eadbd0",
+    secondary_active: "#dec9ba",
+    primary: "#c45134",
+    primary_foreground: "#ffffff",
+    primary_hover: "#ae4328",
+    primary_active: "#963720",
+    ring: "#de8c76",
+    link: "#b8472b",
+    link_hover: "#963720",
+    link_active: "#7d2c18",
+    selection: "#c4513433",
+    drop_target: "#c451342e",
+    switch: "#dacbc0",
+    switch_thumb: "#ffffff",
+};
+
+const VERMILION_DARK: AccentPalette = AccentPalette {
+    background: "#1f1715",
+    sidebar: "#16100e",
+    muted: "#2a1f1c",
+    muted_foreground: "#baa69e",
+    border: "#f2b8a224",
+    input_border: "#f2b8a22c",
+    sidebar_border: "#f2b8a21c",
+    accent: "#e06b4b1a",
+    sidebar_accent: "#e06b4b29",
+    secondary: "#382924",
+    secondary_hover: "#47352e",
+    secondary_active: "#59433a",
+    primary: "#e06b4b",
+    primary_foreground: "#ffffff",
+    primary_hover: "#eb7e60",
+    primary_active: "#c95839",
+    ring: "#eb8f75",
+    link: "#f09980",
+    link_hover: "#f8b7a4",
+    link_active: "#e06b4b",
+    selection: "#e06b4b42",
+    drop_target: "#e06b4b36",
+    switch: "#57433c",
+    switch_thumb: "#ffffff",
+};
+
+const SLATE_LIGHT: AccentPalette = AccentPalette {
+    background: "#f5f7fb",
+    sidebar: "#e7ecf4",
+    muted: "#fcfdff",
+    muted_foreground: "#566375",
+    border: "#1c2d451a",
+    input_border: "#1c2d4522",
+    sidebar_border: "#1c2d4516",
+    accent: "#3d5a800f",
+    sidebar_accent: "#3d5a801a",
+    secondary: "#e9eef6",
+    secondary_hover: "#dde5f0",
+    secondary_active: "#ced9e8",
+    primary: "#3d5a80",
+    primary_foreground: "#ffffff",
+    primary_hover: "#324b6b",
+    primary_active: "#273c57",
+    ring: "#7f9cbf",
+    link: "#355073",
+    link_hover: "#273c57",
+    link_active: "#1e2f45",
+    selection: "#3d5a8033",
+    drop_target: "#3d5a802e",
+    switch: "#c8d2e0",
+    switch_thumb: "#ffffff",
+};
+
+const SLATE_DARK: AccentPalette = AccentPalette {
+    background: "#131924",
+    sidebar: "#0d121b",
+    muted: "#1b2333",
+    muted_foreground: "#99abc7",
+    border: "#9ec0f024",
+    input_border: "#9ec0f02c",
+    sidebar_border: "#9ec0f01c",
+    accent: "#6792cc1c",
+    sidebar_accent: "#6792cc2b",
+    secondary: "#242f44",
+    secondary_hover: "#2e3c56",
+    secondary_active: "#3b4c6b",
+    primary: "#6792cc",
+    primary_foreground: "#ffffff",
+    primary_hover: "#7ca5db",
+    primary_active: "#527cb5",
+    ring: "#8fb4e3",
+    link: "#9bc0ed",
+    link_hover: "#bad6f7",
+    link_active: "#6792cc",
+    selection: "#6792cc45",
+    drop_target: "#6792cc38",
+    switch: "#3d4d66",
+    switch_thumb: "#ffffff",
+};
+
+const SAGE_LIGHT: AccentPalette = AccentPalette {
+    background: "#f5f9f6",
+    sidebar: "#e6efe9",
+    muted: "#fcfefc",
+    muted_foreground: "#54695e",
+    border: "#1a36291a",
+    input_border: "#1a362922",
+    sidebar_border: "#1a362916",
+    accent: "#3866540f",
+    sidebar_accent: "#3866541a",
+    secondary: "#e8f1eb",
+    secondary_hover: "#dce8e0",
+    secondary_active: "#ccddd2",
+    primary: "#386654",
+    primary_foreground: "#ffffff",
+    primary_hover: "#2d5445",
+    primary_active: "#244437",
+    ring: "#7ca695",
+    link: "#2f5a49",
+    link_hover: "#244437",
+    link_active: "#1b352a",
+    selection: "#38665433",
+    drop_target: "#3866542e",
+    switch: "#c5d6cc",
+    switch_thumb: "#ffffff",
+};
+
+const SAGE_DARK: AccentPalette = AccentPalette {
+    background: "#121c18",
+    sidebar: "#0c1411",
+    muted: "#1a2722",
+    muted_foreground: "#97b3a7",
+    border: "#9be0c524",
+    input_border: "#9be0c52c",
+    sidebar_border: "#9be0c51c",
+    accent: "#569c811c",
+    sidebar_accent: "#569c812b",
+    secondary: "#23342d",
+    secondary_hover: "#2d423a",
+    secondary_active: "#395449",
+    primary: "#569c81",
+    primary_foreground: "#ffffff",
+    primary_hover: "#6ab095",
+    primary_active: "#44856c",
+    ring: "#83c4ab",
+    link: "#90d1b8",
+    link_hover: "#b0e3cf",
+    link_active: "#569c81",
+    selection: "#569c8145",
+    drop_target: "#569c8138",
+    switch: "#3b5449",
+    switch_thumb: "#ffffff",
+};
+
+fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette> {
+    match (accent, dark) {
+        (AccentColor::Ink, _) => None,
+        (AccentColor::Vermilion, false) => Some(&VERMILION_LIGHT),
+        (AccentColor::Vermilion, true) => Some(&VERMILION_DARK),
+        (AccentColor::Slate, false) => Some(&SLATE_LIGHT),
+        (AccentColor::Slate, true) => Some(&SLATE_DARK),
+        (AccentColor::Sage, false) => Some(&SAGE_LIGHT),
+        (AccentColor::Sage, true) => Some(&SAGE_DARK),
+    }
+}
+
+/// Preview color shown inside each accent swatch button in Settings → General.
+pub fn accent_swatch(accent: AccentColor, dark: bool) -> Hsla {
+    let packed = match (accent, dark) {
+        (AccentColor::Ink, false) => 0x1c1b1aff,
+        (AccentColor::Ink, true) => 0xe8e6e1ff,
+        (AccentColor::Vermilion, false) => 0xc45134ff,
+        (AccentColor::Vermilion, true) => 0xe06b4bff,
+        (AccentColor::Slate, false) => 0x3d5a80ff,
+        (AccentColor::Slate, true) => 0x6792ccff,
+        (AccentColor::Sage, false) => 0x386654ff,
+        (AccentColor::Sage, true) => 0x569c81ff,
+    };
+    Hsla::from(rgba(packed))
+}
+
+fn with_palette(base: &Rc<ThemeConfig>, palette: Option<&AccentPalette>, dark: bool) -> Rc<ThemeConfig> {
+    let Some(p) = palette else {
+        return Rc::clone(base);
+    };
+    let mut config = (**base).clone();
+    let s = |hex: &'static str| Some(SharedString::from(hex));
+    let c = &mut config.colors;
+    c.background = s(p.background);
+    c.sidebar = s(p.sidebar);
+    c.muted = s(p.muted);
+    c.muted_foreground = s(p.muted_foreground);
+    c.border = s(p.border);
+    c.input = s(p.input_border);
+    c.window_border = s(p.border);
+    c.sidebar_border = s(p.sidebar_border);
+    c.title_bar_border = s(p.sidebar_border);
+    c.status_bar_border = s(p.sidebar_border);
+    c.accent = s(p.accent);
+    c.sidebar_accent = s(p.sidebar_accent);
+    c.list_hover = s(p.accent);
+    c.list_active = s(p.sidebar_accent);
+    c.list_active_border = s(p.border);
+    c.table_hover = s(p.accent);
+    c.table_active = s(p.sidebar_accent);
+    c.table_active_border = s(p.border);
+    c.table_row_border = s(p.sidebar_border);
+    c.chart_grid = s(p.border);
+    c.popover = s(p.muted);
+    c.group_box = s(p.muted);
+    c.group_box_title_foreground = s(p.muted_foreground);
+    c.accordion = s(p.muted);
+    c.secondary = s(p.secondary);
+    c.secondary_hover = s(p.secondary_hover);
+    c.secondary_active = s(p.secondary_active);
+    c.skeleton = s(p.secondary);
+    c.primary = s(p.primary);
+    c.primary_foreground = s(p.primary_foreground);
+    c.primary_hover = s(p.primary_hover);
+    c.primary_active = s(p.primary_active);
+    c.sidebar_primary = s(p.primary);
+    c.sidebar_primary_foreground = s(p.primary_foreground);
+    c.ring = s(p.ring);
+    c.drag_border = s(p.ring);
+    c.link = s(p.link);
+    c.link_hover = s(p.link_hover);
+    c.link_active = s(p.link_active);
+    c.list_highlight_foreground = s(p.link);
+    c.selection = s(p.selection);
+    c.drop_target = s(p.drop_target);
+    c.switch = s(p.switch);
+    c.switch_thumb = s(p.switch_thumb);
+    c.slider_bar = s(p.primary);
+    c.slider_thumb = s(p.switch_thumb);
+    c.progress_bar = s(p.primary);
+    c.chart_1 = s(p.primary);
+    c.chart_2 = s(p.ring);
+    c.chart_3 = s(p.muted_foreground);
+    if dark {
+        c.list = s(p.background);
+        c.table = s(p.background);
+        c.list_even = s(p.sidebar);
+        c.list_head = s(p.sidebar);
+        c.table_even = s(p.sidebar);
+        c.table_head = s(p.sidebar);
+        c.title_bar = s(p.sidebar);
+        c.status_bar = s(p.sidebar);
+        c.tab_bar = s(p.sidebar);
+        c.tab_bar_segmented = s(p.sidebar);
+        c.tab_active = s(p.muted);
+        c.description_list_label = s(p.sidebar);
+    } else {
+        c.list_even = s(p.muted);
+        c.list_head = s(p.muted);
+        c.table_even = s(p.muted);
+        c.table_head = s(p.muted);
+        c.title_bar = s(p.background);
+        c.status_bar = s(p.background);
+        c.tab_bar = s(p.muted);
+        c.tab_bar_segmented = s(p.secondary);
+        c.description_list_label = s(p.muted);
+    }
+    c.table_head_foreground = s(p.muted_foreground);
+    c.tab_foreground = s(p.muted_foreground);
+    c.description_list_label_foreground = s(p.muted_foreground);
+    Rc::new(config)
+}
+
+/// Apply the coordinated light/dark palette for `accent` and switch to `mode`.
+pub(super) fn apply_palette(accent: AccentColor, mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
+    let (light_base, dark_base) = {
+        let registry = ThemeRegistry::global(cx);
+        (registry.themes().get(LIGHT_THEME_NAME).cloned(), registry.themes().get(DARK_THEME_NAME).cloned())
+    };
+    if let (Some(light_base), Some(dark_base)) = (light_base, dark_base) {
+        let light = with_palette(&light_base, palette_for(accent, false), false);
+        let dark = with_palette(&dark_base, palette_for(accent, true), true);
+        Theme::update(cx, |theme| {
+            theme.light_theme = light;
+            theme.dark_theme = dark;
+        });
+    }
+    Theme::change(mode, window, cx);
+}
 
 pub(super) fn apply_sizes(prefs: kith_protocol::owner::DisplayPrefs, cx: &mut App) {
     let scale = f32::from(prefs.ui_font_size) / tokens::UI_SIZE;
@@ -78,17 +401,17 @@ mod tests {
 
         assert_eq!(light.name.as_ref(), LIGHT_THEME_NAME);
         assert_eq!(dark.name.as_ref(), DARK_THEME_NAME);
-        assert_eq!(light.colors.background.as_deref(), Some("#f8f8f8"));
-        assert_eq!(dark.colors.background.as_deref(), Some("#161616"));
-        assert_eq!(light.colors.foreground.as_deref(), Some("#161616"));
-        assert_eq!(dark.colors.foreground.as_deref(), Some("#fafafa"));
-        assert_eq!(light.colors.border.as_deref(), Some("#0000001a"));
-        assert_eq!(dark.colors.border.as_deref(), Some("#ffffff1a"));
-        assert_eq!(light.colors.primary.as_deref(), Some("#3b5cf6"));
-        assert_eq!(dark.colors.primary.as_deref(), Some("#3b5cf6"));
+        assert_eq!(light.colors.background.as_deref(), Some("#f8f7f5"));
+        assert_eq!(dark.colors.background.as_deref(), Some("#161617"));
+        assert_eq!(light.colors.foreground.as_deref(), Some("#171615"));
+        assert_eq!(dark.colors.foreground.as_deref(), Some("#f4f3ef"));
+        assert_eq!(light.colors.border.as_deref(), Some("#17161517"));
+        assert_eq!(dark.colors.border.as_deref(), Some("#ffffff17"));
+        assert_eq!(light.colors.primary.as_deref(), Some("#1c1b1a"));
+        assert_eq!(dark.colors.primary.as_deref(), Some("#e8e6e1"));
         assert_eq!(light.font_size, Some(16.));
-        assert_eq!(light.radius, Some(6));
-        assert_eq!(light.radius_lg, Some(8));
+        assert_eq!(light.radius, Some(8));
+        assert_eq!(light.radius_lg, Some(12));
     }
 
     #[gpui::test]
@@ -113,10 +436,35 @@ mod tests {
             gpui_kit::init(cx);
             init(cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), LIGHT_THEME_NAME);
-            assert_eq!(Theme::global(cx).background, try_parse_color("#f8f8f8").unwrap());
-            assert_eq!(Theme::global(cx).foreground, try_parse_color("#161616").unwrap());
+            assert_eq!(Theme::global(cx).background, try_parse_color("#f8f7f5").unwrap());
+            assert_eq!(Theme::global(cx).foreground, try_parse_color("#171615").unwrap());
             Theme::change(ThemeMode::Dark, None, cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), DARK_THEME_NAME);
+        });
+    }
+
+    #[gpui::test]
+    fn accent_palettes_coordinate_surfaces_and_primary_in_light_and_dark(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let cases = [
+                (AccentColor::Ink, ThemeMode::Light, "#f8f7f5", "#eeece8", "#1c1b1a"),
+                (AccentColor::Ink, ThemeMode::Dark, "#161617", "#101011", "#e8e6e1"),
+                (AccentColor::Vermilion, ThemeMode::Light, "#fbf7f3", "#f2e9e1", "#c45134"),
+                (AccentColor::Vermilion, ThemeMode::Dark, "#1f1715", "#16100e", "#e06b4b"),
+                (AccentColor::Slate, ThemeMode::Light, "#f5f7fb", "#e7ecf4", "#3d5a80"),
+                (AccentColor::Slate, ThemeMode::Dark, "#131924", "#0d121b", "#6792cc"),
+                (AccentColor::Sage, ThemeMode::Light, "#f5f9f6", "#e6efe9", "#386654"),
+                (AccentColor::Sage, ThemeMode::Dark, "#121c18", "#0c1411", "#569c81"),
+            ];
+            for (accent, mode, bg, sidebar, primary) in cases {
+                apply_palette(accent, mode, None, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(theme.background, try_parse_color(bg).unwrap(), "{accent:?} {mode:?} bg");
+                assert_eq!(theme.sidebar, try_parse_color(sidebar).unwrap(), "{accent:?} {mode:?} sidebar");
+                assert_eq!(theme.primary, try_parse_color(primary).unwrap(), "{accent:?} {mode:?} primary");
+            }
         });
     }
 }

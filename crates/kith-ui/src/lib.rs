@@ -34,6 +34,8 @@ mod live;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod main_tabs;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod model_settings;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod prompt_cards;
@@ -65,6 +67,7 @@ fn title_bar() -> gpui_kit::component::TitleBar {
 
 #[cfg(any(feature = "gpui", feature = "web"))]
 fn apply_theme(
+    accent: kith_protocol::owner::AccentColor,
     mode: gpui_kit::component::ThemeMode,
     window: Option<&mut gpui_kit::Window>,
     cx: &mut gpui_kit::App,
@@ -78,7 +81,7 @@ fn apply_theme(
             gpui_kit::WindowAppearance::Light
         }));
     }
-    gpui_kit::component::Theme::change(mode, window, cx);
+    theme::apply_palette(accent, mode, window, cx);
 }
 
 /// `KITH_PROTO_THEME=light|dark` pins the first frame. A saved color mode replaces it.
@@ -137,7 +140,13 @@ mod gpui_app {
             ]);
             super::i18n::apply_process_locale();
             let pinned = super::theme_env_override();
-            super::apply_theme(pinned.unwrap_or(ThemeMode::Light), None, cx, pinned.is_some());
+            super::apply_theme(
+                kith_protocol::owner::AccentColor::default(),
+                pinned.unwrap_or(ThemeMode::Light),
+                None,
+                cx,
+                pinned.is_some(),
+            );
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {

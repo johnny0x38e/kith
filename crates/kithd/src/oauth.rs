@@ -395,7 +395,10 @@ pub(crate) fn check_selection(home: &Path, model: &str, key: bool) -> Result<()>
     }
     if account.tokens.is_some() {
         ensure!(!key, "Sign out of ChatGPT before switching to an API key");
-        ensure!(account.models.iter().any(|m| m.slug == model), "Model unavailable on this ChatGPT account");
+        ensure!(
+            model.is_empty() || account.models.iter().any(|m| m.slug == model),
+            "Model unavailable on this ChatGPT account"
+        );
     } else {
         let file = File::options().write(true).create(true).truncate(false).open(home.join("openai-oauth.lock"))?;
         file.try_lock().map_err(|_| anyhow::anyhow!("ChatGPT credentials busy"))?;
@@ -459,6 +462,7 @@ pub(crate) fn settings(home: &Path, settings: &mut ProviderSettings) -> Result<(
     let option = settings.providers.iter_mut().find(|p| p.id == "openai").context("missing OpenAI provider")?;
     option.plan_account = Some(account.email.unwrap_or_else(|| "ChatGPT".into()));
     option.has_key = false;
+    option.supports_discovery = true;
     option.base_url = RESOURCE.into();
     option.models = account
         .models
@@ -466,6 +470,9 @@ pub(crate) fn settings(home: &Path, settings: &mut ProviderSettings) -> Result<(
         .map(|m| {
             let mut entry = catalog::lookup("openai", &m.slug);
             entry.info = m.info();
+            let default_context_window = entry.info.context_window;
+            let default_max_output = entry.info.max_output;
+            let detected_capabilities = entry.info.capabilities.clone();
             if let Some(opts) = prefs.overrides.get("openai").and_then(|items| items.get(&m.slug)) {
                 entry.apply(opts, kith_protocol::reasoning::Source::User);
             }
@@ -476,6 +483,10 @@ pub(crate) fn settings(home: &Path, settings: &mut ProviderSettings) -> Result<(
                 context_window: entry.info.context_window,
                 max_output: entry.info.max_output,
                 capabilities: entry.info.capabilities,
+                custom: false,
+                default_context_window,
+                default_max_output,
+                detected_capabilities,
             }
         })
         .collect();

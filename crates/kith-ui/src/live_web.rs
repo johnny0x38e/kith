@@ -100,6 +100,7 @@ pub(super) enum UiCmd {
     RevokeDevice(String),
     ChatGpt(bool),
     SaveProvider(SaveProviderRequest),
+    DeleteProvider(String),
     RefreshProviderModels(String),
     TestProvider(SaveProviderRequest),
     SelectModel {
@@ -161,6 +162,7 @@ pub(super) enum UiUpdate {
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
     PlanChanged(Result<(ProviderSettings, &'static str), String>),
     ProviderSaved(Result<ProviderSettings, String>),
+    ProviderDeleted(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
     SessionAction(Result<(), String>),
     SessionDeleted(SessionId),
@@ -729,12 +731,28 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
                 Ok(settings) => {
+                    if let Ok(cfg) = client.owner_config().await {
+                        out.send(UiUpdate::OwnerConfig(cfg));
+                    }
                     out.send(UiUpdate::ProviderSaved(Ok(settings)));
                     // Sessions created before any key existed adopt the new default model; refresh
                     // the list so the composer shows it without reopening the session.
                     let _ = publish_sessions(client, out).await;
                 }
                 Err(err) => out.send(UiUpdate::ProviderSaved(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::DeleteProvider(id) => {
+            match client.delete_provider(&id).await {
+                Ok(settings) => {
+                    if let Ok(cfg) = client.owner_config().await {
+                        out.send(UiUpdate::OwnerConfig(cfg));
+                    }
+                    out.send(UiUpdate::ProviderDeleted(Ok(settings)));
+                    let _ = publish_sessions(client, out).await;
+                }
+                Err(err) => out.send(UiUpdate::ProviderDeleted(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }

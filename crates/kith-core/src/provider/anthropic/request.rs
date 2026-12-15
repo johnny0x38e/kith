@@ -22,10 +22,6 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
     }
 
     let thinking_enabled = match req.thinking {
-        ThinkingMode::Budget(tokens) if (1024..req.max_tokens).contains(&tokens) => {
-            body.insert("thinking".into(), json!({ "type": "enabled", "budget_tokens": tokens }));
-            true
-        }
         ThinkingMode::Effort(ReasoningEffort::None) => {
             body.insert("thinking".into(), json!({"type":"disabled"}));
             false
@@ -37,7 +33,7 @@ pub fn build_body(req: &ChatRequest, provider_id: &str) -> Value {
             }
             true
         }
-        ThinkingMode::Budget(_) | ThinkingMode::Off | ThinkingMode::ProviderDefault => false,
+        ThinkingMode::Off | ThinkingMode::ProviderDefault => false,
     };
 
     // Extended thinking is incompatible with custom temperature values on Anthropic.

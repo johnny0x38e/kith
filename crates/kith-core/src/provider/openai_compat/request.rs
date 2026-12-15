@@ -44,7 +44,7 @@ pub fn thinking_enabled(cfg: &CompatConfig, req: &ChatRequest) -> bool {
     match req.thinking {
         ThinkingMode::Off => false,
         ThinkingMode::Effort(ReasoningEffort::None) => false,
-        ThinkingMode::On | ThinkingMode::Budget(_) | ThinkingMode::Effort(_) => true,
+        ThinkingMode::On | ThinkingMode::Effort(_) => true,
         ThinkingMode::ProviderDefault => cfg.quirks.thinking_default_on,
     }
 }
@@ -95,7 +95,7 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
     }
     if cfg.quirks.thinking_param {
         match req.thinking {
-            ThinkingMode::ProviderDefault | ThinkingMode::Budget(_) => {}
+            ThinkingMode::ProviderDefault => {}
             ThinkingMode::On => {
                 body.insert("thinking".into(), json!({"type":"enabled"}));
             }

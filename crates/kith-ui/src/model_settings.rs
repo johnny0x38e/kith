@@ -1,0 +1,2074 @@
+use super::app::AppView;
+use super::i18n::{t, t_args};
+use super::live::UiCmd;
+use super::settings::{
+    choice, pill, provider_name, settings_card, settings_card_with_header, settings_choice_button, settings_row,
+    settings_switch,
+};
+use crate::theme::{KithTextStyle as _, KithTokens, tokens};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kith_protocol::provider::{
+    ProviderModelInfo, ProviderOption, SaveProviderRequest, is_valid_model_id, is_valid_provider_id,
+};
+use kith_protocol::reasoning::{Capability, Efforts, ModelOptions, Reasoning, ReasoningEffort, ReasoningOverride};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModelFilter {
+    All,
+    Enabled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OpenAiAuthTab {
+    Plan,
+    ApiKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ModelView {
+    Overview,
+    Provider(String),
+    AddProvider,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReasoningKindChoice {
+    Default,
+    Unsupported,
+    Effort,
+}
+
+pub(super) struct ModelEditorState {
+    pub(super) provider: String,
+    pub(super) model_id: String,
+    context_window: Entity<InputState>,
+    max_output: Entity<InputState>,
+    protocol: Option<String>,
+    reasoning_kind: ReasoningKindChoice,
+    efforts: Vec<ReasoningEffort>,
+    effort_default: Option<ReasoningEffort>,
+    tools: Option<bool>,
+    images: Option<bool>,
+    fast: Option<bool>,
+    error: Option<String>,
+}
+
+pub(super) struct ModelSettingsState {
+    pub(super) view: ModelView,
+    pub(super) message: Option<String>,
+    pub(super) message_is_error: bool,
+    pub(super) pending_open_provider: Option<String>,
+    pub(super) api_key: Entity<InputState>,
+    edit_base_url: Entity<InputState>,
+    edit_kind: String,
+    edit_require_key: bool,
+    pub(super) openai_auth: OpenAiAuthTab,
+    confirm_delete: bool,
+    new_id: Entity<InputState>,
+    new_kind: String,
+    new_base_url: Entity<InputState>,
+    new_require_key: bool,
+    new_api_key: Entity<InputState>,
+    search: Entity<InputState>,
+    filter: ModelFilter,
+    adding_model: bool,
+    new_model_id: Entity<InputState>,
+    pub(super) editing_model: Option<ModelEditorState>,
+}
+
+impl ModelSettingsState {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        Self {
+            view: ModelView::Overview,
+            message: None,
+            message_is_error: false,
+            pending_open_provider: None,
+            api_key: cx
+                .new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-api-key-placeholder"))),
+            edit_base_url: cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1")),
+            edit_kind: "openai_compat".into(),
+            edit_require_key: true,
+            openai_auth: OpenAiAuthTab::ApiKey,
+            confirm_delete: false,
+            new_id: cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-provider-id-placeholder"))),
+            new_kind: "openai_compat".into(),
+            new_base_url: cx.new(|cx| InputState::new(window, cx).placeholder("https://api.example.com/v1")),
+            new_require_key: true,
+            new_api_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-api-key-enter"))),
+            search: cx.new(|cx| InputState::new(window, cx).placeholder(t("model-search"))),
+            filter: ModelFilter::All,
+            adding_model: false,
+            new_model_id: cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-model-add-placeholder"))),
+            editing_model: None,
+        }
+    }
+
+    pub(super) fn set_status(&mut self, text: String, is_error: bool) {
+        self.message = Some(text);
+        self.message_is_error = is_error;
+    }
+
+    pub(super) fn clear_status(&mut self) {
+        self.message = None;
+        self.message_is_error = false;
+    }
+
+    pub(super) fn open_provider_detail(
+        &mut self,
+        option: &ProviderOption,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) {
+        self.view = ModelView::Provider(option.id.clone());
+        self.clear_status();
+        self.confirm_delete = false;
+        self.adding_model = false;
+        self.editing_model = None;
+        self.filter = ModelFilter::All;
+        self.edit_kind = option.kind.clone();
+        self.edit_require_key = option.require_api_key;
+        self.openai_auth = if option.plan_account.is_some() { OpenAiAuthTab::Plan } else { OpenAiAuthTab::ApiKey };
+        self.api_key.update(cx, |s, cx| s.set_value("", window, cx));
+        self.edit_base_url.update(cx, |s, cx| s.set_value(option.base_url.clone(), window, cx));
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+
+    fn open_add_provider(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
+        self.view = ModelView::AddProvider;
+        self.clear_status();
+        self.confirm_delete = false;
+        self.editing_model = None;
+        self.new_kind = "openai_compat".into();
+        self.new_require_key = true;
+        self.new_id.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_base_url.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_api_key.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+
+    pub(super) fn return_to_overview(&mut self) {
+        self.view = ModelView::Overview;
+        self.clear_status();
+        self.confirm_delete = false;
+        self.adding_model = false;
+        self.editing_model = None;
+    }
+}
+
+fn effort_name(effort: ReasoningEffort) -> &'static str {
+    match effort {
+        ReasoningEffort::None => "none",
+        ReasoningEffort::Minimal => "minimal",
+        ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+        ReasoningEffort::Xhigh => "xhigh",
+        ReasoningEffort::Max => "max",
+    }
+}
+
+fn kind_label(kind: &str) -> SharedString {
+    match kind {
+        "anthropic" => t("settings-provider-kind-anthropic"),
+        "deepseek" => "DeepSeek".into(),
+        "aggregator" => t("settings-provider-kind-aggregator"),
+        _ => t("settings-provider-kind-openai"),
+    }
+}
+
+fn describe_reasoning(reasoning: &Reasoning) -> String {
+    match reasoning {
+        Reasoning::Toggle { .. } => t("model-cap-supported").to_string(),
+        Reasoning::Effort { levels, .. } => {
+            let names: Vec<&str> = levels.choices().iter().copied().map(effort_name).collect();
+            names.join("/")
+        }
+    }
+}
+
+fn describe_detected_reasoning(cap: &Capability<Reasoning>) -> String {
+    match cap {
+        Capability::Unknown => t("model-cap-unknown").to_string(),
+        Capability::Unsupported { .. } => t("model-cap-unsupported").to_string(),
+        Capability::Supported { value, .. } => describe_reasoning(value),
+    }
+}
+
+fn describe_detected_flag(cap: &Capability<bool>) -> SharedString {
+    match cap {
+        Capability::Unknown => t("model-cap-unknown"),
+        Capability::Unsupported { .. } => t("model-cap-unsupported"),
+        Capability::Supported { value: true, .. } => t("model-cap-supported"),
+        Capability::Supported { value: false, .. } => t("model-cap-unsupported"),
+    }
+}
+
+fn flag_choice_label(current: Option<bool>, detected: &Capability<bool>) -> SharedString {
+    match current {
+        None => t_args("model-cap-default", &[("detected", describe_detected_flag(detected).as_ref().into())]),
+        Some(true) => t("model-cap-supported"),
+        Some(false) => t("model-cap-unsupported"),
+    }
+}
+
+fn reasoning_choice_label(kind: ReasoningKindChoice, detected: &Capability<Reasoning>) -> SharedString {
+    match kind {
+        ReasoningKindChoice::Default => {
+            let desc = describe_detected_reasoning(detected);
+            t_args("model-cap-default", &[("detected", desc.as_str().into())])
+        }
+        ReasoningKindChoice::Unsupported => t("model-cap-unsupported"),
+        ReasoningKindChoice::Effort => t("model-reasoning-effort"),
+    }
+}
+
+fn model_row_summary(item: &ProviderModelInfo) -> String {
+    let mut parts = Vec::new();
+    if item.context_window > 0 {
+        parts.push(format!("{}k ctx", item.context_window / 1000));
+    }
+    if let Some(proto) = item.protocol.as_deref() {
+        parts.push(proto.to_string());
+    }
+    if matches!(&item.capabilities.reasoning, Capability::Supported { .. }) {
+        parts.push(t("model-thinking").to_string());
+    }
+    parts.join(" · ")
+}
+
+fn format_model_spec_label(providers: &[ProviderOption], spec: &str) -> SharedString {
+    if let Some((pid, mid)) = spec.split_once('/') {
+        let model_label = providers
+            .iter()
+            .find(|p| p.id == pid)
+            .and_then(|p| p.models.iter().find(|m| m.id == mid))
+            .and_then(|m| m.display_name.as_deref())
+            .unwrap_or(mid);
+        format!("{} / {model_label}", provider_name(pid)).into()
+    } else {
+        spec.to_string().into()
+    }
+}
+
+fn provider_status_summary(option: &ProviderOption, enabled_count: usize) -> SharedString {
+    let total = option.models.len();
+    let count_text = if total > 0 {
+        t_args(
+            "settings-provider-enabled-count",
+            &[("enabled", (enabled_count as i64).into()), ("total", (total as i64).into())],
+        )
+        .to_string()
+    } else {
+        String::new()
+    };
+    let auth = if let Some(email) = option.plan_account.as_deref() {
+        t_args("settings-provider-status-plan", &[("account", email.into())]).to_string()
+    } else if !option.require_api_key {
+        t("settings-provider-status-no-auth").to_string()
+    } else if option.has_stored_key {
+        t("settings-provider-key-set").to_string()
+    } else if option.key_from_env {
+        t_args("settings-provider-status-env", &[("env", option.api_key_env.as_str().into())]).to_string()
+    } else {
+        t("settings-provider-no-key").to_string()
+    };
+    if count_text.is_empty() { auth.into() } else { format!("{auth} · {count_text}").into() }
+}
+
+impl AppView {
+    pub(super) fn model_cards(
+        &self,
+        state: &ModelSettingsState,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        match &state.view {
+            ModelView::Overview => self.model_overview_cards(theme, kit, cx),
+            ModelView::AddProvider => self.add_provider_cards(state, theme, kit, cx),
+            ModelView::Provider(id) => self.provider_detail_cards(state, id, theme, kit, cx),
+        }
+    }
+
+    pub(super) fn usage_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
+        vec![settings_card(
+            theme,
+            kit,
+            t("settings-usage"),
+            vec![
+                settings_row(
+                    theme,
+                    t("cli-usage-session"),
+                    Some(super::settings::usage_line(t("cli-usage-session").as_str(), &self.current_usage)),
+                    div().into_any_element(),
+                ),
+                settings_row(
+                    theme,
+                    t("cli-usage-project"),
+                    Some(super::settings::usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)),
+                    div().into_any_element(),
+                ),
+            ],
+        )]
+    }
+
+    fn open_settings_model_picker(&mut self, for_classifier: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = if for_classifier {
+            self.owner_config.model.classifier_model.clone()
+        } else {
+            self.owner_config.model.default.clone().or_else(|| self.providers.default.clone())
+        };
+        let prefs = &self.owner_config.model;
+        let mut groups = Vec::new();
+        let mut targets: Vec<Vec<Option<String>>> = Vec::new();
+        if for_classifier {
+            groups.push(
+                CommandGroup::new()
+                    .label(t("model-default"))
+                    .items(vec![CommandItem::new().label(t("settings-classifier-follow")).checked(current.is_none())]),
+            );
+            targets.push(vec![None]);
+        }
+        for option in &self.providers.providers {
+            if !(option.has_key || option.plan_account.is_some()) {
+                continue;
+            }
+            let mut items = Vec::new();
+            let mut section = Vec::new();
+            for item in &option.models {
+                if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
+                    continue;
+                }
+                let spec = format!("{}/{}", option.id, item.id);
+                let label = item.display_name.as_ref().unwrap_or(&item.id).to_string();
+                let selected = current.as_deref() == Some(spec.as_str());
+                items.push(CommandItem::new().label(label).checked(selected));
+                section.push(Some(spec));
+            }
+            if !items.is_empty() {
+                groups.push(CommandGroup::new().label(provider_name(&option.id)).items(items));
+                targets.push(section);
+            }
+        }
+        let targets = Rc::new(targets);
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.focus_handle(cx);
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let targets = targets.clone();
+            let view = view.clone();
+            let mut command = Command::new(&state)
+                .placeholder(t("model-search"))
+                .aria_label(t("settings-model-picker"))
+                .empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("model-empty")));
+            for group in groups.clone() {
+                command = command.group(group);
+            }
+            let command = command.on_confirm(move |path, window, cx| {
+                let Some(chosen) = targets.get(path.section).and_then(|s| s.get(path.row)).cloned() else {
+                    return;
+                };
+                let _ = view.update(cx, |view, cx| {
+                    if for_classifier {
+                        view.owner_config.model.classifier_model = chosen;
+                    } else {
+                        view.owner_config.model.default = chosen;
+                    }
+                    view.save_owner_config(false, cx);
+                    cx.notify();
+                });
+                window.close_dialog(cx);
+            });
+            dialog.p_0().overlay_closable(true).close_button(false).child(command)
+        });
+        focus.focus(window, cx);
+    }
+
+    fn model_overview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let effective_default = self.owner_config.model.default.as_deref().or(self.providers.default.as_deref());
+        let default_label = effective_default
+            .map(|spec| format_model_spec_label(&self.providers.providers, spec))
+            .unwrap_or_else(|| t("settings-model-unconfigured"));
+        let classifier_label = self
+            .owner_config
+            .model
+            .classifier_model
+            .as_deref()
+            .map(|spec| format_model_spec_label(&self.providers.providers, spec))
+            .unwrap_or_else(|| t("settings-classifier-follow"));
+
+        let defaults_card = settings_card(
+            theme,
+            kit,
+            t("settings-default-models"),
+            vec![
+                settings_row(
+                    theme,
+                    t("settings-default-model"),
+                    Some(t("settings-default-model-hint")),
+                    Button::new("pick-default-model")
+                        .outline()
+                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .pl(px(tokens::SPACE_3))
+                        .pr(px(tokens::SPACE_2))
+                        .gap(px(tokens::SPACE_1_5))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .child(div().text_ui_small().child(default_label))
+                        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings_model_picker(false, window, cx);
+                        }))
+                        .into_any_element(),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-classifier-model"),
+                    Some(t("settings-classifier-hint")),
+                    Button::new("pick-classifier-model")
+                        .outline()
+                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .pl(px(tokens::SPACE_3))
+                        .pr(px(tokens::SPACE_2))
+                        .gap(px(tokens::SPACE_1_5))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .child(div().text_ui_small().child(classifier_label))
+                        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings_model_picker(true, window, cx);
+                        }))
+                        .into_any_element(),
+                ),
+            ],
+        );
+
+        let mut provider_rows = Vec::new();
+        for (index, option) in self.providers.providers.iter().enumerate() {
+            let id = option.id.clone();
+            let ready = option.has_key || option.plan_account.is_some();
+            let enabled_count = option
+                .models
+                .iter()
+                .filter(|item| self.owner_config.model.enabled(&option.id, &item.id, option.kind != "aggregator"))
+                .count();
+            let status_text = provider_status_summary(option, enabled_count);
+            let dot_color = if ready { kit.status_healthy } else { kit.status_unknown };
+            let custom_badge = option.custom.then(|| {
+                div()
+                    .px(px(tokens::SPACE_2))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(kit.layer_02)
+                    .text_caption()
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings-provider-custom-badge"))
+            });
+            provider_rows.push(
+                h_flex()
+                    .id(("provider-row", index))
+                    .test_support()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_3))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let option = this.providers.providers.iter().find(|p| p.id == id).cloned();
+                        if let Some(option) = option {
+                            let should_refresh =
+                                option.supports_discovery && option.models.is_empty() && option.has_key;
+                            if let Some(page) = &mut this.settings {
+                                page.models.open_provider_detail(&option, window, cx);
+                            }
+                            if should_refresh {
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(option.id));
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(tokens::SPACE_3))
+                            .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).flex_none().rounded_full().bg(dot_color))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(tokens::SPACE_2))
+                                            .child(div().text_ui_medium().child(provider_name(&option.id)))
+                                            .when_some(custom_badge, |row, badge| row.child(badge)),
+                                    )
+                                    .child(div().text_caption().text_color(kit.text_faint).child(status_text)),
+                            ),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let add_btn = pill(Button::new("add-custom-provider"))
+            .ghost()
+            .icon(IconName::Plus)
+            .label(t("settings-provider-add"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(page) = &mut this.settings {
+                    page.models.open_add_provider(window, cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let providers_card =
+            settings_card_with_header(theme, kit, t("settings-provider"), Some(add_btn), provider_rows);
+        vec![defaults_card, providers_card]
+    }
+
+    fn add_provider_cards(
+        &self,
+        state: &ModelSettingsState,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let back_bar = h_flex()
+            .w_full()
+            .max_w(px(tokens::SETTINGS_CARD_WIDTH))
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .child(
+                pill(Button::new("models-back-overview"))
+                    .ghost()
+                    .icon(IconName::ChevronLeft)
+                    .label(t("settings-tab-model"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.return_to_overview();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+            .child(div().text_ui_medium().child(t("settings-provider-add")))
+            .into_any_element();
+
+        let kinds = ["openai_compat", "anthropic", "aggregator"]
+            .into_iter()
+            .map(|kind| {
+                choice(
+                    kind_label(kind),
+                    state.new_kind == kind,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.new_kind = kind.into();
+                        }
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+
+        let mut rows = vec![
+            settings_row(
+                theme,
+                t("settings-provider-id"),
+                Some(t("settings-provider-id-hint")),
+                Input::new(&state.new_id).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+            ),
+            settings_row(
+                theme,
+                t("settings-provider-kind"),
+                None,
+                settings_choice_button("new-provider-kind", kind_label(&state.new_kind), kinds),
+            ),
+            settings_row(
+                theme,
+                t("settings-provider-base-url"),
+                Some(t("settings-provider-base-url-hint")),
+                Input::new(&state.new_base_url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+            ),
+            settings_row(
+                theme,
+                t("settings-provider-require-key"),
+                Some(t("settings-provider-require-key-hint")),
+                settings_switch("new-provider-require-key", state.new_require_key, cx, |this, value, _, cx| {
+                    if let Some(page) = &mut this.settings {
+                        page.models.new_require_key = value;
+                    }
+                    cx.notify();
+                }),
+            ),
+        ];
+        if state.new_require_key {
+            rows.push(settings_row(
+                theme,
+                t("settings-api-key"),
+                None,
+                Input::new(&state.new_api_key).mask_toggle().w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+            ));
+        }
+        if let Some(msg) = state.message.as_ref() {
+            let color = if state.message_is_error { theme.danger_foreground } else { theme.muted_foreground };
+            rows.push(
+                div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
+            );
+        }
+        rows.push(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_end()
+                .gap(px(tokens::SPACE_2))
+                .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                .child(pill(Button::new("cancel-add-provider")).ghost().label(t("session-checkpoint-cancel")).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.return_to_overview();
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    pill(Button::new("submit-add-provider"))
+                        .primary()
+                        .label(t("settings-provider-create"))
+                        .on_click(cx.listener(|this, _, _, cx| this.create_custom_provider(cx))),
+                )
+                .into_any_element(),
+        );
+
+        vec![back_bar, settings_card(theme, kit, t("settings-provider-add"), rows)]
+    }
+
+    fn create_custom_provider(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let id = page.models.new_id.read(cx).value().trim().to_owned();
+        let base_url = page.models.new_base_url.read(cx).value().trim().to_owned();
+        let kind = page.models.new_kind.clone();
+        let require_key = page.models.new_require_key;
+        let api_key = page.models.new_api_key.read(cx).value().trim().to_owned();
+
+        if !is_valid_provider_id(&id) {
+            if let Some(page) = &mut self.settings {
+                page.models.set_status(t("settings-provider-invalid-id").to_string(), true);
+            }
+            cx.notify();
+            return;
+        }
+        if self.providers.providers.iter().any(|p| p.id == id) {
+            if let Some(page) = &mut self.settings {
+                page.models.set_status(t("settings-provider-exists").to_string(), true);
+            }
+            cx.notify();
+            return;
+        }
+        if base_url.is_empty() {
+            if let Some(page) = &mut self.settings {
+                page.models.set_status(t("settings-provider-url-required").to_string(), true);
+            }
+            cx.notify();
+            return;
+        }
+        let request = SaveProviderRequest {
+            provider: id.clone(),
+            kind: Some(kind),
+            base_url: Some(base_url),
+            require_api_key: Some(require_key),
+            api_key: (require_key && !api_key.is_empty()).then_some(api_key),
+            set_default: Some(false),
+            ..Default::default()
+        };
+        if let Some(page) = &mut self.settings {
+            page.models.pending_open_provider = Some(id);
+            page.models.clear_status();
+        }
+        if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(request)).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.models.set_status(t("settings-link-closed").to_string(), true);
+        }
+        cx.notify();
+    }
+
+    fn provider_detail_cards(
+        &self,
+        state: &ModelSettingsState,
+        provider_id: &str,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(option) = self.providers.providers.iter().find(|p| p.id == provider_id) else {
+            return self.model_overview_cards(theme, kit, cx);
+        };
+        let ready = option.has_key || option.plan_account.is_some();
+        let dot_color = if ready { kit.status_healthy } else { kit.status_unknown };
+        let back_bar = h_flex()
+            .w_full()
+            .max_w(px(tokens::SETTINGS_CARD_WIDTH))
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        pill(Button::new("models-back-overview"))
+                            .ghost()
+                            .icon(IconName::ChevronLeft)
+                            .label(t("settings-tab-model"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.models.return_to_overview();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                    .child(div().text_ui_medium().child(provider_name(&option.id))),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1 + tokens::SPACE_0_5))
+                    .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot_color))
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(if ready {
+                        t("settings-provider-ready")
+                    } else {
+                        t("settings-provider-no-key")
+                    })),
+            )
+            .into_any_element();
+
+        let auth_card = self.provider_auth_card(state, option, theme, kit, cx);
+        let models_card = self.provider_models_card(state, option, theme, kit, cx);
+        vec![back_bar, auth_card, models_card]
+    }
+
+    fn provider_auth_card(
+        &self,
+        state: &ModelSettingsState,
+        option: &ProviderOption,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = Vec::new();
+        let pid = option.id.clone();
+
+        if option.id == "openai" {
+            let plan_active = state.openai_auth == OpenAiAuthTab::Plan;
+            let auth_toggle = h_flex()
+                .p(px(2.))
+                .rounded_full()
+                .bg(kit.layer_02)
+                .gap(px(2.))
+                .child(
+                    pill(Button::new("openai-auth-plan"))
+                        .ghost()
+                        .when(plan_active, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                        .toggled(plan_active)
+                        .label(t("settings-openai-auth-plan"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.models.openai_auth = OpenAiAuthTab::Plan;
+                                page.models.clear_status();
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    pill(Button::new("openai-auth-key"))
+                        .ghost()
+                        .when(!plan_active, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                        .toggled(!plan_active)
+                        .label(t("settings-api-key"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.models.openai_auth = OpenAiAuthTab::ApiKey;
+                                page.models.clear_status();
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+            rows.push(settings_row(theme, t("settings-provider-auth-mode"), None, auth_toggle));
+        }
+
+        if option.id == "openai" && state.openai_auth == OpenAiAuthTab::Plan {
+            let account = option.plan_account.as_deref();
+            if let Some(email) = account {
+                rows.push(settings_row(
+                    theme,
+                    "ChatGPT",
+                    Some(SharedString::from(format!("{email} · {}", t("plan-active")))),
+                    div().into_any_element(),
+                ));
+            } else {
+                rows.push(settings_row(theme, "ChatGPT", Some(t("plan-use-cli")), div().into_any_element()));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let login = account.is_none();
+                let label = if login { t("plan-login") } else { t("plan-logout") };
+                let mut actions = h_flex().gap(px(tokens::SPACE_2)).child(
+                    pill(Button::new("chatgpt")).primary().label(label).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.set_status(t("plan-wait").to_string(), false);
+                        }
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
+                        cx.notify();
+                    })),
+                );
+                if account.is_some() {
+                    actions = actions.child(
+                        pill(Button::new("settings-plan-usage"))
+                            .icon(IconName::ExternalLink)
+                            .label(t("plan-usage"))
+                            .on_click(|_, _, _| {
+                                let _ = open::that("https://chatgpt.com/#settings/Usage");
+                            }),
+                    );
+                }
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap(px(tokens::SPACE_2))
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .child(actions)
+                        .into_any_element(),
+                );
+            }
+            #[cfg(target_family = "wasm")]
+            if account.is_some() {
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .child(pill(Button::new("chatgpt")).label(t("plan-logout")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.models.set_status(t("plan-wait").to_string(), false);
+                                }
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(false));
+                                cx.notify();
+                            },
+                        )))
+                        .into_any_element(),
+                );
+            }
+        } else {
+            if option.id == "openai" && option.plan_account.is_some() {
+                rows.push(
+                    div()
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .text_ui()
+                        .text_color(theme.muted_foreground)
+                        .child(t("settings-openai-signout-first"))
+                        .into_any_element(),
+                );
+            } else {
+                if option.editable {
+                    let kinds = ["openai_compat", "anthropic", "aggregator"]
+                        .into_iter()
+                        .map(|kind| {
+                            choice(
+                                kind_label(kind),
+                                state.edit_kind == kind,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(page) = &mut this.settings {
+                                        page.models.edit_kind = kind.into();
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                        })
+                        .collect();
+                    rows.push(settings_row(
+                        theme,
+                        t("settings-provider-kind"),
+                        None,
+                        settings_choice_button("edit-provider-kind", kind_label(&state.edit_kind), kinds),
+                    ));
+                    rows.push(settings_row(
+                        theme,
+                        t("settings-provider-base-url"),
+                        None,
+                        Input::new(&state.edit_base_url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+                    ));
+                    rows.push(settings_row(
+                        theme,
+                        t("settings-provider-require-key"),
+                        Some(t("settings-provider-require-key-hint")),
+                        settings_switch(
+                            "edit-provider-require-key",
+                            state.edit_require_key,
+                            cx,
+                            |this, value, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.models.edit_require_key = value;
+                                }
+                                cx.notify();
+                            },
+                        ),
+                    ));
+                } else if option.custom {
+                    rows.push(settings_row(
+                        theme,
+                        t("settings-provider-base-url"),
+                        Some(SharedString::from(format!(
+                            "{} · {}",
+                            kind_label(&option.kind),
+                            t("settings-provider-config-toml")
+                        ))),
+                        div()
+                            .text_code(theme)
+                            .text_color(theme.muted_foreground)
+                            .child(option.base_url.clone())
+                            .into_any_element(),
+                    ));
+                }
+
+                let show_key = if option.editable { state.edit_require_key } else { option.require_api_key };
+                if show_key {
+                    let key_hint = if option.has_stored_key && option.key_from_env {
+                        t_args("settings-provider-key-both", &[("env", option.api_key_env.as_str().into())])
+                    } else if option.has_stored_key {
+                        t("settings-api-key-placeholder")
+                    } else if option.key_from_env {
+                        t_args("settings-provider-status-env", &[("env", option.api_key_env.as_str().into())])
+                    } else {
+                        t_args("settings-provider-key-env-hint", &[("env", option.api_key_env.as_str().into())])
+                    };
+                    rows.push(settings_row(
+                        theme,
+                        t("settings-api-key"),
+                        Some(key_hint),
+                        Input::new(&state.api_key)
+                            .mask_toggle()
+                            .w(px(tokens::SETTINGS_CONTROL_WIDTH))
+                            .into_any_element(),
+                    ));
+                }
+
+                let mut left_actions = h_flex().gap(px(tokens::SPACE_2)).items_center();
+                if option.editable {
+                    if state.confirm_delete {
+                        let del_id = pid.clone();
+                        left_actions = left_actions
+                            .child(
+                                pill(Button::new("confirm-delete-provider"))
+                                    .danger()
+                                    .label(t("settings-provider-delete-confirm"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.cmd_tx.unbounded_send(UiCmd::DeleteProvider(del_id.clone())).is_err()
+                                            && let Some(page) = &mut this.settings
+                                        {
+                                            page.models.set_status(t("settings-link-closed").to_string(), true);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill(Button::new("cancel-delete-provider"))
+                                    .ghost()
+                                    .label(t("session-checkpoint-cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(page) = &mut this.settings {
+                                            page.models.confirm_delete = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                    } else {
+                        left_actions = left_actions.child(
+                            pill(Button::new("delete-provider")).ghost().label(t("settings-provider-delete")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(page) = &mut this.settings {
+                                        page.models.confirm_delete = true;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                    }
+                }
+
+                let mut right_actions = h_flex().gap(px(tokens::SPACE_2)).items_center();
+                if show_key && option.has_stored_key {
+                    let clear_id = pid.clone();
+                    right_actions = right_actions.child(
+                        pill(Button::new("clear-provider-key"))
+                            .ghost()
+                            .label(t("settings-provider-clear-key"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let req = SaveProviderRequest {
+                                    provider: clear_id.clone(),
+                                    clear_api_key: true,
+                                    set_default: Some(false),
+                                    ..Default::default()
+                                };
+                                if this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err()
+                                    && let Some(page) = &mut this.settings
+                                {
+                                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                let test_id = pid.clone();
+                let save_id = pid.clone();
+                right_actions = right_actions
+                    .child(
+                        pill(Button::new("test-provider"))
+                            .label(t("settings-provider-test"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.test_provider_detail(&test_id, cx))),
+                    )
+                    .child(
+                        pill(Button::new("save-provider"))
+                            .primary()
+                            .label(t("settings-provider-save"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_provider_detail(&save_id, cx))),
+                    );
+
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_2))
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .child(left_actions)
+                        .child(right_actions)
+                        .into_any_element(),
+                );
+            }
+        }
+
+        if let Some(msg) = state.message.as_ref() {
+            let color = if state.message_is_error { theme.danger_foreground } else { theme.muted_foreground };
+            rows.push(
+                div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
+            );
+        }
+
+        settings_card(theme, kit, t("settings-provider-connection"), rows)
+    }
+
+    fn build_detail_request(&self, provider_id: &str, cx: &Context<Self>) -> Result<SaveProviderRequest, String> {
+        let Some(page) = &self.settings else { return Err(t("settings-provider-invalid").to_string()) };
+        let Some(option) = self.providers.providers.iter().find(|p| p.id == provider_id) else {
+            return Err(t("settings-provider-invalid").to_string());
+        };
+        let api_key = page.models.api_key.read(cx).value().trim().to_owned();
+        let (kind, base_url, require_api_key) = if option.editable {
+            let url = page.models.edit_base_url.read(cx).value().trim().to_owned();
+            if url.is_empty() {
+                return Err(t("settings-provider-url-required").to_string());
+            }
+            (Some(page.models.edit_kind.clone()), Some(url), Some(page.models.edit_require_key))
+        } else {
+            (None, None, None)
+        };
+        Ok(SaveProviderRequest {
+            provider: provider_id.to_string(),
+            api_key: (!api_key.is_empty()).then_some(api_key),
+            kind,
+            base_url,
+            require_api_key,
+            set_default: Some(false),
+            ..Default::default()
+        })
+    }
+
+    fn save_provider_detail(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        match self.build_detail_request(provider_id, cx) {
+            Ok(req) => {
+                let Some(option) = self.providers.providers.iter().find(|p| p.id == provider_id) else { return };
+                let needs_key = req.require_api_key.unwrap_or(option.require_api_key);
+                if !option.editable && needs_key && !option.has_key && req.api_key.is_none() {
+                    if let Some(page) = &mut self.settings {
+                        page.models.set_status(t("settings-provider-key-required").to_string(), true);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if self.cmd_tx.unbounded_send(UiCmd::SaveProvider(req)).is_err()
+                    && let Some(page) = &mut self.settings
+                {
+                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                }
+            }
+            Err(err) => {
+                if let Some(page) = &mut self.settings {
+                    page.models.set_status(err, true);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn test_provider_detail(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        match self.build_detail_request(provider_id, cx) {
+            Ok(req) => {
+                if let Some(page) = &mut self.settings {
+                    page.models.set_status(t("settings-provider-testing").to_string(), false);
+                }
+                if self.cmd_tx.unbounded_send(UiCmd::TestProvider(req)).is_err()
+                    && let Some(page) = &mut self.settings
+                {
+                    page.models.set_status(t("settings-link-closed").to_string(), true);
+                }
+            }
+            Err(err) => {
+                if let Some(page) = &mut self.settings {
+                    page.models.set_status(err, true);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn provider_models_card(
+        &self,
+        state: &ModelSettingsState,
+        option: &ProviderOption,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let provider = option.id.clone();
+        let enabled_total = option
+            .models
+            .iter()
+            .filter(|m| self.owner_config.model.enabled(&provider, &m.id, option.kind != "aggregator"))
+            .count();
+        let title = if option.models.is_empty() {
+            t("settings-provider-models")
+        } else {
+            t_args(
+                "settings-provider-models-title",
+                &[("enabled", (enabled_total as i64).into()), ("total", (option.models.len() as i64).into())],
+            )
+        };
+
+        let mut header_actions = h_flex().gap(px(tokens::SPACE_1)).items_center();
+        if option.supports_discovery {
+            let pid = provider.clone();
+            header_actions = header_actions.child(
+                pill(Button::new("refresh-provider-models"))
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .label(t("settings-model-refresh"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(pid.clone()));
+                        cx.notify();
+                    })),
+            );
+        }
+        if option.plan_account.is_none() {
+            header_actions = header_actions.child(
+                pill(Button::new("toggle-add-model"))
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .label(t("settings-model-add"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.adding_model = !page.models.adding_model;
+                            page.models.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut rows = Vec::new();
+        if state.adding_model {
+            let pid = provider.clone();
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_3))
+                    .child(div().flex_1().min_w_0().child(Input::new(&state.new_model_id)))
+                    .child(
+                        pill(Button::new("confirm-add-model"))
+                            .primary()
+                            .label(t("settings-model-add-confirm"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let Some(page) = &mut this.settings else { return };
+                                let model_id = page.models.new_model_id.read(cx).value().trim().to_owned();
+                                if !is_valid_model_id(&model_id) {
+                                    page.models.set_status(t("settings-provider-invalid-model").to_string(), true);
+                                    cx.notify();
+                                    return;
+                                }
+                                page.models.adding_model = false;
+                                page.models.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
+                                let req = SaveProviderRequest {
+                                    provider: pid.clone(),
+                                    add_model: Some(model_id),
+                                    set_default: Some(false),
+                                    ..Default::default()
+                                };
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        pill(Button::new("cancel-add-model")).ghost().label(t("session-checkpoint-cancel")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.models.adding_model = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if !option.models.is_empty() {
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_3))
+                    .child(div().flex_1().min_w_0().child(Input::new(&state.search)))
+                    .child(
+                        h_flex()
+                            .p(px(2.))
+                            .rounded_full()
+                            .bg(kit.layer_02)
+                            .gap(px(2.))
+                            .child(
+                                pill(Button::new("filter-models-all"))
+                                    .ghost()
+                                    .when(state.filter == ModelFilter::All, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                                    .toggled(state.filter == ModelFilter::All)
+                                    .label(t("model-filter-all"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(page) = &mut this.settings {
+                                            page.models.filter = ModelFilter::All;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                pill(Button::new("filter-models-enabled"))
+                                    .ghost()
+                                    .when(state.filter == ModelFilter::Enabled, |btn| {
+                                        btn.bg(kit.composer_fill).shadow_xs()
+                                    })
+                                    .toggled(state.filter == ModelFilter::Enabled)
+                                    .label(t("model-enabled"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(page) = &mut this.settings {
+                                            page.models.filter = ModelFilter::Enabled;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let query = state.search.read(cx).value().trim().to_ascii_lowercase();
+        let mut shown = 0usize;
+        for (index, item) in option.models.iter().enumerate() {
+            let enabled = self.owner_config.model.enabled(&provider, &item.id, option.kind != "aggregator");
+            if state.filter == ModelFilter::Enabled && !enabled {
+                continue;
+            }
+            if !query.is_empty() {
+                let id_match = item.id.to_ascii_lowercase().contains(&query);
+                let name_match = item.display_name.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains(&query));
+                if !id_match && !name_match {
+                    continue;
+                }
+            }
+            shown += 1;
+            let is_editing =
+                state.editing_model.as_ref().is_some_and(|ed| ed.provider == provider && ed.model_id == item.id);
+            let label: SharedString = item.display_name.as_ref().unwrap_or(&item.id).clone().into();
+            let summary = model_row_summary(item);
+            let model_id = item.id.clone();
+            let item_clone = item.clone();
+            let custom_badge = item.custom.then(|| {
+                div()
+                    .px(px(tokens::SPACE_2))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(kit.layer_02)
+                    .text_caption()
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings-provider-custom-badge"))
+            });
+
+            let mut row_block = v_flex().w_full().child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_3))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_2))
+                                    .child(div().text_ui_medium().child(label))
+                                    .when_some(custom_badge, |r, b| r.child(b)),
+                            )
+                            .when(!summary.is_empty(), |col| {
+                                col.child(div().text_caption().text_color(kit.text_faint).child(summary))
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .child(
+                                Button::new(("edit-model", index))
+                                    .ghost()
+                                    .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                                    .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                                    .rounded(px(tokens::RADIUS_PILL))
+                                    .toggled(is_editing)
+                                    .icon(IconName::Settings)
+                                    .tooltip(t("model-configure"))
+                                    .on_click(cx.listener({
+                                        let provider = provider.clone();
+                                        let item = item_clone.clone();
+                                        move |this, _, window, cx| {
+                                            this.toggle_model_editor(&provider, &item, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(settings_switch(("model-enabled", index), enabled, cx, {
+                                let provider = provider.clone();
+                                let model_id = model_id.clone();
+                                move |this, value, _, cx| {
+                                    this.owner_config.model.options_mut(&provider, &model_id).enabled = Some(value);
+                                    this.save_owner_config(false, cx);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+
+            if is_editing && let Some(editor) = state.editing_model.as_ref() {
+                row_block = row_block.child(self.render_inline_model_editor(editor, option, item, theme, kit, cx));
+            }
+            rows.push(row_block.into_any_element());
+        }
+
+        if shown == 0 {
+            let empty_key = if option.models.is_empty() { "settings-models-empty" } else { "model-empty" };
+            rows.push(
+                div()
+                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                    .text_ui()
+                    .text_color(theme.muted_foreground)
+                    .child(t(empty_key))
+                    .into_any_element(),
+            );
+        }
+
+        settings_card_with_header(theme, kit, title, Some(header_actions.into_any_element()), rows)
+    }
+
+    fn toggle_model_editor(
+        &mut self,
+        provider: &str,
+        item: &ProviderModelInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let already_open = self
+            .settings
+            .as_ref()
+            .and_then(|page| page.models.editing_model.as_ref())
+            .is_some_and(|ed| ed.provider == provider && ed.model_id == item.id);
+        if already_open {
+            if let Some(page) = &mut self.settings {
+                page.models.editing_model = None;
+            }
+            cx.notify();
+            return;
+        }
+        let opts = self
+            .owner_config
+            .model
+            .overrides
+            .get(provider)
+            .and_then(|models| models.get(&item.id))
+            .cloned()
+            .unwrap_or_default();
+        let default_ctx =
+            if item.default_context_window > 0 { item.default_context_window } else { item.context_window };
+        let default_out = if item.default_max_output > 0 { item.default_max_output } else { item.max_output };
+        let context_window = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(default_ctx.to_string())
+                .default_value(opts.context_window.map(|n| n.to_string()).unwrap_or_default())
+        });
+        let max_output = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(default_out.to_string())
+                .default_value(opts.max_output.map(|n| n.to_string()).unwrap_or_default())
+        });
+        let default_efforts =
+            vec![ReasoningEffort::None, ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High];
+        let (reasoning_kind, efforts, effort_default) = match &opts.reasoning {
+            None => (ReasoningKindChoice::Default, default_efforts, Some(ReasoningEffort::Medium)),
+            Some(ReasoningOverride::Enabled(false)) => {
+                (ReasoningKindChoice::Unsupported, default_efforts, Some(ReasoningEffort::Medium))
+            }
+            Some(ReasoningOverride::Enabled(true)) => {
+                (ReasoningKindChoice::Effort, default_efforts, Some(ReasoningEffort::Medium))
+            }
+            Some(ReasoningOverride::Description(Reasoning::Toggle { default })) => (
+                ReasoningKindChoice::Effort,
+                vec![ReasoningEffort::None, ReasoningEffort::High],
+                Some(if *default { ReasoningEffort::High } else { ReasoningEffort::None }),
+            ),
+            Some(ReasoningOverride::Description(Reasoning::Effort { levels, default })) => {
+                (ReasoningKindChoice::Effort, levels.choices().to_vec(), *default)
+            }
+        };
+        let editor = ModelEditorState {
+            provider: provider.to_string(),
+            model_id: item.id.clone(),
+            context_window,
+            max_output,
+            protocol: item.protocol.clone(),
+            reasoning_kind,
+            efforts,
+            effort_default,
+            tools: opts.tools,
+            images: opts.images,
+            fast: opts.fast,
+            error: None,
+        };
+        if let Some(page) = &mut self.settings {
+            page.models.editing_model = Some(editor);
+        }
+        cx.notify();
+    }
+
+    fn render_inline_model_editor(
+        &self,
+        editor: &ModelEditorState,
+        option: &ProviderOption,
+        item: &ProviderModelInfo,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let detected = &item.detected_capabilities;
+        let mut panel = v_flex()
+            .id("inline-model-editor")
+            .test_support()
+            .w_full()
+            .mb(px(tokens::SPACE_3))
+            .p(px(tokens::SPACE_3))
+            .rounded(px(tokens::RADIUS_XL))
+            .bg(kit.layer_02)
+            .border_1()
+            .border_color(kit.border_muted)
+            .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5));
+
+        // 1. Context window & max output side by side.
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .gap(px(tokens::SPACE_3))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_1))
+                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-context")))
+                        .child(Input::new(&editor.context_window)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_1))
+                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-output")))
+                        .child(Input::new(&editor.max_output)),
+                ),
+        );
+
+        // Optional protocol override for custom / aggregator providers.
+        if option.custom || option.kind == "aggregator" {
+            let current_proto = editor.protocol.as_deref().unwrap_or("");
+            let proto_label = match current_proto {
+                "chat" => t("model-protocol-chat"),
+                "messages" => t("model-protocol-messages"),
+                _ => t("model-protocol-inherit"),
+            };
+            let proto_choices = vec![
+                choice(
+                    t("model-protocol-inherit"),
+                    current_proto.is_empty(),
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                            ed.protocol = None;
+                        }
+                        cx.notify();
+                    }),
+                ),
+                choice(
+                    t("model-protocol-chat"),
+                    current_proto == "chat",
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                            ed.protocol = Some("chat".into());
+                        }
+                        cx.notify();
+                    }),
+                ),
+                choice(
+                    t("model-protocol-messages"),
+                    current_proto == "messages",
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                            ed.protocol = Some("messages".into());
+                        }
+                        cx.notify();
+                    }),
+                ),
+            ];
+            panel = panel.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-protocol")))
+                    .child(settings_choice_button("editor-model-protocol", proto_label, proto_choices)),
+            );
+        }
+
+        // 2. Reasoning configuration.
+        let reasoning_choices =
+            [ReasoningKindChoice::Default, ReasoningKindChoice::Unsupported, ReasoningKindChoice::Effort]
+                .into_iter()
+                .map(|kind| {
+                    choice(
+                        reasoning_choice_label(kind, &detected.reasoning),
+                        editor.reasoning_kind == kind,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                                ed.reasoning_kind = kind;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                })
+                .collect();
+
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::SPACE_3))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(div().text_ui_medium().child(t("model-thinking")))
+                        .child(div().text_caption().text_color(kit.text_faint).child(t("model-thinking-hint"))),
+                )
+                .child(settings_choice_button(
+                    "editor-reasoning-kind",
+                    reasoning_choice_label(editor.reasoning_kind, &detected.reasoning),
+                    reasoning_choices,
+                )),
+        );
+
+        if editor.reasoning_kind == ReasoningKindChoice::Effort {
+            let mut checks = h_flex().flex_wrap().gap_x(px(tokens::SPACE_4)).gap_y(px(tokens::SPACE_2));
+            for level in ReasoningEffort::ALL {
+                let active = editor.efforts.contains(&level);
+                checks = checks.child(
+                    Checkbox::new(("effort-level", level as usize)).checked(active).label(effort_name(level)).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                                if let Some(pos) = ed.efforts.iter().position(|x| *x == level) {
+                                    if ed.efforts.len() > 1 {
+                                        ed.efforts.remove(pos);
+                                        if ed.effort_default == Some(level) {
+                                            ed.effort_default = ed.efforts.first().copied();
+                                        }
+                                    }
+                                } else {
+                                    ed.efforts.push(level);
+                                    ed.efforts
+                                        .sort_by_key(|l| ReasoningEffort::ALL.iter().position(|x| x == l).unwrap_or(0));
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            let default_label: SharedString =
+                editor.effort_default.map(|l| effort_name(l).to_string().into()).unwrap_or_else(|| t("model-default"));
+            let mut default_choices = vec![choice(
+                t("model-default"),
+                editor.effort_default.is_none(),
+                cx.listener(|this, _, _, cx| {
+                    if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                        ed.effort_default = None;
+                    }
+                    cx.notify();
+                }),
+            )];
+            for &level in &editor.efforts {
+                default_choices.push(choice(
+                    effort_name(level),
+                    editor.effort_default == Some(level),
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                            ed.effort_default = Some(level);
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            panel = panel
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(tokens::SPACE_1 + tokens::SPACE_0_5))
+                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-levels")))
+                        .child(checks),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-default")),
+                        )
+                        .child(settings_choice_button("editor-effort-default", default_label, default_choices)),
+                );
+        }
+
+        // 3. Other capabilities: tools, vision/images, fast mode.
+        let make_flag_choices =
+            |current: Option<bool>, detected_cap: &Capability<bool>, field: u8, cx: &mut Context<Self>| {
+                [None, Some(true), Some(false)]
+                    .into_iter()
+                    .map(|val| {
+                        choice(
+                            flag_choice_label(val, detected_cap),
+                            current == val,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                                    match field {
+                                        0 => ed.tools = val,
+                                        1 => ed.images = val,
+                                        _ => ed.fast = val,
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .collect()
+            };
+        let tools_choices = make_flag_choices(editor.tools, &detected.tools, 0, cx);
+        let images_choices = make_flag_choices(editor.images, &detected.images, 1, cx);
+        let fast_choices = make_flag_choices(editor.fast, &detected.fast, 2, cx);
+
+        panel = panel
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-tools")))
+                    .child(settings_choice_button(
+                        "editor-cap-tools",
+                        flag_choice_label(editor.tools, &detected.tools),
+                        tools_choices,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-images")))
+                    .child(settings_choice_button(
+                        "editor-cap-images",
+                        flag_choice_label(editor.images, &detected.images),
+                        images_choices,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-fast")))
+                    .child(settings_choice_button(
+                        "editor-cap-fast",
+                        flag_choice_label(editor.fast, &detected.fast),
+                        fast_choices,
+                    )),
+            );
+
+        if let Some(err) = editor.error.as_ref() {
+            panel = panel.child(div().text_ui_small().text_color(theme.danger_foreground).child(err.clone()));
+        }
+
+        // 4. Footer actions.
+        let mut left = h_flex().gap(px(tokens::SPACE_2)).child(
+            pill(Button::new("reset-model-overrides"))
+                .ghost()
+                .label(t("model-reset-defaults"))
+                .on_click(cx.listener(|this, _, _, cx| this.reset_editing_model(cx))),
+        );
+        if item.custom {
+            let pid = option.id.clone();
+            let mid = item.id.clone();
+            left = left.child(
+                pill(Button::new("remove-custom-model")).ghost().label(t("settings-model-remove")).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.editing_model = None;
+                        }
+                        let req = SaveProviderRequest {
+                            provider: pid.clone(),
+                            remove_model: Some(mid.clone()),
+                            set_default: Some(false),
+                            ..Default::default()
+                        };
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .pt(px(tokens::SPACE_2))
+                .border_t_1()
+                .border_color(kit.border_muted)
+                .child(left)
+                .child(
+                    h_flex()
+                        .gap(px(tokens::SPACE_2))
+                        .child(
+                            pill(Button::new("cancel-model-edit"))
+                                .ghost()
+                                .label(t("session-checkpoint-cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(page) = &mut this.settings {
+                                        page.models.editing_model = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            pill(Button::new("apply-model"))
+                                .primary()
+                                .label(t("model-apply"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_editing_model(cx))),
+                        ),
+                ),
+        );
+
+        panel.into_any_element()
+    }
+
+    fn reset_editing_model(&mut self, cx: &mut Context<Self>) {
+        let Some((provider, model_id, clear_protocol)) =
+            self.settings.as_ref().and_then(|p| p.models.editing_model.as_ref()).map(|ed| {
+                let clear_proto = self
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| p.id == ed.provider)
+                    .is_some_and(|p| p.custom || p.kind == "aggregator");
+                (ed.provider.clone(), ed.model_id.clone(), clear_proto)
+            })
+        else {
+            return;
+        };
+        let keep_enabled = self
+            .owner_config
+            .model
+            .overrides
+            .get(&provider)
+            .and_then(|models| models.get(&model_id))
+            .and_then(|opts| opts.enabled);
+        let opts = self.owner_config.model.options_mut(&provider, &model_id);
+        *opts = ModelOptions { enabled: keep_enabled, ..Default::default() };
+        if let Some(page) = &mut self.settings {
+            page.models.editing_model = None;
+        }
+        self.save_owner_config(false, cx);
+        if clear_protocol {
+            let req = SaveProviderRequest {
+                provider,
+                model: model_id,
+                model_protocol: Some(String::new()),
+                set_default: Some(false),
+                ..Default::default()
+            };
+            let _ = self.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
+        }
+        cx.notify();
+    }
+
+    fn apply_editing_model(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else { return };
+        let Some(ed) = &mut page.models.editing_model else { return };
+        let parse_opt_u32 = |input: &Entity<InputState>| -> Option<Option<u32>> {
+            let value = input.read(cx).value();
+            if value.trim().is_empty() {
+                Some(None)
+            } else {
+                value.trim().parse::<u32>().ok().filter(|n| *n > 0).map(Some)
+            }
+        };
+        let (Some(context_window), Some(max_output)) =
+            (parse_opt_u32(&ed.context_window), parse_opt_u32(&ed.max_output))
+        else {
+            ed.error = Some(t("model-invalid-limit").to_string());
+            cx.notify();
+            return;
+        };
+        let reasoning = match ed.reasoning_kind {
+            ReasoningKindChoice::Default => None,
+            ReasoningKindChoice::Unsupported => Some(ReasoningOverride::Enabled(false)),
+            ReasoningKindChoice::Effort => {
+                let levels = if ed.efforts.is_empty() { vec![ReasoningEffort::Medium] } else { ed.efforts.clone() };
+                let default = ed.effort_default.filter(|d| levels.contains(d));
+                Some(ReasoningOverride::Description(Reasoning::Effort { levels: Efforts::List(levels), default }))
+            }
+        };
+
+        let provider = ed.provider.clone();
+        let model_id = ed.model_id.clone();
+        let protocol = ed.protocol.clone();
+        let tools = ed.tools;
+        let images = ed.images;
+        let fast = ed.fast;
+        let provider_allows_protocol = self
+            .providers
+            .providers
+            .iter()
+            .find(|p| p.id == provider)
+            .is_some_and(|p| p.custom || p.kind == "aggregator");
+        let existing_protocol = self
+            .providers
+            .providers
+            .iter()
+            .find(|p| p.id == provider)
+            .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+            .and_then(|m| m.protocol.clone());
+
+        let opts = self.owner_config.model.options_mut(&provider, &model_id);
+        opts.context_window = context_window;
+        opts.max_output = max_output;
+        opts.reasoning = reasoning;
+        opts.tools = tools;
+        opts.images = images;
+        opts.fast = fast;
+
+        page.models.editing_model = None;
+        self.save_owner_config(false, cx);
+
+        if provider_allows_protocol && protocol != existing_protocol {
+            let req = SaveProviderRequest {
+                provider,
+                model: model_id,
+                model_protocol: Some(protocol.unwrap_or_default()),
+                set_default: Some(false),
+                ..Default::default()
+            };
+            let _ = self.cmd_tx.unbounded_send(UiCmd::SaveProvider(req));
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::ModelView;
+    use crate::app::AppView;
+    use crate::live::UiCmd;
+    use crate::settings_config::SettingsTab;
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
+    use kith_protocol::reasoning::{Capabilities, Capability, Reasoning, Source};
+
+    fn sample_providers() -> ProviderSettings {
+        let model = |id: &str, ctx: u32| ProviderModelInfo {
+            display_name: None,
+            id: id.into(),
+            protocol: Some("chat".into()),
+            context_window: ctx,
+            max_output: 8192,
+            capabilities: Capabilities {
+                reasoning: Capability::Supported {
+                    source: Source::Catalog,
+                    value: Reasoning::Toggle { default: false },
+                },
+                ..Default::default()
+            },
+            custom: false,
+            default_context_window: ctx,
+            default_max_output: 8192,
+            detected_capabilities: Capabilities {
+                reasoning: Capability::Supported {
+                    source: Source::Catalog,
+                    value: Reasoning::Toggle { default: false },
+                },
+                ..Default::default()
+            },
+        };
+        ProviderSettings {
+            default: Some("deepseek/deepseek-flash".into()),
+            providers: vec![ProviderOption {
+                plan_account: None,
+                id: "deepseek".into(),
+                kind: "deepseek".into(),
+                base_url: "https://api.deepseek.com/v1".into(),
+                api_key_env: "DEEPSEEK_API_KEY".into(),
+                models: vec![model("deepseek-flash", 128_000), model("deepseek-reasoner", 128_000)],
+                has_key: true,
+                selected: true,
+                current_model: "deepseek-flash".into(),
+                custom: false,
+                editable: false,
+                require_api_key: true,
+                has_stored_key: true,
+                key_from_env: false,
+                supports_discovery: false,
+            }],
+        }
+    }
+
+    #[gpui::test]
+    fn model_settings_overview_detail_inline_editor_and_add_provider_flow(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.providers = sample_providers();
+                view.open_settings_at(SettingsTab::Model, None, window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
+
+            // Enter Add Custom Provider and cancel back to Overview.
+            window.click("add-custom-provider", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::AddProvider));
+            window.click("cancel-add-provider", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
+
+            // Enter provider detail from overview list.
+            window.click(("provider-row", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).settings.as_ref().map(|p| p.models.view.clone()),
+                Some(ModelView::Provider("deepseek".into()))
+            );
+            assert!(window.try_find("inline-model-editor").is_none());
+
+            // Expand inline model editor directly below row 0, above row 1.
+            window.click(("edit-model", 0usize), cx);
+            window.render_frame(cx);
+            let editor_bounds = window.find("inline-model-editor").bounds();
+            let row0_btn = window.find(("edit-model", 0usize)).bounds();
+            let row1_btn = window.find(("edit-model", 1usize)).bounds();
+            assert!(editor_bounds.top() > row0_btn.bottom());
+            assert!(editor_bounds.bottom() < row1_btn.top());
+
+            // Scroll the inline editor into view, then apply and verify SaveConfig.
+            while commands.try_recv().is_ok() {}
+            window.scroll(
+                "inline-model-editor",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-320.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("apply-model", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("inline-model-editor").is_none());
+            let saved = std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, UiCmd::SaveConfig { dismiss: false, .. }));
+            assert!(saved);
+
+            // Scroll back to top and navigate back to Overview.
+            window.scroll(
+                ("edit-model", 0usize),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(400.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("models-back-overview", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
+        });
+    }
+}

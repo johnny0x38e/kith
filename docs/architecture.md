@@ -575,7 +575,7 @@ pub trait Provider: Send + Sync {
 > 决定见 [ROADMAP §2.6](plan/ROADMAP.md)，接口调研见 [thinking-effort.md](research/thinking-effort.md)。
 
 - **适配器**：继续用 Kith 自己写的 provider 适配器，不引入第三方 LLM 客户端库。
-- **推理能力描述**：`ModelInfo.capabilities.reasoning` 描述每个模型的推理能力。形态有四种：不支持、开关（toggle）、档位列表加默认档、token 预算（最小、最大、默认）。适配器把用户的选择映射成实际请求参数，不做统一档位。
+- **推理能力描述**：`ModelInfo.capabilities.reasoning` 描述每个模型的推理能力。形态有三种：不支持、开关（toggle）、档位列表加默认档（含 `none`）。适配器把用户的选择映射成实际请求参数，不做统一档位。
 - **档位词表**：`none / minimal / low / medium / high / xhigh / max` 七档。默认档可以是 `none`。`any` 表示接受任意档位（例如 OpenRouter 的 `reasoning.supported_efforts` 为 null），不展开成列表。`max` 不总等于 `xhigh`，档位缺失时不静默映射到相邻档位。
 - **能力三态与来源**：每项能力（推理、工具、图片、fast 等）是三态：未知（Unknown）、支持（Supported）、不支持（Unsupported），并记录来源：`api`（服务商接口）、`catalog`（内置目录快照）、`patch`（Kith 补丁）、`user`（用户覆盖）。未知在行为上按不支持处理：请求里不发推理参数，选择器不显示该选项；但内部与「确认不支持」分开，界面可以提示能力未知，用户可以手动设置，覆盖后来源为 `user`。动态模型列表的取值顺序：接口给的信息 → 内置目录（含补丁）→ 未知。用户覆盖优先于其他来源。接口明确说不支持时隐藏选项，只有省略的字段才查目录。
 - **模型身份**：一个模型由 `(provider, model id)` 确定，配置和协议里 provider 与 model 分成两个字段保存，不拼成一个字符串，因为 Command Code 等的模型 id 本身带 `/`。官方 OpenAI 的 `gpt-6-luna` 与 Command Code 的 `gpt-6-luna`（或 `openai/gpt-6-luna`）是两个不同条目。OpenAI 的 API key 与 OAuth（ChatGPT 订阅登录，K-182）是同一个 `openai` provider 的两种鉴权方式，不是两个 provider；两者可用的模型集合可能不同，条目可以标「仅 oauth」或「仅 api key」。会话记住模型选择时存 `{provider, model}`。alpha 阶段不做数据迁移。

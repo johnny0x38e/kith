@@ -114,7 +114,11 @@ impl AppView {
         column.child(
             div().flex_1().min_h_0().child(
                 h_resizable("conversation-preview")
-                    .child(resizable_panel().size_range(px(240.)..px(4000.)).child(conversation))
+                    .child(
+                        resizable_panel()
+                            .size_range(px(tokens::CONVERSATION_SPLIT_MIN_WIDTH)..px(4000.))
+                            .child(conversation),
+                    )
                     .child(resizable_panel().size_range(px(180.)..px(4000.)).child(preview)),
             ),
         )
@@ -393,7 +397,12 @@ impl AppView {
         let notice = self.transcript.notice.clone();
         let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
-        let mut column = v_flex().w_full().min_w_0().pt(px(tokens::CONVERSATION_TOP_PAD)).gap(px(tokens::RHYTHM_S));
+        let mut column = v_flex()
+            .w_full()
+            .min_w_0()
+            .pt(px(tokens::CONVERSATION_TOP_PAD))
+            .pb(px(tokens::SPACE_8))
+            .gap(px(tokens::RHYTHM_S));
         if self.conversation_full() {
             column = column.px(px(side));
         } else {
@@ -604,23 +613,74 @@ impl AppView {
                         .map(|level| (ThinkingMode::Effort(*level), reasoning_label(ThinkingMode::Effort(*level)))),
                 );
             }
-            Reasoning::Budget { min, default, max } => {
-                choices.push((ThinkingMode::Off, t("model-off")));
-                let mut values = vec![*min, *default, *max, 2048, 4096, 8192, 16384];
-                if let ThinkingMode::Budget(n) = selected {
-                    values.push(n);
-                }
-                values.sort_unstable();
-                values.dedup();
-                choices.extend(
-                    values
-                        .into_iter()
-                        .filter(|n| (*min..=*max).contains(n))
-                        .map(|n| (ThinkingMode::Budget(n), format!("{n}").into())),
-                );
-            }
         }
         Some(EffortChoices { selected, label: reasoning_label(selected), choices })
+    }
+
+    fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.current_session()?;
+        let session_id = session.id.clone();
+        let current = session.permission_mode;
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let dot = match current {
+            PermissionMode::Manual => kit.text_faint,
+            PermissionMode::Plan => theme.info_foreground,
+            PermissionMode::AcceptEdits => theme.primary,
+            PermissionMode::Auto => theme.success_foreground,
+            PermissionMode::DontAsk => theme.warning_foreground,
+        };
+        let view = cx.entity().downgrade();
+        Some(
+            Button::new("composer-mode")
+                .ghost()
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
+                .rounded(px(tokens::RADIUS_PILL))
+                .bg(kit.layer_02)
+                .tooltip(t("settings-current-mode"))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .text_ui_small()
+                        .text_color(theme.foreground.opacity(0.86))
+                        .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
+                        .child(t(mode_key(current)))
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for mode in [
+                        PermissionMode::Manual,
+                        PermissionMode::Plan,
+                        PermissionMode::AcceptEdits,
+                        PermissionMode::Auto,
+                        PermissionMode::DontAsk,
+                    ] {
+                        let view = view.clone();
+                        let id = session_id.clone();
+                        menu = menu.item(PopupMenuItem::new(t(mode_key(mode))).checked(mode == current).on_click(
+                            move |_, _, cx| {
+                                let id = id.clone();
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
+                                        view.link = t("settings-link-closed").to_string();
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
     }
 
     fn model_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -637,32 +697,41 @@ impl AppView {
             .unwrap_or_else(|| model.to_string());
         let compact = self.split_preview() || self.owner_config.display.ui_font_size > 16;
         let label = h_flex()
+            .min_w_0()
             .items_center()
             .gap(px(tokens::SPACE_1))
-            .text_ui()
+            .text_ui_small()
             .when(!compact, |row| {
-                row.child(div().text_color(kit.text_faint).child(provider_label(provider)))
-                    .child(div().text_color(kit.text_faint).child("/"))
+                row.child(div().flex_none().text_color(kit.text_faint).child(provider_label(provider)))
+                    .child(div().flex_none().text_color(kit.text_faint).child("/"))
             })
             .child(
                 div()
-                    .max_w(px(if compact { 76. } else { 126. }))
+                    .min_w_0()
+                    .max_w(px(if compact { 132. } else { 280. }))
                     .truncate()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.foreground.opacity(0.86))
                     .child(display),
             )
-            .child(Icon::new(IconName::ChevronDown).size(px(tokens::SPACE_4)).text_color(theme.muted_foreground));
+            .child(
+                Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground),
+            );
         Some(
-            Button::new("choose-model")
-                .ghost()
-                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
-                .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
-                .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                .tooltip(t("settings-model-picker"))
-                .child(label)
-                .on_click(cx.listener(|this, _, window, cx| this.open_model_picker(window, cx)))
+            div()
+                .min_w_0()
+                .flex_shrink_1()
+                .child(
+                    Button::new("choose-model")
+                        .ghost()
+                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                        .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                        .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
+                        .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .tooltip(t("settings-model-picker"))
+                        .child(label)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_model_picker(window, cx))),
+                )
                 .into_any_element(),
         )
     }
@@ -684,18 +753,18 @@ impl AppView {
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .rounded(px(tokens::RADIUS_PILL))
                 .opacity(if shown { 1. } else { 0. })
                 .child(
                     h_flex()
                         .items_center()
                         .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                        .text_ui()
+                        .text_ui_small()
                         .text_color(theme.muted_foreground)
                         .child(label)
                         .child(
                             Icon::new(IconName::ChevronDown)
-                                .size(px(tokens::SPACE_4))
+                                .size(px(tokens::ICON_SIZE_SMALL))
                                 .text_color(theme.muted_foreground),
                         ),
                 )
@@ -735,10 +804,11 @@ impl AppView {
         if running {
             let id = self.current.clone();
             Button::new("stop")
+                .danger()
                 .small()
-                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .h(px(tokens::COMPOSER_SEND_SIZE))
+                .w(px(tokens::COMPOSER_SEND_SIZE))
+                .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::Square)
                 .tooltip(t("chat-interrupt"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -753,9 +823,9 @@ impl AppView {
             Button::new("send")
                 .primary()
                 .small()
-                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .h(px(tokens::COMPOSER_SEND_SIZE))
+                .w(px(tokens::COMPOSER_SEND_SIZE))
+                .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::ArrowUp)
                 .tooltip(t("chat-send"))
                 .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
@@ -773,62 +843,52 @@ impl AppView {
         let status = self.render_run_status(cx);
         let hint = self.render_pending_hint(cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let mut above = h_flex()
-            .w_full()
-            .pb(px(tokens::SPACE_2))
-            .gap(px(tokens::SPACE_2))
-            .flex_wrap()
-            .items_center()
-            .children(self.current_session().map(|session| {
-                div()
-                    .flex_none()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(tokens::RADIUS_MD))
-                    .bg(kit.layer_02)
-                    .text_ui_small()
-                    .text_color(theme.muted_foreground)
-                    .child(t(mode_key(session.permission_mode)))
-            }))
-            .children(status)
-            .child(div().flex_1())
-            .children(hint);
-        if !full {
-            above = above.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
-        }
-        let stacked = narrow
-            || self.owner_config.display.ui_font_size > 16
-            || self.drawer_open
-            || self.composer.read(cx).value().contains('\n');
-        let editor = div().min_w_0().when(stacked, |row| row.w_full()).when(!stacked, |row| row.flex_1()).child(
+        let above = (status.is_some() || hint.is_some()).then(|| {
+            let mut row = h_flex()
+                .w_full()
+                .pb(px(tokens::SPACE_2))
+                .gap(px(tokens::SPACE_2))
+                .flex_wrap()
+                .items_center()
+                .children(status)
+                .child(div().flex_1())
+                .children(hint);
+            if !full {
+                row = row.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
+            }
+            row
+        });
+        let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
             Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
         );
-        let mut editor = Some(editor);
+        let toolbar = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_1_5))
+            .pt(px(tokens::SPACE_1))
+            .child(
+                Button::new("attach")
+                    .ghost()
+                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .rounded(px(tokens::RADIUS_PILL))
+                    .icon(IconName::Plus)
+                    .tooltip(t("chat-attach")),
+            )
+            .children(self.permission_trigger(cx))
+            .child(div().flex_1().min_w(px(tokens::SPACE_1)))
+            .children(self.model_trigger(&model, cx))
+            .children(self.effort_trigger(&model, cx))
+            .child(self.send_or_stop(cx));
         let mut input = v_flex()
             .w_full()
-            .children(if stacked { editor.take() } else { None })
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(tokens::SPACE_1))
-                    .when(stacked, |row| row.flex_wrap())
-                    .child(
-                        Button::new("attach")
-                            .ghost()
-                            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                            .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                            .icon(IconName::Plus)
-                            .tooltip(t("chat-attach")),
-                    )
-                    .children(editor)
-                    .when(stacked, |row| row.child(div().flex_1()))
-                    .children(self.model_trigger(&model, cx))
-                    .children(self.effort_trigger(&model, cx))
-                    .child(self.send_or_stop(cx)),
-            )
-            .p(px(tokens::SPACE_1))
+            .gap(px(tokens::SPACE_1))
+            .child(editor)
+            .child(toolbar)
+            .px(px(tokens::SPACE_2 + tokens::SPACE_1))
+            .pt(px(tokens::SPACE_2))
+            .pb(px(tokens::SPACE_2))
             .rounded(px(tokens::COMPOSER_RADIUS))
             .border_1()
             .border_color(if focused { theme.ring } else { theme.border })
@@ -843,6 +903,7 @@ impl AppView {
             .flex_none()
             .flex()
             .flex_col()
+            .pt(px(tokens::SPACE_2))
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.composer_hovered != *hovered {
@@ -850,7 +911,7 @@ impl AppView {
                     cx.notify();
                 }
             }))
-            .child(above)
+            .children(above)
             .child(input);
         if full || narrow {
             frame = frame.px(px(side - tokens::COMPOSER_DOCK_SIDE));
@@ -877,7 +938,6 @@ fn reasoning_label(mode: ThinkingMode) -> SharedString {
         ThinkingMode::Off => t("model-off"),
         ThinkingMode::On => t("model-on"),
         ThinkingMode::Effort(level) => format!("{level:?}").into(),
-        ThinkingMode::Budget(tokens) => format!("{tokens}").into(),
     }
 }
 
@@ -910,7 +970,7 @@ fn user_message(text: &str, sending: bool, theme: &Theme, kit: &KithTokens) -> i
             .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
             .px(px(tokens::USER_BUBBLE_PAD_X))
             .py(px(tokens::USER_BUBBLE_PAD_Y))
-            .rounded(px(tokens::RADIUS_XL))
+            .rounded(px(tokens::USER_BUBBLE_RADIUS))
             .text_bubble()
             .text_color(theme.foreground)
             .bg(if sending { kit.layer_01 } else { kit.layer_02 })

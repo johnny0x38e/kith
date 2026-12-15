@@ -1052,6 +1052,36 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
     assert!(!providers.contains("secret-key"));
     let keys = std::fs::read_to_string(temp.path().join("api_keys.toml")).unwrap();
     assert!(keys.contains("secret-key"));
+
+    // Create a custom provider without changing the default, then delete it.
+    let (status, body) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/providers",
+        Some(json!({
+            "provider": "my-relay",
+            "kind": "openai_compat",
+            "base_url": "https://relay.example.com/v1",
+            "require_api_key": false,
+            "add_model": "vendor/m1",
+            "set_default": false
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["default"], json!({"provider":"deepseek","model":"deepseek-flash"}));
+    assert!(body["providers"].as_array().unwrap().iter().any(|p| p["id"] == "my-relay" && p["custom"] == true));
+
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/providers/my-relay", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = send_json(&app, Method::DELETE, "/v1/providers/my-relay", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body["providers"].as_array().unwrap().iter().any(|p| p["id"] == "my-relay"));
+
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/providers/deepseek", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -1,12 +1,12 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, kith_home};
-use super::settings::{choice, settings_card, settings_choice_button, settings_row};
+use super::settings::{choice, pill, settings_card, settings_choice_button, settings_row};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
 use std::sync::OnceLock;
@@ -300,15 +300,13 @@ impl AppView {
                 .gap(px(tokens::SPACE_2))
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
                 .child(
-                    Button::new("test-server")
-                        .small()
+                    pill(Button::new("test-server"))
                         .label(t("settings-provider-test"))
                         .on_click(cx.listener(|this, _, window, cx| this.check_server(false, window, cx))),
                 )
                 .child(
-                    Button::new("save-server")
+                    pill(Button::new("save-server"))
                         .primary()
-                        .small()
                         .label(t("server-save"))
                         .on_click(cx.listener(|this, _, window, cx| this.check_server(true, window, cx))),
                 )

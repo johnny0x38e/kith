@@ -85,6 +85,29 @@ fn color_mode_is_system(mode: &ColorMode) -> bool {
     *mode == ColorMode::System
 }
 
+/// Coordinated surface and accent palette. `Ink` is the default and omitted when serialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentColor {
+    /// Warm paper and charcoal ink.
+    #[default]
+    Ink,
+    /// Warm linen surfaces with terracotta accent.
+    Vermilion,
+    /// Cool mist surfaces with Nordic slate accent.
+    Slate,
+    /// Soft celadon surfaces with pine sage accent.
+    Sage,
+}
+
+impl AccentColor {
+    pub const ALL: [Self; 4] = [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage];
+}
+
+fn accent_color_is_default(accent: &AccentColor) -> bool {
+    *accent == AccentColor::default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {
@@ -170,6 +193,8 @@ pub struct OwnerConfig {
     pub locale: Option<String>,
     #[serde(default, skip_serializing_if = "color_mode_is_system")]
     pub color_mode: ColorMode,
+    #[serde(default, skip_serializing_if = "accent_color_is_default")]
+    pub accent_color: AccentColor,
     #[serde(default, skip_serializing_if = "app_icon_is_flying")]
     pub app_icon: AppIcon,
     #[serde(default, skip_serializing_if = "thinking_display_is_default")]
@@ -395,6 +420,22 @@ mod tests {
         assert_eq!(saved["app_icon"], "perched");
         assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap(), config);
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"app_icon":"dark"}"#).is_err());
+    }
+
+    #[test]
+    fn accent_color_defaults_to_ink_and_round_trips() {
+        let mut config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.accent_color, AccentColor::Ink);
+        assert!(serde_json::to_value(&config).unwrap().get("accent_color").is_none());
+        for (accent, name) in
+            [(AccentColor::Vermilion, "vermilion"), (AccentColor::Slate, "slate"), (AccentColor::Sage, "sage")]
+        {
+            config.accent_color = accent;
+            let saved = serde_json::to_value(&config).unwrap();
+            assert_eq!(saved["accent_color"], name);
+            assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap().accent_color, accent);
+        }
+        assert!(serde_json::from_str::<OwnerConfig>(r#"{"accent_color":"neon"}"#).is_err());
     }
 
     #[test]

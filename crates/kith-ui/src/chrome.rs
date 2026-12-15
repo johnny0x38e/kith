@@ -83,8 +83,8 @@ fn tab(container: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div>
         .h(px(tokens::TAB_HEIGHT))
         .items_center()
         .gap_1()
-        .rounded(px(tokens::RADIUS_LG))
-        .px(px(tokens::SPACE_2))
+        .rounded_full()
+        .px(px(tokens::SPACE_3))
         .cursor_pointer()
         .text_ui()
         .text_color(if selected { theme.foreground } else { theme.muted_foreground })
@@ -105,7 +105,7 @@ fn tool(button: Button, icon: IconName, hint: &'static str) -> Button {
         .tooltip(t(hint))
         .h(px(tokens::TAB_HEIGHT))
         .w(px(tokens::TAB_HEIGHT))
-        .rounded(px(tokens::RADIUS_MD))
+        .rounded(px(tokens::RADIUS_PILL))
 }
 
 fn content_icon(kind: &TabKind) -> IconName {
@@ -164,27 +164,48 @@ impl AppView {
         tool(Button::new("drawer"), icon, hint).on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx)))
     }
 
+    fn session_title_label(&self) -> (String, AnyElement) {
+        let label = self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string());
+        let icon = if self.current_session().is_none() {
+            super::app_icon::preview(self.owner_config.app_icon, 18.).into_any_element()
+        } else {
+            Icon::new(gpui_kit::assets::IconName::MessageSquare).size(px(15.)).into_any_element()
+        };
+        (label, icon)
+    }
+
     fn session_title_tab(
         &self,
         theme: &Theme,
         has_tabs: bool,
         visible: bool,
-        constrain_width: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let label = self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string());
-        let title = tab(h_flex().id("session-title"), !visible, theme).test_support().flex_shrink_1();
-        let title = if constrain_width { title.max_w(px(if has_tabs { 154. } else { 240. })) } else { title };
-        title
-            .map(|tab| {
-                if self.current_session().is_none() {
-                    tab.child(super::app_icon::preview(self.owner_config.app_icon, 18.))
-                } else {
-                    tab.child(Icon::new(gpui_kit::assets::IconName::MessageSquare).size(px(15.)))
-                }
-            })
+        let (label, icon) = self.session_title_label();
+        tab(h_flex().id("session-title"), !visible, theme)
+            .test_support()
+            .flex_shrink_1()
+            .max_w(px(if has_tabs { 154. } else { 240. }))
+            .child(icon)
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, _, cx| this.show_conversation(cx)))
+    }
+
+    fn session_title_static(&self, theme: &Theme) -> impl IntoElement {
+        let (label, icon) = self.session_title_label();
+        h_flex()
+            .id("session-title")
+            .test_support()
+            .flex_shrink_1()
+            .min_w_0()
+            .h(px(tokens::TAB_HEIGHT))
+            .items_center()
+            .gap_1()
+            .px(px(tokens::SPACE_2))
+            .text_ui_medium()
+            .text_color(theme.foreground)
+            .child(icon)
+            .child(div().min_w_0().truncate().child(label))
     }
 
     fn layout_toggle(&self, cx: &mut Context<Self>) -> Button {
@@ -211,8 +232,21 @@ impl AppView {
         } else {
             let visible = self.current_tabs().is_some_and(|tabs| tabs.visible);
             let has_tabs = self.current_tabs().is_some_and(|tabs| !tabs.tabs.is_empty());
-            row = row.child(self.session_title_tab(&theme, has_tabs, visible, true, cx));
-            row = if has_tabs { row.child(self.preview_tabs(cx)) } else { row.child(div().flex_1()) };
+            row = row.child(self.session_title_tab(&theme, has_tabs, visible, cx));
+            row = if has_tabs {
+                row.child(
+                    div()
+                        .flex_none()
+                        .h(px(tokens::SPACE_4))
+                        .w(px(1.))
+                        .mx(px(tokens::SPACE_1))
+                        .rounded_full()
+                        .bg(theme.border),
+                )
+                .child(self.preview_tabs(cx))
+            } else {
+                row.child(div().flex_1())
+            };
             if visible {
                 row = row.child(self.layout_toggle(cx));
             }
@@ -225,8 +259,6 @@ impl AppView {
 
     pub(super) fn conversation_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let visible = self.current_tabs().is_some_and(|tabs| tabs.visible);
-        let has_tabs = self.current_tabs().is_some_and(|tabs| !tabs.tabs.is_empty());
         let row = h_flex()
             .w_full()
             .h_full()
@@ -235,7 +267,7 @@ impl AppView {
             .gap_1()
             .items_center()
             .when(!self.sidebar_open, |row| row.child(self.navigation_controls(cx)))
-            .child(self.session_title_tab(&theme, has_tabs, visible, false, cx))
+            .child(self.session_title_static(&theme))
             .child(div().flex_1());
         column_bar(div().id("conversation-bar"), theme.background, !self.sidebar_open, false, window, row)
     }

@@ -14,6 +14,7 @@ pub(super) enum SettingsTab {
     #[cfg(feature = "gpui")]
     Connection,
     Model,
+    Usage,
     Permissions,
     Plugins,
     Memory,
@@ -29,6 +30,7 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     #[cfg(feature = "gpui")]
     (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Model, "settings-tab-model"),
+    (SettingsTab::Usage, "settings-tab-usage"),
     (SettingsTab::Permissions, "settings-tab-permissions"),
     (SettingsTab::Plugins, "settings-tab-plugins"),
     (SettingsTab::Memory, "settings-tab-memory"),

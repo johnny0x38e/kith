@@ -11,6 +11,20 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Replaced the default blue accent with four coordinated full-app palettes (Ink charcoal by default, plus Vermilion, Slate, and Sage) selectable under Settings → General → Appearance; each palette harmonizes canvas, sidebar, card, border, and primary control colors across light and dark modes.
+- Reworked the chat composer into a two-tier rounded card (`20 px`) with a full-width model trigger, an interactive permission mode pill in the bottom toolbar, a circular send/stop button, and extra bottom spacing below the conversation stream.
+- Refined the Settings modal hierarchy: descriptions now use `12 px` faint caption text, cards use `12 px` radius and tighter `14 px` row padding, and dropdown triggers, segmented toggles, and action buttons share a `30 px` capsule geometry.
+- Settings → Models now separates an overview page (searchable default conversation and Auto classifier model pickers plus a provider status list) from each provider's detail page (masked credentials, custom provider creation/editing/deletion, `/models` discovery, model search and filtering, and an inline per-model editor for context/output limits, reasoning effort levels including `none`, and capability overrides). Token usage moved to its own Usage tab.
+
+### 简体中文
+
+- 默认配色由亮蓝改为炭墨，并在「设置 → 通用 → 外观」提供炭墨、朱砂、靛青、青黛四套明暗协同主题配色，同时调整画布底色、侧边栏色调、卡片层次与主控件颜色。
+- 主界面输入框改为双层大圆角卡片（20 px）：上方为宽敞输入区，底部工具栏内嵌可交互权限模式胶囊、`提供方 / 模型` 完整展示与圆形发送/停止按钮；对话区底部增加留白，与输入框拉开距离。
+- 细化设置弹窗视觉层级：说明文字改为 12 px 浅色小字，卡片改用 12 px 圆角与更紧凑的 14 px 行距，下拉选择、分段切换与操作按钮统一为 30 px 胶囊造型。
+- 「设置 → 模型」改为总览页加服务商详情页两级结构：总览页用可搜索选择器即时设置默认对话模型和 Auto 权限分类器，并一览各服务商状态；支持在界面中添加、编辑、删除自定义服务商和拉取模型列表；模型列表支持搜索、筛选与原地行内展开编辑上下文/输出上限、思考能力（默认 / 不支持 / 含 `none` 的自定义档位）及能力覆盖。用量统计移至独立的「用量」标签页。
+
 ## [v0.1.0-alpha.4] - 2026-12-15
 
 ### English

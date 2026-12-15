@@ -392,6 +392,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/rules", get(list_rules))
         .route("/v1/rules/{id}", delete(delete_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
+        .route("/v1/providers/{id}", delete(delete_provider))
         .route("/v1/providers/test", post(test_provider))
         .route("/v1/providers/openai/login", post(crate::oauth::begin))
         .route("/v1/providers/openai/finish", post(crate::oauth::finish))
@@ -719,6 +720,24 @@ async fn save_provider(
     .map_err(|err| ApiError::BadRequest(err.to_string()))?
     .map_err(|err| ApiError::BadRequest(err.to_string()))?;
     let (settings, registry) = settings;
+    state.sessions.set_providers(registry);
+    Ok(Json(settings))
+}
+
+async fn delete_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ProviderSettings>, ApiError> {
+    let home = state.sessions.home().ok_or_else(|| ApiError::BadRequest("provider settings unavailable".into()))?;
+    let reload_home = home.clone();
+    let (settings, registry) = tokio::task::spawn_blocking(move || {
+        let settings = crate::provider_config::delete_provider(&home, &id)?;
+        let registry = crate::load_provider_registry(&reload_home)?;
+        Ok::<_, anyhow::Error>((settings, registry))
+    })
+    .await
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?
+    .map_err(|err| ApiError::BadRequest(err.to_string()))?;
     state.sessions.set_providers(registry);
     Ok(Json(settings))
 }

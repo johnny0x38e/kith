@@ -553,9 +553,6 @@ impl LiveSession {
         if info.context_window > 0 {
             agent.config.context_window = Some(info.context_window);
         }
-        if let ThinkingMode::Budget(tokens) = agent.config.thinking {
-            agent.config.max_tokens = agent.config.max_tokens.max(tokens.saturating_add(1));
-        }
         if info.max_output > 0 {
             agent.config.max_tokens = agent.config.max_tokens.min(info.max_output);
         }

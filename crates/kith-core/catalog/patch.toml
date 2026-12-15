@@ -4,7 +4,7 @@ context_window = 200000
 max_output = 64000
 images = true
 tools = true
-reasoning = { kind = "budget", min = 1024, max = 63999, default = 2048 }
+reasoning = { kind = "effort", levels = ["none", "low", "medium", "high"], default = "medium" }
 
 [anthropic.claude-opus-4-5]
 base = { provider = "anthropic", model = "claude-sonnet-4-5" }

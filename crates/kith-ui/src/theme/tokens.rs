@@ -5,7 +5,7 @@
 //! view writes a hex color, a pixel size, or a font size of its own.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, FontWeight, Hsla, Styled, rems, rgba};
+use gpui_kit::{App, FontWeight, Hsla, Styled, rems};
 
 // MARK: Layout metrics
 
@@ -36,10 +36,13 @@ pub const CONVERSATION_CONTENT_WIDTH: f32 = 696.;
 pub const CONVERSATION_PAD_X: f32 = 24.;
 pub const CONVERSATION_PAD_X_NARROW: f32 = 16.;
 pub const CONVERSATION_NARROW_BREAKPOINT: f32 = 768.;
+/// Minimum width of the conversation pane in split preview so the composer toolbar never wraps.
+pub const CONVERSATION_SPLIT_MIN_WIDTH: f32 = 440.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
-pub const USER_BUBBLE_PAD_X: f32 = 12.;
-pub const USER_BUBBLE_PAD_Y: f32 = 8.;
+pub const USER_BUBBLE_PAD_X: f32 = 14.;
+pub const USER_BUBBLE_PAD_Y: f32 = 10.;
+pub const USER_BUBBLE_RADIUS: f32 = 16.;
 pub const RHYTHM_S: f32 = 16.;
 pub const RHYTHM_M: f32 = 20.;
 pub const RHYTHM_L: f32 = 32.;
@@ -62,29 +65,31 @@ pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 
-pub const COMPOSER_RADIUS: f32 = 18.;
+pub const COMPOSER_RADIUS: f32 = 20.;
 pub const COMPOSER_STANDARD_WIDTH: f32 = CONVERSATION_CONTENT_WIDTH + 2. * COMPOSER_DOCK_SIDE;
 pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
-pub const COMPOSER_TRIGGER_HEIGHT: f32 = 28.;
-pub const COMPOSER_TRIGGER_RADIUS: f32 = 6.;
-pub const COMPOSER_TRIGGER_PAD_START: f32 = 11.;
-pub const COMPOSER_TRIGGER_PAD_END: f32 = 11.;
-pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 7.;
-pub const COMPOSER_TRIGGER_GAP: f32 = 4.;
+pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;
+pub const COMPOSER_SEND_SIZE: f32 = 32.;
+pub const COMPOSER_TRIGGER_RADIUS: f32 = 999.;
+pub const COMPOSER_TRIGGER_PAD_START: f32 = 12.;
+pub const COMPOSER_TRIGGER_PAD_END: f32 = 12.;
+pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 8.;
+pub const COMPOSER_TRIGGER_GAP: f32 = 5.;
 
-pub const SETTINGS_RAIL_WIDTH: f32 = 256.;
-pub const SETTINGS_RAIL_NARROW_WIDTH: f32 = 240.;
+pub const SETTINGS_RAIL_WIDTH: f32 = 228.;
+pub const SETTINGS_RAIL_NARROW_WIDTH: f32 = 208.;
 pub const SETTINGS_NARROW_BREAKPOINT: f32 = 800.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const SETTINGS_MODAL_WIDTH: f32 = 1000.;
 pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.;
 pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
-pub const SETTINGS_MODAL_RADIUS: f32 = 14.;
-pub const SETTINGS_CARD_RADIUS: f32 = 8.;
+pub const SETTINGS_MODAL_RADIUS: f32 = 16.;
+pub const SETTINGS_CARD_RADIUS: f32 = 12.;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
-pub const SETTINGS_ROW_PAD_Y: f32 = 20.;
+pub const SETTINGS_ROW_PAD_Y: f32 = 14.;
+pub const SETTINGS_CONTROL_HEIGHT: f32 = 30.;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 
@@ -100,6 +105,7 @@ pub const RADIUS_SM: f32 = 4.;
 pub const RADIUS_MD: f32 = 6.;
 pub const RADIUS_LG: f32 = 8.;
 pub const RADIUS_XL: f32 = 10.;
+pub const RADIUS_PILL: f32 = 999.;
 
 // MARK: Spacing scale
 
@@ -120,6 +126,8 @@ pub const UI_LINE_HEIGHT: f32 = 20.;
 pub const UI_WEIGHT: f32 = 440.;
 pub const UI_MEDIUM_WEIGHT: f32 = 570.;
 pub const UI_SMALL_SIZE: f32 = 13.;
+pub const UI_CAPTION_SIZE: f32 = 12.;
+pub const UI_CAPTION_LINE_HEIGHT: f32 = 17.;
 pub const BODY_SIZE: f32 = 14.;
 pub const BODY_LINE_HEIGHT: f32 = 22.4;
 pub const BUBBLE_SIZE: f32 = 14.;
@@ -147,6 +155,12 @@ pub trait KithTextStyle: Styled + Sized {
 
     fn text_ui_small(self) -> Self {
         self.text_size(rems(UI_SMALL_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W400)
+    }
+
+    fn text_caption(self) -> Self {
+        self.text_size(rems(UI_CAPTION_SIZE / BASE_REM))
+            .line_height(rems(UI_CAPTION_LINE_HEIGHT / BASE_REM))
+            .font_weight(W400)
     }
 
     fn text_body(self) -> Self {
@@ -221,28 +235,28 @@ pub struct KithTokens {
 impl KithTokens {
     pub fn new(theme: &Theme) -> Self {
         let dark = theme.is_dark();
-        let text_faint = color(0x808080ff);
-        let border_muted = if dark { color(0xffffff14) } else { color(0x00000014) };
-        let border_strong = if dark { color(0xffffff33) } else { color(0x00000033) };
-        let overlay_pressed = if dark { color(0xffffff1a) } else { color(0x00000014) };
-        let row_active = if dark { color(0xffffff1a) } else { color(0x00000012) };
+        let text_faint = theme.muted_foreground.opacity(0.76);
+        let border_muted = theme.border.opacity(0.68);
+        let border_strong = theme.foreground.opacity(if dark { 0.22 } else { 0.2 });
+        let overlay_pressed = theme.sidebar_accent;
+        let row_active = theme.sidebar_accent;
         let layer_01 = theme.muted;
         Self {
             code_size: code_size(theme),
             ui_scale: f32::from(theme.font_size) / BASE_REM,
             layer_01,
-            layer_02: if dark { color(0x2e2e2eff) } else { color(0xf2f2f2ff) },
-            layer_03: if dark { color(0x3a3a3aff) } else { color(0xeeeeeeff) },
-            layer_04: if dark { color(0x5c5c5cff) } else { color(0xdbdbdbff) },
+            layer_02: theme.secondary,
+            layer_03: theme.secondary_hover,
+            layer_04: theme.secondary_active,
             text_faint,
             border_muted,
             border_strong,
             overlay_hover: theme.accent,
             overlay_pressed,
             row_active,
-            composer_fill: if dark { layer_01 } else { color(0xffffffff) },
+            composer_fill: if dark { layer_01 } else { theme.colors.list },
             inline_code_background: theme.foreground.opacity(0.08),
-            selection: theme.link.opacity(0.3),
+            selection: theme.selection,
             diff_add: theme.success_foreground,
             diff_del: theme.danger_foreground,
             status_healthy: theme.success_foreground,
@@ -267,9 +281,4 @@ impl KithTheme for App {
     fn kit(&self) -> KithTokens {
         self.theme().kit()
     }
-}
-
-/// An sRGB color from a packed `0xRRGGBBAA` literal.
-fn color(packed: u32) -> Hsla {
-    Hsla::from(rgba(packed))
 }

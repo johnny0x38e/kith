@@ -199,6 +199,10 @@ impl FetchSse {
         self.json("PUT", "/v1/providers", Some(body)).await
     }
 
+    pub async fn delete_provider(&self, id: &str) -> Result<ProviderSettings, ClientError> {
+        self.json("DELETE", &format!("/v1/providers/{id}"), None).await
+    }
+
     pub async fn test_provider(&self, request: &SaveProviderRequest) -> Result<ProviderTestResult, ClientError> {
         let body = serde_json::to_value(request).map_err(|err| ClientError::Transport(err.to_string()))?;
         self.json("POST", "/v1/providers/test", Some(body)).await

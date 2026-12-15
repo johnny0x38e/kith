@@ -80,7 +80,6 @@ pub enum ThinkingMode {
     Off,
     On,
     Effort(ReasoningEffort),
-    Budget(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +87,6 @@ pub enum ThinkingMode {
 pub enum Reasoning {
     Toggle { default: bool },
     Effort { levels: Efforts, default: Option<ReasoningEffort> },
-    Budget { min: u32, max: u32, default: u32 },
 }
 
 impl Reasoning {
@@ -96,8 +94,6 @@ impl Reasoning {
         match (self, mode) {
             (_, ThinkingMode::ProviderDefault) | (Self::Toggle { .. }, ThinkingMode::On | ThinkingMode::Off) => true,
             (Self::Effort { levels, .. }, ThinkingMode::Effort(level)) => levels.choices().contains(&level),
-            (Self::Budget { min, max, .. }, ThinkingMode::Budget(tokens)) => (*min..=*max).contains(&tokens),
-            (Self::Budget { .. }, ThinkingMode::Off) => true,
             _ => false,
         }
     }
@@ -143,8 +139,5 @@ mod tests {
         let any: Reasoning = serde_json::from_str(wire).unwrap();
         assert_eq!(serde_json::to_string(&any).unwrap(), wire);
         assert!(any.accepts(ThinkingMode::Effort(ReasoningEffort::Max)));
-        let budget = Reasoning::Budget { min: 1024, max: 4096, default: 2048 };
-        assert!(budget.accepts(ThinkingMode::Budget(1024)));
-        assert!(!budget.accepts(ThinkingMode::Budget(4097)));
     }
 }

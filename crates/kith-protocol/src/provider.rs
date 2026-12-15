@@ -3,6 +3,11 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Whether a provider ID is valid for custom providers and cache filenames.
+pub fn is_valid_provider_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Whether a model ID can be used after the provider separator in a model specification.
 pub fn is_valid_model_id(model: &str) -> bool {
     !model.is_empty() && !model.starts_with('/') && !model.ends_with('/') && !model.contains(char::is_whitespace)
@@ -18,6 +23,18 @@ pub struct ProviderModelInfo {
     pub context_window: u32,
     pub max_output: u32,
     pub capabilities: crate::reasoning::Capabilities,
+    #[serde(default)]
+    pub custom: bool,
+    #[serde(default)]
+    pub default_context_window: u32,
+    #[serde(default)]
+    pub default_max_output: u32,
+    #[serde(default)]
+    pub detected_capabilities: crate::reasoning::Capabilities,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,7 +42,7 @@ pub struct ProviderOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_account: Option<String>,
     pub id: String,
-    /// Adapter kind: `anthropic`, `deepseek` or `openai_compat`.
+    /// Adapter kind: `anthropic`, `deepseek`, `openai_compat` or `aggregator`.
     pub kind: String,
     pub base_url: String,
     pub api_key_env: String,
@@ -33,6 +50,18 @@ pub struct ProviderOption {
     pub has_key: bool,
     pub selected: bool,
     pub current_model: String,
+    #[serde(default)]
+    pub custom: bool,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default = "default_true")]
+    pub require_api_key: bool,
+    #[serde(default)]
+    pub has_stored_key: bool,
+    #[serde(default)]
+    pub key_from_env: bool,
+    #[serde(default)]
+    pub supports_discovery: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,9 +74,26 @@ pub struct ProviderSettings {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveProviderRequest {
     pub provider: String,
+    #[serde(default)]
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_api_key: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_protocol: Option<String>,
 }
 
 impl fmt::Debug for SaveProviderRequest {
@@ -57,6 +103,14 @@ impl fmt::Debug for SaveProviderRequest {
             .field("provider", &self.provider)
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("clear_api_key", &self.clear_api_key)
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("require_api_key", &self.require_api_key)
+            .field("set_default", &self.set_default)
+            .field("add_model", &self.add_model)
+            .field("remove_model", &self.remove_model)
+            .field("model_protocol", &self.model_protocol)
             .finish()
     }
 }

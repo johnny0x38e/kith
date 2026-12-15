@@ -340,6 +340,15 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn delete_provider(&self, id: &str) -> Result<ProviderSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/providers/{id}"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
     pub async fn test_provider(&self, request: &SaveProviderRequest) -> Result<ProviderTestResult, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url("/v1/providers/test")))
