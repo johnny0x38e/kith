@@ -1,13 +1,12 @@
 use super::app::AppView;
 use super::i18n::t;
-use super::live::UiCmd;
+use super::tabs::TabKind;
 use crate::theme::{KithTextStyle as _, tokens};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,83 +32,209 @@ fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote
 }
 
 pub(super) const DRAWER_TAB_FILES: usize = 0;
-pub(super) const DRAWER_TAB_APPROVALS: usize = 1;
-pub(super) const DRAWER_TAB_MEMORY: usize = 2;
+const CHANGES: usize = 1;
+const TASKS: usize = 2;
+pub(super) const TERMINAL: usize = 3;
+const ARTIFACTS: usize = 4;
+
+fn artifact_path<'a>(raw: &'a str, root: Option<&std::path::Path>) -> Option<&'a str> {
+    use std::path::{Component, Path};
+    let path = Path::new(raw);
+    let relative = if path.is_absolute() { path.strip_prefix(root?).ok()? } else { path };
+    if relative.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let ext = relative.extension()?.to_str()?.to_ascii_lowercase();
+    const FORMATS: &[&str] = &[
+        "md", "txt", "rtf", "doc", "docx", "odt", "pdf", "csv", "tsv", "xlsx", "xls", "ods", "pptx", "ppt", "odp",
+        "html", "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "mp4", "mov", "wav", "mp3",
+    ];
+    if !FORMATS.contains(&ext.as_str()) {
+        return None;
+    }
+    relative.to_str()
+}
 
 impl AppView {
-    pub(super) fn render_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let tab = self.drawer_tab.min(DRAWER_TAB_MEMORY);
-        let pending = self.transcript.pending.len();
-
+        let tab = self.drawer_tab;
         let content = if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
-            let body = match tab {
-                DRAWER_TAB_APPROVALS => self.drawer_approvals(cx).into_any_element(),
-                _ => self.drawer_memory(cx).into_any_element(),
-            };
             div()
-                .id("drawer-scroll")
+                .id(("drawer-scroll", tab))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(tokens::SPACE_4))
+                .px(px(tokens::SPACE_3))
                 .pb(px(tokens::SPACE_4))
-                .child(body)
+                .child(self.session_panel(tab, cx))
                 .into_any_element()
         };
-
         v_flex()
             .size_full()
             .min_w_0()
             .bg(theme.background)
-            .child(
-                h_flex()
-                    .h(px(tokens::DRAWER_HEADER_HEIGHT))
-                    .flex_none()
-                    .px(px(tokens::SPACE_4))
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().text_ui_medium().child(t("drawer-title")))
-                    .child(
-                        Button::new("drawer-close")
-                            .ghost()
-                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .icon(IconName::Close)
-                            .tooltip(t("toolbar-drawer-hide"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
-                    ),
-            )
-            .child(
-                div().px(px(tokens::SPACE_3)).pt(px(tokens::SPACE_2)).child(
-                    TabBar::new("drawer-tabs")
-                        .underline()
-                        .small()
-                        .selected_index(tab)
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.drawer_tab = *ix;
-                            if *ix == DRAWER_TAB_FILES {
-                                this.sync_file_tree_from_session();
-                            }
-                            if *ix == DRAWER_TAB_MEMORY {
-                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::RefreshMemory);
-                            }
-                            cx.notify();
-                        }))
-                        .child(Tab::new().label(t("drawer-tab-files")))
-                        .child(Tab::new().label(if pending > 0 {
-                            format!("{} {pending}", t("drawer-tab-approvals"))
-                        } else {
-                            t("drawer-tab-approvals").to_string()
-                        }))
-                        .child(Tab::new().label(t("drawer-tab-memory"))),
-                ),
-            )
+            .child(self.drawer_bar(window, cx))
+            .child(div().h(px(tokens::SPACE_2)).flex_none())
             .child(content)
+    }
+
+    pub(super) fn task_detail(&self, kind: &TabKind) -> Option<(&str, &'static str, Option<&str>)> {
+        use kith_protocol::event::TodoStatus;
+        match kind {
+            TabKind::Todo(id) => {
+                let item = self.transcript.todos.iter().find(|item| &item.id == id)?;
+                let status = match item.status {
+                    TodoStatus::Pending => "drawer-pending",
+                    TodoStatus::InProgress => "drawer-running",
+                    TodoStatus::Completed => "drawer-done",
+                };
+                Some((&item.content, status, None))
+            }
+            TabKind::Task(id) => {
+                let line = self.transcript.tool_by_id(id)?;
+                let status = if line.error {
+                    "drawer-failed"
+                } else if line.output.is_some() {
+                    "drawer-done"
+                } else if self.run_status.is_running() {
+                    "drawer-running"
+                } else {
+                    "drawer-incomplete"
+                };
+                Some((line.input["prompt"].as_str().unwrap_or(&line.detail), status, line.output.as_deref()))
+            }
+            _ => None,
+        }
+    }
+
+    fn session_panel(&self, tab: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut rows = Vec::new();
+        if tab == TERMINAL {
+            rows.push(
+                Button::new("open-terminal")
+                    .ghost()
+                    .icon(IconName::SquareTerminal)
+                    .label(t("drawer-tab-terminal"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_content(TabKind::Terminal, cx)))
+                    .into_any_element(),
+            );
+        }
+        if tab == TASKS {
+            let todos = self.transcript.todos.iter().map(|item| TabKind::Todo(item.id.clone()));
+            let tasks = self
+                .transcript
+                .tools
+                .iter()
+                .rev()
+                .filter(|line| line.name == "task")
+                .map(|line| TabKind::Task(line.id.clone()));
+            for (index, kind) in todos.chain(tasks).enumerate() {
+                let Some((label, status, _)) = self.task_detail(&kind) else {
+                    continue;
+                };
+                let color = match status {
+                    "drawer-done" => theme.success_foreground,
+                    "drawer-failed" => theme.danger_foreground,
+                    "drawer-running" => theme.primary,
+                    _ => theme.muted_foreground,
+                };
+                rows.push(
+                    h_flex()
+                        .id(("panel-task", index))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .p_2()
+                        .rounded(px(tokens::RADIUS_MD))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.sidebar_accent))
+                        .child(div().size(px(6.)).rounded_full().bg(color))
+                        .child(div().flex_1().min_w_0().truncate().text_ui().child(label.to_owned()))
+                        .child(div().flex_none().text_ui_small().text_color(color).child(t(status)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_content(kind.clone(), cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        if matches!(tab, CHANGES | ARTIFACTS) {
+            let mut seen = std::collections::HashSet::new();
+            for (index, line) in self.transcript.tools.iter().enumerate().rev() {
+                if !matches!(line.name.as_str(), "edit" | "write") || line.error || line.output.is_none() {
+                    continue;
+                }
+                let Some(raw) = line.input["path"].as_str().filter(|p| !p.is_empty()) else { continue };
+                let mut row = h_flex()
+                    .id(("panel-file", index))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .p_2()
+                    .rounded(px(tokens::RADIUS_MD))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent));
+                let path = if tab == ARTIFACTS {
+                    let Some(path) = artifact_path(raw, self.file_tree.root()) else {
+                        continue;
+                    };
+                    if !seen.insert(path) {
+                        continue;
+                    }
+                    let file = path.to_owned();
+                    let binary = !matches!(
+                        path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str(),
+                        "txt" | "md" | "svg" | "csv" | "tsv" | "html"
+                    );
+                    row = row.on_click(cx.listener(move |this, _, _, cx| {
+                        if binary {
+                            this.open_content(TabKind::Artifact { rel_path: file.clone() }, cx);
+                        } else {
+                            this.open_file_tab(&file, cx);
+                        }
+                    }));
+                    path
+                } else {
+                    let id = line.id.clone();
+                    row = row.on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx)));
+                    raw
+                };
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                rows.push(
+                    row.child(Icon::new(IconName::File).size(px(16.)).text_color(theme.muted_foreground))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().text_ui_medium().child(name.to_owned()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_ui_small()
+                                        .text_color(theme.muted_foreground)
+                                        .child(path.to_owned()),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if rows.is_empty() {
+            let key = match tab {
+                CHANGES => "drawer-changes-empty",
+                TASKS => "drawer-tasks-empty",
+
+                _ => "drawer-artifacts-empty",
+            };
+            rows.push(div().p_2().text_ui().text_color(theme.muted_foreground).child(t(key)).into_any_element());
+        }
+        v_flex().w_full().gap_1().children(rows)
     }
 
     fn drawer_files(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -208,7 +333,15 @@ impl AppView {
                                                 .gap(px(tokens::SPACE_1_5))
                                                 .child(leading)
                                                 .child(kind_icon)
-                                                .child(div().flex_1().min_w_0().truncate().text_ui().child(row.name)),
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_ui()
+                                                        .when(is_dir, |item| item.text_ui_medium())
+                                                        .child(row.name),
+                                                ),
                                         );
                                     if is_dir {
                                         return Some(div().child(item).into_any_element());
@@ -244,13 +377,31 @@ impl AppView {
                 h_flex()
                     .w_full()
                     .min_w_0()
+                    .pb(px(tokens::SPACE_3))
+                    .pt(px(tokens::SPACE_1))
                     .px(px(tokens::SPACE_1))
                     .items_center()
                     .gap(px(tokens::SPACE_1))
                     .child(
-                        v_flex().flex_1().min_w_0().child(div().truncate().text_ui_medium().child(root_label)).child(
-                            div().truncate().text_ui_small().text_color(theme.muted_foreground).child(root_path),
-                        ),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(IconName::FolderOpen)
+                                            .size(px(16.))
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .child(div().flex_1().truncate().text_ui_medium().child(root_label)),
+                            )
+                            .child(
+                                div().truncate().text_ui_small().text_color(theme.muted_foreground).child(root_path),
+                            ),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -269,9 +420,6 @@ impl AppView {
                             })),
                     ),
             )
-            .child(
-                div().px(px(tokens::SPACE_1)).text_ui_small().text_color(theme.muted_foreground).child(t("files-hint")),
-            )
             .when_some(error, |el, msg| {
                 el.child(div().px(px(tokens::SPACE_1)).text_ui_small().text_color(theme.danger_foreground).child(msg))
             })
@@ -286,124 +434,6 @@ impl AppView {
             })
             .child(body)
             .into_any_element()
-    }
-
-    fn drawer_approvals(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let pending = self.transcript.pending.clone();
-        if pending.is_empty() {
-            return div()
-                .text_ui()
-                .text_color(theme.muted_foreground)
-                .child(t("drawer-approvals-empty"))
-                .into_any_element();
-        }
-        let mut col = v_flex().gap(px(tokens::SPACE_2));
-        for request in pending {
-            col = col.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(tokens::SPACE_1))
-                    .child(div().text_ui().child(request.tool))
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(request.summary)),
-            );
-        }
-        col.into_any_element()
-    }
-
-    fn drawer_memory(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let mut column = v_flex()
-            .gap(px(tokens::SPACE_2))
-            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("drawer-memory-hint")));
-        if let Some(error) = &self.memory_error {
-            column = column.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
-        }
-        if self.pending_memories.is_empty() {
-            column = column.child(div().text_ui().child(t("memory-pending-empty")));
-        }
-        for (index, memory) in self.pending_memories.iter().enumerate() {
-            let id = memory.id.clone();
-            let content = memory.content.clone();
-            let editing = self.editing_memory.as_ref() == Some(&id);
-            let scope = match memory.scope {
-                kith_protocol::memory::MemoryScope::Global => t("memory-scope-global"),
-                kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
-            };
-            let mut card = v_flex()
-                .gap(px(tokens::SPACE_1))
-                .rounded(px(tokens::RADIUS_MD))
-                .border_1()
-                .border_color(theme.border)
-                .p(px(tokens::SPACE_2))
-                .child(div().text_ui_small().text_color(theme.muted_foreground).child(scope));
-            if editing {
-                let save_id = id.clone();
-                card = card.child(Input::new(&self.memory_edit)).child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_1))
-                        .child(Button::new(("memory-save", index)).small().primary().label(t("memory-save")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let content = this.memory_edit.read(cx).value().trim().to_owned();
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
-                                    .is_err()
-                                {
-                                    this.memory_error = Some(t("settings-link-closed").to_string());
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .child(Button::new(("memory-cancel", index)).small().label(t("memory-cancel")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.editing_memory = None;
-                                cx.notify();
-                            }),
-                        )),
-                );
-            } else {
-                let confirm_id = id.clone();
-                let edit_id = id.clone();
-                let edit_content = content.clone();
-                let reject_id = id.clone();
-                card = card.child(div().text_ui().child(content)).child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_1))
-                        .child(
-                            Button::new(("memory-confirm", index))
-                                .small()
-                                .primary()
-                                .label(t("memory-confirm"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
-                                        this.memory_error = Some(t("settings-link-closed").to_string());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(Button::new(("memory-edit", index)).small().label(t("memory-edit")).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.editing_memory = Some(edit_id.clone());
-                                this.memory_edit.update(cx, |state, cx| {
-                                    state.set_value(edit_content.clone(), window, cx);
-                                });
-                                cx.notify();
-                            }),
-                        ))
-                        .child(Button::new(("memory-reject", index)).small().label(t("memory-reject")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
-                                    this.memory_error = Some(t("settings-link-closed").to_string());
-                                }
-                                cx.notify();
-                            }),
-                        )),
-                );
-            }
-            column = column.child(card);
-        }
-        column
     }
 }
 
@@ -435,6 +465,129 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[gpui::test]
+    fn preview_switches_layout_and_title_restores_chat_without_losing_tabs(cx: &mut TestAppContext) {
+        use kith_protocol::owner::PreviewLayout;
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("hello.md"), "hello").unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find("conversation-pane").is_some());
+            assert!(window.try_find("preview-layout").is_none());
+            app.update(cx, |view, cx| {
+                view.prefill_composer("unsent".into(), window, cx);
+                view.open_file_tab("hello.md", cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("conversation-pane").is_none());
+            window.click("preview-layout", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).preview_layout(), PreviewLayout::Split);
+            assert!(window.try_find("conversation-pane").is_some());
+            let before = window.find("conversation-pane").bounds();
+            let handle = gpui::point(before.right() - gpui::px(1.), before.center().y);
+            window.drag(handle, gpui::point(handle.x + gpui::px(36.), handle.y), cx);
+            window.render_frame(cx);
+            let after = window.find("conversation-pane").bounds();
+            assert!(after.size.width > before.size.width, "{before:?} -> {after:?}");
+            window.click("session-title", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("preview-layout").is_none());
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), "unsent");
+            window.click(("preview-tab", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_tabs().unwrap().tabs.len(), 1);
+            window.click(("tab-close", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("preview-layout").is_none());
+            assert!(window.try_find("conversation-pane").is_some());
+            assert!(app.read(cx).current_tabs().unwrap().tabs.is_empty());
+            app.update(cx, |view, cx| {
+                view.owner_config.display.preview_layout = PreviewLayout::Split;
+                view.open_content(TabKind::Terminal, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("conversation-pane").is_some());
+            assert!(window.try_find("preview-layout").is_some());
+        });
+    }
+
+    #[test]
+    fn artifacts_are_documents_and_media_under_the_session_root() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = Some(repo.path());
+        let inside = repo.path().join("report.PDF");
+        assert_eq!(super::artifact_path(inside.to_str().unwrap(), root), Some("report.PDF"));
+        assert_eq!(super::artifact_path("out/image.png", root), Some("out/image.png"));
+        for path in ["../report.docx", "src/main.rs", "tool", "out/../../file.jpg"] {
+            assert_eq!(super::artifact_path(path, root), None);
+        }
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(super::artifact_path(other.path().join("outside.pdf").to_str().unwrap(), root), None);
+    }
+
+    #[gpui::test]
+    fn changes_open_diffs_and_artifacts_open_only_the_latest_successful_file(cx: &mut TestAppContext) {
+        use crate::transcript::ToolLine;
+        use kith_protocol::ids::ToolCallId;
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("report.md"), "result").unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window,cx| {
+            window.activate_window();
+            app.update(cx, |view,cx| {
+                view.drawer_open = true;
+                view.drawer_tab = super::CHANGES;
+                for (i,path) in ["report.md","report.md","failed.md","unfinished.md","src.rs"].into_iter().enumerate() {
+                    view.transcript.tools.push(ToolLine {
+                        id: ToolCallId::new(format!("call-{i}")), name:"write".into(),detail:String::new(),
+                        input:serde_json::json!({"path":path,"content":"result"}),
+                        before:None,new_file:true,output:(i!=3).then(String::new),expanded:false,error:i==2,
+                    });
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("panel-file",0usize)).is_some());
+            assert!(window.try_find(("panel-file",4usize)).is_some());
+            window.click(("panel-file",1usize),cx);
+            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::Diff{..})));
+            for tab in [super::TASKS,super::TERMINAL,super::ARTIFACTS] {
+                app.update(cx,|view,cx| {view.drawer_tab=tab;cx.notify();});
+                window.render_frame(cx);
+            }
+            for i in [0usize,2,3,4] {
+                assert!(window.try_find(("panel-file",i)).is_none());
+            }
+            window.click(("panel-file",1usize),cx);
+            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::File{rel_path}) if rel_path=="report.md"));
+        });
     }
 
     #[gpui::test]

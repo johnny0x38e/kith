@@ -30,7 +30,7 @@ colors:
         alpha-light-16: "#ffffff29"
         alpha-light-20: "#ffffff33"
     light:
-        bg-base: "{colors.palette.grey-50}"
+        bg-base: "#f8f8f8"
         bg-deep: "{colors.palette.grey-100}"
         layer-01: "{colors.palette.grey-100}"
         layer-02: "{colors.palette.grey-200}"
@@ -96,21 +96,21 @@ colors:
 typography:
     ui:
         fontFamily: Inter
-        fontSize: 13px
+        fontSize: 14px
         fontWeight: 440
-        lineHeight: 16px
+        lineHeight: 20px
         letterSpacing: -0.04px
     ui-medium:
         fontFamily: Inter
-        fontSize: 13px
-        fontWeight: 530
-        lineHeight: 16px
+        fontSize: 14px
+        fontWeight: 570
+        lineHeight: 20px
         letterSpacing: -0.04px
     ui-small:
         fontFamily: Inter
-        fontSize: 12px
+        fontSize: 13px
         fontWeight: 440
-        lineHeight: 16px
+        lineHeight: 20px
     body:
         fontFamily: Inter
         fontSize: 14px
@@ -130,7 +130,7 @@ typography:
         fontWeight: 600
         lineHeight: 24px
     heading-3:
-        fontSize: 13px
+        fontSize: 14px
         fontWeight: 600
         lineHeight: 20px
     code:
@@ -163,16 +163,16 @@ spacing:
     rhythm-l: 32px
 components:
     titlebar:
-        height-macos: 48px
-        height-windows-linux: 44px
-        height-web: 44px
-    session-header:
-        height: 48px
+        height-macos: 46px
+        height-windows-linux: 46px
+        height-web: 46px
+    preview-tabs:
+        height: 46px
     sidebar:
         width: 240px
-        min-width: 136px
-        max-width: 640px
-        row-height: 28px
+        min-width: 220px
+        max-width: 360px
+        row-height: 30px
         row-two-line-height: 45px
         row-gap: 3px
         row-radius: "{rounded.row}"
@@ -200,6 +200,10 @@ components:
         card-width: 720px
         card-radius: "{rounded.lg}"
         card-padding-x: 20px
+        modal-width: 1000px
+        modal-max-height: 680px
+        modal-margin: 32px
+        modal-radius: 14px
     server-indicator:
         dot-size: 6px
 ---
@@ -219,7 +223,7 @@ components:
 
 ## Overview
 
-Kith 的客户端分桌面端（macOS / Windows / Linux）和 Web（GPUI WASM），共用 `crates/kith-ui`。当前界面没有自己的设计 token，颜色、圆角、字号直接取 gpui-kit 的默认主题，因此整体显得平、挤、层次不清。
+Kith 的客户端分桌面端（macOS / Windows / Linux）和 Web（GPUI WASM），共用 `crates/kith-ui`。颜色、字号和组件间距由 Kith 主题统一管理。
 
 本规范把 OpenCode Desktop 作为视觉与布局基准：
 
@@ -250,7 +254,7 @@ Paseo 只补 OpenCode 没有写成规则的部分（见「Components」末尾）
 
 | Kith token      | OpenCode 键                    | 浅色                      | 深色                       | 用途                       |
 | --------------- | ------------------------------ | ------------------------- | -------------------------- | -------------------------- |
-| bg-base         | background-bg-base             | #ffffff (grey-50)         | #161616 (grey-1100)        | 主内容背景                 |
+| bg-base         | background-bg-base             | #f8f8f8                   | #161616 (grey-1100)        | 主内容背景                 |
 | bg-deep         | background-bg-deep             | #fafafa (grey-100)        | #080808 (grey-1200)        | 窗口底色、外壳             |
 | layer-01        | background-bg-layer-01         | #fafafa (grey-100)        | #242424 (grey-1000)        | 卡片、设置卡、深色下输入框 |
 | layer-02        | background-bg-layer-02         | #f2f2f2 (grey-200)        | #2e2e2e (grey-900)         | 用户气泡                   |
@@ -284,27 +288,27 @@ Paseo 只补 OpenCode 没有写成规则的部分（见「Components」末尾）
 
 补充（来源 `OC:crates/opencode-ui/src/palette.rs`）：
 
-- 输入框填充 `composer_fill`：深色用 layer-01，浅色用 bg-base（`OC:crates/opencode-ui/src/style.rs`）。
+- 输入框填充 `composer_fill`：深色用 layer-01，浅色用白色（`OC:crates/opencode-ui/src/style.rs`）。
 - 行内代码底色：text-base 的 8% 透明。选区：text-accent 的 30% 透明。
-- 侧栏当前行底色 `row_active`：深色为 alpha-light-10，浅色为 overlay-hover。
+- 侧栏当前行底色 `row_active`：深色为 alpha-light-10，浅色为 `#00000012`。
 - diff 增删色取 syntax-diff-add / syntax-diff-delete。OpenCode 默认主题（`oc-2`）解析后的值为：浅色 `#198b43` / `#b82d35`，深色 `#6bd586` / `#f17471`；与下面的 success-fg / danger-fg 相同，`crates/kith-ui/assets/theme/kith.json` 沿用这组值。
 
 Kith 不使用 OpenCode 为运行模式着色的那组 token（键名以模式名区分 build / plan 等），Kith 的工作模式用文字标签表示。
 
 ## Typography
 
-来源：`OC:crates/opencode-ui/src/style.rs`。字重 440 / 530 是可变字体的中间值，来源见 `OCW:theme.css` 的 `--font-weight-regular: 440`、`--font-weight-medium: 530`。
+界面和代码各用一套字号。界面层级优先靠字重、前景色、图标和组间留白区分。辅助文字比正文小一档，路径和时间用次要颜色。下表列出默认值。
 
 | token     | OpenCode 名      | 字号 | 字重 | 行高 | 字距      | 用途                       |
 | --------- | ---------------- | ---- | ---- | ---- | --------- | -------------------------- |
-| ui        | UI               | 13   | 440  | 16   | -0.04     | 默认界面文字、列表行、按钮 |
-| ui-medium | UI_MED           | 13   | 530  | 16   | -0.04     | 小节标题、设置行标题       |
-| ui-small  | UI_SMALL         | 12   | 440  | 16   | 0         | 辅助信息、时间             |
+| ui        | UI               | 14   | 440  | 20   | -0.04     | 默认界面文字、列表行、按钮 |
+| ui-medium | UI_MED           | 14   | 570  | 20   | -0.04     | 小节标题、设置行标题       |
+| ui-small  | UI_SMALL         | 13   | 440  | 20   | 0         | 辅助信息、时间             |
 | body      | MD               | 14   | 440  | 22.4 | 0         | 回复正文（Markdown）       |
 | bubble    | BUBBLE           | 14   | 440  | 21   | 0         | 用户消息                   |
 | heading-1 | H1               | 17   | 600  | 24   | 0         | 回复内一级标题             |
 | heading-2 | H2               | 15   | 600  | 24   | 0         | 回复内二级标题             |
-| heading-3 | H3               | 13   | 600  | 20   | 0         | 回复内三级标题             |
+| heading-3 | H3               | 14   | 600  | 20   | 0         | 回复内三级标题             |
 | code      | CODE / TOOL_CODE | 13   | 440  | 20   | 0 / -0.04 | 代码块、工具输出           |
 
 字体：
@@ -329,13 +333,7 @@ OpenCode：
 - 顶部标签行（会话标签）高 36，其中 28 高的控件距顶 8（同文件 `TOP_ROW_H`）。
 - 会话头部高 48（`OC:crates/opencode-ui/src/style.rs` 的 `HEADER_H`）。
 
-Kith 现状：`crates/kith-ui/src/lib.rs` 的 `TITLE_BAR_HEIGHT` 为 36，里面放了侧栏开关、会话标题、权限模式标签、工作模式按钮、会话「…」菜单、搜索与快捷键提示、主题切换、右侧面板开关，偏挤。
-
-目标：
-
-- 标题栏高度改为 48（macOS）/ 44（Windows / Linux）/ 44（Web）。桌面端与 OpenCode 一致；Web 端没有系统窗口控件，取与 Windows / Linux 相同的 44。
-- 标题栏只放：侧栏开关、当前会话标题、右侧面板开关。搜索、主题切换移到命令面板或设置；权限模式与工作模式移到输入框工具栏或会话头部。
-- 会话有 diff / 文件预览标签时，标签行放在会话头部下方，不放进标题栏。
+Kith 将各栏顶部对齐在同一行，栏高 46，30 高的控件上下各留 8。侧栏的暖灰底色一直延伸到窗口上沿。macOS 窗口模式下，红绿灯距左边框 14，最左侧工具区留出 81。全屏时收回这段留白。顶部不画横向分隔线，桌面端保留可拖动的空白。
 
 ### 侧栏（项目与会话）
 
@@ -351,8 +349,9 @@ Kith 现状：`crates/kith-ui/src/sidebar.rs` 用 gpui-kit 的 `Sidebar` / `Side
 
 目标：
 
+- 在「新建会话」上方放高 32 的胶囊形等宽分段控件。浅色侧栏底色为 `#edeceb`，选中项使用主背景色和轻阴影。
 - 默认宽改为 240，范围 220–360 保留（最小不小于 OpenCode 的 136）。
-- 保留「项目 → 会话」两级结构；项目行和会话行都高 28，会话行缩进按 OpenCode 的 32 / +14。
+- 保留「项目 → 会话」两级结构；项目行和会话行都高 28，会话行缩进按 OpenCode 的 32 / +14。项目名称用次要文字颜色，与下方的会话标题区分；项目行右侧的「新建会话」和「更多」菜单在鼠标悬停项目行时显示，「项目设置」等操作收进「更多」。
 - 去掉写死的头像和名字。底部只保留：连接状态（状态点 + 文字）和设置入口；服务器切换见后文。
 - 会话的重命名、删除等操作放右键菜单（与现有 `session_actions.rs` 的能力对应）。
 
@@ -396,23 +395,15 @@ Kith 现状：输入框带边框、`radius_lg`、`shadow_sm`。K-177 之后，`m
 目标：
 
 - 去掉输入框顶部的推理强度按钮行和内联模型列表。
-- 底部工具栏左侧依次为：附件「+」、模型按钮（`提供方 / 模型`）、推理强度按钮（`档位`）；右侧为发送或停止。两个按钮的文字合起来读作「提供方 / 模型 · 档位」，即一个「模型 · 推理强度」组合，但分成两个触发器，与 OpenCode 一致。
+- 单行时，输入区放在附件按钮和模型按钮之间。多行或空间不足时，输入区独占一行，工具栏放在下方。
 - 模型按钮打开可搜索的对话框或弹层，按提供方分组；推理强度按钮打开菜单。
-- 输入框圆角 10，填充用 composer_fill，描边 border-base，聚焦时 border-focus。描边用 gpui-kit 的 1px 边框近似 OpenCode 的 0.5px 描边，去掉现状的 `shadow_sm`。
+- 输入框圆角 18，填充用 composer_fill，描边 border-base，聚焦时 border-focus，保留轻阴影。
 
-### 右侧面板
+### 主标签栏与右侧面板
 
-OpenCode：参考截图 `OC:docs/assets/app-hero-light.png` 中，会话右侧是「Files Changed」列表和并排 diff。面板宽度：TBD（未在代码中确认）。
+完整预览时，会话名称、预览标签和布局按钮共用中间的一行。半屏预览时，对话栏和预览栏各自拥有顶部工具栏，分隔线延伸到顶部。选中项用中性灰底、圆角 8 和中等字重区分，未选中项使用次要文字色。标签高 30，预览标签最大宽 184，超长名称省略。悬停时显示关闭按钮，滚轮可横向浏览。文件树上方的目录名加粗，路径使用次要文字颜色，目录信息与文件列表之间留出间距。
 
-Kith 现状：`crates/kith-ui/src/drawer.rs`，宽 340（280–560），默认打开（`app.rs` 的 `drawer_open: true`）；标签依次为工具、文件、审批、记忆。
-
-目标：
-
-- 工具调用全部放在会话流里，右侧面板去掉「工具」标签，只保留文件、审批、记忆三个标签。
-- 默认关闭（现状是默认打开），由标题栏按钮或快捷键打开。
-- 面板头部高 48（实现时暂定：与标题栏高度统一）。
-- 默认关闭（现状是默认打开），由标题栏按钮或快捷键打开。
-- 头部下只用一条 border-base 分隔线，不加阴影。
+右侧直接从标签栏开始，不单列面板标题和关闭按钮。标签内容与开关见 [客户端实现](architecture.md#14-客户端与-gpui-kit)。
 
 ### 设置
 
@@ -424,7 +415,7 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 现状：`crates/kith-ui/src/settings.rs` 与 `settings_config.rs`，标签为通用、连接（仅桌面端）、模型、权限、插件、记忆、项目、设备、关于；页面里大量使用小号 `Button` 作为选项。
+Kith 现状：`crates/kith-ui/src/settings.rs` 与 `settings_config.rs`，标签为通用、连接（仅桌面端）、模型、权限、插件、记忆、项目、设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 
@@ -440,7 +431,7 @@ Kith 现状：桌面端在设置 → 连接里用「本地 / 远程」两个按�
 
 目标：
 
-- 侧栏底部的连接状态改为 6pt 状态点 + 服务器名（本地或远程地址）。
+- 侧栏底部的连接状态改为左对齐的 6pt 状态点 + 服务器名（本地或远程地址）。
 - 桌面端点击它打开菜单，列出「本地」和当前保存的一个远程服务器，底部有「管理连接…」跳到设置 → 连接。暂时只保存一个远程服务器，与现状一致。
 - Web 端只显示状态，不提供切换。
 
@@ -486,11 +477,11 @@ gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在�
 
 | OpenCode 元素         | Kith 元素                                      | gpui-kit 0.13.0 组件                                              | 缺口 / 自绘                                                            |
 | --------------------- | ---------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 标题栏                | 标题栏（`lib.rs` / `app.rs` 的 `title_bar`）   | `TitleBar`                                                        | 高度改为 48 / 44 / 44（Web）；按钮精简                                 |     |
+| 标题栏                | 各栏顶部（`chrome.rs`）                        | `TitleBar`                                                        | 与导航和标签共用一行                                                   |
 | 侧栏会话列表          | 项目 / 会话侧栏（`sidebar.rs`）                | `sidebar::{Sidebar, SidebarMenu, SidebarMenuItem}`、`collapsible` | 行高 28、缩进、当前行底色需调样式；折叠项目计数徽标用 `Badge` 或 `Tag` |
 | 侧栏底部状态          | 连接状态 + 设置入口                            | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
 | 服务器指示            | 服务器切换（桌面端）                           | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 只有本地和一个远程，两项                                               |     |
-| 会话头部              | 会话标题 / 标签行（`main_tabs.rs`）            | `tab::{TabBar, Tab}`                                              | 标签行高度待对齐                                                       |
+| 会话头部              | 会话名称与预览标签（`chrome.rs`）              | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
 | 用户气泡              | 用户消息（`chat.rs`）                          | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 10、最大宽 570.5                                   |
 | 回复正文              | 回复 Markdown                                  | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
 | 思考折叠行            | 思考过程                                       | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
@@ -500,7 +491,7 @@ gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在�
 | 输入框                | 输入框（`chat.rs`）                            | `input::{Input, Textarea}`                                        | 圆角 10、composer_fill                                                 |
 | 模型按钮 + 对话框     | 模型选择                                       | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
 | 推理强度按钮 + 菜单   | 推理强度选择                                   | `Button`（ghost）+ `menu::PopupMenu`                              | 「Default」隐藏文字但占位                                              |
-| 右侧面板              | 文件 / 审批 / 记忆（`drawer.rs`）              | `resizable`、`tab::TabBar`、`list::ListItem`                      | 默认关闭；去掉「工具」标签                                             |
+| 右侧面板              | 会话面板（`drawer.rs`）                        | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
 | 设置外壳              | 设置（`settings.rs`）                          | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
 | 命令面板              | 搜索（`palette.rs`）                           | `command::Command`                                                | 无                                                                     |
 

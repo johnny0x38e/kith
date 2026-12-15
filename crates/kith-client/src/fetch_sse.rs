@@ -71,8 +71,8 @@ impl FetchSse {
     }
 
     /// Register a project directory on the kithd machine (`POST /v1/projects`).
-    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
-        self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await
+    pub async fn add_project(&self, path: &str, mode: crate::WorkMode) -> Result<Project, ClientError> {
+        self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path, "work_mode": mode }))).await
     }
 
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {

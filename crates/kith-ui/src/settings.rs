@@ -1,17 +1,19 @@
 use super::app::AppView;
-use super::chat::{mode_key, work_mode_key};
+use super::chat::mode_key;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::settings_config::{SETTINGS_TABS, SettingsTab, settings_project, updated_config};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::owner::{ConversationWidth, SandboxNetwork};
+use kith_protocol::owner::{ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
@@ -40,21 +42,12 @@ pub(super) struct SettingsPage {
     sandbox_network: SandboxNetwork,
 }
 
-const WORK_MODES: [kith_client::WorkMode; 2] = [kith_client::WorkMode::Coding, kith_client::WorkMode::Office];
-
 /// Three-state toggle buttons: on, off, and inherit the next layer.
 const TOGGLES: [(Option<bool>, &str); 3] = [
     (Some(true), "settings-plugin-enable"),
     (Some(false), "settings-plugin-disable"),
     (None, "settings-plugin-inherit"),
 ];
-
-fn project_default(
-    projects: &[kith_protocol::model::Project],
-    id: &kith_protocol::ids::ProjectId,
-) -> kith_client::WorkMode {
-    projects.iter().find(|project| &project.id == id).map(|project| project.default_work_mode).unwrap_or_default()
-}
 
 fn scope_key(scope: RuleScope) -> &'static str {
     match scope {
@@ -171,7 +164,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_none() {
+        let newly_opened = self.settings.is_none();
+        if newly_opened {
             self.init_settings_page(window, cx);
         }
         let current = self.current_session().map(|session| session.project_id.clone());
@@ -182,6 +176,9 @@ impl AppView {
             page.project_id = settings_project(&self.projects, requested, current.as_ref());
         }
         self.select_settings_tab(tab, cx);
+        if newly_opened {
+            self.settings_focus.focus(window, cx);
+        }
     }
 
     /// Switch tabs and load what the new tab lists.
@@ -190,6 +187,7 @@ impl AppView {
         page.tab = tab;
         match tab {
             SettingsTab::Memory => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMemory);
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
                     scope: kith_protocol::memory::MemoryScope::Global,
                     project: None,
@@ -330,15 +328,85 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn render_settings(
+    fn settings_modal_size(window: &Window) -> (f32, f32) {
+        let viewport = window.viewport_size();
+        let margin = tokens::SETTINGS_MODAL_MARGIN * 2.;
+        let width = (f32::from(viewport.width) - margin).clamp(0., tokens::SETTINGS_MODAL_WIDTH);
+        let height = (f32::from(viewport.height) - margin).clamp(0., tokens::SETTINGS_MODAL_MAX_HEIGHT);
+        (width, height)
+    }
+
+    pub(super) fn render_settings_modal(
         &self,
         page: &SettingsPage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let (width, height) = Self::settings_modal_size(window);
+        let backdrop =
+            div().id("settings-backdrop").test_support().absolute().inset_0().occlude().bg(theme.overlay).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if this.settings.is_some() {
+                        this.settings = None;
+                        cx.notify();
+                    }
+                }),
+            );
+        let narrow = width < tokens::SETTINGS_NARROW_BREAKPOINT;
+        let mut card = div()
+            .id("settings-modal")
+            .test_support()
+            .occlude()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_xl()
+            .overflow_hidden()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.settings.is_some() {
+                    this.settings = None;
+                    cx.notify();
+                }
+            }))
+            .child(self.render_settings(page, window, cx));
+        if !narrow {
+            card = card.child(
+                Button::new("settings-close-modal")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip(t("settings-close"))
+                    .absolute()
+                    .top(px(tokens::SPACE_2))
+                    .right(px(tokens::SPACE_3))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        let card = card.focus_trap("modal-focus-trap", &self.settings_focus);
+        v_flex()
+            .id("settings-layer")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .child(backdrop)
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_settings(&self, page: &SettingsPage, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let kit = theme.kit();
-        let narrow = window.viewport_size().width < px(tokens::SETTINGS_NARROW_BREAKPOINT);
+        let narrow = Self::settings_modal_size(window).0 < tokens::SETTINGS_NARROW_BREAKPOINT;
         let title = tab_label(page.tab);
         let tab_choices: Vec<SettingsChoice> = SETTINGS_TABS
             .iter()
@@ -355,7 +423,7 @@ impl AppView {
             .px(px(tokens::SETTINGS_CONTENT_INSET))
             .py(px(tokens::SPACE_6))
             .gap(px(tokens::SPACE_4))
-            .child(div().text_heading_1().child(title.clone()));
+            .child(div().id("settings-title").test_support().text_heading_1().child(title.clone()));
         if let Some(error) = page.error.as_ref() {
             content = content.child(div().text_ui().text_color(theme.danger_foreground).child(error.clone()));
         }
@@ -369,6 +437,8 @@ impl AppView {
             v_flex()
                 .size_full()
                 .min_h_0()
+                .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
+                .overflow_hidden()
                 .bg(theme.background)
                 .child(
                     h_flex()
@@ -409,18 +479,22 @@ impl AppView {
                                 })),
                         ),
                 )
-                .child(div().id("settings-scroll-narrow").flex_1().min_h_0().overflow_y_scroll().child(content))
+                .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll-narrow").child(content))
                 .into_any_element()
         } else {
             h_flex()
                 .size_full()
                 .min_h_0()
+                .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
+                .overflow_hidden()
                 .bg(theme.background)
                 .child(
                     v_flex()
                         .w(px(tokens::SETTINGS_RAIL_WIDTH))
                         .h_full()
                         .flex_none()
+                        .rounded_tl(px(tokens::SETTINGS_MODAL_RADIUS))
+                        .rounded_bl(px(tokens::SETTINGS_MODAL_RADIUS))
                         .bg(theme.sidebar)
                         .border_r_1()
                         .border_color(theme.border)
@@ -429,21 +503,28 @@ impl AppView {
                                 .h(px(tokens::TITLE_BAR_HEIGHT))
                                 .flex_none()
                                 .px(px(tokens::SPACE_4))
+                                .gap(px(tokens::SPACE_2))
                                 .items_center()
-                                .child(div().text_ui_medium().child(t("sidebar-settings"))),
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .size(px(tokens::ICON_SIZE_SMALL + 2.))
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(div().text_heading_1().child(t("sidebar-settings"))),
                         )
                         .child(
                             v_flex()
-                                .id("settings-nav")
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
+                                .id("settings-nav")
                                 .px(px(tokens::SPACE_2))
                                 .py(px(tokens::SPACE_1))
                                 .gap(px(tokens::SPACE_1))
                                 .children(SETTINGS_TABS.iter().copied().map(|(tab, key)| {
                                     h_flex()
                                         .id(("settings-nav", tab as usize))
+                                        .test_support()
                                         .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                                         .w_full()
                                         .items_center()
@@ -459,28 +540,9 @@ impl AppView {
                                         .on_click(cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx)))
                                         .into_any_element()
                                 })),
-                        )
-                        .child(
-                            div().flex_none().p(px(tokens::SPACE_2)).child(
-                                h_flex()
-                                    .id("settings-close")
-                                    .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                    .w_full()
-                                    .items_center()
-                                    .rounded(px(tokens::RADIUS_MD))
-                                    .px(px(tokens::SPACE_2))
-                                    .cursor_pointer()
-                                    .text_ui()
-                                    .hover(|this| this.bg(theme.sidebar_accent))
-                                    .child(t("settings-close"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings = None;
-                                        cx.notify();
-                                    })),
-                            ),
                         ),
                 )
-                .child(div().id("settings-scroll").flex_1().min_h_0().h_full().overflow_y_scroll().child(content))
+                .child(div().flex_1().min_h_0().h_full().overflow_y_scrollbar().id("settings-scroll").child(content))
                 .into_any_element()
         }
     }
@@ -497,13 +559,55 @@ impl AppView {
             SettingsTab::Model => self.model_cards(page, theme, kit, cx),
             SettingsTab::Permissions => self.permission_cards(page, theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
-            SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
+            SettingsTab::Memory => {
+                let mut cards = self.memory_cards(None, theme, kit, cx);
+                cards.push(settings_card(
+                    theme,
+                    kit,
+                    t("settings-memory-pending"),
+                    vec![self.pending_memory_rows(cx).into_any_element()],
+                ));
+                cards
+            }
             SettingsTab::Projects => self.project_cards(page, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
             SettingsTab::About => self.about_cards(page, theme, kit),
             #[cfg(feature = "gpui")]
             SettingsTab::Connection => vec![self.connection_panel(&page.connection, cx)],
         }
+    }
+
+    fn size_control(&self, code: bool, cx: &mut Context<Self>) -> AnyElement {
+        let display = self.owner_config.display;
+        let (id, current, range) = if code {
+            ("setting-code-size", display.code_font_size, DisplayPrefs::CODE_RANGE)
+        } else {
+            ("setting-ui-size", display.ui_font_size, DisplayPrefs::UI_RANGE)
+        };
+        let choices = range
+            .map(|value| {
+                choice(
+                    format!("{value} px"),
+                    current == value,
+                    cx.listener(move |this, _, _, cx| {
+                        if code {
+                            this.owner_config.display.code_font_size = value;
+                        } else {
+                            this.owner_config.display.ui_font_size = value;
+                        }
+                        crate::theme::apply_sizes(this.owner_config.display, cx);
+                        this.save_owner_config(false, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        h_flex()
+            .gap_3()
+            .items_center()
+            .child(if code { div().text_code(cx.theme()).child("Aa 01") } else { div().text_ui().child("Aa 01") })
+            .child(settings_choice_button(id, format!("{current} px"), choices))
+            .into_any_element()
     }
 
     fn general_cards(
@@ -565,6 +669,30 @@ impl AppView {
                 }),
             ),
         ];
+        let layout = self.owner_config.display.preview_layout;
+        let layout_label = |value| {
+            t(match value {
+                PreviewLayout::Full => "preview-full",
+                PreviewLayout::Split => "preview-split",
+            })
+        };
+        let layouts = [PreviewLayout::Full, PreviewLayout::Split]
+            .into_iter()
+            .map(|value| {
+                choice(
+                    layout_label(value),
+                    layout == value,
+                    cx.listener(move |this, _, _, cx| {
+                        this.owner_config.display.preview_layout = value;
+                        for tabs in this.tabs.values_mut() {
+                            tabs.layout = None;
+                        }
+                        this.save_owner_config(false, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
         let width = self.owner_config.conversation_width;
         let width_label = match width {
             ConversationWidth::Standard => t("settings-conversation-standard"),
@@ -633,6 +761,24 @@ impl AppView {
                     t("settings-color"),
                     None,
                     settings_choice_button("setting-color", color_label, colors),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-ui-size"),
+                    Some(t("settings-ui-size-hint")),
+                    self.size_control(false, cx),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-code-size"),
+                    Some(t("settings-code-size-hint")),
+                    self.size_control(true, cx),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-preview-layout"),
+                    Some(t("settings-preview-hint")),
+                    settings_choice_button("setting-preview", layout_label(layout), layouts),
                 ),
                 settings_row(
                     theme,
@@ -1285,6 +1431,101 @@ impl AppView {
         cards
     }
 
+    fn pending_memory_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut column = v_flex()
+            .gap(px(tokens::SPACE_2))
+            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("settings-memory-hint")));
+        if let Some(error) = &self.memory_error {
+            column = column.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
+        }
+        if self.pending_memories.is_empty() {
+            column = column.child(div().text_ui().child(t("memory-pending-empty")));
+        }
+        for (index, memory) in self.pending_memories.iter().enumerate() {
+            let id = memory.id.clone();
+            let content = memory.content.clone();
+            let editing = self.editing_memory.as_ref() == Some(&id);
+            let scope = match memory.scope {
+                kith_protocol::memory::MemoryScope::Global => t("memory-scope-global"),
+                kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
+            };
+            let mut card = v_flex()
+                .gap(px(tokens::SPACE_1))
+                .rounded(px(tokens::RADIUS_MD))
+                .border_1()
+                .border_color(theme.border)
+                .p(px(tokens::SPACE_2))
+                .child(div().text_ui_small().text_color(theme.muted_foreground).child(scope));
+            if editing {
+                let save_id = id.clone();
+                card = card.child(Input::new(&self.memory_edit)).child(
+                    h_flex()
+                        .gap(px(tokens::SPACE_1))
+                        .child(Button::new(("memory-save", index)).small().primary().label(t("memory-save")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let content = this.memory_edit.read(cx).value().trim().to_owned();
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
+                                    .is_err()
+                                {
+                                    this.memory_error = Some(t("settings-link-closed").to_string());
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(Button::new(("memory-cancel", index)).small().label(t("memory-cancel")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.editing_memory = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+            } else {
+                let confirm_id = id.clone();
+                let edit_id = id.clone();
+                let edit_content = content.clone();
+                let reject_id = id.clone();
+                card = card.child(div().text_ui().child(content)).child(
+                    h_flex()
+                        .gap(px(tokens::SPACE_1))
+                        .child(
+                            Button::new(("memory-confirm", index))
+                                .small()
+                                .primary()
+                                .label(t("memory-confirm"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
+                                        this.memory_error = Some(t("settings-link-closed").to_string());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(Button::new(("memory-edit", index)).small().label(t("memory-edit")).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.editing_memory = Some(edit_id.clone());
+                                this.memory_edit.update(cx, |state, cx| {
+                                    state.set_value(edit_content.clone(), window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(Button::new(("memory-reject", index)).small().label(t("memory-reject")).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
+                                    this.memory_error = Some(t("settings-link-closed").to_string());
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+            column = column.child(card);
+        }
+        column
+    }
+
     fn memory_cards(
         &self,
         project: Option<kith_protocol::ids::ProjectId>,
@@ -1435,7 +1676,7 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mode = self.current_session().map(|session| session.work_mode);
+        let mode = Some(self.workspace);
         let mut rows = Vec::new();
         for (index, plugin) in self.plugins.iter().enumerate() {
             if plugin.id == kith_protocol::plugins::MEMORY {
@@ -1616,49 +1857,6 @@ impl AppView {
             return vec![settings_card(theme, kit, t("settings-tab-projects"), rows)];
         };
         let session_here = self.current_session().filter(|session| session.project_id == project_id).cloned();
-        if let Some(session) = &session_here {
-            let choices = WORK_MODES
-                .into_iter()
-                .map(|mode| {
-                    let id = session.id.clone();
-                    choice(
-                        t(work_mode_key(mode)),
-                        session.work_mode == mode,
-                        cx.listener(move |this, _, _, cx| this.send_work_mode(id.clone(), mode, cx)),
-                    )
-                })
-                .collect();
-            rows.push(settings_row(
-                theme,
-                t("settings-work-mode"),
-                None,
-                settings_choice_button("setting-session-work-mode", t(work_mode_key(session.work_mode)), choices),
-            ));
-        }
-        let default_mode = project_default(&self.projects, &project_id);
-        let work_choices = WORK_MODES
-            .into_iter()
-            .map(|mode| {
-                let id = project.id.clone();
-                choice(
-                    t(work_mode_key(mode)),
-                    default_mode == mode,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.cmd_tx.unbounded_send(UiCmd::SetProjectWorkMode { project: id.clone(), mode }).is_err()
-                        {
-                            this.link = t("settings-link-closed").to_string();
-                            cx.notify();
-                        }
-                    }),
-                )
-            })
-            .collect();
-        rows.push(settings_row(
-            theme,
-            t("settings-project-work-mode"),
-            None,
-            settings_choice_button("setting-project-work-mode", t(work_mode_key(default_mode)), work_choices),
-        ));
         let sandbox_choices = TOGGLES
             .into_iter()
             .map(|(value, key)| {
@@ -1894,13 +2092,7 @@ pub(super) fn settings_row(
                 .gap(px(tokens::SPACE_1))
                 .child(div().text_ui_medium().child(title.into()))
                 .when_some(description, |column, description| {
-                    column.child(
-                        div()
-                            .text_ui()
-                            .line_height(px(tokens::SETTINGS_ROW_DESC_LINE_HEIGHT))
-                            .text_color(theme.muted_foreground)
-                            .child(description),
-                    )
+                    column.child(div().text_ui().text_color(theme.muted_foreground).child(description))
                 }),
         )
         .child(div().flex_none().child(control))
@@ -1939,12 +2131,12 @@ fn status_label(value: Option<bool>) -> SharedString {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::SETTINGS_TABS;
+    use super::{SETTINGS_TABS, SettingsTab, tokens};
     use crate::app::AppView;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
 
     #[gpui::test]
     fn every_settings_tab_renders(cx: &mut TestAppContext) {
@@ -1964,6 +2156,62 @@ mod tests {
                 app.update(cx, |view, cx| view.open_settings_at(*tab, None, window, cx));
                 window.render_frame(cx);
             }
+        });
+    }
+
+    #[gpui::test]
+    fn settings_modal_stays_centered_and_closes_from_the_main_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+
+            let layer = window.find("settings-layer").bounds();
+            let modal = window.find("modal-focus-trap").bounds();
+            assert!((f32::from(modal.center().x) - f32::from(layer.center().x)).abs() <= 1.);
+            assert!((f32::from(modal.center().y) - f32::from(layer.center().y)).abs() <= 1.);
+            assert!(f32::from(modal.size.width) <= tokens::SETTINGS_MODAL_WIDTH);
+            assert!(f32::from(modal.size.height) <= tokens::SETTINGS_MODAL_MAX_HEIGHT);
+            assert!(window.try_find("navigation-bar").is_some());
+
+            window.click("settings-title", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.is_some());
+            window.click(("settings-nav", SettingsTab::Model as usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Model));
+            let before = window.find("settings-title").bounds().top();
+            window.scroll("settings-title", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("settings-title").expect("settings title").bounds().top() < before);
+
+            window.click_at("settings-backdrop", point(px(8.), px(8.)), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.is_none());
+            assert!(window.try_find("modal-focus-trap").is_none());
+            assert!(window.try_find("navigation-bar").is_some());
+
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            window.click("settings-close-modal", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.is_none());
+
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.is_none());
         });
     }
 }

@@ -1,6 +1,5 @@
 use super::app::AppView;
 use super::i18n::t;
-use super::live::session_label;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -10,62 +9,129 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Role};
+use kith_protocol::owner::PreviewLayout;
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 
 impl AppView {
+    fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.link.is_empty() {
+            return None;
+        }
+        let color = if self.link_is_error() { cx.theme().danger_foreground } else { cx.theme().muted_foreground };
+        Some(
+            div()
+                .flex_none()
+                .px(px(tokens::SPACE_4))
+                .py(px(tokens::SPACE_1))
+                .text_ui_small()
+                .text_color(color)
+                .child(self.link.clone())
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let link = self.link.clone();
-        let show_link = !link.is_empty();
         let mut column = v_flex().size_full().min_w_0();
-        if show_link {
-            let color = if self.link_is_error() { cx.theme().danger_foreground } else { cx.theme().muted_foreground };
-            column = column.child(
-                div()
-                    .flex_none()
-                    .px(px(tokens::SPACE_4))
-                    .py(px(tokens::SPACE_1))
-                    .text_ui_small()
-                    .text_color(color)
-                    .child(link),
-            );
-        }
-        if self.current.is_some() {
-            let session = self.current_session().cloned();
-            let mut controls = h_flex().gap(px(tokens::SPACE_1)).items_center();
-            if let Some(session) = &session {
-                controls = controls.child(Tag::secondary().small().child(t(mode_key(session.permission_mode)))).child(
-                    Button::new("work-mode")
-                        .ghost()
-                        .small()
-                        .label(t(work_mode_key(session.work_mode)))
-                        .tooltip(t("toolbar-work-mode"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_work_mode(cx))),
-                );
+        if self.current.is_none() {
+            if let Some(link) = self.link_notice(cx) {
+                column = column.child(link);
             }
-            column = column.child(
-                h_flex()
-                    .flex_none()
-                    .h(px(tokens::TAB_BAR_HEIGHT))
-                    .px(px(tokens::SPACE_2))
-                    .gap(px(tokens::SPACE_2))
+            let empty = self.projects.is_empty();
+            return column.child(
+                v_flex()
+                    .flex_1()
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(self.render_tab_bar(cx)))
-                    .child(controls),
+                    .justify_center()
+                    .gap_3()
+                    .child(div().text_color(cx.theme().muted_foreground).child(t(work_mode_key(self.workspace))))
+                    .child(
+                        Button::new("workspace-start")
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .label(t(if empty { "sidebar-add-project" } else { "sidebar-new-session" }))
+                            .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx))),
+                    ),
             );
         }
-        match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
-            Some(kind) => column.child(div().flex_1().min_h_0().child(self.render_tab_content(&kind, window, cx))),
-            None => column.child(self.render_conversation(window, cx)).child(self.render_composer(window, cx)),
+
+        let Some(kind) = self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() else {
+            if let Some(link) = self.link_notice(cx) {
+                column = column.child(link);
+            }
+            return column.child(
+                v_flex()
+                    .id("conversation-pane")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.render_chat_content(window, cx)),
+            );
+        };
+        let preview = self.render_tab_content(&kind, window, cx);
+        if !self.split_preview() {
+            if let Some(link) = self.link_notice(cx) {
+                column = column.child(link);
+            }
+            return column.child(preview);
         }
+
+        let drawer_open = self.drawer_open;
+        let mut conversation = v_flex()
+            .id("conversation-pane")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(self.conversation_bar(window, cx));
+        if let Some(link) = self.link_notice(cx) {
+            conversation = conversation.child(link);
+        }
+        conversation =
+            conversation.child(div().flex_1().min_h_0().min_w_0().child(self.render_chat_content(window, cx)));
+        let theme = cx.theme().clone();
+        let preview = v_flex()
+            .id("preview-pane")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(theme.background)
+            .child(self.preview_bar(window, drawer_open, cx))
+            .child(div().flex_1().min_h_0().min_w_0().child(preview));
+        column.child(
+            div().flex_1().min_h_0().child(
+                h_resizable("conversation-preview")
+                    .child(resizable_panel().size_range(px(240.)..px(4000.)).child(conversation))
+                    .child(resizable_panel().size_range(px(180.)..px(4000.)).child(preview)),
+            ),
+        )
+    }
+
+    fn render_chat_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(self.render_conversation(window, cx))
+            .child(self.render_composer(window, cx))
+    }
+
+    pub(super) fn split_preview(&self) -> bool {
+        self.preview_layout() == PreviewLayout::Split && self.current_tabs().is_some_and(|tabs| tabs.visible)
     }
 
     /// Every tool call in the conversation: a 28 pt trigger row, with edit and write drawn as a
@@ -145,14 +211,14 @@ impl AppView {
                 .border_l_1()
                 .border_color(theme.border)
                 .child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-input")))
-                .child(div().text_code().text_color(theme.muted_foreground).child(format!("{:#}", line.input)));
+                .child(div().text_code(&theme).text_color(theme.muted_foreground).child(format!("{:#}", line.input)));
             if let Some(output) = &line.output {
                 body = body.child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-output"))).child(
                     div()
                         .id(("tool-output", tool_ix))
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
-                        .text_code()
+                        .text_code(&theme)
                         .text_color(if line.error { theme.danger_foreground } else { theme.muted_foreground })
                         .child(output.clone()),
                 );
@@ -284,55 +350,12 @@ impl AppView {
                 }
                 None => {
                     card = card.child(div().px(px(tokens::SPACE_2)).pb(px(tokens::SPACE_2)).child(
-                        div().text_code().text_color(theme.muted_foreground).child(format!("{:#}", line.input)),
+                        div().text_code(&theme).text_color(theme.muted_foreground).child(format!("{:#}", line.input)),
                     ));
                 }
             }
         }
         Some(card.into_any_element())
-    }
-
-    pub(super) fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = if self.settings.is_some() {
-            t("sidebar-settings").to_string()
-        } else if self.session_actions.is_some() {
-            t("session-actions").to_string()
-        } else {
-            self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string())
-        };
-        let drawer_open = self.drawer_open;
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px(px(tokens::SPACE_2))
-            .gap(px(tokens::SPACE_2))
-            .items_center()
-            .child(
-                Button::new("sidebar-toggle")
-                    .ghost()
-                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                    .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                    .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                    .selected(self.sidebar_open)
-                    .icon(if self.sidebar_open { IconName::PanelLeftClose } else { IconName::PanelLeftOpen })
-                    .tooltip(if self.sidebar_open { t("toolbar-sidebar-hide") } else { t("toolbar-sidebar-show") })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-            )
-            .child(div().flex_1().min_w_0().truncate().text_ui_medium().child(title))
-            .when(self.settings.is_none(), |bar| {
-                bar.child(
-                    Button::new("drawer")
-                        .ghost()
-                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                        .selected(drawer_open)
-                        .icon(if drawer_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
-                        .tooltip(if drawer_open { t("toolbar-drawer-hide") } else { t("toolbar-drawer-show") })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx))),
-                )
-            })
     }
 
     fn render_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -368,7 +391,7 @@ impl AppView {
         let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
         let notice = self.transcript.notice.clone();
-        let narrow = window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
+        let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let mut column = v_flex().w_full().min_w_0().pt(px(tokens::CONVERSATION_TOP_PAD)).gap(px(tokens::RHYTHM_S));
         if self.conversation_full() {
@@ -458,6 +481,27 @@ impl AppView {
             column = column.child(div().text_ui().text_color(theme.danger_foreground).child(notice));
         }
 
+        if self.transcript.messages.is_empty()
+            && self.outgoing.is_empty()
+            && !show_draft
+            && self.transcript.notice.is_empty()
+            && self.transcript.prompts.is_empty()
+            && self.transcript.thinking.is_empty()
+            && !self.run_status.is_running()
+        {
+            let key = match self.workspace {
+                kith_client::WorkMode::Coding => "workspace-welcome-coding",
+                kith_client::WorkMode::Office => "workspace-welcome-office",
+            };
+            column = column.child(
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .pt(px(88.))
+                    .child(div().text_ui_medium().text_color(theme.muted_foreground).child(t("app-name")))
+                    .child(div().text_heading_1().child(t(key))),
+            );
+        }
         if std::mem::take(&mut self.stick_bottom) {
             self.chat_scroll.scroll_to_bottom();
             cx.notify();
@@ -591,13 +635,22 @@ impl AppView {
             .and_then(|option| option.models.iter().find(|item| item.id == model))
             .and_then(|item| item.display_name.clone())
             .unwrap_or_else(|| model.to_string());
+        let compact = self.split_preview() || self.owner_config.display.ui_font_size > 16;
         let label = h_flex()
             .items_center()
             .gap(px(tokens::SPACE_1))
             .text_ui()
-            .child(div().text_color(kit.text_faint).child(provider_label(provider)))
-            .child(div().text_color(kit.text_faint).child("/"))
-            .child(div().text_color(theme.muted_foreground).child(display))
+            .when(!compact, |row| {
+                row.child(div().text_color(kit.text_faint).child(provider_label(provider)))
+                    .child(div().text_color(kit.text_faint).child("/"))
+            })
+            .child(
+                div()
+                    .max_w(px(if compact { 76. } else { 126. }))
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(display),
+            )
             .child(Icon::new(IconName::ChevronDown).size(px(tokens::SPACE_4)).text_color(theme.muted_foreground));
         Some(
             Button::new("choose-model")
@@ -714,7 +767,7 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let full = self.conversation_full();
-        let narrow = window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
+        let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let status = self.render_run_status(cx);
@@ -722,44 +775,65 @@ impl AppView {
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let mut above = h_flex()
             .w_full()
-            .pb(px(tokens::SPACE_1))
+            .pb(px(tokens::SPACE_2))
             .gap(px(tokens::SPACE_2))
+            .flex_wrap()
             .items_center()
+            .children(self.current_session().map(|session| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(tokens::RADIUS_MD))
+                    .bg(kit.layer_02)
+                    .text_ui_small()
+                    .text_color(theme.muted_foreground)
+                    .child(t(mode_key(session.permission_mode)))
+            }))
             .children(status)
             .child(div().flex_1())
             .children(hint);
         if !full {
             above = above.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
         }
-        let toolbar = h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(tokens::SPACE_1))
-            .child(
-                Button::new("attach")
-                    .ghost()
-                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                    .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                    .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                    .icon(IconName::Plus)
-                    .tooltip(t("chat-attach")),
-            )
-            .children(self.model_trigger(&model, cx))
-            .children(self.effort_trigger(&model, cx))
-            .child(div().flex_1())
-            .child(self.send_or_stop(cx));
+        let stacked = narrow
+            || self.owner_config.display.ui_font_size > 16
+            || self.drawer_open
+            || self.composer.read(cx).value().contains('\n');
+        let editor = div().min_w_0().when(stacked, |row| row.w_full()).when(!stacked, |row| row.flex_1()).child(
+            Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
+        );
+        let mut editor = Some(editor);
         let mut input = v_flex()
             .w_full()
-            .gap(px(tokens::SPACE_1))
-            .p(px(tokens::SPACE_2))
+            .children(if stacked { editor.take() } else { None })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1))
+                    .when(stacked, |row| row.flex_wrap())
+                    .child(
+                        Button::new("attach")
+                            .ghost()
+                            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                            .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                            .icon(IconName::Plus)
+                            .tooltip(t("chat-attach")),
+                    )
+                    .children(editor)
+                    .when(stacked, |row| row.child(div().flex_1()))
+                    .children(self.model_trigger(&model, cx))
+                    .children(self.effort_trigger(&model, cx))
+                    .child(self.send_or_stop(cx)),
+            )
+            .p(px(tokens::SPACE_1))
             .rounded(px(tokens::COMPOSER_RADIUS))
             .border_1()
             .border_color(if focused { theme.ring } else { theme.border })
             .bg(kit.composer_fill)
-            .child(
-                Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
-            )
-            .child(toolbar);
+            .shadow_sm();
         if !full {
             input = input.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
         }
@@ -778,7 +852,7 @@ impl AppView {
             }))
             .child(above)
             .child(input);
-        if full {
+        if full || narrow {
             frame = frame.px(px(side - tokens::COMPOSER_DOCK_SIDE));
         }
         frame
@@ -814,12 +888,14 @@ struct EffortChoices {
 }
 
 fn reply_style(kit: &KithTokens) -> TextViewStyle {
+    let scale = kit.ui_scale;
     TextViewStyle::default()
-        .heading_font_size(|level, _| match level {
-            1 => px(tokens::HEADING_1_SIZE),
-            2 => px(tokens::HEADING_2_SIZE),
-            3 => px(tokens::HEADING_3_SIZE),
-            _ => px(tokens::BODY_SIZE),
+        .code_block(StyleRefinement::default().text_size(kit.code_size).line_height(kit.code_size * 1.55))
+        .heading_font_size(move |level, _| match level {
+            1 => px(tokens::HEADING_1_SIZE * scale),
+            2 => px(tokens::HEADING_2_SIZE * scale),
+            3 => px(tokens::HEADING_3_SIZE * scale),
+            _ => px(tokens::BODY_SIZE * scale),
         })
         .inline_code(HighlightStyle { background_color: Some(kit.inline_code_background), ..Default::default() })
 }

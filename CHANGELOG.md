@@ -11,6 +11,26 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Settings opens as a centered modal over the current window with rounded corners and visible scrollbars. Click the dimmed main window or press Esc to close it while the interface stays in place.
+- The sidebar controls, session title, previews and side panel tabs share one top row with 8 px of breathing room above and below. Full previews share the session title bar; split previews give each pane its own header. Click the session title to return to chat without closing previews.
+- Set interface and code sizes separately (14 px and 13 px by default). Open content in full view or beside the conversation, drag to resize, and click the session title to return to chat.
+- Only previews use tabs. The side panel now opens directly to Files, Changes, Tasks, Terminal (placeholder) and Artifacts. Review pending memories in Settings.
+- Switch between Coding and Office with the pill control above New session. Each workspace has its own projects, conversations and draft. Switching keeps running tasks active.
+- Project names in the sidebar are lighter than session titles. A project's New session and More buttons appear when the row is hovered, and project settings lives in the More menu. The connection status at the bottom of the sidebar is left-aligned.
+- The composer fits on one line and expands for multiline messages and narrow windows.
+
+### 简体中文
+
+- 设置改为当前主窗口居中的圆角弹窗，滚动时显示滚动条。点击遮罩后的主界面或按 Esc 即可关闭，底层界面保持在原位。
+- 侧栏工具、会话名称、预览标签和右侧面板标签共用顶部一行，上下各留 8px 间距。完整预览与会话名称共用标签栏，半屏预览由左右分栏各自显示顶部栏。点击会话名称返回对话，已打开的标签仍可直接切换。
+- 界面字号和代码字号可分别设置，默认 14 px 和 13 px。内容可完整打开或与对话并排显示，分隔线可拖动。点击会话标题返回对话。
+- 只有预览内容使用标签页。右侧面板顶部直接显示文件、变更、任务、终端（占位）和成果。待确认的记忆移到设置。
+- 侧栏「新建会话」上方用胶囊形控件切换「编码」和「办公」。两个工作区分别显示项目和会话，各自保留输入草稿。切换时，正在执行的任务继续运行。
+- 侧栏项目名称比会话标题更浅；悬停项目行时才显示「新建会话」和「更多」按钮，项目设置收进「更多」菜单。侧栏底部的连接状态左对齐。
+- 输入框默认单行显示，在窄窗口和输入多行内容时展开。
+
 ## [v0.1.0-alpha.3] - 2026-12-15
 
 ### English

@@ -15,7 +15,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
 use gpui_kit::*;
-use kith_client::SessionSummary;
+use kith_client::{SessionSummary, WorkMode};
 use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
@@ -35,7 +35,21 @@ pub(super) struct CachedToolDiff {
     pub line_count: usize,
 }
 
+#[derive(Default)]
+struct InactiveWorkspace {
+    projects: Vec<Project>,
+    sessions: Vec<SessionSummary>,
+    current: Option<SessionId>,
+    draft: String,
+    drawer_open: bool,
+    drawer_tab: usize,
+    scroll: ScrollHandle,
+}
+
 pub struct AppView {
+    pub(super) workspace: WorkMode,
+    inactive: InactiveWorkspace,
+    initialized: bool,
     _updates: Task<()>,
     #[cfg(feature = "gpui")]
     pub(super) server: super::connection::Server,
@@ -48,6 +62,8 @@ pub struct AppView {
     pub(super) file_tree_scroll: UniformListScrollHandle,
     pub(super) composer: Entity<TextareaState>,
     pub(super) chat_scroll: ScrollHandle,
+    pub(super) preview_scroll: ScrollHandle,
+    pub(super) drawer_scroll: ScrollHandle,
     /// Scroll the conversation to its end on the next render.
     pub(super) stick_bottom: bool,
     pub(super) link: String,
@@ -98,6 +114,7 @@ pub struct AppView {
     pub(super) thinking_secs: HashMap<usize, u64>,
     epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
+    pub(super) settings_focus: FocusHandle,
     pub(super) session_actions: Option<super::session_actions::SessionActionsPage>,
     pub(super) cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
@@ -116,7 +133,11 @@ impl AppView {
     ) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
         let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
+        let settings_focus = cx.focus_handle();
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
             if let InputEvent::PressEnter { secondary: false, .. } = event {
                 this.send_message(window, cx);
             }
@@ -154,6 +175,7 @@ impl AppView {
             let _ = theme_view.update(cx, |this, cx| {
                 if this.theme_env.is_none() && this.owner_config.color_mode == ColorMode::System {
                     super::apply_theme(mode, None, cx, false);
+                    super::theme::apply_sizes(this.owner_config.display, cx);
                 }
             });
         });
@@ -178,8 +200,13 @@ impl AppView {
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
             chat_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            drawer_scroll: ScrollHandle::new(),
             stick_bottom: true,
             link: t("link-connecting").to_string(),
+            workspace: WorkMode::Coding,
+            inactive: InactiveWorkspace::default(),
+            initialized: false,
             sessions: Vec::new(),
             projects: Vec::new(),
             collapsed_projects: HashSet::new(),
@@ -214,6 +241,7 @@ impl AppView {
             thinking_open: HashSet::new(),
             thinking_secs: HashMap::new(),
             settings: None,
+            settings_focus,
             session_actions: None,
             epoch: 0,
             cmd_tx,
@@ -244,6 +272,7 @@ impl AppView {
             }
         };
         super::apply_theme(mode, Some(window), cx, lock);
+        super::theme::apply_sizes(self.owner_config.display, cx);
     }
 
     pub(super) fn set_color_mode(&mut self, mode: ColorMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,21 +282,52 @@ impl AppView {
         self.save_owner_config(false, cx);
     }
 
-    /// Switch the current session between coding and office mode; the next turn uses it (K-158).
-    pub(super) fn toggle_work_mode(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.current_session() else { return };
-        let mode = match session.work_mode {
-            kith_client::WorkMode::Coding => kith_client::WorkMode::Office,
-            kith_client::WorkMode::Office => kith_client::WorkMode::Coding,
-        };
-        self.send_work_mode(session.id.clone(), mode, cx);
+    pub(super) fn switch_workspace(&mut self, mode: WorkMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.workspace {
+            return;
+        }
+        self.workspace = mode;
+        self.initialized = true;
+        let previous = &mut self.inactive;
+        std::mem::swap(&mut self.projects, &mut previous.projects);
+        std::mem::swap(&mut self.sessions, &mut previous.sessions);
+        std::mem::swap(&mut self.drawer_open, &mut previous.drawer_open);
+        std::mem::swap(&mut self.drawer_tab, &mut previous.drawer_tab);
+        std::mem::swap(&mut self.chat_scroll, &mut previous.scroll);
+        let resume = std::mem::replace(&mut previous.current, self.current.take());
+        let draft = std::mem::replace(&mut previous.draft, self.composer.read(cx).value().to_string());
+        self.composer.update(cx, |state, cx| state.set_value(&draft, window, cx));
+        self.drawer_scroll.scroll_to_item(self.drawer_tab);
+        self.settings = None;
+        self.session_actions = None;
+        self.approval = None;
+        self.question = None;
+        self.plugins.clear();
+        self.extensions = Default::default();
+        self.pending_memories.clear();
+        self.listed_memories.clear();
+        self.editing_memory = None;
+        self.current_usage = Default::default();
+        self.current_project_usage = Default::default();
+        self.run_status = Default::default();
+        self.link.clear();
+        self.file_tree.set_root(None);
+        if let Some(id) = resume
+            .filter(|id| self.sessions.iter().any(|s| &s.id == id))
+            .or_else(|| self.sessions.first().map(|s| s.id.clone()))
+        {
+            self.open_session(id, cx);
+            self.stick_bottom = false;
+        } else {
+            self.reset_transcript(cx);
+            self.epoch = self.epoch.saturating_add(1);
+            let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
+        }
+        cx.notify();
     }
 
-    pub(super) fn send_work_mode(&mut self, id: SessionId, mode: kith_client::WorkMode, cx: &mut Context<Self>) {
-        if self.cmd_tx.unbounded_send(UiCmd::SetWorkMode { id, mode }).is_err() {
-            self.link = t("settings-link-closed").to_string();
-            cx.notify();
-        }
+    pub(super) fn other_waiting(&self) -> bool {
+        self.inactive.sessions.iter().any(|s| s.status == "waiting_permission")
     }
 
     /// Reload plugin toggle rows for the current session's project and work mode.
@@ -279,17 +339,20 @@ impl AppView {
     pub(super) fn plugin_scope(&self) -> (Option<kith_protocol::ids::ProjectId>, Option<kith_client::WorkMode>) {
         match self.current_session() {
             Some(session) => (Some(session.project_id.clone()), Some(session.work_mode)),
-            None => (None, None),
+            None => (None, Some(self.workspace)),
         }
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.reveal_tab();
         cx.notify();
     }
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
         self.drawer_open = !self.drawer_open;
+        self.drawer_scroll.scroll_to_item(self.drawer_tab);
+        self.reveal_tab();
         cx.notify();
     }
 
@@ -308,6 +371,7 @@ impl AppView {
         self.settings = None;
         self.drawer_open = true;
         self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
+        self.drawer_scroll.scroll_to_item(self.drawer_tab);
         self.sync_file_tree_from_session();
         cx.notify();
     }
@@ -330,6 +394,9 @@ impl AppView {
     }
 
     pub(super) fn reference_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_layout() == kith_protocol::owner::PreviewLayout::Full {
+            self.show_conversation(cx);
+        }
         self.composer.update(cx, |state, cx| {
             let existing = state.value();
             let cursor = state.cursor();
@@ -365,6 +432,7 @@ impl AppView {
         }
         self.epoch = self.epoch.saturating_add(1);
         self.current = Some(id.clone());
+        self.reveal_tab();
         self.reset_transcript(cx);
         if self.file_tree.remote {
             self.file_tree.set_root(None);
@@ -378,11 +446,17 @@ impl AppView {
         let project = self
             .current_session()
             .and_then(|session| self.projects.iter().find(|p| p.id == session.project_id))
+            .or_else(|| self.projects.first())
             .cloned();
         self.new_session_for_project(project, cx);
     }
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
+        if project.as_ref().is_none_or(|p| p.default_work_mode != self.workspace) {
+            self.link = t("sidebar-add-project").to_string();
+            cx.notify();
+            return;
+        }
         self.settings = None;
         self.session_actions = None;
         self.epoch = self.epoch.saturating_add(1);
@@ -514,6 +588,9 @@ impl AppView {
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
@@ -523,24 +600,26 @@ impl AppView {
     }
 
     pub(super) fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
         if text.trim().is_empty() {
             return;
         }
         self.outgoing.push(text.clone());
-        let _ = self.cmd_tx.unbounded_send(UiCmd::Send(text));
+        let _ = self.cmd_tx.unbounded_send(UiCmd::Send(id, text));
         self.stick_bottom = true;
         cx.notify();
     }
 
     pub(super) fn prefill_composer(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
-        self.session_actions = None;
+        self.show_conversation(cx);
         self.composer.update(cx, |state, cx| state.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    fn apply_update(&mut self, epoch: u64, update: UiUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_update(&mut self, epoch: u64, update: UiUpdate, window: &mut Window, cx: &mut Context<Self>) {
         if epoch != self.epoch {
             return;
         }
@@ -578,15 +657,7 @@ impl AppView {
                 self.link.clear();
             }
             UiUpdate::Link(message) => self.link = message,
-            UiUpdate::WorkMode(result) => {
-                if let Some(row) = self.sessions.iter_mut().find(|row| row.id == result.session_id) {
-                    row.work_mode = result.work_mode;
-                }
-                self.link.clear();
-                if self.settings.is_some() {
-                    self.refresh_plugins();
-                }
-            }
+            UiUpdate::Created(id) => self.current = Some(id),
             UiUpdate::Project(project) => {
                 if let Some(row) = self.projects.iter_mut().find(|row| row.id == project.id) {
                     *row = project;
@@ -594,7 +665,8 @@ impl AppView {
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Projects(projects) => {
-                self.projects = projects;
+                (self.projects, self.inactive.projects) =
+                    projects.into_iter().partition(|p| p.default_work_mode == self.workspace);
                 let current = self.current_session().map(|session| session.project_id.clone());
                 if let Some(page) = &mut self.settings
                     && page.project_id.is_none()
@@ -694,6 +766,11 @@ impl AppView {
                 if self.current.as_ref() == Some(&id) {
                     self.current = None;
                     self.session_actions = None;
+                    self.reset_transcript(cx);
+                    self.file_tree.set_root(None);
+                    if let Some(next) = self.sessions.iter().find(|s| s.id != id) {
+                        self.open_session(next.id.clone(), cx);
+                    }
                 }
             }
             UiUpdate::Checkpoints(checkpoints) => {
@@ -727,7 +804,9 @@ impl AppView {
                 }
             },
             UiUpdate::Extensions(extensions) => {
-                self.extensions = extensions;
+                if self.current.is_some() {
+                    self.extensions = extensions;
+                }
             }
             UiUpdate::ScopedMemories(memories) => self.listed_memories = memories,
             UiUpdate::Version(result) => {
@@ -736,6 +815,9 @@ impl AppView {
                 }
             }
             UiUpdate::Memories(memories) => {
+                if self.current.is_none() {
+                    return;
+                }
                 if let Some(id) = &self.editing_memory
                     && !memories.iter().any(|memory| &memory.id == id)
                 {
@@ -786,13 +868,29 @@ impl AppView {
                 }
             },
             UiUpdate::Sessions(rows) => {
-                if self.current.is_none() {
-                    self.current = rows.first().map(|session| session.id.clone());
+                if !self.initialized
+                    && let Some(first) = rows.first()
+                {
+                    self.initialized = true;
+                    self.current = Some(first.id.clone());
+                    if first.work_mode != self.workspace {
+                        self.workspace = first.work_mode;
+                        std::mem::swap(&mut self.projects, &mut self.inactive.projects);
+                    }
                 }
-                self.sessions = rows;
+                (self.sessions, self.inactive.sessions) = rows.into_iter().partition(|s| s.work_mode == self.workspace);
+                if let Some(id) = &self.current
+                    && self.inactive.sessions.iter().any(|s| &s.id == id)
+                {
+                    self.current = None;
+                    self.reset_transcript(cx);
+                }
                 self.sync_file_tree_from_session();
             }
             UiUpdate::Snapshot(snap) => {
+                if snap.work_mode != self.workspace || (self.initialized && self.current.as_ref() != Some(&snap.id)) {
+                    return;
+                }
                 self.current = Some(snap.id.clone());
                 if let Some(row) = self.sessions.iter_mut().find(|session| session.id == snap.id) {
                     row.model.clone_from(&snap.model);
@@ -890,20 +988,16 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let drawer_open = self.drawer_open && self.settings.is_none();
-        let center = match &self.settings {
-            Some(page) => self.render_settings(page, window, cx),
-            None => match &self.session_actions {
-                Some(page) => self.render_session_actions(page, cx),
-                None => self.render_main(window, cx).into_any_element(),
-            },
+        let drawer_open = self.drawer_open;
+        let split_preview = self.session_actions.is_none() && self.split_preview();
+        let navigation = self.navigation_bar(window, cx);
+        let toolbar = (!split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
+        let center = match &self.session_actions {
+            Some(page) => self.render_session_actions(page, cx),
+            None => self.render_main(window, cx).into_any_element(),
         };
-        v_flex()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(super::title_bar().child(self.render_toolbar(cx)))
-            .child(
+        let mut root =
+            v_flex().relative().size_full().bg(theme.background).text_sm().text_color(theme.foreground).child(
                 div().flex_1().min_h_0().child(
                     h_resizable("main-split")
                         .child(
@@ -912,18 +1006,34 @@ impl Render for AppView {
                                 .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
                                 .fixed()
                                 .visible(self.sidebar_open)
-                                .child(self.render_sidebar(cx)),
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .bg(theme.sidebar)
+                                        .child(navigation)
+                                        .child(div().flex_1().min_h_0().child(self.render_sidebar(cx))),
+                                ),
                         )
-                        .child(resizable_panel().size_range(px(420.)..px(4000.)).child(center))
+                        .child(resizable_panel().size_range(px(420.)..px(4000.)).child({
+                            let mut workspace = v_flex().size_full().min_w_0();
+                            if let Some(toolbar) = toolbar {
+                                workspace = workspace.child(toolbar);
+                            }
+                            workspace.child(div().flex_1().min_h_0().min_w_0().child(center))
+                        }))
                         .child(
                             resizable_panel()
                                 .size(px(tokens::DRAWER_WIDTH))
                                 .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
                                 .fixed()
                                 .visible(drawer_open)
-                                .child(self.render_drawer(cx)),
+                                .child(self.render_drawer(window, cx)),
                         ),
                 ),
-            )
+            );
+        if let Some(page) = self.settings.as_ref() {
+            root = root.child(self.render_settings_modal(page, window, cx));
+        }
+        root
     }
 }

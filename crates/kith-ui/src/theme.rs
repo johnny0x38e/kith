@@ -16,6 +16,14 @@ const THEME_JSON: &str = include_str!("../assets/theme/kith.json");
 pub const LIGHT_THEME_NAME: &str = "Kith Light";
 pub const DARK_THEME_NAME: &str = "Kith Dark";
 
+pub(super) fn apply_sizes(prefs: kith_protocol::owner::DisplayPrefs, cx: &mut App) {
+    let scale = f32::from(prefs.ui_font_size) / tokens::UI_SIZE;
+    Theme::update(cx, |theme| {
+        theme.font_size = gpui_kit::px(tokens::BASE_REM * scale);
+        theme.mono_font_size = gpui_kit::px(f32::from(prefs.code_font_size) / scale);
+    });
+}
+
 /// Register bundled fonts and install the Kith themes. Follows `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     register_fonts(cx);
@@ -70,7 +78,7 @@ mod tests {
 
         assert_eq!(light.name.as_ref(), LIGHT_THEME_NAME);
         assert_eq!(dark.name.as_ref(), DARK_THEME_NAME);
-        assert_eq!(light.colors.background.as_deref(), Some("#ffffff"));
+        assert_eq!(light.colors.background.as_deref(), Some("#f8f8f8"));
         assert_eq!(dark.colors.background.as_deref(), Some("#161616"));
         assert_eq!(light.colors.foreground.as_deref(), Some("#161616"));
         assert_eq!(dark.colors.foreground.as_deref(), Some("#fafafa"));
@@ -78,9 +86,25 @@ mod tests {
         assert_eq!(dark.colors.border.as_deref(), Some("#ffffff1a"));
         assert_eq!(light.colors.primary.as_deref(), Some("#3b5cf6"));
         assert_eq!(dark.colors.primary.as_deref(), Some("#3b5cf6"));
-        assert_eq!(light.font_size, Some(13.));
+        assert_eq!(light.font_size, Some(16.));
         assert_eq!(light.radius, Some(6));
         assert_eq!(light.radius_lg, Some(8));
+    }
+
+    #[gpui::test]
+    fn display_scales_controls_and_code_independently(cx: &mut TestAppContext) {
+        use kith_protocol::owner::DisplayPrefs;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for (ui, code) in [(14, 13), (20, 10), (12, 24), (16, 15)] {
+                apply_sizes(DisplayPrefs { ui_font_size: ui, code_font_size: code, ..Default::default() }, cx);
+                let theme = Theme::global(cx);
+                let kit = theme.kit();
+                assert!((kit.ui_scale * tokens::UI_SIZE - f32::from(ui)).abs() < 0.01);
+                assert!((f32::from(kit.code_size) - f32::from(code)).abs() < 0.01);
+            }
+        });
     }
 
     #[gpui::test]
@@ -89,7 +113,7 @@ mod tests {
             gpui_kit::init(cx);
             init(cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), LIGHT_THEME_NAME);
-            assert_eq!(Theme::global(cx).background, try_parse_color("#ffffff").unwrap());
+            assert_eq!(Theme::global(cx).background, try_parse_color("#f8f8f8").unwrap());
             assert_eq!(Theme::global(cx).foreground, try_parse_color("#161616").unwrap());
             Theme::change(ThemeMode::Dark, None, cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), DARK_THEME_NAME);

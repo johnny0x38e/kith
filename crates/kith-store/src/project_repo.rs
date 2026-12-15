@@ -16,10 +16,21 @@ impl<'a> ProjectRepository<'a> {
     }
 
     pub fn create(&self, id: &ProjectId, root_path: &str, name: &str, now: i64) -> Result<(), StoreError> {
+        self.create_in_mode(id, root_path, name, WorkMode::Coding, now)
+    }
+
+    pub fn create_in_mode(
+        &self,
+        id: &ProjectId,
+        root_path: &str,
+        name: &str,
+        mode: WorkMode,
+        now: i64,
+    ) -> Result<(), StoreError> {
         safe_segment(id.as_str())?;
         self.conn.execute(
-            "INSERT INTO projects (id, root_path, name, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![id.as_str(), root_path, name, now],
+            "INSERT INTO projects (id, root_path, name, default_work_mode, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id.as_str(), root_path, name, mode.as_str(), now],
         )?;
         Ok(())
     }

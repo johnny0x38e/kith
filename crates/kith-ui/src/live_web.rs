@@ -23,7 +23,7 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
-    Send(String),
+    Send(SessionId, String),
     Interrupt {
         id: SessionId,
     },
@@ -31,14 +31,6 @@ pub(super) enum UiCmd {
     SetMode {
         id: SessionId,
         mode: kith_protocol::permission::PermissionMode,
-    },
-    SetWorkMode {
-        id: SessionId,
-        mode: kith_client::WorkMode,
-    },
-    SetProjectWorkMode {
-        project: kith_protocol::ids::ProjectId,
-        mode: kith_client::WorkMode,
     },
     SetProjectSandbox {
         project: kith_protocol::ids::ProjectId,
@@ -125,7 +117,8 @@ pub(super) enum UiCmd {
     },
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
-    AddProject(String),
+    AddProject(String, kith_client::WorkMode),
+    BrowseWorkspace(u64),
     CompactSession(SessionId),
     ForkSession {
         id: SessionId,
@@ -151,7 +144,7 @@ pub(super) enum UiUpdate {
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
     Mode(kith_client::SetModeResult),
-    WorkMode(kith_client::SetWorkModeResult),
+    Created(SessionId),
     Project(Project),
     Plugins(Vec<kith_client::PluginSummary>),
     Link(String),
@@ -276,6 +269,7 @@ async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), Client
 async fn create_session(client: &FetchSse, project: Option<Project>) -> Result<CreatedSession, ClientError> {
     let mut opts = kith_client::CreateSessionOpts::default();
     if let Some(project) = project {
+        opts.work_mode = Some(project.default_work_mode);
         opts.cwd = Some(project.root_path);
         opts.expected_project_id = Some(project.id);
     }
@@ -355,20 +349,6 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
-        UiCmd::SetWorkMode { id, mode } => {
-            match client.set_work_mode(&id, mode).await {
-                Ok(result) => out.send(UiUpdate::WorkMode(result)),
-                Err(err) => report_error(out, err),
-            }
-            CmdEffect::Stay
-        }
-        UiCmd::SetProjectWorkMode { project, mode } => {
-            match client.set_project_work_mode(&project, mode).await {
-                Ok(project) => out.send(UiUpdate::Project(project)),
-                Err(err) => report_error(out, err),
-            }
-            CmdEffect::Stay
-        }
         UiCmd::SetProjectMemory { project, enabled } => {
             match client.set_project_memory(&project, enabled).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
@@ -438,8 +418,8 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
-        UiCmd::Send(text) => {
-            if let Err(err) = client.send_message(current, text).await {
+        UiCmd::Send(id, text) => {
+            if let Err(err) = client.send_message(&id, text).await {
                 report_error(out, err);
             } else {
                 out.send(UiUpdate::Link(String::new()));
@@ -596,6 +576,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                 if let Err(err) = publish_sessions(client, out).await {
                     report_error(out, err);
                 }
+                out.send(UiUpdate::Created(forked.id.clone()));
                 *current = forked.id;
                 out.send(UiUpdate::SessionAction(Ok(())));
                 CmdEffect::Reopen
@@ -657,8 +638,18 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
             CmdEffect::Stay
         }
-        UiCmd::AddProject(path) => {
-            match client.add_project(&path).await {
+        UiCmd::BrowseWorkspace(epoch) => {
+            out.epoch = epoch;
+            if let Err(err) = publish_sessions(client, out).await {
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::AddProject(path, mode) => {
+            match client.add_project(&path, mode).await {
+                Ok(project) if project.default_work_mode != mode => {
+                    out.send(UiUpdate::Link(super::i18n::t("project-other-mode").to_string()));
+                }
                 Ok(_) => match client.list_projects().await {
                     Ok(projects) => {
                         out.send(UiUpdate::Projects(projects));
@@ -772,6 +763,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             out.epoch = epoch;
             match create_session(client, project).await {
                 Ok(created) => {
+                    out.send(UiUpdate::Created(created.id.clone()));
                     match publish_sessions(client, out).await {
                         Ok(()) => out.send(UiUpdate::Link(String::new())),
                         Err(err) => report_error(out, err),

@@ -1,6 +1,7 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
+use crate::theme::KithTextStyle as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -135,7 +136,7 @@ impl AppView {
             .when_some(page.error.as_ref(), |el, error| {
                 el.child(div().text_color(cx.theme().danger).child(error.clone()))
             })
-            .when_some(page.restore_status.as_ref(), |el, status| el.child(div().text_xs().child(status.clone())))
+            .when_some(page.restore_status.as_ref(), |el, status| el.child(div().text_ui_small().child(status.clone())))
             .child(
                 h_flex()
                     .gap_2()
@@ -178,7 +179,7 @@ impl AppView {
                         }),
                     )),
             )
-            .when(page.confirm_delete, |el| el.child(div().text_xs().child(t("session-delete-hint"))))
+            .when(page.confirm_delete, |el| el.child(div().text_ui_small().child(t("session-delete-hint"))))
             .when_some(preview, |el, preview| {
                 let cp_id = preview.checkpoint_id.clone();
                 let has_conflicts = !preview.conflicts.is_empty();
@@ -196,13 +197,16 @@ impl AppView {
                         .rounded_md()
                         .child(
                             div()
-                                .text_xs()
+                                .text_ui_small()
                                 .font_semibold()
                                 .text_color(if has_conflicts { cx.theme().danger } else { cx.theme().foreground })
                                 .child(heading),
                         )
                         .children(preview.conflicts.into_iter().map(|c| {
-                            div().text_xs().text_color(cx.theme().danger).child(format!("- {}: {}", c.path, c.detail))
+                            div()
+                                .text_ui_small()
+                                .text_color(cx.theme().danger)
+                                .child(format!("- {}: {}", c.path, c.detail))
                         }))
                         .when(!has_conflicts, |box_el| {
                             box_el
@@ -211,12 +215,12 @@ impl AppView {
                                         CheckpointFileAction::Restore => "restore",
                                         CheckpointFileAction::Delete => "delete",
                                     };
-                                    div().text_xs().child(format!("[{tag}] {}", item.path))
+                                    div().text_ui_small().child(format!("[{tag}] {}", item.path))
                                 }))
                                 .when(!preview.uncommitted_warnings.is_empty(), |w_el| {
                                     w_el.child(
                                         div()
-                                            .text_xs()
+                                            .text_ui_small()
                                             .font_semibold()
                                             .child(t("session-checkpoint-uncommitted-warning")),
                                     )
@@ -224,7 +228,7 @@ impl AppView {
                                         preview
                                             .uncommitted_warnings
                                             .into_iter()
-                                            .map(|path| div().text_xs().child(format!("- {path}"))),
+                                            .map(|path| div().text_ui_small().child(format!("- {path}"))),
                                     )
                                 })
                         })
@@ -272,7 +276,7 @@ impl AppView {
                                         this.request_checkpoint_restore(cp_id.clone(), true, cx);
                                     })),
                             )
-                            .child(div().text_xs().child(label))
+                            .child(div().text_ui_small().child(label))
                     }),
                 )
             })
@@ -293,7 +297,7 @@ impl AppView {
                                     this.fork_session(Some(entry_id.clone()), cx);
                                 }),
                             ))
-                            .child(div().text_xs().child(label))
+                            .child(div().text_ui_small().child(label))
                     }),
                 )
             });

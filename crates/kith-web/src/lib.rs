@@ -81,6 +81,7 @@ gpui_kit::assets::icon_assets!(
         Maximize,
         MemoryStick,
         Menu,
+        MessageSquare,
         Mic,
         Minimize,
         Minus,

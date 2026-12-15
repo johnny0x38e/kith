@@ -11,6 +11,8 @@ mod app;
 mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod chrome;
 #[cfg(feature = "gpui")]
 mod connection;
 mod copy_cache;
@@ -53,14 +55,10 @@ mod transcript;
 #[cfg(any(feature = "gpui", feature = "web"))]
 pub mod theme;
 
-#[cfg(any(feature = "gpui", feature = "web"))]
-const TITLE_BAR_HEIGHT: f32 = theme::tokens::TITLE_BAR_HEIGHT;
-
-#[cfg(any(feature = "gpui", feature = "web"))]
+#[cfg(feature = "gpui")]
 fn title_bar() -> gpui_kit::component::TitleBar {
     use gpui_kit::{Styled as _, px};
-    // Balance the bottom border so the controls sit on the window bar's center line.
-    gpui_kit::component::TitleBar::new().h(px(TITLE_BAR_HEIGHT)).pt(px(1.))
+    gpui_kit::component::TitleBar::new().h(px(theme::tokens::TITLE_BAR_HEIGHT)).border_b_0()
 }
 
 #[cfg(any(feature = "gpui", feature = "web"))]
@@ -97,6 +95,32 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 }
 
 #[cfg(feature = "gpui")]
+gpui_kit::assets::icon_assets!(KithExtraIcons, [MessageSquare]);
+
+#[cfg(feature = "gpui")]
+pub(crate) struct KithAssets;
+
+#[cfg(feature = "gpui")]
+impl gpui_kit::AssetSource for KithAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        use gpui_kit::AssetSource as _;
+        if let Some(bytes) = KithExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
+        use gpui_kit::AssetSource as _;
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(KithExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+#[cfg(feature = "gpui")]
 mod gpui_app {
 
     use gpui_kit::component::{ThemeMode, TitleBar};
@@ -104,7 +128,7 @@ mod gpui_app {
 
     /// Open the desktop window. `KITH_SPIKE=1` shows the rendering spike instead of the prototype.
     pub fn run() {
-        gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::application().with_assets(super::KithAssets).run(move |cx| {
             gpui_kit::init(cx);
             super::theme::init(cx);
             cx.bind_keys([
@@ -121,7 +145,10 @@ mod gpui_app {
                 titlebar: Some(TitlebarOptions {
                     title: Some(super::i18n::t("app-name")),
                     #[cfg(target_os = "macos")]
-                    traffic_light_position: Some(point(px(9.), px((super::TITLE_BAR_HEIGHT - 14.) / 2.))),
+                    traffic_light_position: Some(point(
+                        px(super::theme::tokens::TRAFFIC_LIGHT_X),
+                        px(super::theme::tokens::TRAFFIC_LIGHT_Y),
+                    )),
                     ..TitleBar::title_bar_options()
                 }),
                 #[cfg(target_os = "linux")]
@@ -163,4 +190,17 @@ pub fn open_web(cx: &mut gpui_kit::App) {
     })
     .detach_and_log_err(cx);
     cx.activate(true);
+}
+
+#[cfg(all(test, feature = "gpui", not(target_family = "wasm")))]
+mod asset_tests {
+    use gpui_kit::AssetSource as _;
+
+    #[test]
+    fn session_icon_and_default_icons_are_bundled() {
+        let assets = super::KithAssets;
+        assert!(assets.load("icons/message-square.svg").unwrap().is_some());
+        assert!(assets.load("icons/settings.svg").unwrap().is_some());
+        assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/message-square.svg"));
+    }
 }

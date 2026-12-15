@@ -102,6 +102,55 @@ fn thinking_display_is_default(display: &ThinkingDisplay) -> bool {
     *display == ThinkingDisplay::default()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewLayout {
+    #[default]
+    Full,
+    Split,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayPrefs {
+    #[serde(deserialize_with = "ui_size")]
+    pub ui_font_size: u8,
+    #[serde(deserialize_with = "code_size")]
+    pub code_font_size: u8,
+    pub preview_layout: PreviewLayout,
+}
+
+impl Default for DisplayPrefs {
+    fn default() -> Self {
+        Self { ui_font_size: 14, code_font_size: 13, preview_layout: PreviewLayout::Full }
+    }
+}
+
+impl DisplayPrefs {
+    pub const UI_RANGE: std::ops::RangeInclusive<u8> = 12..=20;
+    pub const CODE_RANGE: std::ops::RangeInclusive<u8> = 10..=24;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn ui_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
+    let size = u8::deserialize(de)?;
+    DisplayPrefs::UI_RANGE
+        .contains(&size)
+        .then_some(size)
+        .ok_or_else(|| serde::de::Error::custom("ui_font_size must be 12..=20"))
+}
+
+fn code_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
+    let size = u8::deserialize(de)?;
+    DisplayPrefs::CODE_RANGE
+        .contains(&size)
+        .then_some(size)
+        .ok_or_else(|| serde::de::Error::custom("code_font_size must be 10..=24"))
+}
+
 /// Settings read when creating a session. The file is the source of truth.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnerConfig {
@@ -113,6 +162,8 @@ pub struct OwnerConfig {
     pub thinking_display: ThinkingDisplay,
     #[serde(default, skip_serializing_if = "conversation_width_is_standard")]
     pub conversation_width: ConversationWidth,
+    #[serde(default, skip_serializing_if = "DisplayPrefs::is_default")]
+    pub display: DisplayPrefs,
     #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
@@ -302,6 +353,22 @@ mod tests {
         assert!(!serde_json::to_string(&config).unwrap().contains("thinking_display"));
         let ticker: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"ticker"}"#).unwrap();
         assert_eq!(ticker.thinking_display, ThinkingDisplay::Ticker);
+    }
+
+    #[test]
+    fn display_defaults_and_custom_sizes_round_trip() {
+        let defaults: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.display.ui_font_size, 14);
+        assert_eq!(defaults.display.code_font_size, 13);
+        assert_eq!(defaults.display.preview_layout, PreviewLayout::Full);
+        let config: OwnerConfig =
+            serde_json::from_str(r#"{"display":{"ui_font_size":18,"preview_layout":"split"}}"#).unwrap();
+        assert_eq!(config.display.code_font_size, 13);
+        assert_eq!(config.display.preview_layout, PreviewLayout::Split);
+        assert_eq!(config.display.ui_font_size, 18);
+        assert_eq!(serde_json::from_str::<OwnerConfig>(&serde_json::to_string(&config).unwrap()).unwrap(), config);
+        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"ui_font_size":0}}"#).is_err());
+        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"code_font_size":100}}"#).is_err());
     }
 
     #[test]

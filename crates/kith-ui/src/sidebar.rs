@@ -3,17 +3,15 @@ use super::i18n::t;
 use super::live::{UiCmd, session_label};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
-#[cfg(feature = "gpui")]
-use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tag::Tag;
-#[cfg(feature = "web")]
 use gpui_kit::component::v_flex;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -62,11 +60,50 @@ fn badge_tag(badge: SessionBadge, count: Option<usize>) -> Tag {
     tag.xsmall().child(text)
 }
 
+#[derive(Clone)]
+struct SidebarSection {
+    header: Option<(SharedString, SidebarMenuItem)>,
+    sessions: Option<SidebarMenu>,
+}
+
+impl Collapsible for SidebarSection {
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.sessions = self.sessions.map(|menu| menu.collapsed(collapsed));
+        self
+    }
+
+    fn is_collapsed(&self) -> bool {
+        self.sessions.as_ref().is_some_and(|menu| menu.is_collapsed())
+    }
+}
+
+impl SidebarItem for SidebarSection {
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id: ElementId = id.into();
+        let header_group = format!("{id}-group");
+        let header_menu = format!("{id}-header");
+        let sessions_menu = format!("{id}-sessions");
+        let header = self.header.map(|(group, item)| {
+            div().id(header_group).w_full().group(group).child(SidebarMenu::new().child(item).w_full().render(
+                header_menu,
+                window,
+                cx,
+            ))
+        });
+        let sessions = self.sessions.map(|menu| menu.w_full().render(sessions_menu, window, cx));
+        v_flex()
+            .w_full()
+            .gap_2()
+            .when_some(header, |this, header| this.child(header))
+            .when_some(sessions, |this, sessions| this.child(sessions))
+    }
+}
+
 impl AppView {
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let view = cx.entity().downgrade();
-        let mut menu = SidebarMenu::new();
+        let mut sections = Vec::new();
         for (project_ix, project) in self.projects.iter().enumerate() {
             let collapsed = self.collapsed_projects.contains(&project.id);
             let (running, waiting) = project_badges(&self.sessions, &project.id);
@@ -75,61 +112,72 @@ impl AppView {
             let menu_project = project.clone();
             let suffix_view = view.clone();
             let menu_view = view.clone();
-            menu = menu.child(
-                SidebarMenuItem::new(project.name.clone())
-                    .id(SharedString::from(format!("project-{}", project.id)))
-                    .icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle_id, cx)))
-                    .suffix(move |_, _| {
-                        let new_project = suffix_project.clone();
-                        let settings_project = suffix_project.id.clone();
-                        let new_view = suffix_view.clone();
-                        let settings_view = suffix_view.clone();
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .when(collapsed && running > 0, |row| {
-                                row.child(badge_tag(SessionBadge::Running, Some(running)))
-                            })
-                            .when(collapsed && waiting > 0, |row| {
-                                row.child(badge_tag(SessionBadge::WaitingApproval, Some(waiting)))
-                            })
-                            .child(
-                                Button::new(("project-new-session", project_ix))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Plus)
-                                    .tooltip(t("sidebar-new-session"))
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let project = new_project.clone();
-                                        let _ = new_view
-                                            .update(cx, |this, cx| this.new_session_for_project(Some(project), cx));
-                                    }),
-                            )
-                            .child(
-                                Button::new(("project-settings", project_ix))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Settings)
-                                    .tooltip(t("sidebar-project-settings"))
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let project = settings_project.clone();
-                                        let _ = settings_view.update(cx, |this, cx| {
-                                            this.open_settings_at(SettingsTab::Projects, Some(project), window, cx)
-                                        });
-                                    }),
-                            )
-                    })
-                    .context_menu(move |menu, _, _| project_menu(menu, &menu_view, &menu_project)),
-            );
-            if collapsed {
-                continue;
-            }
-            for session in self.sessions.iter().filter(|session| session.project_id == project.id) {
-                menu = menu.child(self.session_item(session, &view, cx));
-            }
+            let actions_group: SharedString = format!("project-actions-{}", project.id).into();
+            let suffix_group = actions_group.clone();
+            let header = SidebarMenuItem::new(project.name.clone())
+                .id(SharedString::from(format!("project-{}", project.id)))
+                .icon(
+                    Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
+                        .text_color(theme.muted_foreground),
+                )
+                .label_style(StyleRefinement::default().text_color(theme.muted_foreground))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle_id, cx)))
+                .suffix(move |_, _| {
+                    let new_project = suffix_project.clone();
+                    let new_view = suffix_view.clone();
+                    let more_project = suffix_project.clone();
+                    let more_view = suffix_view.clone();
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .when(collapsed && running > 0, |row| {
+                            row.child(badge_tag(SessionBadge::Running, Some(running)))
+                        })
+                        .when(collapsed && waiting > 0, |row| {
+                            row.child(badge_tag(SessionBadge::WaitingApproval, Some(waiting)))
+                        })
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .invisible()
+                                .group_hover(suffix_group.clone(), |style| style.visible())
+                                .child(
+                                    Button::new(("project-new-session", project_ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Plus)
+                                        .tooltip(t("sidebar-new-session"))
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let project = new_project.clone();
+                                            let _ = new_view
+                                                .update(cx, |this, cx| this.new_session_for_project(Some(project), cx));
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("project-more", project_ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(gpui_kit::assets::IconName::Ellipsis)
+                                        .tooltip(t("sidebar-more"))
+                                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                            project_more_menu(menu, &more_view, &more_project)
+                                        }),
+                                ),
+                        )
+                })
+                .context_menu(move |menu, _, _| project_menu(menu, &menu_view, &menu_project));
+            let sessions = if collapsed {
+                None
+            } else {
+                let mut menu = SidebarMenu::new();
+                for session in self.sessions.iter().filter(|session| session.project_id == project.id) {
+                    menu = menu.child(self.session_item(session, &view, cx));
+                }
+                Some(menu)
+            };
+            sections.push(SidebarSection { header: Some((actions_group, header)), sessions });
         }
         let orphans: Vec<SessionSummary> = self
             .sessions
@@ -137,13 +185,16 @@ impl AppView {
             .filter(|session| !self.projects.iter().any(|p| p.id == session.project_id))
             .cloned()
             .collect();
-        let mut groups = vec![SidebarGroup::new(t("sidebar-projects")).child(menu)];
+        let mut groups = vec![SidebarGroup::new(t("sidebar-projects")).children(sections)];
         if !orphans.is_empty() {
             let mut unlisted = SidebarMenu::new();
             for session in &orphans {
                 unlisted = unlisted.child(self.session_item(session, &view, cx));
             }
-            groups.push(SidebarGroup::new(t("sidebar-sessions")).child(unlisted));
+            groups.push(
+                SidebarGroup::new(t("sidebar-sessions"))
+                    .child(SidebarSection { header: None, sessions: Some(unlisted) }),
+            );
         }
 
         let kit = theme.kit();
@@ -166,6 +217,7 @@ impl AppView {
             let current_remote = self.server.remote;
             Button::new("server-status")
                 .ghost()
+                .w_full()
                 .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                 .justify_start()
                 .px(px(tokens::SPACE_1))
@@ -173,7 +225,9 @@ impl AppView {
                 .tooltip(if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() })
                 .child(
                     h_flex()
+                        .w_full()
                         .min_w_0()
+                        .justify_start()
                         .gap(px(tokens::SPACE_2))
                         .items_center()
                         .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
@@ -184,47 +238,79 @@ impl AppView {
         };
         #[cfg(not(feature = "gpui"))]
         let status = h_flex()
+            .w_full()
             .h(px(tokens::SIDEBAR_ROW_HEIGHT))
             .px(px(tokens::SPACE_1))
+            .justify_start()
             .gap(px(tokens::SPACE_2))
             .items_center()
             .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
             .child(div().min_w_0().truncate().text_ui().child(server_name))
             .into_any_element();
 
+        let mut modes = h_flex().w_full().h(px(32.)).p(px(2.)).rounded_full().bg(theme.sidebar_accent);
+        for mode in kith_client::WorkMode::ALL {
+            let active = mode == self.workspace;
+            modes = modes.child(
+                h_flex()
+                    .id(mode.as_str())
+                    .test_support()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_ui_medium()
+                    .text_color(if active { theme.foreground } else { theme.muted_foreground })
+                    .when(active, |item| item.bg(theme.background).shadow_sm())
+                    .when(!active, |item| item.hover(|style| style.text_color(theme.foreground)))
+                    .child(
+                        Icon::new(match mode {
+                            kith_client::WorkMode::Coding => IconName::SquareTerminal,
+                            kith_client::WorkMode::Office => IconName::FileText,
+                        })
+                        .size(px(16.)),
+                    )
+                    .child(t(super::chat::work_mode_key(mode)))
+                    .when(!active && self.other_waiting(), |item| {
+                        item.child(div().size(px(6.)).rounded_full().bg(kit.status_unknown))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_workspace(mode, window, cx))),
+            );
+        }
         Sidebar::new("sidebar")
             .border_r_0()
             .w_full()
             .header(
-                SidebarHeader::new().child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(tokens::SPACE_2))
-                        .items_center()
-                        .child(div().flex_1().text_ui_medium().child(t("app-name")))
-                        .child(
-                            Button::new("add-project")
-                                .ghost()
-                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .icon(IconName::FolderOpen)
-                                .tooltip(t("sidebar-add-project"))
-                                .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx))),
-                        )
-                        .child(
-                            Button::new("new-session")
-                                .ghost()
-                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .icon(IconName::Plus)
-                                .tooltip(t("sidebar-new-session"))
-                                .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
-                        ),
+                div().w_full().p_2().child(
+                    v_flex().w_full().gap_2().child(modes).child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .child(
+                                Button::new("new-session")
+                                    .ghost()
+                                    .icon(IconName::Plus)
+                                    .label(t("sidebar-new-session"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx))),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("add-project")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .tooltip(t("sidebar-add-project"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx))),
+                            ),
+                    ),
                 ),
             )
             .children(groups)
             .footer(
-                SidebarFooter::new().child(
+                div().w_full().p_2().child(
                     h_flex()
                         .w_full()
                         .gap(px(tokens::SPACE_1))
@@ -276,6 +362,14 @@ impl AppView {
     }
 
     /// Desktop picks a folder with the system dialog; the browser types a path on the kithd machine.
+    pub(super) fn start_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.is_empty() {
+            self.add_project(window, cx);
+        } else {
+            self.new_session(cx);
+        }
+    }
+
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "gpui")]
         if self.server.remote {
@@ -331,7 +425,7 @@ impl AppView {
     }
 
     pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.cmd_tx.unbounded_send(UiCmd::AddProject(path)).is_err() {
+        if self.cmd_tx.unbounded_send(UiCmd::AddProject(path, self.workspace)).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
         cx.notify();
@@ -400,16 +494,21 @@ impl AppView {
 fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project) -> PopupMenu {
     let new_view = view.clone();
     let new_project = project.clone();
-    let settings_view = view.clone();
-    let settings_project = project.id.clone();
-    menu.item(PopupMenuItem::new(t("sidebar-new-session")).on_click(move |_, _, cx| {
+    let menu = menu.item(PopupMenuItem::new(t("sidebar-new-session")).on_click(move |_, _, cx| {
         let project = new_project.clone();
         let _ = new_view.update(cx, |this, cx| this.new_session_for_project(Some(project), cx));
-    }))
-    .item(PopupMenuItem::new(t("sidebar-project-settings")).on_click(move |_, window, cx| {
-        let project = settings_project.clone();
-        let _ = settings_view
-            .update(cx, |this, cx| this.open_settings_at(SettingsTab::Projects, Some(project), window, cx));
+    }));
+    project_settings_item(menu, view.clone(), project.id.clone())
+}
+
+fn project_more_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project) -> PopupMenu {
+    project_settings_item(menu, view.clone(), project.id.clone())
+}
+
+fn project_settings_item(menu: PopupMenu, view: WeakEntity<AppView>, project: ProjectId) -> PopupMenu {
+    menu.item(PopupMenuItem::new(t("sidebar-project-settings")).on_click(move |_, window, cx| {
+        let project = project.clone();
+        let _ = view.update(cx, |this, cx| this.open_settings_at(SettingsTab::Projects, Some(project), window, cx));
     }))
 }
 
@@ -480,10 +579,108 @@ mod tests {
     use crate::live::UiCmd;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
     use kith_client::SessionSummary;
     use kith_protocol::ids::{ProjectId, SessionId};
     use kith_protocol::model::Project;
+
+    #[gpui::test]
+    fn sidebar_tabs_switch_without_creating_sessions(cx: &mut TestAppContext) {
+        use kith_client::WorkMode;
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            for mode in [WorkMode::Office, WorkMode::Coding] {
+                window.render_frame(cx);
+                assert!(window.try_find("new-session").is_some());
+                window.click(mode.as_str(), cx);
+                window.render_frame(cx);
+                assert_eq!(app.read(cx).workspace, mode);
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
+                window.click(mode.as_str(), cx);
+                assert!(commands.try_recv().is_err());
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn workspace_switch_keeps_drafts_and_rejects_stale_updates(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use kith_client::WorkMode;
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                let project = |mode: WorkMode| Project {
+                    id: ProjectId::new(mode.as_str()),
+                    name: mode.to_string(),
+                    root_path: format!("/{mode}"),
+                    default_work_mode: mode,
+                    sandbox: None,
+                    memory_enabled: true,
+                    use_global_memory: None,
+                    created_at: 0,
+                    last_used_at: 0,
+                };
+                let coding = project(WorkMode::Coding);
+                let office = project(WorkMode::Office);
+                let session = SessionSummary {
+                    id: SessionId::new("code"),
+                    project_id: coding.id.clone(),
+                    title: None,
+                    archived_at: None,
+                    cwd: None,
+                    model: None,
+                    permission_mode: Default::default(),
+                    work_mode: WorkMode::Coding,
+                    status: "waiting_permission".into(),
+                    last_event_seq: 0,
+                    created_at: 0,
+                    updated_at: 0,
+                };
+                view.apply_update(0, UiUpdate::Projects(vec![office.clone(), coding.clone()]), window, cx);
+                view.apply_update(0, UiUpdate::Sessions(vec![session.clone()]), window, cx);
+                assert_eq!(view.projects, vec![coding.clone()]);
+                view.prefill_composer("code draft".into(), window, cx);
+                view.switch_workspace(WorkMode::Office, window, cx);
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(1))));
+                assert!(view.sessions.is_empty() && view.current.is_none() && view.other_waiting());
+                assert_eq!(view.projects, vec![office.clone()]);
+                assert!(view.composer.read(cx).value().is_empty());
+                view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
+                view.send_text("wrong workspace".into(), cx);
+                assert!(commands.try_recv().is_err());
+                view.prefill_composer("office draft".into(), window, cx);
+                view.switch_workspace(WorkMode::Coding, window, cx);
+                assert!(matches!(commands.try_recv(),Ok(UiCmd::Open{id,..}) if id == session.id));
+                assert_eq!(view.composer.read(cx).value().to_string(), "code draft");
+                assert_eq!(view.projects, vec![coding]);
+                view.switch_workspace(WorkMode::Office, window, cx);
+                assert_eq!(view.composer.read(cx).value().to_string(), "office draft");
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
+                view.new_session(cx);
+                assert!(matches!(commands.try_recv(),Ok(UiCmd::NewSession{project:Some(p),..}) if p == office));
+            })
+        });
+    }
 
     #[gpui::test]
     fn new_session_uses_selected_project_and_current_session_project(cx: &mut TestAppContext) {

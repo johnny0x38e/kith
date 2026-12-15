@@ -147,10 +147,10 @@ impl HttpSseTransport {
 
     /// Register a project directory on the kithd machine (`POST /v1/projects`). An already
     /// registered root returns the existing project.
-    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
+    pub async fn add_project(&self, path: &str, mode: crate::WorkMode) -> Result<Project, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url("/v1/projects")))
-            .json(&json!({ "path": path }))
+            .json(&json!({ "path": path, "work_mode": mode }))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

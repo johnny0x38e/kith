@@ -18,13 +18,20 @@ struct RegisteredCommand {
 }
 
 const COMMANDS: &[RegisteredCommand] = &[
-    RegisteredCommand { label: "sidebar-new-session", run: |view, _, cx| view.new_session(cx) },
+    RegisteredCommand { label: "sidebar-new-session", run: |view, window, cx| view.start_session(window, cx) },
     RegisteredCommand { label: "sidebar-settings", run: AppView::show_settings },
     RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
     RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
     RegisteredCommand { label: "palette-toggle-sidebar", run: |view, _, cx| view.toggle_sidebar(cx) },
     RegisteredCommand { label: "palette-toggle-drawer", run: |view, _, cx| view.toggle_drawer(cx) },
-    RegisteredCommand { label: "palette-toggle-work-mode", run: |view, _, cx| view.toggle_work_mode(cx) },
+    RegisteredCommand {
+        label: "palette-toggle-work-mode",
+        run: |view, window, cx| {
+            use kith_client::WorkMode;
+            let next = if view.workspace == WorkMode::Coding { WorkMode::Office } else { WorkMode::Coding };
+            view.switch_workspace(next, window, cx)
+        },
+    },
 ];
 
 impl AppView {

@@ -2,6 +2,10 @@
 
 以编程为核心的 agent，办公通过可开关的插件兼顾。纯 Rust；core 作为独立服务 `kithd`，CLI 为 `kith`，客户端为 GPUI Kit 桌面端与 Web(WASM)。
 
+在桌面端和 Web 端，点击侧栏「新建会话」上方的「编码」或「办公」切换工作区。首次使用时，在相应工作区添加项目目录。
+
+在「设置 → 通用 → 外观」里调整界面字号、代码字号和内容打开方式。打开文件后，点击标签栏右侧的按钮可切换完整或半屏预览。点击窗口顶部的会话名称返回对话，点击旁边的标签重新查看文件。
+
 - 开发者入口：[`AGENTS.md`](AGENTS.md)（crate 地图、构建与测试、代码约定、文档地图）。
 - 产品目标、路线图、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
 - 命令行、HTTP API 和环境变量一览：[`docs/reference.md`](docs/reference.md)。

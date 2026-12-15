@@ -1052,7 +1052,11 @@ impl SessionManager {
     /// The path must be absolute (a leading `~` expands to the home directory) and an existing
     /// directory. A Git subdirectory or linked worktree registers its main worktree, the same rule
     /// as session creation. Returns the project and whether it was newly registered.
-    pub async fn add_project(&self, path: &str) -> Result<(kith_protocol::model::Project, bool), SessionError> {
+    pub async fn add_project(
+        &self,
+        path: &str,
+        mode: Option<WorkMode>,
+    ) -> Result<(kith_protocol::model::Project, bool), SessionError> {
         let raw = path.trim();
         if raw.is_empty() {
             return Err(SessionError::Invalid("project path is empty".into()));
@@ -1079,7 +1083,7 @@ impl SessionManager {
                 if let Some(existing) = repo.get_by_root(&root_str)? {
                     return Ok((existing, false));
                 }
-                repo.create(&id, &root_str, &name, now)?;
+                repo.create_in_mode(&id, &root_str, &name, mode.unwrap_or_default(), now)?;
                 let project = repo.get(&id)?.ok_or(StoreError::NotFound("project"))?;
                 Ok((project, true))
             })

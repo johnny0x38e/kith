@@ -182,6 +182,8 @@ pub struct SetWorkModeResponse {
 /// Request body for `POST /v1/projects` (K-170): a directory on the kithd machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AddProjectRequest {
+    #[serde(default)]
+    pub work_mode: Option<WorkMode>,
     pub path: String,
 }
 
@@ -526,7 +528,7 @@ async fn add_project(
     State(state): State<AppState>,
     Json(req): Json<AddProjectRequest>,
 ) -> Result<(StatusCode, Json<Project>), ApiError> {
-    let (project, created) = state.sessions.add_project(&req.path).await?;
+    let (project, created) = state.sessions.add_project(&req.path, req.work_mode).await?;
     Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(project)))
 }
 

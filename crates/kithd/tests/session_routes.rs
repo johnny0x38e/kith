@@ -134,15 +134,17 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     assert_eq!(body["locale"], "zh-CN");
     let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, body) =
-        send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"zh-CN","permissions":{"mode":"plan"}})), None)
-            .await;
+    let display = json!({"ui_font_size":16,"code_font_size":14,"preview_layout":"split"});
+    let config = json!({"locale":"zh-CN","permissions":{"mode":"plan"},"display":display});
+    let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["locale"], "zh-CN");
     assert_eq!(body["permissions"]["mode"], "plan");
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
     assert_eq!(saved["locale"], "zh-CN");
+    assert_eq!(saved["display"], display);
     let (_, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
+    assert_eq!(body["display"], display);
     assert_eq!(body["locale"], "zh-CN");
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -1885,18 +1887,20 @@ async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
     assert!(init.status.success());
     let root = repo.canonicalize().unwrap();
 
-    let body = json!({"path": repo.join("nested").to_str().unwrap()});
+    let body = json!({"path": repo.join("nested").to_str().unwrap(), "work_mode":"office"});
     let (status, _) = send_json(&app, Method::POST, "/v1/projects", Some(body.clone()), Some(false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, created) = send_json(&app, Method::POST, "/v1/projects", Some(body), None).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["root_path"], root.to_str().unwrap());
     assert_eq!(created["name"], "repo");
+    assert_eq!(created["default_work_mode"], "office");
 
     let (status, again) =
         send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": root.to_str().unwrap()})), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again["id"], created["id"]);
+    assert_eq!(again["default_work_mode"], "office");
 
     let (_, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
     let list: ListProjectsResponse = serde_json::from_value(body).unwrap();

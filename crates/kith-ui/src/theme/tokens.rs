@@ -5,26 +5,26 @@
 //! view writes a hex color, a pixel size, or a font size of its own.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, FontWeight, Hsla, Styled, px, rgba};
+use gpui_kit::{App, FontWeight, Hsla, Styled, rems, rgba};
 
 // MARK: Layout metrics
 
-/// Title bar height on macOS (`OC:apps/desktop/src/shell/view/chrome.rs`).
-#[cfg(target_os = "macos")]
-pub const TITLE_BAR_HEIGHT: f32 = 48.;
-/// Title bar height on Windows, Linux, and the Web client.
-#[cfg(not(target_os = "macos"))]
-pub const TITLE_BAR_HEIGHT: f32 = 44.;
+pub const TAB_HEIGHT: f32 = 30.;
+pub const TITLE_BAR_TOP_PADDING: f32 = 8.;
+pub const TITLE_BAR_HEIGHT: f32 = TAB_HEIGHT + TITLE_BAR_TOP_PADDING * 2.;
+pub const TRAFFIC_LIGHT_SIZE: f32 = 14.;
+pub const TRAFFIC_LIGHT_X: f32 = 14.;
+pub const TRAFFIC_LIGHT_Y: f32 = (TITLE_BAR_HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.;
 
 /// The session header's height.
 pub const SESSION_HEADER_HEIGHT: f32 = 48.;
-/// Height of the row holding main-area tabs.
-pub const TAB_BAR_HEIGHT: f32 = 36.;
+pub const TAB_MAX_WIDTH: f32 = 184.;
+pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 
 pub const SIDEBAR_WIDTH: f32 = 240.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 360.;
-pub const SIDEBAR_ROW_HEIGHT: f32 = 28.;
+pub const SIDEBAR_ROW_HEIGHT: f32 = 30.;
 pub const SIDEBAR_ROW_GAP: f32 = 3.;
 pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
@@ -61,9 +61,8 @@ pub const QUESTION_PROMPT_MAX_HEIGHT: f32 = 200.;
 pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
-pub const DRAWER_HEADER_HEIGHT: f32 = 48.;
 
-pub const COMPOSER_RADIUS: f32 = 10.;
+pub const COMPOSER_RADIUS: f32 = 18.;
 pub const COMPOSER_STANDARD_WIDTH: f32 = CONVERSATION_CONTENT_WIDTH + 2. * COMPOSER_DOCK_SIDE;
 pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
@@ -79,15 +78,18 @@ pub const SETTINGS_RAIL_NARROW_WIDTH: f32 = 240.;
 pub const SETTINGS_NARROW_BREAKPOINT: f32 = 800.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
+pub const SETTINGS_MODAL_WIDTH: f32 = 1000.;
+pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.;
+pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
+pub const SETTINGS_MODAL_RADIUS: f32 = 14.;
 pub const SETTINGS_CARD_RADIUS: f32 = 8.;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 pub const SETTINGS_ROW_PAD_Y: f32 = 20.;
-pub const SETTINGS_ROW_DESC_LINE_HEIGHT: f32 = 18.;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;
-pub const FILE_TREE_ROW_HEIGHT: f32 = 26.;
+pub const FILE_TREE_ROW_HEIGHT: f32 = 30.;
 pub const FILE_TREE_INDENT: f32 = 6.;
 pub const FILE_TREE_INDENT_STEP: f32 = 14.;
 
@@ -113,22 +115,21 @@ pub const SPACE_8: f32 = 32.;
 
 // MARK: Type
 
-pub const UI_SIZE: f32 = 13.;
-pub const UI_LINE_HEIGHT: f32 = 16.;
+pub const UI_SIZE: f32 = 14.;
+pub const UI_LINE_HEIGHT: f32 = 20.;
 pub const UI_WEIGHT: f32 = 440.;
-pub const UI_MEDIUM_WEIGHT: f32 = 530.;
-pub const UI_SMALL_SIZE: f32 = 12.;
+pub const UI_MEDIUM_WEIGHT: f32 = 570.;
+pub const UI_SMALL_SIZE: f32 = 13.;
 pub const BODY_SIZE: f32 = 14.;
 pub const BODY_LINE_HEIGHT: f32 = 22.4;
 pub const BUBBLE_SIZE: f32 = 14.;
 pub const BUBBLE_LINE_HEIGHT: f32 = 21.;
 pub const HEADING_1_SIZE: f32 = 17.;
 pub const HEADING_2_SIZE: f32 = 15.;
-pub const HEADING_3_SIZE: f32 = 13.;
+pub const HEADING_3_SIZE: f32 = 14.;
 pub const HEADING_LINE_HEIGHT: f32 = 24.;
 pub const HEADING_3_LINE_HEIGHT: f32 = 20.;
-pub const CODE_SIZE: f32 = 13.;
-pub const CODE_LINE_HEIGHT: f32 = 20.;
+pub const BASE_REM: f32 = 16.;
 
 const W400: FontWeight = FontWeight(UI_WEIGHT);
 const W530: FontWeight = FontWeight(UI_MEDIUM_WEIGHT);
@@ -136,59 +137,64 @@ const W600: FontWeight = FontWeight(600.);
 
 /// Kith typography, applied through [`KithTextStyle`].
 pub trait KithTextStyle: Styled + Sized {
-    /// Default interface text: 13 / 16 at 440.
     fn text_ui(self) -> Self {
-        self.text_size(px(UI_SIZE)).line_height(px(UI_LINE_HEIGHT)).font_weight(W400)
+        self.text_size(rems(UI_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W400)
     }
 
-    /// Group and row titles: 13 / 16 at 530.
     fn text_ui_medium(self) -> Self {
-        self.text_size(px(UI_SIZE)).line_height(px(UI_LINE_HEIGHT)).font_weight(W530)
+        self.text_size(rems(UI_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W530)
     }
 
-    /// Auxiliary information: 12 / 16 at 440.
     fn text_ui_small(self) -> Self {
-        self.text_size(px(UI_SMALL_SIZE)).line_height(px(UI_LINE_HEIGHT)).font_weight(W400)
+        self.text_size(rems(UI_SMALL_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W400)
     }
 
-    /// Reply body: 14 / 22.4 at 440.
     fn text_body(self) -> Self {
-        self.text_size(px(BODY_SIZE)).line_height(px(BODY_LINE_HEIGHT)).font_weight(W400)
+        self.text_size(rems(BODY_SIZE / BASE_REM)).line_height(rems(BODY_LINE_HEIGHT / BASE_REM)).font_weight(W400)
     }
 
-    /// User message bubble: 14 / 21 at 440.
     fn text_bubble(self) -> Self {
-        self.text_size(px(BUBBLE_SIZE)).line_height(px(BUBBLE_LINE_HEIGHT)).font_weight(W400)
+        self.text_size(rems(BUBBLE_SIZE / BASE_REM)).line_height(rems(BUBBLE_LINE_HEIGHT / BASE_REM)).font_weight(W400)
     }
 
-    /// Reply heading level 1: 17 / 24 at 600.
     fn text_heading_1(self) -> Self {
-        self.text_size(px(HEADING_1_SIZE)).line_height(px(HEADING_LINE_HEIGHT)).font_weight(W600)
+        self.text_size(rems(HEADING_1_SIZE / BASE_REM))
+            .line_height(rems(HEADING_LINE_HEIGHT / BASE_REM))
+            .font_weight(W600)
     }
 
-    /// Reply heading level 2: 15 / 24 at 600.
     fn text_heading_2(self) -> Self {
-        self.text_size(px(HEADING_2_SIZE)).line_height(px(HEADING_LINE_HEIGHT)).font_weight(W600)
+        self.text_size(rems(HEADING_2_SIZE / BASE_REM))
+            .line_height(rems(HEADING_LINE_HEIGHT / BASE_REM))
+            .font_weight(W600)
     }
 
-    /// Reply heading level 3: 13 / 20 at 600.
     fn text_heading_3(self) -> Self {
-        self.text_size(px(HEADING_3_SIZE)).line_height(px(HEADING_3_LINE_HEIGHT)).font_weight(W600)
+        self.text_size(rems(HEADING_3_SIZE / BASE_REM))
+            .line_height(rems(HEADING_3_LINE_HEIGHT / BASE_REM))
+            .font_weight(W600)
     }
 
-    /// Code and tool output: 13 / 20 at 440.
-    fn text_code(self) -> Self {
-        self.text_size(px(CODE_SIZE)).line_height(px(CODE_LINE_HEIGHT)).font_weight(W400)
+    fn text_code(self, theme: &Theme) -> Self {
+        let size = code_size(theme);
+        self.font_family(theme.mono_font_family.clone()).text_size(size).line_height(size * 1.55).font_weight(W400)
     }
 }
 
 impl<T: Styled> KithTextStyle for T {}
+
+// Diff scales the mono setting by the root rem. Editors and tool output take absolute pixels.
+pub fn code_size(theme: &Theme) -> gpui_kit::Pixels {
+    theme.mono_font_size * (f32::from(theme.font_size) / BASE_REM)
+}
 
 /// Colors and measures that the gpui-kit theme does not expose.
 ///
 /// Build one per frame with [`KithTheme::kit`]; every field is `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub struct KithTokens {
+    pub code_size: gpui_kit::Pixels,
+    pub ui_scale: f32,
     pub layer_01: Hsla,
     pub layer_02: Hsla,
     pub layer_03: Hsla,
@@ -219,9 +225,11 @@ impl KithTokens {
         let border_muted = if dark { color(0xffffff14) } else { color(0x00000014) };
         let border_strong = if dark { color(0xffffff33) } else { color(0x00000033) };
         let overlay_pressed = if dark { color(0xffffff1a) } else { color(0x00000014) };
-        let row_active = if dark { color(0xffffff1a) } else { color(0x0000000a) };
+        let row_active = if dark { color(0xffffff1a) } else { color(0x00000012) };
         let layer_01 = theme.muted;
         Self {
+            code_size: code_size(theme),
+            ui_scale: f32::from(theme.font_size) / BASE_REM,
             layer_01,
             layer_02: if dark { color(0x2e2e2eff) } else { color(0xf2f2f2ff) },
             layer_03: if dark { color(0x3a3a3aff) } else { color(0xeeeeeeff) },
@@ -232,7 +240,7 @@ impl KithTokens {
             overlay_hover: theme.accent,
             overlay_pressed,
             row_active,
-            composer_fill: if dark { layer_01 } else { theme.background },
+            composer_fill: if dark { layer_01 } else { color(0xffffffff) },
             inline_code_background: theme.foreground.opacity(0.08),
             selection: theme.link.opacity(0.3),
             diff_add: theme.success_foreground,
