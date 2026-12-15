@@ -1,7 +1,7 @@
 name: kith
 arch: amd64
 platform: linux
-version: ${KITH_VERSION}
+version: "@VERSION@"
 version_schema: semver
 section: devel
 priority: optional
@@ -12,41 +12,41 @@ homepage: https://github.com/johnny0x38e/kith
 license: Apache-2.0
 
 contents:
-  - src: ${KITH_STAGE}/bin/kith
+  - src: "@STAGE@/bin/kith"
     dst: /usr/bin/kith
     file_info:
       mode: 0755
-  - src: ${KITH_STAGE}/bin/kithd
+  - src: "@STAGE@/bin/kithd"
     dst: /usr/bin/kithd
     file_info:
       mode: 0755
-  - src: ${KITH_STAGE}/bin/kith-desktop
+  - src: "@STAGE@/bin/kith-desktop"
     dst: /usr/bin/kith-desktop
     file_info:
       mode: 0755
-  - src: ${KITH_STAGE}/share/kith/web
+  - src: "@STAGE@/share/kith/web"
     dst: /usr/share/kith/web
     type: tree
-  - src: LICENSE
+  - src: "@ROOT@/LICENSE"
     dst: /usr/share/licenses/kith/LICENSE
     file_info:
       mode: 0644
-  - src: NOTICE
+  - src: "@ROOT@/NOTICE"
     dst: /usr/share/licenses/kith/NOTICE
     file_info:
       mode: 0644
-  - src: packaging/linux/kith.desktop
+  - src: "@ROOT@/packaging/linux/kith.desktop"
     dst: /usr/share/applications/kith.desktop
     file_info:
       mode: 0644
-  - src: assets/icons/flying.svg
+  - src: "@ROOT@/assets/icons/flying.svg"
     dst: /usr/share/icons/hicolor/scalable/apps/kith.svg
     file_info:
       mode: 0644
 
 scripts:
-  postinstall: packaging/linux/postinstall.sh
-  postremove: packaging/linux/postremove.sh
+  postinstall: "@ROOT@/packaging/linux/postinstall.sh"
+  postremove: "@ROOT@/packaging/linux/postremove.sh"
 
 overrides:
   deb:

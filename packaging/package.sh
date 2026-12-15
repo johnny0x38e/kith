@@ -132,9 +132,9 @@ package_desktop_windows() {
     fi
 
     local win_src win_dest win_iss
-    win_src=$(cygpath -w "$root")
-    win_dest=$(cygpath -w "$dest")
-    win_iss=$(cygpath -w "packaging/windows/kith.iss")
+    win_src=$(cygpath -wa "$root")
+    win_dest=$(cygpath -wa "$dest")
+    win_iss=$(cygpath -wa "packaging/windows/kith.iss")
     local iscc_args=(
         "/DAppVersion=$version"
         "/DNumericVersion=${version%%-*}.0"
@@ -144,7 +144,7 @@ package_desktop_windows() {
     )
     if [[ -f $native/flying.ico ]]; then
         local win_ico
-        win_ico=$(cygpath -w "$native/flying.ico")
+        win_ico=$(cygpath -wa "$native/flying.ico")
         iscc_args+=("/DSetupIconFile=$win_ico")
     fi
     MSYS_NO_PATHCONV=1 "$iscc" /Q "${iscc_args[@]}" "$win_iss"
@@ -161,10 +161,13 @@ package_desktop_linux() {
 
     smoke "$stage/bin" 17435
 
-    KITH_VERSION=$version KITH_STAGE=$stage nfpm package \
-        --config packaging/linux/nfpm.yaml --packager deb --target "$dest/$name.deb"
-    KITH_VERSION=$version KITH_STAGE=$stage nfpm package \
-        --config packaging/linux/nfpm.yaml --packager rpm --target "$dest/$name.rpm"
+    sed \
+        -e "s|@VERSION@|$version|g" \
+        -e "s|@STAGE@|$stage|g" \
+        -e "s|@ROOT@|$PWD|g" \
+        packaging/linux/nfpm.yaml >"$temp/nfpm.yaml"
+    nfpm package --config "$temp/nfpm.yaml" --packager deb --target "$dest/$name.deb"
+    nfpm package --config "$temp/nfpm.yaml" --packager rpm --target "$dest/$name.rpm"
 
     local expected_paths=(
         "/usr/bin/kith"
