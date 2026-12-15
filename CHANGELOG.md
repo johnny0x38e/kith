@@ -11,8 +11,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.4] - 2026-12-15
+
 ### English
 
+- Download Desktop for the full app (`.dmg` on macOS, `-setup.exe` on Windows, `.deb` / `.rpm` on Linux) or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. These builds lack publisher signatures and macOS notarization. Pre-release data is not migrated; use a fresh `KITH_HOME` for this release.
 - Desktop prerelease builds now ship as native installers: macOS `.dmg`, Windows Inno Setup `.exe`, and Linux `.deb` and `.rpm` packages. Server stays an archive whose install scripts support in-place upgrades.
 - Choose the flying or young swallow under Settings → General → Appearance. Both icons stay light in dark mode.
 - Settings opens as a centered modal over the current window with rounded corners and visible scrollbars. Click the dimmed main window or press Esc to close it while the interface stays in place.
@@ -25,6 +28,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Desktop 提供各平台原生安装包（macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm`），Server 提供适合无图形环境的压缩包。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请换用新的 `KITH_HOME`。
 - Desktop 预发布包改为各平台原生安装包：macOS 提供 `.dmg`，Windows 提供 Inno Setup `.exe` 安装程序，Linux 提供 `.deb` 和 `.rpm`。Server 继续提供压缩包，安装脚本支持原地覆盖升级。
 - 在「设置 → 通用 → 外观」中可以把默认的墨燕图标换成幼燕。两款图标在深色界面下也保持亮色。
 - 设置改为当前主窗口居中的圆角弹窗，滚动时显示滚动条。点击遮罩后的主界面或按 Esc 即可关闭，底层界面保持在原位。
