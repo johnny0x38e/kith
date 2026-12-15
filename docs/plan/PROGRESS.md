@@ -8,7 +8,7 @@
 **在哪里**
 
 - 方向（2026-12-09 定，不再改变）和里程碑见 [ROADMAP](ROADMAP.md)，任务数和状态见 [TASKS](TASKS.md) 的统计表，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M0–M3.5 已完成（M3 剩 K-061、K-070），M4 进行中。
-- 最新预发布版 [v0.1.0-alpha.2](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.2) 包含桌面端远程连接和两类安装包。
+- 最新预发布版 [v0.1.0-alpha.3](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.3) 包含六批界面重做和对话宽度设置。
 - 用户可见的改动写进 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
 
 **下一步**（顺序见 [ROADMAP §2.6](ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）
@@ -22,6 +22,11 @@
 ---
 
 ## 2026-12-15
+
+### 发布 v0.1.0-alpha.3
+
+- 版本升到 `0.1.0-alpha.3`，CHANGELOG 记入六批界面重做、对话宽度设置和两类安装包说明。
+- 通过 `Prerelease` workflow 从 `main` 的 `v0.1.0-alpha.3` 标签构建并发布 Desktop / Server 八个包。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
 
 ### K-190 界面重做 6：设置与对话宽度（`c3383ed`）
 

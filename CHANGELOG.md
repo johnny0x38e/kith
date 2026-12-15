@@ -11,8 +11,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.3] - 2026-12-15
+
 ### English
 
+- Download Desktop for the full app or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. These builds lack publisher signatures and macOS notarization. Pre-release data is not migrated; use a fresh `KITH_HOME` for this release.
 - The desktop and web clients use a new light and dark theme built from the OpenCode Desktop palette, with Inter for interface and body text and JetBrains Mono for code, both bundled with the app.
 - The composer has one toolbar: attach, provider / model, reasoning effort, and send or stop. The model button opens a searchable picker grouped by provider, effort opens a menu, and the Default effort label stays hidden until the composer is hovered. The input uses the 10 px composer surface without a shadow.
 - The conversation uses a centered 744 px column with a full-width option. User messages sit in a right-aligned bubble, every tool call appears as a 28 px row in the transcript, edit and write calls show a file card with the inline diff, and thinking folds into the same kind of row. Approvals and questions render as layer-1 cards.
@@ -22,6 +25,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Desktop 包含桌面客户端，Server 适合无图形环境的机器。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请换用新的 `KITH_HOME`。
 - 桌面端和 Web 端改用基于 OpenCode Desktop 调色板的新浅色、深色主题；界面和正文使用内置的 Inter，代码使用内置的 JetBrains Mono。
 - 输入框底部只留一排操作：附件、提供方 / 模型、推理强度和发送或停止。模型按钮打开按服务商分组、可搜索的选择框，推理强度打开菜单；档位为「默认」时文字先隐藏，鼠标移到输入框上才显示。输入框改成 10 像素圆角，不再用阴影。
 - 会话默认居中显示，列宽 744 像素，也可以切成全宽。用户消息在右侧气泡里，所有工具调用都回到会话流，显示为 28 像素高的行；edit 和 write 显示成带内嵌 diff 的文件卡片；思考过程折叠成同样的行。审批和提问用第 1 层底色的卡片。
