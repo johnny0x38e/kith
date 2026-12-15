@@ -4473,7 +4473,10 @@ dependencies = [
 name = "kith-desktop"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "embed-resource",
+ "image",
  "kith-ui",
+ "resvg",
 ]
 
 [[package]]
@@ -4573,7 +4576,12 @@ dependencies = [
  "kith-client",
  "kith-i18n",
  "kith-protocol",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
+ "raw-window-handle",
+ "resvg",
  "serde",
  "serde_json",
  "sys-locale",
@@ -4581,6 +4589,7 @@ dependencies = [
  "tokio",
  "wasm-bindgen-futures",
  "web-sys",
+ "x11rb",
 ]
 
 [[package]]

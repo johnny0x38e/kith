@@ -1,0 +1,77 @@
+name: kith
+arch: amd64
+platform: linux
+version: ${KITH_VERSION}
+version_schema: semver
+section: devel
+priority: optional
+maintainer: Johnny <43335929+johnny0x38e@users.noreply.github.com>
+description: |
+  Kith coding-first agent desktop app, daemon (kithd), CLI (kith), and Web UI.
+homepage: https://github.com/johnny0x38e/kith
+license: Apache-2.0
+
+contents:
+  - src: ${KITH_STAGE}/bin/kith
+    dst: /usr/bin/kith
+    file_info:
+      mode: 0755
+  - src: ${KITH_STAGE}/bin/kithd
+    dst: /usr/bin/kithd
+    file_info:
+      mode: 0755
+  - src: ${KITH_STAGE}/bin/kith-desktop
+    dst: /usr/bin/kith-desktop
+    file_info:
+      mode: 0755
+  - src: ${KITH_STAGE}/share/kith/web
+    dst: /usr/share/kith/web
+    type: tree
+  - src: LICENSE
+    dst: /usr/share/licenses/kith/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/licenses/kith/NOTICE
+    file_info:
+      mode: 0644
+  - src: packaging/linux/kith.desktop
+    dst: /usr/share/applications/kith.desktop
+    file_info:
+      mode: 0644
+  - src: assets/icons/flying.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/kith.svg
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  postremove: packaging/linux/postremove.sh
+
+overrides:
+  deb:
+    depends:
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libxcb1
+      - libfontconfig1
+      - libfreetype6
+      - libvulkan1
+      - libasound2t64 | libasound2
+      - libssl3t64 | libssl3
+    recommends:
+      - mesa-vulkan-drivers
+  rpm:
+    depends:
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - libxcb
+      - fontconfig
+      - freetype
+      - vulkan-loader
+      - alsa-lib
+      - openssl-libs
+    recommends:
+      - mesa-vulkan-drivers

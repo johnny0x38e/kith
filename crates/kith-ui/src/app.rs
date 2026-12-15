@@ -167,6 +167,7 @@ impl AppView {
             });
         }
         let theme_env = super::theme_env_override();
+        super::app_icon::apply(Default::default(), window);
         let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
         super::apply_theme(initial, Some(window), cx, theme_env.is_some());
         let theme_view = cx.weak_entity();
@@ -254,6 +255,9 @@ impl AppView {
     }
 
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
+        if self.owner_config.app_icon != config.app_icon {
+            super::app_icon::apply(config.app_icon, window);
+        }
         self.owner_config = config;
         self.conversation_width = self.owner_config.conversation_width;
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());

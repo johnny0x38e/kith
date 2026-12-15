@@ -72,14 +72,18 @@ desktop:
 ci: fmt-check lint test check-desktop check-wasm
 
 # Build browser assets for kithd / 构建 kithd 使用的浏览器资源
-web-build:
+web-build: web-icons
     cargo build --release -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
 
 # Build the shared GPUI browser spike / 构建 GPUI 浏览器 spike
-web-spike-build:
+web-spike-build: web-icons
     cargo build -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/debug/kith_web.wasm
+
+web-icons:
+    mkdir -p crates/kith-web/www/assets
+    cp assets/icons/flying.svg assets/icons/perched.svg crates/kith-web/www/assets/
 
 xtask *args:
     cargo run -p kith-core --example xtask -- {{ args }}

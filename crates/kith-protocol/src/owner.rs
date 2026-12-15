@@ -85,6 +85,18 @@ fn color_mode_is_system(mode: &ColorMode) -> bool {
     *mode == ColorMode::System
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIcon {
+    #[default]
+    Flying,
+    Perched,
+}
+
+fn app_icon_is_flying(icon: &AppIcon) -> bool {
+    *icon == AppIcon::Flying
+}
+
 /// How the conversation shows the model's thinking (K-174). The default is omitted from the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,6 +170,8 @@ pub struct OwnerConfig {
     pub locale: Option<String>,
     #[serde(default, skip_serializing_if = "color_mode_is_system")]
     pub color_mode: ColorMode,
+    #[serde(default, skip_serializing_if = "app_icon_is_flying")]
+    pub app_icon: AppIcon,
     #[serde(default, skip_serializing_if = "thinking_display_is_default")]
     pub thinking_display: ThinkingDisplay,
     #[serde(default, skip_serializing_if = "conversation_width_is_standard")]
@@ -369,6 +383,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<OwnerConfig>(&serde_json::to_string(&config).unwrap()).unwrap(), config);
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"ui_font_size":0}}"#).is_err());
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"code_font_size":100}}"#).is_err());
+    }
+
+    #[test]
+    fn app_icon_is_independent_of_color_mode() {
+        let mut config: OwnerConfig = serde_json::from_str(r#"{"color_mode":"dark"}"#).unwrap();
+        assert_eq!(config.app_icon, AppIcon::Flying);
+        assert!(serde_json::to_value(&config).unwrap().get("app_icon").is_none());
+        config.app_icon = AppIcon::Perched;
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["app_icon"], "perched");
+        assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap(), config);
+        assert!(serde_json::from_str::<OwnerConfig>(r#"{"app_icon":"dark"}"#).is_err());
     }
 
     #[test]

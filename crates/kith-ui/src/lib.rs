@@ -8,6 +8,8 @@
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod app;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod app_icon;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
@@ -103,7 +105,6 @@ pub(crate) struct KithAssets;
 #[cfg(feature = "gpui")]
 impl gpui_kit::AssetSource for KithAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        use gpui_kit::AssetSource as _;
         if let Some(bytes) = KithExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -111,7 +112,6 @@ impl gpui_kit::AssetSource for KithAssets {
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        use gpui_kit::AssetSource as _;
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(KithExtraIcons.list(path)?);
         paths.sort();

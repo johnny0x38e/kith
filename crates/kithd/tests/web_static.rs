@@ -18,6 +18,11 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     let dir = tempfile::tempdir().unwrap();
     let web = dir.path().join("web");
     std::fs::create_dir_all(web.join("pkg")).unwrap();
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    for name in ["flying.svg", "perched.svg"] {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons").join(name);
+        std::fs::copy(source, web.join("assets").join(name)).unwrap();
+    }
     std::fs::write(web.join("index.html"), "<title>Kith</title>").unwrap();
     std::fs::write(web.join("pkg/app.wasm"), b"wasm").unwrap();
     std::fs::write(dir.path().join("secret"), "private").unwrap();
@@ -31,6 +36,8 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     for (path, expected, expected_type) in [
         ("/", StatusCode::OK, Some("text/html")),
         ("/pkg/app.wasm", StatusCode::OK, Some("application/wasm")),
+        ("/assets/flying.svg", StatusCode::OK, Some("image/svg+xml")),
+        ("/assets/perched.svg", StatusCode::OK, Some("image/svg+xml")),
         ("/pkg/missing.wasm", StatusCode::NOT_FOUND, None),
         ("/pkg/%2e%2e/secret", StatusCode::NOT_FOUND, None),
         ("/v1/sessions", StatusCode::UNAUTHORIZED, None),

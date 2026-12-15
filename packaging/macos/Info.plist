@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>Kith</string>
+    <key>CFBundleIconFile</key><string>Kith.icns</string>
     <key>CFBundleIdentifier</key><string>com.github.johnny0x38e.kith</string>
     <key>CFBundleExecutable</key><string>kith-desktop</string>
     <key>CFBundlePackageType</key><string>APPL</string>

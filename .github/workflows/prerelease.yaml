@@ -88,10 +88,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compile the three programs
         run: |
-          cargo build --locked --release -p kith -p kithd -p kith-desktop --features kith-desktop/gpui
+          cargo build --locked --release -p kith -p kithd -p kith-desktop --features kith-desktop/gpui \
+            --message-format=json-render-diagnostics > build.json
           ext=''
           if [[ $RUNNER_OS == Windows ]]; then ext=.exe; fi
-          tar -cf native.tar -C target/release "kith$ext" "kithd$ext" "kith-desktop$ext"
+          files=("kith$ext" "kithd$ext" "kith-desktop$ext")
+          if [[ $RUNNER_OS == macOS ]]; then
+            icons=$(jq -er 'select(.reason == "build-script-executed" and (.package_id | contains("/kith-ui#"))) | .out_dir' build.json)
+            cp "$icons/flying-macos.png" target/release/
+            files+=(flying-macos.png)
+          elif [[ $RUNNER_OS == Windows ]]; then
+            icons=$(jq -er 'select(.reason == "build-script-executed" and (.package_id | contains("/kith-desktop#"))) | .out_dir' build.json | tr -d '\r')
+            icons=$(cygpath -u "$icons")
+            cp "$icons/flying.ico" target/release/
+            files+=(flying.ico)
+          fi
+          tar -cf native.tar -C target/release "${files[@]}"
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.platform }}
@@ -114,6 +126,16 @@ jobs:
         with:
           name: web
           path: crates/kith-web/www/pkg
+      - name: Install nfpm for Linux installers
+        if: runner.os == 'Linux'
+        run: |
+          tool=nfpm_2.43.0_Linux_x86_64.tar.gz
+          curl --fail --location --retry 3 "https://github.com/goreleaser/nfpm/releases/download/v2.43.0/$tool" -o "$tool"
+          echo 'a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b  nfpm_2.43.0_Linux_x86_64.tar.gz' | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$tool" -C "$RUNNER_TEMP/bin" nfpm
+          chmod +x "$RUNNER_TEMP/bin/nfpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Package and test Desktop and Server
         run: |
           mkdir native
@@ -141,16 +163,23 @@ jobs:
           pattern: packages-*
           path: dist
           merge-multiple: true
-      - name: Publish all eight packages as one prerelease
+      - name: Publish all packages as one prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for edition in Desktop Server; do
-            for platform in macos-arm64 macos-x86_64 linux-x86_64 windows-x86_64; do
-              ext=zip
-              if [[ $platform == linux-* ]]; then ext=tar.gz; fi
-              test -s "dist/Kith-$edition-${TAG#v}-$platform.$ext"
-            done
+          expected=(
+            "Kith-Desktop-${TAG#v}-macos-arm64.dmg"
+            "Kith-Desktop-${TAG#v}-macos-x86_64.dmg"
+            "Kith-Desktop-${TAG#v}-linux-x86_64.deb"
+            "Kith-Desktop-${TAG#v}-linux-x86_64.rpm"
+            "Kith-Desktop-${TAG#v}-windows-x86_64-setup.exe"
+            "Kith-Server-${TAG#v}-macos-arm64.zip"
+            "Kith-Server-${TAG#v}-macos-x86_64.zip"
+            "Kith-Server-${TAG#v}-linux-x86_64.tar.gz"
+            "Kith-Server-${TAG#v}-windows-x86_64.zip"
+          )
+          for file in "${expected[@]}"; do
+            test -s "dist/$file"
           done
           (cd dist && sha256sum Kith-* > SHA256SUMS)
           awk -v tag="[$TAG]" '$1=="##" { if (found) exit; found=($2==tag); next } found' CHANGELOG.md > notes.md

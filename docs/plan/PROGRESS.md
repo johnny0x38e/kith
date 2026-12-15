@@ -23,6 +23,16 @@
 
 ## 2026-12-15
 
+### K-198 原生桌面安装包格式
+
+- Desktop 预发布产物从便携压缩包改为原生安装包：macOS 用 `hdiutil` 封装带 `Applications` 快捷方式的 `.dmg`，Windows 用 Inno Setup 编译用户级安装程序 `-setup.exe`（支持开始菜单快捷方式、卸载入口和可选 `PATH`），Linux 用 `nfpm` 同时生成 `.deb` 和 `.rpm`（含 `.desktop` 和图标）。Server 保留 `.tar.gz` / `.zip`，`install.sh` 和 `install.ps1` 改为支持校验目录后原地覆盖升级。
+- `kithd` 的 `packaged_web_dir` 增加 FHS 路径查找（`<prefix>/bin/kithd` → `<prefix>/share/kith/web`）并补充单元测试；将编译期用到的图标渲染和 Windows `.rc` 移出 `packaging/` 放回 `crates/kith-ui/build.rs` 和 `crates/kith-desktop/build.rs`。
+- 签名、公证和自动更新继续留给 M5 的 K-106。
+
+### K-196 应用图标
+
+- 「通用 → 外观」增加墨燕和幼燕的缩略图。选择会写入 owner 配置，重新连接时读取。Fedora 上 67 项桌面测试通过，含图标切换测试。Windows 任务栏和 Wayland 的图标切换见 K-197。
+
 ### K-195 设置弹窗
 
 - 设置从占据主内容区改为在应用主窗口居中显示的弹窗。底层界面保留并覆盖遮罩，点击遮罩、右上角关闭按钮或按 Esc 关闭，弹窗内保持焦点循环。弹窗与内部两栏共用圆角，滚动区和导航显示滚动条，左侧标题用图标、字重和留白区分菜单。下一步仍是 K-150。

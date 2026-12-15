@@ -176,7 +176,13 @@ impl AppView {
         let title = tab(h_flex().id("session-title"), !visible, theme).test_support().flex_shrink_1();
         let title = if constrain_width { title.max_w(px(if has_tabs { 154. } else { 240. })) } else { title };
         title
-            .child(Icon::new(gpui_kit::assets::IconName::MessageSquare).size(px(15.)))
+            .map(|tab| {
+                if self.current_session().is_none() {
+                    tab.child(super::app_icon::preview(self.owner_config.app_icon, 18.))
+                } else {
+                    tab.child(Icon::new(gpui_kit::assets::IconName::MessageSquare).size(px(15.)))
+                }
+            })
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, _, cx| this.show_conversation(cx)))
     }

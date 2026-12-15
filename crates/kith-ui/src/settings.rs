@@ -13,7 +13,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::owner::{ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
+use kith_protocol::owner::{AppIcon, ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::provider::SaveProviderRequest;
 use kith_protocol::usage::UsageSummary;
@@ -610,6 +610,37 @@ impl AppView {
             .into_any_element()
     }
 
+    fn icon_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut choices = h_flex().gap(px(tokens::SPACE_2));
+        for (icon, label) in
+            [(AppIcon::Flying, t("settings-icon-flying")), (AppIcon::Perched, t("settings-icon-perched"))]
+        {
+            let selected = self.owner_config.app_icon == icon;
+            choices = choices.child(
+                Button::new(("icon-choice", icon as usize))
+                    .ghost()
+                    .size(px(54.))
+                    .p_0()
+                    .rounded(px(13.))
+                    .border_2()
+                    .border_color(if selected { theme.primary } else { theme.border })
+                    .toggled(selected)
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .child(super::app_icon::preview(icon, 42.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.owner_config.app_icon != icon {
+                            this.owner_config.app_icon = icon;
+                            super::app_icon::apply(icon, window);
+                            this.save_owner_config(false, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        choices.into_any_element()
+    }
+
     fn general_cards(
         &self,
         page: &SettingsPage,
@@ -762,6 +793,7 @@ impl AppView {
                     None,
                     settings_choice_button("setting-color", color_label, colors),
                 ),
+                settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
                 settings_row(
                     theme,
                     t("settings-ui-size"),
@@ -1662,7 +1694,7 @@ impl AppView {
                     theme,
                     t("settings-about-version-unknown"),
                     Some(format!("kithd {version}").into()),
-                    div().into_any_element(),
+                    super::app_icon::preview(self.owner_config.app_icon, 40.).into_any_element(),
                 ),
                 settings_row(theme, t("settings-about-connected"), Some(connection.into()), div().into_any_element()),
             ],
@@ -2137,6 +2169,39 @@ mod tests {
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
+
+    #[gpui::test]
+    fn app_icon_changes_save_without_dismissing_settings(cx: &mut TestAppContext) {
+        use super::{AppIcon, UiCmd};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).owner_config.app_icon, AppIcon::Flying);
+            for icon in [AppIcon::Perched, AppIcon::Flying] {
+                window.click(("icon-choice", icon as usize), cx);
+                window.render_frame(cx);
+                assert_eq!(app.read(cx).owner_config.app_icon, icon);
+                assert!(app.read(cx).settings.is_some());
+                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.app_icon),
+                    _ => None,
+                });
+                assert_eq!(saved, Some(icon));
+            }
+        });
+    }
 
     #[gpui::test]
     fn every_settings_tab_renders(cx: &mut TestAppContext) {

@@ -50,7 +50,7 @@ just kithd --web-dir crates/kith-web/www
 
 `just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序旁的 `web`（macOS Desktop 为 `Contents/Resources/web`）和 `<数据目录>/web`。
 
-首次生成的资源包含 `index.html` 和 `pkg`；若要把构建结果放入该 `web` 子目录，需要一同复制。默认监听地址为回环地址；远程部署见上方「远程部署」一节。
+手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 
 ## 跨域访问
 

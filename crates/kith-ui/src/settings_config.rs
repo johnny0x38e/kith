@@ -119,6 +119,7 @@ mod tests {
         let config = OwnerConfig {
             locale: Some("zh-CN".into()),
             color_mode: kith_protocol::owner::ColorMode::Dark,
+            app_icon: kith_protocol::owner::AppIcon::Perched,
             conversation_width: kith_protocol::owner::ConversationWidth::Full,
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..Default::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Manual },
@@ -129,6 +130,7 @@ mod tests {
             updated_config(config, Some("provider/model".into()), PermissionMode::Plan, false, SandboxNetwork::Enabled);
         assert_eq!(saved.locale.as_deref(), Some("zh-CN"));
         assert_eq!(saved.color_mode, kith_protocol::owner::ColorMode::Dark);
+        assert_eq!(saved.app_icon, kith_protocol::owner::AppIcon::Perched);
         assert_eq!(saved.conversation_width, kith_protocol::owner::ConversationWidth::Full);
         assert!(!saved.memory.global);
         assert_eq!(saved.model.default.as_deref(), Some("provider/model"));

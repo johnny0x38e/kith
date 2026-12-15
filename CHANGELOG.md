@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Desktop prerelease builds now ship as native installers: macOS `.dmg`, Windows Inno Setup `.exe`, and Linux `.deb` and `.rpm` packages. Server stays an archive whose install scripts support in-place upgrades.
+- Choose the flying or young swallow under Settings → General → Appearance. Both icons stay light in dark mode.
 - Settings opens as a centered modal over the current window with rounded corners and visible scrollbars. Click the dimmed main window or press Esc to close it while the interface stays in place.
 - The sidebar controls, session title, previews and side panel tabs share one top row with 8 px of breathing room above and below. Full previews share the session title bar; split previews give each pane its own header. Click the session title to return to chat without closing previews.
 - Set interface and code sizes separately (14 px and 13 px by default). Open content in full view or beside the conversation, drag to resize, and click the session title to return to chat.
@@ -23,6 +25,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Desktop 预发布包改为各平台原生安装包：macOS 提供 `.dmg`，Windows 提供 Inno Setup `.exe` 安装程序，Linux 提供 `.deb` 和 `.rpm`。Server 继续提供压缩包，安装脚本支持原地覆盖升级。
+- 在「设置 → 通用 → 外观」中可以把默认的墨燕图标换成幼燕。两款图标在深色界面下也保持亮色。
 - 设置改为当前主窗口居中的圆角弹窗，滚动时显示滚动条。点击遮罩后的主界面或按 Esc 即可关闭，底层界面保持在原位。
 - 侧栏工具、会话名称、预览标签和右侧面板标签共用顶部一行，上下各留 8px 间距。完整预览与会话名称共用标签栏，半屏预览由左右分栏各自显示顶部栏。点击会话名称返回对话，已打开的标签仍可直接切换。
 - 界面字号和代码字号可分别设置，默认 14 px 和 13 px。内容可完整打开或与对话并排显示，分隔线可拖动。点击会话标题返回对话。

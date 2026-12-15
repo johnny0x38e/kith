@@ -4,7 +4,7 @@
 
 在桌面端和 Web 端，点击侧栏「新建会话」上方的「编码」或「办公」切换工作区。首次使用时，在相应工作区添加项目目录。
 
-在「设置 → 通用 → 外观」里调整界面字号、代码字号和内容打开方式。打开文件后，点击标签栏右侧的按钮可切换完整或半屏预览。点击窗口顶部的会话名称返回对话，点击旁边的标签重新查看文件。
+在「设置 → 通用 → 外观」里选择应用图标、调整界面字号、代码字号和内容打开方式。打开文件后，点击标签栏右侧的按钮可切换完整或半屏预览。点击窗口顶部的会话名称返回对话，点击旁边的标签重新查看文件。
 
 - 开发者入口：[`AGENTS.md`](AGENTS.md)（crate 地图、构建与测试、代码约定、文档地图）。
 - 产品目标、路线图、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
@@ -13,12 +13,12 @@
 
 ## 下载安装
 
-从 [GitHub Releases](https://github.com/johnny0x38e/kith/releases) 下载对应平台和架构的压缩包，用 `SHA256SUMS` 核对后解压。Apple 芯片选 `macos-arm64`，Intel Mac 选 `macos-x86_64`。已有旧版数据时，先备份并为新版指定新的 `KITH_HOME`。预发布版不迁移旧库。
+从 [GitHub Releases](https://github.com/johnny0x38e/kith/releases) 下载对应平台和架构的发布文件，用 `SHA256SUMS` 核对后再安装。Apple 芯片选 `macos-arm64`，Intel Mac 选 `macos-x86_64`。已有旧版数据时，先备份并为新版指定新的 `KITH_HOME`。预发布版不迁移旧库，也不含发行者签名和 macOS 公证。
 
-- Desktop 包在 macOS 上把 `Kith.app` 拖入「应用程序」后打开。内测版未经公证，若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。Linux 和 Windows 运行 `kith-desktop`。
-- Server 包直接运行 `kithd`，在同一目录用 `kith` 管理服务。浏览器访问 `http://127.0.0.1:7433`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
-
-也可在解压目录执行 `sh install.sh` 或在 Windows PowerShell 执行 `./install.ps1`，脚本会显示安装位置。移动时请保留整个应用包或解压目录。
+- **Desktop（macOS）**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。
+- **Desktop（Windows）**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
+- **Desktop（Linux）**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
+- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。浏览器访问 `http://127.0.0.1:7433`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
 
 ## 从源码运行 / Run from source
 
@@ -29,7 +29,7 @@
 - **C 编译器**：SQLite 随 `rusqlite` 一起编译（macOS 装 Xcode 命令行工具，Windows 装 Visual Studio Build Tools，Linux 装 `clang`）。
 - **桌面端的系统库（GPUI）**：Linux（Debian / Ubuntu）需要
   `pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libssl-dev libegl1-mesa-dev libgbm-dev clang cmake`，
-  与 CI 里安装的一致（以 `.github/workflows/ci.yml` 为准）。macOS 和 Windows 的 CI 只装了工具链和 just，没有额外的系统包。
+  与 CI 里安装的一致（以 `.github/workflows/ci.yaml` 为准）。macOS 和 Windows 的 CI 只装了工具链和 just，没有额外的系统包。
 - **Web 端才需要**：与 `Cargo.lock` 里 `wasm-bindgen` 版本一致的 `wasm-bindgen-cli`（目前是 0.2.130）：`cargo install wasm-bindgen-cli --version 0.2.130`。
 
 ### 启动

@@ -21,5 +21,10 @@ gpui = ["dep:kith-ui", "kith-ui/gpui"]
 [dependencies]
 kith-ui = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+image = { version = "0.25", default-features = false, features = ["ico"] }
+resvg.workspace = true
+
 [lints]
 workspace = true

@@ -135,7 +135,7 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let display = json!({"ui_font_size":16,"code_font_size":14,"preview_layout":"split"});
-    let config = json!({"locale":"zh-CN","permissions":{"mode":"plan"},"display":display});
+    let config = json!({"locale":"zh-CN","permissions":{"mode":"plan"},"display":display,"app_icon":"perched"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["locale"], "zh-CN");
@@ -143,7 +143,9 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
     assert_eq!(saved["locale"], "zh-CN");
     assert_eq!(saved["display"], display);
+    assert_eq!(saved["app_icon"], "perched");
     let (_, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
+    assert_eq!(body["app_icon"], "perched");
     assert_eq!(body["display"], display);
     assert_eq!(body["locale"], "zh-CN");
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;

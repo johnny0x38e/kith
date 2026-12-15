@@ -12,6 +12,14 @@ trap 'rm -rf "$temp"' EXIT
 ext=
 if [[ $platform == windows-* ]]; then ext=.exe; fi
 
+copy_web() {
+    local web_dest=$1
+    mkdir -p "$web_dest/assets"
+    cp "$www/index.html" "$web_dest/"
+    cp assets/icons/flying.svg assets/icons/perched.svg "$web_dest/assets/"
+    cp -R "$www/pkg" "$web_dest/"
+}
+
 smoke() (
     set -euo pipefail
     local bin=$1 port=$2
@@ -25,47 +33,169 @@ smoke() (
     kill -0 "$pid"
     "$bin/kith$ext" --url "$url" --home "$home" project list
     curl -fsS "$url/v1/version" | grep -F "\"version\":\"$version\""
-    for file in index.html pkg/kith_web.js pkg/kith_web_bg.wasm; do
+    for file in index.html assets/flying.svg assets/perched.svg pkg/kith_web.js pkg/kith_web_bg.wasm; do
         local route=$file
         if [[ $file == index.html ]]; then route=; fi
         curl -fsS "$url/$route" -o "$temp/response"
-        cmp "$temp/response" "$www/$file"
+        if [[ $file == assets/* ]]; then
+            cmp "$temp/response" "assets/icons/${file#assets/}"
+        else
+            cmp "$temp/response" "$www/$file"
+        fi
     done
 )
 
-for edition in Server Desktop; do
-    name=Kith-$edition-$version-$platform
-    root=$temp/$name
-    bin=$root
-    resources=$root
-    if [[ $platform == macos-* && $edition == Desktop ]]; then
-        bin=$root/Kith.app/Contents/MacOS
-        resources=$root/Kith.app/Contents/Resources
-    fi
-    mkdir -p "$bin" "$resources/web"
-    cp LICENSE NOTICE "$resources/"
-    cp "$www/index.html" "$resources/web/"
-    cp -R "$www/pkg" "$resources/web/"
-    cp "$native/kith$ext" "$native/kithd$ext" "$bin/"
-    if [[ $edition == Desktop ]]; then cp "$native/kith-desktop$ext" "$bin/"; fi
+package_server() {
+    local name=Kith-Server-$version-$platform
+    local root=$temp/$name
+    mkdir -p "$root"
+    cp LICENSE NOTICE "$root/"
+    copy_web "$root/web"
+    cp "$native/kith$ext" "$native/kithd$ext" "$root/"
     if [[ -n $ext ]]; then
         cp packaging/install.ps1 "$root/"
     else
         cp packaging/install.sh "$root/"
-        chmod +x "$root/install.sh" "$bin"/kith*
+        chmod +x "$root/install.sh" "$root/kith" "$root/kithd"
     fi
-    if [[ $bin != "$root" ]]; then
-        sed -e "s/@VERSION@/${version%%-*}/" -e "s/@BUILD@/${GITHUB_RUN_NUMBER:-1}/" packaging/Info.plist > "$root/Kith.app/Contents/Info.plist"
-        plutil -lint "$root/Kith.app/Contents/Info.plist"
-        codesign --force --sign - "$bin/kith" "$bin/kithd"
-        codesign --force --sign - "$root/Kith.app"
-        codesign --verify --deep --strict "$root/Kith.app"
-    fi
+    smoke "$root" 17434
     case $platform in
         windows-*) (cd "$temp" && 7z a -tzip "$dest/$name.zip" "$name" >/dev/null) ;;
         macos-*) ditto -c -k --keepParent "$root" "$dest/$name.zip" ;;
         linux-*) tar -czf "$dest/$name.tar.gz" -C "$temp" "$name" ;;
         *) exit 1 ;;
     esac
-    if [[ $edition == Desktop ]]; then smoke "$bin" 17435; else smoke "$bin" 17434; fi
-done
+}
+
+package_desktop_macos() {
+    local name=Kith-Desktop-$version-$platform
+    local app=$temp/macos-desktop/Kith.app
+    local bin=$app/Contents/MacOS
+    local resources=$app/Contents/Resources
+    mkdir -p "$bin" "$resources"
+    cp LICENSE NOTICE "$resources/"
+    copy_web "$resources/web"
+    cp "$native/kith" "$native/kithd" "$native/kith-desktop" "$bin/"
+    chmod +x "$bin/kith" "$bin/kithd" "$bin/kith-desktop"
+
+    local iconset=$temp/Kith.iconset
+    mkdir -p "$iconset"
+    for size in 16 32 128 256 512; do
+        for scale in 1 2; do
+            local suffix=""
+            if [[ $scale == 2 ]]; then suffix="@2x"; fi
+            local pixels=$((size * scale))
+            sips -z "$pixels" "$pixels" "$native/flying-macos.png" \
+                --out "$iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+        done
+    done
+    iconutil -c icns "$iconset" -o "$resources/Kith.icns"
+    sed -e "s/@VERSION@/${version%%-*}/" -e "s/@BUILD@/${GITHUB_RUN_NUMBER:-1}/" \
+        packaging/macos/Info.plist >"$app/Contents/Info.plist"
+    plutil -lint "$app/Contents/Info.plist"
+    codesign --force --sign - "$bin/kith" "$bin/kithd"
+    codesign --force --sign - "$app"
+    codesign --verify --deep --strict "$app"
+
+    smoke "$bin" 17435
+
+    local dmg_root=$temp/dmg
+    mkdir -p "$dmg_root"
+    cp -R "$app" "$dmg_root/Kith.app"
+    ln -s /Applications "$dmg_root/Applications"
+    hdiutil create -volname "Kith" -srcfolder "$dmg_root" -ov -format UDZO "$dest/$name.dmg" >/dev/null
+    hdiutil verify "$dest/$name.dmg" >/dev/null
+}
+
+package_desktop_windows() {
+    local name=Kith-Desktop-$version-$platform
+    local root=$temp/$name
+    mkdir -p "$root"
+    cp LICENSE NOTICE "$root/"
+    copy_web "$root/web"
+    cp "$native/kith.exe" "$native/kithd.exe" "$native/kith-desktop.exe" "$root/"
+
+    smoke "$root" 17435
+
+    local iscc=""
+    if command -v iscc >/dev/null 2>&1; then
+        iscc=$(command -v iscc)
+    elif command -v ISCC.exe >/dev/null 2>&1; then
+        iscc=$(command -v ISCC.exe)
+    elif [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]]; then
+        iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+    elif [[ -x "/c/Program Files/Inno Setup 6/ISCC.exe" ]]; then
+        iscc="/c/Program Files/Inno Setup 6/ISCC.exe"
+    else
+        echo "Inno Setup compiler (ISCC.exe) not found" >&2
+        exit 1
+    fi
+
+    local win_src win_dest win_iss
+    win_src=$(cygpath -w "$root")
+    win_dest=$(cygpath -w "$dest")
+    win_iss=$(cygpath -w "packaging/windows/kith.iss")
+    local iscc_args=(
+        "/DAppVersion=$version"
+        "/DNumericVersion=${version%%-*}.0"
+        "/DSourceDir=$win_src"
+        "/DOutputDir=$win_dest"
+        "/DOutputBaseFilename=$name-setup"
+    )
+    if [[ -f $native/flying.ico ]]; then
+        local win_ico
+        win_ico=$(cygpath -w "$native/flying.ico")
+        iscc_args+=("/DSetupIconFile=$win_ico")
+    fi
+    MSYS_NO_PATHCONV=1 "$iscc" /Q "${iscc_args[@]}" "$win_iss"
+    test -s "$dest/$name-setup.exe"
+}
+
+package_desktop_linux() {
+    local name=Kith-Desktop-$version-$platform
+    local stage=$temp/linux-desktop
+    mkdir -p "$stage/bin"
+    cp "$native/kith" "$native/kithd" "$native/kith-desktop" "$stage/bin/"
+    chmod +x "$stage/bin/kith" "$stage/bin/kithd" "$stage/bin/kith-desktop"
+    copy_web "$stage/share/kith/web"
+
+    smoke "$stage/bin" 17435
+
+    KITH_VERSION=$version KITH_STAGE=$stage nfpm package \
+        --config packaging/linux/nfpm.yaml --packager deb --target "$dest/$name.deb"
+    KITH_VERSION=$version KITH_STAGE=$stage nfpm package \
+        --config packaging/linux/nfpm.yaml --packager rpm --target "$dest/$name.rpm"
+
+    local expected_paths=(
+        "/usr/bin/kith"
+        "/usr/bin/kithd"
+        "/usr/bin/kith-desktop"
+        "/usr/share/kith/web/index.html"
+        "/usr/share/applications/kith.desktop"
+        "/usr/share/icons/hicolor/scalable/apps/kith.svg"
+    )
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        local deb_list
+        deb_list=$(dpkg-deb -c "$dest/$name.deb")
+        for path in "${expected_paths[@]}"; do
+            grep -Eq "( |\./|/)${path#/}$" <<<"$deb_list"
+        done
+    fi
+    if command -v rpm >/dev/null 2>&1; then
+        local rpm_list
+        rpm_list=$(rpm -qlp "$dest/$name.rpm")
+        for path in "${expected_paths[@]}"; do
+            grep -Fx "$path" <<<"$rpm_list" >/dev/null
+        done
+    fi
+    test -s "$dest/$name.deb"
+    test -s "$dest/$name.rpm"
+}
+
+package_server
+case $platform in
+    macos-*) package_desktop_macos ;;
+    windows-*) package_desktop_windows ;;
+    linux-*) package_desktop_linux ;;
+    *) exit 1 ;;
+esac

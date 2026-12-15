@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Kith
+Comment=Coding-first agent
+Exec=/usr/bin/kith-desktop
+Icon=kith
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true

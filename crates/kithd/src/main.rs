@@ -13,14 +13,31 @@ use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use kithd::tls::{load_tls_acceptor, serve_tls};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
+use std::ffi::OsStr;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn packaged_web_dir_for(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    if bin.ends_with("Contents/MacOS") {
+        let dir = bin.parent()?.join("Resources/web");
+        return dir.join("index.html").is_file().then_some(dir);
+    }
+    let sibling = bin.join("web");
+    if sibling.join("index.html").is_file() {
+        return Some(sibling);
+    }
+    if bin.file_name() == Some(OsStr::new("bin")) {
+        let fhs = bin.parent()?.join("share/kith/web");
+        if fhs.join("index.html").is_file() {
+            return Some(fhs);
+        }
+    }
+    None
+}
 
 fn packaged_web_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let bin = exe.parent()?;
-    let dir = if bin.ends_with("Contents/MacOS") { bin.parent()?.join("Resources/web") } else { bin.join("web") };
-    dir.join("index.html").is_file().then_some(dir)
+    packaged_web_dir_for(&std::env::current_exe().ok()?)
 }
 
 fn default_home() -> PathBuf {
@@ -218,6 +235,34 @@ mod tests {
     use kith_store::owner_audit_repo::OwnerAuditRepository;
     use kith_store::owner_session_repo::OwnerSessionRepository;
     use kith_store::{SessionStatus, Store, layout::DataLayout};
+
+    #[test]
+    fn packaged_web_dir_resolves_bundle_sibling_and_fhs_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mac_bin = root.join("Kith.app/Contents/MacOS");
+        let mac_web = root.join("Kith.app/Contents/Resources/web");
+        std::fs::create_dir_all(&mac_bin).unwrap();
+        std::fs::create_dir_all(&mac_web).unwrap();
+        std::fs::write(mac_web.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(packaged_web_dir_for(&mac_bin.join("kithd")), Some(mac_web));
+
+        let portable_bin = root.join("portable");
+        let portable_web = portable_bin.join("web");
+        std::fs::create_dir_all(&portable_web).unwrap();
+        std::fs::write(portable_web.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(packaged_web_dir_for(&portable_bin.join("kithd")), Some(portable_web));
+
+        let fhs_bin = root.join("usr/bin");
+        let fhs_web = root.join("usr/share/kith/web");
+        std::fs::create_dir_all(&fhs_bin).unwrap();
+        std::fs::create_dir_all(&fhs_web).unwrap();
+        std::fs::write(fhs_web.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(packaged_web_dir_for(&fhs_bin.join("kithd")), Some(fhs_web));
+
+        assert_eq!(packaged_web_dir_for(&root.join("empty/kithd")), None);
+    }
 
     #[test]
     fn parse_cli_args_accepts_home_and_listen_flags() {
