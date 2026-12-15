@@ -26,7 +26,7 @@
 ### 发布 v0.1.0-alpha.3
 
 - 版本升到 `0.1.0-alpha.3`，CHANGELOG 记入六批界面重做、对话宽度设置和两类安装包说明。
-- 通过 `Prerelease` workflow 从 `main` 的 `v0.1.0-alpha.3` 标签构建并发布 Desktop / Server 八个包。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
+- Prerelease [run 49459671585](https://github.com/johnny0x38e/kith/actions/runs/49459671585) 成功，发布 [v0.1.0-alpha.3](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.3)：Desktop / Server 八个包和 `SHA256SUMS`。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
 
 ### K-190 界面重做 6：设置与对话宽度（`c3383ed`）
 
