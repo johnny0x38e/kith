@@ -31,11 +31,11 @@ fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote
     }))
 }
 
-const ARTIFACTS: usize = 0;
+const CHANGES: usize = 0;
 pub(super) const DRAWER_TAB_FILES: usize = 1;
-const CHANGES: usize = 2;
-const TASKS: usize = 3;
-pub(super) const TERMINAL: usize = 4;
+const TASKS: usize = 2;
+pub(super) const TERMINAL: usize = 3;
+const ARTIFACTS: usize = 4;
 
 fn artifact_path<'a>(raw: &'a str, root: Option<&std::path::Path>) -> Option<&'a str> {
     use std::path::{Component, Path};
@@ -560,9 +560,9 @@ mod tests {
     }
 
     #[test]
-    fn drawer_tab_order_puts_artifacts_first_and_files_second() {
+    fn drawer_tab_order_puts_changes_first_files_second_and_artifacts_last() {
         assert_eq!(
-            (super::ARTIFACTS, super::DRAWER_TAB_FILES, super::CHANGES, super::TASKS, super::TERMINAL),
+            (super::CHANGES, super::DRAWER_TAB_FILES, super::TASKS, super::TERMINAL, super::ARTIFACTS),
             (0, 1, 2, 3, 4)
         );
     }

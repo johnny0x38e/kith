@@ -23,6 +23,11 @@
 
 ## 2026-12-16
 
+### 右侧面板标签顺序修正
+
+- 修正右侧面板顺序为 Changes（变更）、Files（文件）、Tasks（任务）、Terminal（终端）、Artifacts；Artifacts 固定在最后，中文界面仍显示 Artifacts。同步更新 `drawer.rs` 序号常量与顺序测试、`chrome.rs` 标签表、architecture §20 与 CHANGELOG。
+- 权限分类器保持现行策略：支持 `none` 的模型发 `Effort(None)` 明确关闭思考，其他 Effort 模型降级到最低思考档，`max_tokens = 512` 保留；本轮不改分类器代码。
+
 ### 工作模式下拉与侧栏顶部间距
 
 - 侧栏工作模式从分段胶囊改为应用图标旁的下拉按钮：触发器保留当前模式图标、名称和下拉箭头，菜单项保留模式图标与右侧勾选；另一工作区有待审批会话时触发器显示状态点。中英文工作模式名统一为 Kith Coding / Kith Office，命令面板说明同步。

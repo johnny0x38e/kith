@@ -329,11 +329,11 @@ impl AppView {
     pub(super) fn drawer_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tabs = [
-            ("drawer-tab-artifacts", IconName::Inbox),
-            ("drawer-tab-files", IconName::FolderOpen),
             ("drawer-tab-changes", IconName::File),
+            ("drawer-tab-files", IconName::FolderOpen),
             ("drawer-tab-tasks", IconName::CircleCheck),
             ("drawer-tab-terminal", IconName::SquareTerminal),
+            ("drawer-tab-artifacts", IconName::Inbox),
         ];
         let items = tabs
             .into_iter()
