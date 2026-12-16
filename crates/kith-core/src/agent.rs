@@ -259,7 +259,7 @@ pub struct Agent {
     plugin_catalog_block: String,
     /// Prompt sections of effective eager plugins, placed after the work-mode section (K-158).
     pub plugin_prompt: String,
-    /// OS sandbox copied into each bash invocation. Off until the service fills it from settings.
+    /// OS sandbox copied into each shell invocation. Off until the service fills it from settings.
     pub sandbox: Arc<Mutex<kith_tools::SandboxRuntime>>,
 }
 
@@ -2438,8 +2438,8 @@ mod tests {
             id: PermissionRequestId::new("p"),
             session_id: session.id.clone(),
             tool_call_id: ToolCallId::new("t"),
-            tool: "bash".into(),
-            action: "bash.exec".into(),
+            tool: "shell".into(),
+            action: "shell.exec".into(),
             resource: "cmd".into(),
             risk,
             protected: false,

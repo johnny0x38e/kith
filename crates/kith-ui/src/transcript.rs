@@ -392,7 +392,7 @@ mod tests {
         let input = serde_json::json!({"command": "x".repeat(100)});
         let call = Message::assistant(vec![ContentBlock::ToolUse {
             id: id.clone(),
-            name: "bash".into(),
+            name: "shell".into(),
             input: input.clone(),
         }]);
         let result = Message {
@@ -410,7 +410,7 @@ mod tests {
             1,
             AgentEvent::ItemStarted {
                 item_id: item_id.clone(),
-                item: ItemStart::ToolCall { tool_call_id: id.clone(), name: "bash".into(), input: input.clone() },
+                item: ItemStart::ToolCall { tool_call_id: id.clone(), name: "shell".into(), input: input.clone() },
             },
         ));
         assert_eq!(transcript.tools.len(), 1);
@@ -506,7 +506,7 @@ mod tests {
             draft: "partial".into(),
             tools: vec![ToolLine {
                 id: ToolCallId::new("t"),
-                name: "bash".into(),
+                name: "shell".into(),
                 detail: String::new(),
                 input: serde_json::Value::Null,
                 before: None,
@@ -708,8 +708,8 @@ mod tests {
             id: kith_protocol::ids::PermissionRequestId::new(id),
             session_id: SessionId::new("s"),
             tool_call_id: ToolCallId::new(call),
-            tool: "bash".into(),
-            action: "bash.exec".into(),
+            tool: "shell".into(),
+            action: "shell.exec".into(),
             resource: "ls".into(),
             risk: kith_protocol::permission::Risk::LocalWrite,
             protected: false,
@@ -837,7 +837,7 @@ mod tests {
             assistant("between"),
             Message::assistant(vec![ContentBlock::ToolUse {
                 id: ToolCallId::new("c1"),
-                name: "bash".into(),
+                name: "shell".into(),
                 input: serde_json::json!({}),
             }]),
         ];

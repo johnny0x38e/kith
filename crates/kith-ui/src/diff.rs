@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn ignores_non_file_mutating_tools() {
-        assert!(build_tool_diff("bash", &json!({"command": "ls"}), None, None, true).is_none());
+        assert!(build_tool_diff("shell", &json!({"command": "ls"}), None, None, true).is_none());
         assert!(build_tool_diff("read", &json!({"path": "a.rs"}), None, None, true).is_none());
     }
 

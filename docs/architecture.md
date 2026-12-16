@@ -14,7 +14,7 @@
 2. **纯 Rust**：core、CLI、客户端、插件宿主全是 Rust；客户端 UI 用 GPUI Kit（桌面 + WASM Web）。不引入 Node / Python 运行时依赖。
 3. **core 作为独立服务 `kithd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、多端接力、远程访问自己的 kithd）。
 4. **core 从零自写**，借鉴 Pi（极简 loop + 会话树）、Claude Code（权限模式 + auto 分类器 + subagent 隔离上下文）、Codex（线程/轮次/item 协议、审批 + 沙箱）、OpenCode（C/S + SSE + SQLite + 通配规则）、Goose（inspector 链、MCP 化扩展）。**不使用 ACP**。
-5. core 只含：主循环、上下文压缩、subagent、自动权限、常用编码工具（read/write/edit/glob/grep/bash…）。其余能力为**热插拔插件**：记忆（内置）、MCP 与第三方进程插件；办公类插件见第 1 条，开关见 §9.5。
+5. core 只含：主循环、上下文压缩、subagent、自动权限、常用编码工具（read/write/edit/glob/grep/shell…）。其余能力为**热插拔插件**：记忆（内置）、MCP 与第三方进程插件；办公类插件见第 1 条，开关见 §9.5。
 6. 数据模型：**单一 owner → 项目 → 会话**；记忆两层：**全局 / 项目**（见 [data-model.md](data-model.md)）。
 7. 默认安全：本机默认只监听 loopback；任何会改变外部世界的动作（R3）不会被自动放行。
 
@@ -68,7 +68,7 @@ flowchart LR
 - **kithd 是唯一有状态进程**；`kith` / desktop / web 都不跑 agent loop。嵌入模式（直接嵌入 `kith-core`，用 channel 实现同一 `Transport` trait，参考 Codex 的 in-process / local daemon / remote 三种放置）只在 `kith-client` 的模块注释里提到，CLI 没有 `--in-process` 参数，也没有对应任务；所有客户端都经 HTTP + SSE 连 kithd。
 - 进程插件与内置插件：第三方和办公插件（文档、浏览器 / 桌面控制、定时任务）走进程插件的 stdio JSON-RPC；本地 MCP server 是子进程，远程 MCP 由独立的适配器子进程连接，两者均使用插件开关。只有记忆插件是内置（进程内 trait）。办公插件是可选、非内置的，受工作模式和插件开关控制（§9.5）。
 - 桌面端首次启动：探测 `kithd` → 没有就拉起（用户级服务：launchd / systemd --user / Windows Task Scheduler），再连接。
-- 工具在 **kithd 所在机器** 上执行（read/write/bash 作用于 kithd 主机的文件系统）。Web 端因此只能操作 kithd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.2）。
+- 工具在 **kithd 所在机器** 上执行（read/write/shell 作用于 kithd 主机的文件系统）。Web 端因此只能操作 kithd 所在主机，无法直接碰浏览器所在电脑的文件——这是设计取舍（见 §14.2）。
 
 ### 2.2 传输选型
 
@@ -151,7 +151,7 @@ flowchart TD
 设计上的约束：
 
 - `kith-protocol` 只依赖 serde，**必须保持 wasm 可编译**；`kith-i18n`、`kith-client` 同样 wasm 可编。`kith-sandbox` 不进 wasm，且是工作区里唯一允许 `unsafe` 的 crate（系统调用）；借用 Codex 的部分见仓库 `NOTICE`。
-- `kith-tools` 的 bash 经 tree-sitter 评估风险后，按会话沙箱策略改写要启动的命令（§7.6）。
+- `kith-tools` 的 `shell` 经 tree-sitter 评估风险后，按会话沙箱策略改写要启动的命令（§7.6）。
 - `kith-plugin-api` 与运行时无关；子进程和 WASM 适配器在 `kithd` 内实现。
 - `kith-core` 无网络服务、无 UI。
 - `kith-client` 有原生 HTTP + SSE（`http_sse`、`http_command`）和浏览器 fetch + SSE（`fetch_sse`）两种传输，共用 SSE 解码（`sse`）（K-043、K-075）。
@@ -212,7 +212,7 @@ sequenceDiagram
 - **assess 与 call 分离**：`Tool::assess` 是纯函数，返回 `{action, resource, risk, summary}`，先于权限判断；权限引擎与工具实现解耦，插件工具同样走它。
 - **tool_use / tool_result 配对不变量**：任何中断/拒绝/错误路径都必须产生 `tool_result`，且工具结果逐条写入存储、加载时按 `tool_use` 顺序合并并补齐未配对条目（L9）。压缩切分也遵守该不变量（§6）。
 - **Steering 与 follow-up**（L4）：`Steer` 在 `between_steps()` 一次注入全部排队消息；`SendMessage` 在 session 忙时写入 SQLite 队列，turn 结束后逐条开启新 turn；`SendNow` 先中断当前 turn 再优先执行。
-- **取消**：`CancellationToken` 贯穿 provider 流、权限等待与工具执行（bash 用 `kill_on_drop`）。
+- **取消**：`CancellationToken` 贯穿 provider 流、权限等待与工具执行（`shell` 用 `kill_on_drop`）。
 - **工具快照**：每个 turn 开始取 `ToolRegistry::snapshot()`，插件热插拔不影响进行中的 turn（OpenCode 的 tool snapshot 思路）。
 - **并发**（L2、L10）：同一 step 内连续满足 `ToolSpec.read_only` 且 `assess` 风险为 `ReadOnly`（R0）的工具调用合并为并发批，其余工具独占执行；同批多个 `task`（subagent）也可并发，上限 4。审批按模型顺序串行进行，结果按模型顺序提交。
 - **两层重试**（L6）：HTTP 建流层与流中途中断（step 层，仅在本 step 尚未开始执行任何工具时）共享重试策略，最多尝试 5 次，初始 1s 指数退避（单次封顶 30s，±20% 抖动），优先遵守 `Retry-After`（上限 5 分钟）；仅对 429、5xx、529、传输错误与 DeepSeek `insufficient_system_resource` 重试。`ContextOverflow` 触发一次强制压缩后重试，二次失败则终止。
@@ -254,7 +254,7 @@ sequenceDiagram
 
 | 阶段            | 触发                                         | 动作                                                                                                                               | 有损?                |
 | --------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| 0. 入口限流     | 每次工具返回                                 | 工具自带输出上限（bash 30k 字符，read 默认 2000 行），超出落临时文件并给出路径提示                                                 | 否（可再读）         |
+| 0. 入口限流     | 每次工具返回                                 | 工具自带输出上限（`shell` 30k 字符，`read` 默认 2000 行），超出落临时文件并给出路径提示                                            | 否（可再读）         |
 | 1. Microcompact | `used ≥ threshold`                           | 除最近 `keep_tool_results`（默认 6）条外，旧 `tool_result` 内容替换为 `[cleared old tool result: N chars]`，保留 `tool_use` 与配对 | 轻（可重新执行工具） |
 | 2. 摘要压缩     | 阶段 1 后仍 `≥ threshold`，或用户 `/compact` | LLM 生成结构化摘要替换头部，保留尾部约 `keep_recent_tokens`（默认 20k）原文                                                        | 有损                 |
 | 3. 溢出恢复     | provider 返回 `ContextOverflow`              | 强制执行 1→2，重试同一 step 一次；再失败则终止并提示                                                                               | 有损                 |
@@ -278,7 +278,7 @@ sequenceDiagram
 | ----------------- | ---------------------------------------- | ---------------------------------------------------------------------------- |
 | **R0 ReadOnly**   | 只读、在允许根目录内                     | read/glob/grep；`git status/diff/log`                                        |
 | **R1 LocalWrite** | 项目内可撤销的修改                       | write/edit；`mkdir/mv/cp`                                                    |
-| **R2 Exec**       | 任意命令执行、联网出站、项目外写入、装包 | 一般 bash、`curl`、`cargo install`、插件的浏览器点击                         |
+| **R2 Exec**       | 任意命令执行、联网出站、项目外写入、装包 | 一般 `shell` 命令、`curl`、`cargo install`、插件的浏览器点击                 |
 | **R3 Critical**   | 破坏性或对外可见/不可撤销                | `rm -rf`、`git push --force`、发消息/邮件、付款、修改凭据、删除记忆/项目数据 |
 
 工具的 `assess()` 给出初始风险，**权限引擎只能抬高、不能压低**。插件工具必须在 manifest 里声明默认风险。
@@ -305,7 +305,7 @@ flowchart TD
   RISK -- "R0" --> ALLOW
   RISK -- "Ask: R1+" --> ASK["ASK"]
   RISK -- "Auto: R1" --> ALLOW
-  RISK -- "Auto: bash R2 且沙盒生效" --> ALLOW
+  RISK -- "Auto: shell R2 且沙盒生效" --> ALLOW
   RISK -- "Auto: 其他 R2" --> CLS["Classify（分类器复核）"]
   RISK -- "Auto: R3" --> ASK
   CLS -- allow --> CAT["ALLOW (classifier)"]
@@ -330,11 +330,11 @@ flowchart TD
 - 沙盒关闭或平台后端不可用（`enabled` 为真但 `enforces()` 为假）时，Auto 不再直接放行 shell，全部交给分类器或人工；Ask 行为不变；YOLO 仍不询问，但没有沙盒隔离。
 - 无头/定时任务没有审批人时，`Ask`/`Auto` 的询问直接按拒绝处理，不需要单独的「不询问」模式；任务可通过预批准规则放行。
 
-### 7.3 Bash 命令分析（M1）
+### 7.3 Shell 命令分析（M1）
 
 - 用 `tree-sitter-bash` 解析成命令 AST，拆出所有子命令（管道、`&&`、`;`、`$(...)`、重定向）；**每个子命令都要过规则**，任一不通过则整体不通过（避免 `ls && rm -rf /` 绕过前缀规则）。
 - 白名单只读命令集（`ls/cat/rg/git status|diff|log|show/...`）→ R0；带重定向写入 → R1（目标路径用 fs 规则判断）；`rm -r`、`git push`、`sudo`、`chmod -R`、`curl|sh` 等 → R3；无法解析 → 至少 R2。
-- **现状**：`kith_tools::builtin::bash::analyze` 已用 `tree-sitter-bash` 拆出子命令分别评估风险（K-063）。OS 沙箱在权限判定之后套在同一条 shell 上（§7.6）。Windows 上通过 PowerShell 执行（K-137）。
+- **现状**：`kith_tools::builtin::shell::analyze` 已用 `tree-sitter-bash` 拆出子命令分别评估风险（K-063）。OS 沙箱在权限判定之后套在同一条 shell 上（§7.6）。Windows 上通过 PowerShell 执行（K-137）。
 
 ### 7.4 自动审批（Auto 模式）
 
@@ -373,9 +373,9 @@ flowchart TD
 - `GET/PUT /v1/config` 读写全局。`PATCH /v1/projects/{id}` 的 `sandbox` 取 `inherit` / `on` / `off`。
 - 设置页：全局开关和网络随「保存」写入；项目覆盖立即 `PATCH`。桌面和 Web 同一套视图。
 - CLI：`kith sandbox`、`kith sandbox set on|off`、`kith sandbox network restricted|enabled`、`kith project sandbox ID [on|off|inherit]`。`kith doctor` 多一项 sandbox：开且探测成功为 Ok，关掉或机制不可用为 Warn。
-- bash 输出第一行是状态，例如 `[sandbox] on (linux landlock+seccomp, read-all write-limited, network restricted)`、`[sandbox] off`、`[sandbox] unavailable (...); command ran without OS sandbox`。状态不声称没有施加的限制。
+- `shell` 输出第一行是状态，例如 `[sandbox] on (linux landlock+seccomp, read-all write-limited, network restricted)`、`[sandbox] off`、`[sandbox] unavailable (...); command ran without OS sandbox`。状态不声称没有施加的限制。
 
-关掉之后，bash 启动原来的 `sh -c` 或 `powershell.exe`，权限引擎照常询问或分类。`ToolContext` 的默认沙箱是关，避免既有单测被套进沙箱；kithd 在创建会话、每个 turn 开始、保存配置和修改项目覆盖时，把生效策略写进与 `Agent` 共享的槽。
+关掉之后，`shell` 启动原来的 `sh -c` 或 `powershell.exe`，权限引擎照常询问或分类。`ToolContext` 的默认沙箱是关，避免既有单测被套进沙箱；kithd 在创建会话、每个 turn 开始、保存配置和修改项目覆盖时，把生效策略写进与 `Agent` 共享的槽。
 
 helper 由 `kithd` 或 `kith` 在解析自己的命令行之前认领 `--kith-sandbox-helper`。限制施加在 helper 进程里，探测也是子进程，避免 Landlock 粘在 kithd 上。探测说可用、真正启动时失败，则把错误返回，不悄悄改成无沙箱。
 
@@ -398,7 +398,7 @@ pub trait Tool: Send + Sync {
 
 - `ToolContext`：会话 ID、工作目录和项目根、取消令牌、read-before-write 记录、todo 列表、提问通道、沙箱运行时（字段见 `kith-tools/src/tool.rs`）。后续补 `emit_progress`（`ToolCallOutput` 流式输出）。
 - 命名：内置工具无前缀（`read`、`write`…）；插件工具由 registry 加命名空间 `plugin_id.tool`（避免冲突，Goose 同做法）。
-- **内置工具集**（先小而锋利，Pi 只有 4 个）：`read`、`write`、`edit`（精确替换，歧义即报错）、`glob`、`grep`（进程内 ripgrep 引擎）、`bash`；M1 追加 `web_fetch`、`todo`、`task`（subagent）、`ask_user`；`apply_patch` 视模型表现再定；M4 计划追加 `web_search`（K-178）与后台 shell（K-179），LSP 语义导航暂不加（2026-12-11 Johnny 决定，难度大）。
+- **内置工具集**（先小而锋利，Pi 只有 4 个）：`read`、`write`、`edit`（精确替换，歧义即报错）、`glob`、`grep`（进程内 ripgrep 引擎）、`shell`；M1 追加 `web_fetch`、`todo`、`task`（subagent）、`ask_user`；`apply_patch` 视模型表现再定；M4 计划追加 `web_search`（K-178）与后台 shell（K-179），LSP 语义导航暂不加（2026-12-11 Johnny 决定，难度大）。
 - 输出约束：每个工具有输出上限与截断提示；二进制/大文件拒绝并建议用法。
 - `read` 之前不得 `edit/write` 已存在文件（记录 mtime，写前校验，防止覆盖用户期间的修改）——M0 实现。
 - 文件改动检查点（K-140）：主循环在执行 `write` / `edit` 之前抓取该 turn 内首次被修改文件的原内容与写后 SHA-256 存入 `checkpoints` / `checkpoint_files`；回退只恢复文件并保留对话历史，先校验磁盘内容与 Git 暂存区状态，遇到外部改动整次中止且不覆盖。
@@ -452,7 +452,7 @@ stateDiagram-v2
 - **原子替换**：新实例 `activate` 成功 → 生成新的 `ToolRegistry` generation → 原子切换；进行中的 turn 持有旧 snapshot，旧实例在在途调用排空或超时后才 `deactivate`。
 - 启用与停用：插件可按全局和按项目开启、关闭，工作模式（编码模式 / 办公模式）是预设，见 §9.5。
 - 崩溃隔离：进程插件崩溃只让其工具返回 `Unavailable`；指数退避重启；超过阈值标 `Failed` 并通知。
-- 安全：manifest 声明 `capabilities`，安装时由 owner 逐项授权（现状是自动授予全部声明的能力，见 K-149）；进程插件首版依赖「权限引擎 + 审批」。bash 的 OS 沙箱已实现；插件和 MCP 子进程的沙箱是 K-180。
+- 安全：manifest 声明 `capabilities`，安装时由 owner 逐项授权（现状是自动授予全部声明的能力，见 K-149）；进程插件首版依赖「权限引擎 + 审批」。`shell` 的 OS 沙箱已实现；插件和 MCP 子进程的沙箱是 K-180。
 
 > **现状（K-084）**：`kithd::plugins` 已实现 `notify` 目录监听（带防抖与目录指纹比对）、turn 起始快照与租约排空、以及空闲与调用期崩溃检测和指数退避自动重启（`RestartPolicy` / `PluginLifecycleEvent`）；按项目开关与工作模式过滤由 K-158 实现。
 
@@ -461,7 +461,7 @@ stateDiagram-v2
 > **状态**：Johnny 于 2026-12-11 确认下面的决定 W1–W7（本文是它们的出处）。K-158a–f 已于 2026-12-11 实现（协议、kithd、CLI、桌面和 Web 界面）；skills 开关（`skill_overrides`，W4）和插件 skills 目录是第二批 K-158g，未实现。
 
 - **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话缺省用项目默认（`projects.default_work_mode`，缺省 `coding`）。子会话继承父会话的模式。
-- **模式对执行过程的影响（W2）**：① 插件的默认开关（manifest `work_modes`，缺省两种模式都开）；② system prompt 里的一小段模式说明。**办公模式不去掉任何内置工具**，write / edit / bash 两种模式都有。
+- **模式对执行过程的影响（W2）**：① 插件的默认开关（manifest `work_modes`，缺省两种模式都开）；② system prompt 里的一小段模式说明。**办公模式不去掉任何内置工具**，write / edit / shell 两种模式都有。
 - **生效规则（W1，三态覆盖）**：`effective = 项目覆盖 ?? 全局覆盖 ?? manifest.work_modes 含当前模式`。每层都是「开 / 关 / 不设置」，不做会话级覆盖。内置记忆插件 `builtin.memory` 不进这套三态开关。2026-12-13 确认（K-176）：它读写 `[memory] global` 和项目记忆字段，插件页不再另标「由配置文件控制」，见 §12。
 - **按需启动（W3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知，下一个 turn 再试一次。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
 - **快照**：插件快照按插件分片（带 plugin id），turn 开始时只为生效的分片取租约，再并进这个 turn 的 `Agent`。进行中的 turn 保持开始时的快照；开关、模式和项目覆盖的改动从下一个 turn 起生效，不用重启 kithd。
@@ -658,7 +658,7 @@ flowchart BT
 
 授权只有一层：**权限规则（§7）管「agent 能做什么」**。通过鉴权的人就是 owner，可以做所有管理操作。凭据的存储见 [data-model.md](data-model.md) §2，部署和登录步骤见 [web.md](web.md)。
 
-**执行风险（重要）**：bash 和文件工具在 kithd 所在机器上以 kithd 进程的身份运行。开放远程访问等于把这台机器的 shell 交给持有凭据的人，所以：远程访问必须 TLS + 强凭据；默认权限模式保持 `Ask`；Auto 下 R3 永不自动放行；YOLO 不弹窗但仍受 deny 规则、受保护路径和沙盒约束，关闭沙盒时等同完全放开；OS 沙箱（K-097–K-099）用来约束 agent 的 bash。
+**执行风险（重要）**：`shell` 和文件工具在 kithd 所在机器上以 kithd 进程的身份运行。开放远程访问等于把这台机器的 shell 交给持有凭据的人，所以：远程访问必须 TLS + 强凭据；默认权限模式保持 `Ask`；Auto 下 R3 永不自动放行；YOLO 不弹窗但仍受 deny 规则、受保护路径和沙盒约束，关闭沙盒时等同完全放开；OS 沙箱（K-097–K-099）用来约束 `shell` 工具。
 
 ---
 
@@ -831,20 +831,20 @@ crates/kith-i18n/
 
 单 owner 下，安全边界回答的是「agent 能做什么、谁能连上 kithd、插件能碰什么」，而不是「哪个用户能看哪个用户的数据」。
 
-| 边界                         | 机制                                                                                                                                                                                             | 代码位置                                                                        | 现状 / 任务                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| **网络入口**                 | 默认只监听 loopback；校验 `Host`、`Origin`、`Content-Type`，防 DNS rebinding 和 CSRF                                                                                                             | `kithd/src/auth.rs`                                                             | 已实现（K-041）；UDS 计划 K-070                                                                       |
-| **鉴权（是不是 owner）**     | 本机 Bearer token（`0600`）；浏览器用 token、设备令牌或口令换 Cookie；远程 TLS + 口令 + 可撤销设备令牌；CORS 白名单                                                                              | `kithd/src/auth.rs`、`kithd/src/tls.rs`                                         | 已实现（K-041、K-077、K-079、K-145）                                                                  |
-| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式（Ask / Auto / YOLO）→ 沙盒状态 → 分类器复核或审批；Auto 下 R3 永不自动放行；YOLO 仍受 deny 与受保护路径限制 | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、三模式、规则持久化与 Auto 越界复核已实现（K-132）；沙盒状态联动（2026-12-16）                   |
-| **文件路径**                 | 文件工具按项目根评估风险；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入升级为 R3                                                                                                 | `kith_tools::tool::fs_risk`、`kith_tools::builtin::{read,write,edit,glob,grep}` | 已实现（K-133）                                                                                       |
-| **shell 命令**               | `tree-sitter-bash` 拆子命令分别评估；OS 沙箱（Seatbelt / Landlock+seccomp，可选 bubblewrap / restricted token）                                                                                  | `kith_tools::builtin::bash`、`kith-sandbox`                                     | 分析已实现（K-063）；Windows 用 PowerShell（K-137）；bash 沙箱已实现（K-097–K-099）。插件进程见 K-180 |
-| **出站网络**                 | `web_fetch` 拒绝回环、内网、链路本地和云元数据地址（含重定向和 DNS 解析后检查与地址固定），支持域名白名单                                                                                        | `kith_tools::builtin::web_fetch`                                                | 已实现（K-142）                                                                                       |
-| **插件**                     | manifest 声明能力，owner 逐项授权；hooks 只能收紧权限；进程插件崩溃隔离与退避重启                                                                                                                | `kith_plugin_api::{manifest,hooks,host}`、`kithd/src/plugins.rs`                | 目录监听、原子替换与崩溃自动重启已实现（K-084）；能力授权仍是自动授予（K-149，暂缓）                  |
-| **密钥与敏感内容**           | 密钥只走环境变量或 0600 `api_keys.toml`；工具输出、事件、日志、`tool_calls` 里的密钥打码；读取 `.env` 与密钥文件需审批                                                                           | `kith_core::redact`、`kith_tools::tool::is_sensitive_secret_file`               | 已实现（K-143）；数据库不加密，依赖操作系统磁盘加密（Q16，K-105 已取消）                              |
-| **提示词注入**               | Auto 分类器 reasoning-blind；注入探针（可选）；subagent 返回检查                                                                                                                                 | `kith_core::agent`                                                              | 分类器已实现（K-088）；注入探针 K-089、subagent 返回检查 K-090 计划中                                 |
-| **上下文内容**               | 关闭的插件、MCP server、skills 不进入 LLM 上下文（§9.5）                                                                                                                                         | 插件已实现（K-158b–f）；skills 计划 K-158g                                      | 这是上下文预算问题，也减少不需要的能力被模型调用                                                      |
+| 边界                         | 机制                                                                                                                                                                                             | 代码位置                                                                        | 现状 / 任务                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **网络入口**                 | 默认只监听 loopback；校验 `Host`、`Origin`、`Content-Type`，防 DNS rebinding 和 CSRF                                                                                                             | `kithd/src/auth.rs`                                                             | 已实现（K-041）；UDS 计划 K-070                                                                          |
+| **鉴权（是不是 owner）**     | 本机 Bearer token（`0600`）；浏览器用 token、设备令牌或口令换 Cookie；远程 TLS + 口令 + 可撤销设备令牌；CORS 白名单                                                                              | `kithd/src/auth.rs`、`kithd/src/tls.rs`                                         | 已实现（K-041、K-077、K-079、K-145）                                                                     |
+| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式（Ask / Auto / YOLO）→ 沙盒状态 → 分类器复核或审批；Auto 下 R3 永不自动放行；YOLO 仍受 deny 与受保护路径限制 | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、三模式、规则持久化与 Auto 越界复核已实现（K-132）；沙盒状态联动（2026-12-16）                      |
+| **文件路径**                 | 文件工具按项目根评估风险；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入升级为 R3                                                                                                 | `kith_tools::tool::fs_risk`、`kith_tools::builtin::{read,write,edit,glob,grep}` | 已实现（K-133）                                                                                          |
+| **shell 命令**               | `tree-sitter-bash` 拆子命令分别评估；OS 沙箱（Seatbelt / Landlock+seccomp，可选 bubblewrap / restricted token）                                                                                  | `kith_tools::builtin::shell`、`kith-sandbox`                                    | 分析已实现（K-063）；Windows 用 PowerShell（K-137）；`shell` 沙箱已实现（K-097–K-099）。插件进程见 K-180 |
+| **出站网络**                 | `web_fetch` 拒绝回环、内网、链路本地和云元数据地址（含重定向和 DNS 解析后检查与地址固定），支持域名白名单                                                                                        | `kith_tools::builtin::web_fetch`                                                | 已实现（K-142）                                                                                          |
+| **插件**                     | manifest 声明能力，owner 逐项授权；hooks 只能收紧权限；进程插件崩溃隔离与退避重启                                                                                                                | `kith_plugin_api::{manifest,hooks,host}`、`kithd/src/plugins.rs`                | 目录监听、原子替换与崩溃自动重启已实现（K-084）；能力授权仍是自动授予（K-149，暂缓）                     |
+| **密钥与敏感内容**           | 密钥只走环境变量或 0600 `api_keys.toml`；工具输出、事件、日志、`tool_calls` 里的密钥打码；读取 `.env` 与密钥文件需审批                                                                           | `kith_core::redact`、`kith_tools::tool::is_sensitive_secret_file`               | 已实现（K-143）；数据库不加密，依赖操作系统磁盘加密（Q16，K-105 已取消）                                 |
+| **提示词注入**               | Auto 分类器 reasoning-blind；注入探针（可选）；subagent 返回检查                                                                                                                                 | `kith_core::agent`                                                              | 分类器已实现（K-088）；注入探针 K-089、subagent 返回检查 K-090 计划中                                    |
+| **上下文内容**               | 关闭的插件、MCP server、skills 不进入 LLM 上下文（§9.5）                                                                                                                                         | 插件已实现（K-158b–f）；skills 计划 K-158g                                      | 这是上下文预算问题，也减少不需要的能力被模型调用                                                         |
 
-**执行风险**：bash 和文件工具以 kithd 进程的身份运行在 kithd 所在机器上。开放远程访问等于把这台机器的 shell 交给持有凭据的人（§13）。
+**执行风险**：`shell` 和文件工具以 kithd 进程的身份运行在 kithd 所在机器上。开放远程访问等于把这台机器的 shell 交给持有凭据的人（§13）。
 
 ---
 
@@ -860,7 +860,7 @@ crates/kith-i18n/
 | 上下文压缩            | §6        | `kith_core::compaction`                                                               | 阶段式压缩、真实 usage、未知窗口 64k、手动压缩与会话分叉                                                                                                                               | 后台预摘要                                                                 | K-026、K-027、K-073、K-091、K-139                                                                              |
 | Subagent              | §5        | `kith_core::subagent`、`kith_core::extensions`                                        | 深度 1、并发、结构化返回、`agents/*.md` 自定义 agent 与子会话持久化已实现（K-141）                                                                                                     | 返回检查与 resume                                                          | K-028、K-090、K-108、K-141                                                                                     |
 | 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现（「总是允许」默认作用域为本项目，K-167）；Auto 分类器已接入（K-088）                                                                                | -                                                                          | K-020、K-062、K-132、K-133、K-138、K-088                                                                       |
-| 工具                  | §8        | `kith-tools`、`kith-sandbox`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护、按 turn 检查点撤销，以及 bash 的 OS 沙箱已实现                                                                  | 11 个内置工具：+`web_search`、后台 shell（后台 shell 走同一套沙箱）        | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142、K-097–K-099、K-178、K-179                                |
+| 工具                  | §8        | `kith-tools`、`kith-sandbox`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护、按 turn 检查点撤销，以及 `shell` 的 OS 沙箱已实现                                                               | 11 个内置工具：+`web_search`、后台 shell（后台 shell 走同一套沙箱）        | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142、K-097–K-099、K-178、K-179                                |
 | 工作模式              | §9.5      | `kith_protocol::work_mode`、`kithd`、客户端                                           | `WorkMode`、会话 / 项目字段、切换记录与模式段已实现（K-158a）；CLI 可切换会话模式，桌面和 Web 切换工作区（K-191）                                                                      | 编码 / 办公两种模式，共享能力之上的过滤器                                  | K-158                                                                                                          |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 / 项目三态开关持久化、按需启动、`plugin_load` 按需加载、提示词段和设置页开关已实现（K-158b–f） | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149                                           |
 | MCP                   | §9.6      | `kithd` 适配器（K-087）                                                               | 已实现（K-087）：stdio、Streamable HTTP、旧式 SSE 和项目声明已接入，完整回归通过                                                                                                       | MCP server 有全局与项目开关，项目声明须显式开启；OAuth 暂缓                | K-087、K-156                                                                                                   |
@@ -872,4 +872,4 @@ crates/kith-i18n/
 | 配置（`config.toml`） | §11.2     | `kithd`（读写 owner 配置与 provider 设置）、`kith_core::provider::registry`           | 会话读取、`GET/PUT /v1/config`、provider 选择与 API key 已实现；设置页已分标签（K-175）                                                                                                | —                                                                          | K-042、K-130、K-134、K-175                                                                                     |
 | Provider              | §10       | `kith_core::provider`、`kithd::oauth`                                                 | OpenAI-compatible、OpenAI Responses（含 ChatGPT OAuth 订阅登录）、DeepSeek、Anthropic（含 prompt caching）、Command Code 聚合 provider、内置模型目录、按模型设置思考模式               | Gemini、本地模型预设、OpenRouter、OpenCode Zen / Go                        | K-003、K-011、K-029、K-033、K-034、K-042、K-046、K-092、K-146、K-153、K-160、K-161、K-163、K-164、K-177、K-182 |
 | 项目指令              | §4.3      | `kith_core::instructions`                                                             | 已实现                                                                                                                                                                                 | 不变                                                                       | K-072                                                                                                          |
-| 安全边界              | §19       | 见 §19、`kith-sandbox`                                                                | 网络入口、token、Cookie、TLS 与设备令牌、文件路径边界、`web_fetch` SSRF 防护、密钥脱敏，以及 bash 的 OS 沙箱已实现                                                                     | 插件进程沙箱、Windows 网络强制                                             | K-041、K-077、K-132、K-133、K-142、K-143、K-145、K-097–K-099、K-180、K-181                                     |
+| 安全边界              | §19       | 见 §19、`kith-sandbox`                                                                | 网络入口、token、Cookie、TLS 与设备令牌、文件路径边界、`web_fetch` SSRF 防护、密钥脱敏，以及 `shell` 的 OS 沙箱已实现                                                                  | 插件进程沙箱、Windows 网络强制                                             | K-041、K-077、K-132、K-133、K-142、K-143、K-145、K-097–K-099、K-180、K-181                                     |

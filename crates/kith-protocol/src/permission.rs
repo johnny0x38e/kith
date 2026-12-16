@@ -46,7 +46,7 @@ pub struct PermissionRequest {
     pub session_id: SessionId,
     pub tool_call_id: ToolCallId,
     pub tool: String,
-    /// Dotted action, e.g. `fs.write`, `bash.exec`, `net.fetch`, `plugin.browser.click`.
+    /// Dotted action, e.g. `fs.write`, `shell.exec`, `net.fetch`, `plugin.browser.click`.
     pub action: String,
     /// Resource the action targets: path, command line, URL, ...
     pub resource: String,

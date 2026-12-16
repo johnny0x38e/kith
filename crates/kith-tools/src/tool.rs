@@ -26,7 +26,7 @@ pub struct ToolSpec {
 /// What the permission engine needs to know about one concrete invocation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionAssessment {
-    /// Dotted action, e.g. `fs.read`, `fs.write`, `bash.exec`.
+    /// Dotted action, e.g. `fs.read`, `fs.write`, `shell.exec`.
     pub action: String,
     /// Path / command / URL, used for rule matching.
     pub resource: String,

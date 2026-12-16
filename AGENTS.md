@@ -17,7 +17,7 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型、owner 配置、locale、沙箱偏好。**必须保持 wasm 可编**                     |
 | `kith-sandbox`    | OS 沙箱策略和状态。macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token。不进 wasm。本 crate 允许 `unsafe`，工作区其余 crate 仍禁止        |
-| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / bash / web_fetch / todo / ask_user 等                                         |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / shell / web_fetch / todo / ask_user 等                                        |
 | `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                        |
 | `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / 聚合 provider / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
 | `kith-store`      | SQLite 迁移、单用户仓库层、数据目录布局                                                                                                                  |

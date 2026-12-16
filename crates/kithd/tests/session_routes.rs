@@ -1746,7 +1746,7 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     assert!(sub_tools.contains(&"read"));
     assert!(sub_tools.contains(&"grep"));
     assert!(!sub_tools.contains(&"write"));
-    assert!(!sub_tools.contains(&"bash"));
+    assert!(!sub_tools.contains(&"shell"));
 
     // Main request 2: received both the on-demand skill body and custom subagent summary.
     let results = tool_results(&reqs[2].messages);

@@ -1260,7 +1260,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.expect("app view");
-        let call = ToolCallId::new("call-bash");
+        let call = ToolCallId::new("call-shell");
         let summary = SessionSummary {
             id: SessionId::new("s1"),
             project_id: ProjectId::new("p1"),
@@ -1289,7 +1289,7 @@ mod tests {
             messages: vec![
                 Message::assistant(vec![ContentBlock::ToolUse {
                     id: call.clone(),
-                    name: "bash".into(),
+                    name: "shell".into(),
                     input: serde_json::json!({"command": "echo hi"}),
                 }]),
                 Message {

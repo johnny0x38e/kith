@@ -137,11 +137,11 @@ mod tests {
             item_id: ItemId::new("t"),
             item: ItemStart::ToolCall {
                 tool_call_id: ToolCallId::new("c"),
-                name: "bash".into(),
+                name: "shell".into(),
                 input: Default::default(),
             },
         });
-        assert_eq!(status.phase, Some(Phase::Tool("bash".into())));
+        assert_eq!(status.phase, Some(Phase::Tool("shell".into())));
         status.tick(3000);
         assert_eq!(status.elapsed_secs(), 3);
         status.apply(&AgentEvent::PermissionResolved {

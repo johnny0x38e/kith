@@ -26,6 +26,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Clicking outside the composer now clears its focus, and the composer placeholder is shown only while the input is focused.
 - Left-aligned the option labels inside ask_user question buttons.
 - Question and permission cards now support keyboard shortcuts. Question options and permission scopes accept digits 1–9; Esc cancels a question or returns from the always-allow scope step, and Enter confirms the rule. Permission prompts accept 1 / Y for allow once, 2 / A for always allow, and 3 / D for deny; shortcuts stay out of the way while typing in a card's text field. Option rows display keycaps above left-aligned labels, and card actions use the same capsule buttons as the rest of the app.
+- Renamed the built-in `bash` tool to `shell` (and its permission action from `bash.exec` to `shell.exec`), and updated its tool description to state the platform interpreter (`sh -c` with POSIX syntax on Unix, `powershell.exe` on Windows).
 
 ### 简体中文
 
@@ -42,6 +43,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 点击输入框之外的区域会取消输入框焦点，placeholder 只在输入框聚焦时显示。
 - ask_user 提问卡片的选项按钮文字改为左对齐。
 - 提问卡片与权限确认卡片支持键盘操作：提问选项和权限作用域可用数字 1–9 选择，Esc 取消提问或从「总是允许」的作用域步骤返回，Enter 确认规则；权限确认支持 1 / Y 仅此一次、2 / A 总是允许、3 / D 拒绝，在卡片文本框内输入时不会触发快捷键。选项行显示按键徽标并保持文字左对齐，卡片操作按钮统一为全应用一致的胶囊样式。
+- 内置命令执行工具名由 `bash` 改为 `shell`（对应权限动作由 `bash.exec` 改为 `shell.exec`），并在工具说明中写明当前平台的实际解释器（Unix 为 POSIX `sh -c`，Windows 为 `powershell.exe`）。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 

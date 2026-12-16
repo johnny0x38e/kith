@@ -23,6 +23,11 @@
 
 ## 2026-12-16
 
+### 内置 `bash` 工具改名为 `shell`
+
+- `kith-tools` 模块 `builtin::bash` / `BashTool` 改名为 `builtin::shell` / `ShellTool`（常量 `MAX_SHELL_OUTPUT_CHARS`、临时落盘前缀 `shell`），工具名改为 `shell`，权限动作由 `bash.exec` 改为 `shell.exec`；`ShellTool::spec` 按平台注明实际解释器（Unix 上为 POSIX `sh -c`，Windows 上为 `powershell.exe`）。
+- 同步更新 `kith-core` 权限判定（Auto 沙盒放行改判 `shell.exec`）、`kith-protocol`、`kith-sandbox`、`kith-i18n`、`kithd`、`kith-ui` 里的引用与测试，并更新 `AGENTS.md`、`docs/architecture.md`、`docs/data-model.md`、`docs/plan/TASKS.md`、`docs/plan/ROADMAP.md` 与 `CHANGELOG.md`。
+
 ### 提问与权限卡片键盘操作
 
 - 新增 `shortcuts.rs`：`shortcut_key` 只接受无 control / alt / platform / function 修饰键的普通数字、字母和 Escape / Enter（允许 Shift 字母，拒绝 Shift 数字），`keycap` 统一绘制 20 px 按键徽标；新增 `KEYCAP_SIZE` 与 `QUESTION_OPTION_HEIGHT` token。

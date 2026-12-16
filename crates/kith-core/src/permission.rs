@@ -18,7 +18,7 @@ pub use auto::ProviderAutoApprover;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub effect: Effect,
-    /// Glob over `action`, e.g. `fs.*`, `bash.exec`, `plugin.browser.*`.
+    /// Glob over `action`, e.g. `fs.*`, `shell.exec`, `plugin.browser.*`.
     pub action: String,
     /// Glob over `resource`, e.g. `/home/me/proj/**`, `git status*`, `*.example.com`.
     pub resource: String,
@@ -36,7 +36,7 @@ impl Rule {
 }
 
 /// `*` matches any run of characters (including `/`); everything else is literal. Deliberately tiny:
-/// the real implementation will use path-aware globs for fs actions and shell-AST matching for bash.
+/// the real implementation will use path-aware globs for fs actions and shell-AST matching for shell commands.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
@@ -159,7 +159,7 @@ impl PermissionEngine {
             (_, Risk::ReadOnly) => Verdict::Allow(ResolvedBy::Mode),
             (PermissionMode::Ask, _) => Verdict::Ask,
             (PermissionMode::Auto, Risk::LocalWrite) => Verdict::Allow(ResolvedBy::Mode),
-            (PermissionMode::Auto, Risk::Exec) if req.action == "bash.exec" && sandbox_active => {
+            (PermissionMode::Auto, Risk::Exec) if req.action == "shell.exec" && sandbox_active => {
                 Verdict::Allow(ResolvedBy::Mode)
             }
             (PermissionMode::Auto, Risk::Exec) => Verdict::Classify,
@@ -233,12 +233,12 @@ mod tests {
         let e = PermissionEngine::new(
             PermissionMode::Auto,
             vec![
-                Rule::new(Effect::Deny, RuleScope::Global, "bash.exec", "rm *"),
-                Rule::new(Effect::Allow, RuleScope::Session, "bash.exec", "*"),
+                Rule::new(Effect::Deny, RuleScope::Global, "shell.exec", "rm *"),
+                Rule::new(Effect::Allow, RuleScope::Session, "shell.exec", "*"),
             ],
         );
-        assert!(matches!(e.evaluate(&req("bash.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
-        assert_eq!(e.evaluate(&req("bash.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Rule));
+        assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
+        assert_eq!(e.evaluate(&req("shell.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Rule));
     }
 
     #[test]
@@ -258,9 +258,9 @@ mod tests {
     fn mode_defaults_and_sandbox_aware_auto() {
         let m = |mode| PermissionEngine::new(mode, vec![]);
         let w = req("fs.write", "/x", Risk::LocalWrite);
-        let x = req("bash.exec", "make", Risk::Exec);
+        let x = req("shell.exec", "make", Risk::Exec);
         let net = req("net.fetch", "https://example.com", Risk::Exec);
-        let c = req("bash.exec", "rm -rf /", Risk::Critical);
+        let c = req("shell.exec", "rm -rf /", Risk::Critical);
 
         assert_eq!(m(PermissionMode::Ask).evaluate(&w, false), Verdict::Ask);
         assert_eq!(m(PermissionMode::Ask).evaluate(&x, true), Verdict::Ask);
@@ -288,10 +288,10 @@ mod tests {
     fn yolo_still_honors_deny_rules() {
         let e = PermissionEngine::new(
             PermissionMode::Yolo,
-            vec![Rule::new(Effect::Deny, RuleScope::Session, "bash.exec", "rm *")],
+            vec![Rule::new(Effect::Deny, RuleScope::Session, "shell.exec", "rm *")],
         );
-        assert!(matches!(e.evaluate(&req("bash.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
-        assert_eq!(e.evaluate(&req("bash.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Mode));
+        assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
+        assert_eq!(e.evaluate(&req("shell.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Mode));
     }
 
     #[test]

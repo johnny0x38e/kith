@@ -213,9 +213,9 @@ mod tests {
             i18n().t_args(
                 "zh-CN",
                 "permission-summary",
-                &[("tool", "bash".into()), ("action", "bash.exec".into()), ("resource", "ls".into())]
+                &[("tool", "shell".into()), ("action", "shell.exec".into()), ("resource", "ls".into())]
             ),
-            "bash 想要对 ls 执行 bash.exec"
+            "shell 想要对 ls 执行 shell.exec"
         );
         assert_eq!(
             i18n().t_args("en", "error-rate-limited", &[("seconds", 7.into())]),

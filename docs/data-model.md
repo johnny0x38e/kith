@@ -145,7 +145,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。模型能力和思考设置每轮重新读取。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
-- 内置编码工具（read / write / edit / glob / grep / bash）始终可用，由权限规则约束，不靠「插件开关」隐藏。
+- 内置编码工具（read / write / edit / glob / grep / shell）始终可用，由权限规则约束，不靠「插件开关」隐藏。
 - `providers.toml` 和 `api_keys.toml` 的作用见 §4；环境变量和 API key 的来源见 [`reference.md`](reference.md) §4。
 
 ### 模型设置

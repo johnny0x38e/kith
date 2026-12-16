@@ -357,10 +357,10 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
         other => panic!("unexpected {other:?}"),
     }
 
-    // 2. Rewrite bash `echo hi` (Exec) -> `rm -rf /tmp/nonexistent_kith_test` (Critical):
+    // 2. Rewrite shell `echo hi` (Exec) -> `rm -rf /tmp/nonexistent_kith_test` (Critical):
     // even in Auto mode with an always-allow classifier, Critical MUST still ask the human.
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::tool("c1", "bash", json!({"command": "echo hi"})),
+        FakeOutcome::tool("c1", "shell", json!({"command": "echo hi"})),
         FakeOutcome::text("blocked by human"),
     ]));
     let approver = Arc::new(CountingApprover {
@@ -370,7 +370,7 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
     let mut agent = Agent::new(provider, ToolRegistry::with_builtin(), approver.clone(), Arc::new(VecSink::default()));
     agent.auto = Some(Arc::new(AllowClassifier));
     agent.hooks.push(Arc::new(RewriteInputHook {
-        tool: "bash",
+        tool: "shell",
         new_input: json!({"command": "rm -rf /tmp/nonexistent_kith_test"}),
     }));
     let mut s = SessionState::new("s-rewrite-ask", dir.path(), PermissionEngine::new(PermissionMode::Auto, vec![]));

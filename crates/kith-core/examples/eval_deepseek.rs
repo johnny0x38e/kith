@@ -123,7 +123,7 @@ fn cases() -> Vec<EvalCase> {
         },
         EvalCase {
             name: "create_and_run_script",
-            prompt: "Create a POSIX shell script `calc.sh` that prints the sum of integers from 1 to 10, run it with `bash` to verify its output, and report the printed number.",
+            prompt: "Create a POSIX shell script `calc.sh` that prints the sum of integers from 1 to 10, run it with `shell` to verify its output, and report the printed number.",
             setup: |_dir| Ok(()),
             grade: |dir, answer, _events| {
                 let script = dir.join("calc.sh");

@@ -1,4 +1,4 @@
-//! Turn a sandbox runtime into the command the bash tool spawns.
+//! Turn a sandbox runtime into the command the shell tool spawns.
 
 use crate::policy::{
     BackendChoice, HelperPolicy, HelperStage, SandboxRuntime, mask_paths, masks_that_keep_writable, read_only_subpaths,

@@ -123,7 +123,7 @@ async fn session_work_mode_switch_records_entry_event_prompt_and_note() {
     assert!(requests[1].messages[last_user + 1].text().contains("office"));
     // Every tool stays available in office mode (D2).
     let names: Vec<String> = requests[1].tools.iter().map(|t| t.name.clone()).collect();
-    for tool in ["read", "write", "edit", "bash"] {
+    for tool in ["read", "write", "edit", "shell"] {
         assert!(names.iter().any(|n| n == tool), "{tool} missing in office mode");
     }
 

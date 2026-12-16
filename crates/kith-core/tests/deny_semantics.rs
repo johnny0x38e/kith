@@ -160,7 +160,7 @@ async fn rule_deny_and_classifier_block_still_continue_turn() {
 
     // 2. Classifier block in Auto mode (unsandboxed shell command)
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::tool("w1", "bash", json!({"command": "cargo test"})),
+        FakeOutcome::tool("w1", "shell", json!({"command": "cargo test"})),
         FakeOutcome::text("handled classifier block"),
     ]));
     let mut agent =

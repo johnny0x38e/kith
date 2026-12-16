@@ -61,7 +61,7 @@ async fn run(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::tool("c1", "bash", json!({"command": "make"})),
+        FakeOutcome::tool("c1", "shell", json!({"command": "make"})),
         FakeOutcome::text("done"),
     ]));
     let mut agent = Agent::new(provider, ToolRegistry::with_builtin(), approver, Arc::new(VecSink::default()));

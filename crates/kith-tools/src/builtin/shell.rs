@@ -12,7 +12,18 @@ use std::time::Duration;
 /// `assess` parses the command line with `tree-sitter-bash`, classifies every sub-command and
 /// output redirection, and reports the highest risk across the command.
 /// When the session sandbox is on, the same shell is started by the OS sandbox helper.
-pub struct BashTool;
+pub struct ShellTool;
+
+fn shell_description() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Run a command in Windows PowerShell (`powershell.exe -NoProfile -NonInteractive -Command`). Use PowerShell syntax. Optional `timeout_ms` (default 120000)."
+    }
+    #[cfg(not(windows))]
+    {
+        "Run a command in POSIX sh (`sh -c`). Use POSIX-compatible shell syntax rather than bash-only extensions. Optional `timeout_ms` (default 120000)."
+    }
+}
 
 fn shell_argv(command: &str) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
     #[cfg(windows)]
@@ -36,14 +47,14 @@ fn shell_command(command: &str) -> tokio::process::Command {
     shell
 }
 
-pub const MAX_BASH_OUTPUT_CHARS: usize = 30_000;
+pub const MAX_SHELL_OUTPUT_CHARS: usize = 30_000;
 
 #[async_trait]
-impl Tool for BashTool {
+impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "bash".into(),
-            description: "Run a shell command. Optional `timeout_ms` (default 120000).".into(),
+            name: "shell".into(),
+            description: shell_description().into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {"command": {"type": "string"}, "timeout_ms": {"type": "integer"}},
@@ -57,7 +68,7 @@ impl Tool for BashTool {
         let cmd = str_field(input, "command")?;
         let analysis = analyze_command(cmd);
         Ok(ActionAssessment {
-            action: "bash.exec".into(),
+            action: "shell.exec".into(),
             resource: cmd.to_string(),
             risk: analysis.risk,
             summary: format!("Run: {cmd}"),
@@ -99,14 +110,14 @@ impl Tool for BashTool {
                         text.push_str("\n[stderr]\n");
                         text.push_str(&String::from_utf8_lossy(&e));
                     }
-                    let (prefix, total_chars) = truncate_chars(&text, MAX_BASH_OUTPUT_CHARS);
-                    let display = if total_chars > MAX_BASH_OUTPUT_CHARS {
-                        let spill_note = match spill_to_temp("bash", &text) {
+                    let (prefix, total_chars) = truncate_chars(&text, MAX_SHELL_OUTPUT_CHARS);
+                    let display = if total_chars > MAX_SHELL_OUTPUT_CHARS {
+                        let spill_note = match spill_to_temp("shell", &text) {
                             Ok(path) => format!("; full output saved to {}", path.display()),
                             Err(_) => String::new(),
                         };
                         format!(
-                            "{prefix}\n[output truncated to {MAX_BASH_OUTPUT_CHARS} chars (total {total_chars}){spill_note}]"
+                            "{prefix}\n[output truncated to {MAX_SHELL_OUTPUT_CHARS} chars (total {total_chars}){spill_note}]"
                         )
                     } else {
                         text
@@ -128,10 +139,22 @@ mod tests {
     use kith_protocol::ids::SessionId;
     use tokio_util::sync::CancellationToken;
 
+    #[test]
+    fn spec_names_shell_and_platform_interpreter() {
+        let spec = ShellTool.spec();
+        assert_eq!(spec.name, "shell");
+        if cfg!(windows) {
+            assert!(spec.description.contains("powershell.exe"));
+        } else {
+            assert!(spec.description.contains("sh -c"));
+            assert!(spec.description.contains("POSIX"));
+        }
+    }
+
     #[tokio::test]
     async fn runs_echo() {
         let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
-        let out = BashTool.call(json!({"command": "echo hi"}), &ctx).await.unwrap();
+        let out = ShellTool.call(json!({"command": "echo hi"}), &ctx).await.unwrap();
         assert!(out.content.contains("hi") && !out.is_error);
     }
 
@@ -139,7 +162,7 @@ mod tests {
     #[tokio::test]
     async fn truncates_over_30k_chars_and_spills_full_output_to_temp_file() {
         let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
-        let out = BashTool.call(json!({"command": "yes 1234567890 | head -n 4000"}), &ctx).await.unwrap();
+        let out = ShellTool.call(json!({"command": "yes 1234567890 | head -n 4000"}), &ctx).await.unwrap();
         assert!(!out.is_error);
         assert!(out.content.contains("output truncated to 30000 chars"));
         let marker = "full output saved to ";
@@ -147,7 +170,7 @@ mod tests {
         let end = out.content[start..].find(']').expect("missing closing bracket") + start;
         let spill_path = &out.content[start..end];
         let full = std::fs::read_to_string(spill_path).unwrap();
-        assert!(full.chars().count() > MAX_BASH_OUTPUT_CHARS);
+        assert!(full.chars().count() > MAX_SHELL_OUTPUT_CHARS);
         let _ = std::fs::remove_file(spill_path);
     }
 
@@ -168,7 +191,8 @@ mod tests {
     fn risk_bump() {
         use kith_protocol::permission::Risk;
         let ctx = ToolContext::new(SessionId::new("t"), ".".into(), CancellationToken::new());
-        let a = BashTool.assess(&json!({"command": "rm -rf /tmp/x"}), &ctx).unwrap();
+        let a = ShellTool.assess(&json!({"command": "rm -rf /tmp/x"}), &ctx).unwrap();
+        assert_eq!(a.action, "shell.exec");
         assert_eq!(a.risk, Risk::Critical);
     }
 
