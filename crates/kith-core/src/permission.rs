@@ -2,7 +2,7 @@
 //!
 //! Evaluation order (docs §7.2):
 //!  1. any matching **deny** rule (any layer)            -> Deny
-//!  2. YOLO: protected-path writes -> Deny; everything else -> Allow
+//!  2. NeverAsk: protected-path writes -> Deny; everything else -> Allow
 //!  3. last matching allow/ask rule (layer order: global < project < session) -> that effect
 //!  4. mode default by risk tier (and OS sandbox state)   -> Allow | Ask | Classify
 
@@ -142,9 +142,9 @@ impl PermissionEngine {
             return Verdict::Deny(format!("denied by {:?}-level rule `{} {}`", r.scope, r.action, r.resource));
         }
         let mode = self.mode();
-        if mode == PermissionMode::Yolo {
+        if mode == PermissionMode::NeverAsk {
             if req.protected {
-                return Verdict::Deny("protected path is not writable in YOLO mode".into());
+                return Verdict::Deny("protected path is not writable in never_ask mode".into());
             }
             return Verdict::Allow(ResolvedBy::Mode);
         }
@@ -164,7 +164,7 @@ impl PermissionEngine {
             }
             (PermissionMode::Auto, Risk::Exec) => Verdict::Classify,
             (PermissionMode::Auto, Risk::Critical) => Verdict::Ask,
-            (PermissionMode::Yolo, _) => unreachable!("YOLO handled above"),
+            (PermissionMode::NeverAsk, _) => unreachable!("NeverAsk handled above"),
         }
     }
 }
@@ -271,23 +271,23 @@ mod tests {
         assert_eq!(m(PermissionMode::Auto).evaluate(&net, true), Verdict::Classify);
         assert_eq!(m(PermissionMode::Auto).evaluate(&c, true), Verdict::Ask);
 
-        assert_eq!(m(PermissionMode::Yolo).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
-        assert_eq!(m(PermissionMode::Yolo).evaluate(&x, false), Verdict::Allow(ResolvedBy::Mode));
-        assert_eq!(m(PermissionMode::Yolo).evaluate(&c, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&x, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&c, false), Verdict::Allow(ResolvedBy::Mode));
 
         let mut protected = w.clone();
         protected.protected = true;
-        assert!(matches!(m(PermissionMode::Yolo).evaluate(&protected, false), Verdict::Deny(_)));
+        assert!(matches!(m(PermissionMode::NeverAsk).evaluate(&protected, false), Verdict::Deny(_)));
         assert!(matches!(
-            m(PermissionMode::Yolo).evaluate(&protected, false),
+            m(PermissionMode::NeverAsk).evaluate(&protected, false),
             Verdict::Deny(reason) if reason.contains("protected path")
         ));
     }
 
     #[test]
-    fn yolo_still_honors_deny_rules() {
+    fn never_ask_still_honors_deny_rules() {
         let e = PermissionEngine::new(
-            PermissionMode::Yolo,
+            PermissionMode::NeverAsk,
             vec![Rule::new(Effect::Deny, RuleScope::Session, "shell.exec", "rm *")],
         );
         assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
@@ -306,14 +306,14 @@ mod tests {
         assert_eq!(parent.evaluate(&write, false), Verdict::Allow(ResolvedBy::Mode));
 
         let child = parent.child(PermissionMode::Ask);
-        parent.set_mode(PermissionMode::Yolo);
-        assert_eq!(parent.mode(), PermissionMode::Yolo);
+        parent.set_mode(PermissionMode::NeverAsk);
+        assert_eq!(parent.mode(), PermissionMode::NeverAsk);
         assert_eq!(child.mode(), PermissionMode::Ask);
         assert_eq!(child.evaluate(&write, false), Verdict::Ask);
 
         let cloned = parent.clone();
         parent.set_mode(PermissionMode::Ask);
-        assert_eq!(cloned.mode(), PermissionMode::Yolo);
+        assert_eq!(cloned.mode(), PermissionMode::NeverAsk);
         assert_eq!(parent.mode(), PermissionMode::Ask);
     }
 }

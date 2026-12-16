@@ -177,7 +177,7 @@ async fn fresh_config_enables_sandbox_and_project_override_round_trips() {
     let (status, body) = send_json(&app, Method::GET, "/v1/config", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["sandbox"]["enabled"], json!(true));
-    assert_eq!(body["sandbox"]["network"], json!("restricted"));
+    assert_eq!(body["sandbox"]["network"], json!("enabled"));
 
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({}))).await;
     assert_eq!(status, StatusCode::CREATED);

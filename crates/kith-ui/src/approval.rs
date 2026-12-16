@@ -1,7 +1,7 @@
 use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::pill;
-use super::shortcuts::{keycap, shortcut_key};
+use super::shortcuts::{action_label, keycap, shortcut_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -247,21 +247,9 @@ impl Render for ApprovalForm {
         }
         let submitting = self.submitting;
         let action = |id: &'static str, label: SharedString, keys: &'static str, primary: bool| {
-            let (foreground, background, border) = if primary {
-                let foreground = theme.primary_foreground;
-                (foreground, foreground.opacity(0.16), foreground.opacity(0.24))
-            } else {
-                (theme.muted_foreground, kit.layer_02, kit.border_muted)
-            };
             let button = pill(Button::new(id)).disabled(submitting);
             let button = if primary { button.primary() } else { button };
-            button.child(
-                h_flex()
-                    .items_center()
-                    .gap(px(tokens::SPACE_1_5))
-                    .child(keycap(keys, foreground, background, border))
-                    .child(label),
-            )
+            button.child(action_label(label, keys))
         };
         if self.confirming_rule {
             let current_scope = self.rule_scope;

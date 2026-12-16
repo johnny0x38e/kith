@@ -126,7 +126,7 @@ async fn create_session_applies_owner_defaults_and_registers_project() {
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![])));
     let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
     assert_eq!(meta.status, SessionStatus::Idle);
-    assert_eq!(meta.permission_mode, PermissionMode::Ask);
+    assert_eq!(meta.permission_mode, PermissionMode::Auto);
     assert_eq!(mgr.snapshot(&meta.id).await.unwrap().project_id, meta.project_id);
     assert!(matches!(
         mgr.snapshot(&SessionId::new("missing")).await,

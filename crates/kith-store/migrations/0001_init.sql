@@ -22,7 +22,7 @@ CREATE TABLE sessions (
   cwd               TEXT,
   provider          TEXT,
   model             TEXT,
-  permission_mode   TEXT NOT NULL DEFAULT 'ask',
+  permission_mode   TEXT NOT NULL DEFAULT 'auto',
   work_mode         TEXT NOT NULL DEFAULT 'coding' CHECK (work_mode IN ('coding','office')),
   -- Effective memory layers at session start. Later switch changes apply to new sessions.
   memory_project    INTEGER NOT NULL DEFAULT 1 CHECK (memory_project IN (0, 1)),

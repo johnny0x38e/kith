@@ -11,6 +11,28 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Restored the split preview icon, added a copy button for newly issued device tokens, shortened the device name placeholder and made permission tooltips more compact.
+- The sidebar switcher uses a dot-matrix wordmark for Kith Coding and an italic serif wordmark for Kith Office. Its menu opens below the button to avoid the macOS window controls.
+- Widened the standard conversation and composer to 768 px. Run status, pending requests and the jump-to-latest action now share a centered indicator above the composer, with an opaque hover surface, pointer occlusion over rows beneath it, and no duplicate tooltip when its label is shown.
+- Renamed the YOLO permission mode to Never ask (`never_ask`) across the UI, CLI, config, and API, changed the default permission mode to Auto (`auto`), and set sandbox network access to enabled by default.
+- Question and approval buttons show shortcuts as plain text. Numbered options keep their badges.
+- Permission and sandbox settings now save automatically without closing Settings. Hover over the info icon beside the default permission mode for details. Change the current session’s mode in the composer.
+- On macOS, switching back to System releases the forced light or dark appearance. Renamed the combined diff marker option to “Color and +/-”.
+- Fixed a startup loop that hid projects and prevented settings from being saved when Kith could not create the first session. The welcome screen now offers a shortcut to the default model settings.
+
+### 简体中文
+
+- 补上半屏预览图标。新签发的设备令牌可一键复制，输入框提示简化为「设备名称」。权限提示改用小号辅助文字，去掉空行并增加上下留白。
+- 侧栏工作区按钮和菜单分别用点阵字标显示 Kith Coding、用衬线斜体显示 Kith Office。菜单从按钮下方展开，避开 macOS 窗口控制按钮。
+- 标准模式的正文和输入框最大宽度增至 768 px。运行状态、待处理数量和「回到最新」共用输入框上方的居中浮层，悬停背景改为不透明，阻止鼠标穿透到下方条目，并在已显示文字时隐藏重复提示。
+- 将 YOLO 权限模式统一改名为「从不询问」（`Never ask` / `never_ask`），覆盖界面、CLI、配置与接口；默认权限模式改为自动（`auto`），沙盒网络默认允许（`enabled`）。
+- 提问和审批卡片的操作按钮用纯文字显示快捷键，选项序号保留方框。
+- 默认权限和沙箱设置自动保存，设置窗口保持打开。将鼠标移到默认权限旁的提示图标可查看三种模式的说明。当前会话的权限在输入框旁切换。
+- 修复 macOS 手动选择深色或浅色后无法恢复跟随系统的问题。差异标记选项改为「颜色和+/-」。
+- 修复首个会话创建失败后项目列表为空、设置无法保存的问题。此时可从欢迎页直接打开默认对话模型设置。
+
 ## [v0.1.0-alpha.6] - 2026-12-16
 
 ### English

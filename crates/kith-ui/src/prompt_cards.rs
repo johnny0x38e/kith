@@ -6,10 +6,11 @@ use super::run_status::{Phase, ThinkingView, thinking_view};
 use super::transcript::{PromptCard, outcome_key, pending_hint_visible};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_i18n::FluentValue;
 use kith_protocol::event::PromptRecord;
@@ -266,7 +267,7 @@ impl AppView {
     }
 
     /// Spinner, phase and seconds above the composer while a turn runs.
-    pub(super) fn render_run_status(&self, cx: &App) -> Option<AnyElement> {
+    fn render_run_status(&self, cx: &App) -> Option<AnyElement> {
         let phase = self.run_status.phase.clone()?;
         let label = match phase {
             Phase::Working => t("run-working"),
@@ -282,30 +283,89 @@ impl AppView {
         Some(
             h_flex()
                 .id("status-line")
-                .gap_2()
+                .test_support()
+                .min_w_0()
+                .gap(px(tokens::SPACE_1_5))
                 .items_center()
                 .text_ui_small()
                 .text_color(cx.theme().muted_foreground)
                 .child(Spinner::new().xsmall())
-                .child(label)
-                .child(secs)
+                .child(div().min_w_0().truncate().child(label))
+                .child(div().flex_none().child(secs))
                 .into_any_element(),
         )
     }
 
-    /// "N waiting" chip shown when open cards are out of view; it scrolls the conversation down.
-    pub(super) fn render_pending_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.transcript.prompts.iter().filter(|card| card.is_pending()).count();
-        let offset = f32::from(self.chat_scroll.offset().y);
-        let max = f32::from(self.chat_scroll.max_offset().y);
-        if !pending_hint_visible(count, offset, max) {
-            return None;
+    pub(super) fn render_chat_indicator(&self, scrolled_up: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let status = self.render_run_status(cx);
+        if !scrolled_up {
+            return status.map(|line| {
+                h_flex()
+                    .max_w_full()
+                    .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                    .px(px(tokens::SPACE_3))
+                    .items_center()
+                    .rounded_full()
+                    .bg(kit.layer_01)
+                    .border_1()
+                    .border_color(kit.border_muted)
+                    .shadow_xs()
+                    .block_mouse_except_scroll()
+                    .child(line)
+                    .into_any_element()
+            });
         }
+        let count = self.transcript.prompts.iter().filter(|card| card.is_pending()).count();
+        let pending = pending_hint_visible(
+            count,
+            f32::from(self.chat_scroll.offset().y),
+            f32::from(self.chat_scroll.max_offset().y),
+        );
+        let detail = if pending {
+            Some(
+                div()
+                    .text_ui_small()
+                    .text_color(theme.warning_foreground)
+                    .child(t_args("prompt-pending", &[("count", FluentValue::from(count))]))
+                    .into_any_element(),
+            )
+        } else {
+            status
+        };
+        let show_label = !pending && !self.run_status.is_running();
+        let content = h_flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(tokens::SPACE_2))
+            .when_some(detail, |row, detail| {
+                row.child(detail).child(div().w(px(1.)).h(px(tokens::ICON_SIZE_SMALL)).bg(theme.border))
+            })
+            .child(Icon::new(IconName::ArrowDown).size(px(tokens::ICON_SIZE_SMALL)))
+            .when(show_label, |row| row.child(t("chat-jump-latest")));
         Some(
-            Button::new("jump-pending")
+            Button::new("chat-jump-latest")
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(kit.border_muted)
+                        .foreground(theme.foreground)
+                        .hover(kit.layer_02)
+                        .active(kit.layer_03),
+                )
                 .small()
-                .warning()
-                .label(t_args("prompt-pending", &[("count", FluentValue::from(count))]))
+                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .max_w_full()
+                .px(px(tokens::SPACE_3))
+                .rounded_full()
+                .border_1()
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .shadow_xs()
+                .block_mouse_except_scroll()
+                .accessibility_label(t("chat-jump-latest"))
+                .when(!show_label, |button| button.tooltip(t("chat-jump-latest")))
+                .child(content)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stick_bottom = true;
                     this.scroll_to_bottom = true;
@@ -475,6 +535,110 @@ mod tests {
     }
 
     #[gpui::test]
+    fn standard_width_aligns_messages_and_composer(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("idle", vec![], vec![]);
+        session.messages.push(kith_protocol::message::Message::user_text("Hello"));
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let column = window.find("conversation-column").bounds();
+            let composer = window.find("composer").bounds();
+            assert_eq!(column.left(), composer.left());
+            assert_eq!(column.size.width, px(816.));
+            assert_eq!(composer.size.width, column.size.width);
+            assert_eq!(window.find("composer-input-frame").bounds().size.width, px(768.));
+            app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::owner::ConversationWidth::Full, cx));
+            window.render_frame(cx);
+            assert!(window.find("composer").bounds().size.width > column.size.width);
+        });
+    }
+
+    #[gpui::test]
+    fn scrolling_up_combines_status_and_jump_without_moving_the_composer(cx: &mut TestAppContext) {
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("running", vec![], vec![]);
+        session.messages = (0..40).map(|i| kith_protocol::message::Message::user_text(format!("line {i}"))).collect();
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let composer = window.find("composer").bounds();
+            assert!(window.try_find("status-line").is_some());
+            assert!(window.try_find("chat-jump-latest").is_none());
+            app.update(cx, |view, cx| {
+                view.chat_scroll.set_offset(Default::default());
+                view.stick_bottom = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let jump_el = window.find("chat-jump-latest");
+            let jump = jump_el.bounds();
+            assert!(jump_el.description().is_some());
+            assert!(jump.contains(&window.find("status-line").bounds().center()));
+            assert!(jump.bottom() <= composer.top());
+            assert_eq!(window.find("composer").bounds(), composer);
+            window.click("chat-jump-latest", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).stick_bottom);
+            assert!(window.try_find("chat-jump-latest").is_none());
+            assert!(window.try_find("status-line").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn jump_button_omits_redundant_tooltip_and_blocks_pointer_behind_it(cx: &mut TestAppContext) {
+        use gpui_kit::{Point, px};
+        use kith_protocol::message::{ContentBlock, Message, Role};
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("idle", vec![], vec![]);
+        session.messages = (0..15).map(|i| Message::user_text(format!("top {i}"))).collect();
+        let thinking_ix = session.messages.len();
+        session.messages.push(Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking { text: "reasoning".into(), origin: None, signature: None, encrypted: None },
+                ContentBlock::Text { text: "reply".into() },
+            ],
+        });
+        session.messages.extend((0..30).map(|i| Message::user_text(format!("bottom {i}"))));
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                view.chat_scroll.set_offset(Default::default());
+                view.stick_bottom = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let jump = window.find("chat-jump-latest");
+            assert!(jump.description().is_none());
+            let jump_center = jump.bounds().center();
+            let row_center = window.find(("thinking-row", thinking_ix)).bounds().center();
+            let shift = jump_center.y - row_center.y;
+            app.update(cx, |view, cx| {
+                view.chat_scroll.set_offset(Point::new(px(0.), shift));
+                view.stick_bottom = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let jump_bounds = window.find("chat-jump-latest").bounds();
+            let row_bounds = window.find(("thinking-row", thinking_ix)).bounds();
+            assert!(row_bounds.contains(&jump_bounds.center()));
+            window.click("chat-jump-latest", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).stick_bottom);
+            assert!(app.read(cx).thinking_open.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn status_line_and_thinking_follow_the_turn(cx: &mut TestAppContext) {
         let (app, cx, update_tx, _cmd_rx) = open(cx);
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![])))).unwrap();
@@ -519,6 +683,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
+            assert!(window.try_find("status-line").is_some());
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_some());
             window.click(("thinking-row", LIVE_THINKING), cx);
             window.render_frame(cx);
@@ -535,6 +700,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(!app.read(cx).run_status.is_running());
+            assert!(window.try_find("status-line").is_none());
         });
     }
 }

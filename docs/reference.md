@@ -80,7 +80,7 @@
 | `daemon start` / `stop` / `status` / `install` / `uninstall`                      | 启停 `kithd`；`install` 把它装成用户级系统服务（launchd / systemd --user / 计划任务） |
 | `doctor [--json]`                                                                 | 检查 kithd、端口、令牌、API key 和数据库                                              |
 
-`run` 和 `chat` 共用的选项：`--session <ID>`（继续已有会话）、`--project <项目 ID>`（在该项目根目录建会话）、`--cwd`、`--model`（`provider/model` 或裸模型 ID）、`--mode`（权限模式：`ask` 请求批准、`auto` 自动、`yolo` 不询问）、`--work-mode`（`coding` 或 `office`）。`--project` 不能与 `--cwd` 或 `--session` 同用。审批提示里 `a` 仅允许一次，`A` 本项目总是允许，`s` 仅本会话，`g` 全局，`d` 拒绝。
+`run` 和 `chat` 共用的选项：`--session <ID>`（继续已有会话）、`--project <项目 ID>`（在该项目根目录建会话）、`--cwd`、`--model`（`provider/model` 或裸模型 ID）、`--mode`（权限模式：`ask` 请求批准、`auto` 自动、`never_ask` 从不询问）、`--work-mode`（`coding` 或 `office`）。`--project` 不能与 `--cwd` 或 `--session` 同用。审批提示里 `a` 仅允许一次，`A` 本项目总是允许，`s` 仅本会话，`g` 全局，`d` 拒绝。
 
 ## 4. 环境变量
 

@@ -34,6 +34,14 @@ pub(super) fn shortcut_key(event: &KeyDownEvent) -> Option<String> {
     ch.is_ascii_alphanumeric().then(|| ch.to_ascii_lowercase().to_string())
 }
 
+pub(super) fn action_label(label: SharedString, keys: &'static str) -> impl IntoElement {
+    gpui_kit::component::h_flex()
+        .items_center()
+        .gap(px(tokens::SPACE_1_5))
+        .child(div().text_caption().opacity(0.72).child(keys))
+        .child(label)
+}
+
 /// Draw one key hint chip using the caller's surface colors.
 pub(super) fn keycap(
     label: impl Into<SharedString>,

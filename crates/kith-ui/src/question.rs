@@ -1,7 +1,7 @@
 use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::pill;
-use super::shortcuts::{keycap, shortcut_key};
+use super::shortcuts::{action_label, keycap, shortcut_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -199,33 +199,20 @@ impl Render for QuestionForm {
             body = body.child(Textarea::new(&self.answer));
         }
 
-        let primary_key = theme.primary_foreground;
         let mut actions = h_flex().gap_2().flex_wrap();
         if free_text {
             actions = actions.child(
                 pill(Button::new("question-submit"))
                     .primary()
                     .disabled(self.submitting)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(tokens::SPACE_1_5))
-                            .child(keycap("Enter", primary_key, primary_key.opacity(0.16), primary_key.opacity(0.24)))
-                            .child(t("question-submit")),
-                    )
+                    .child(action_label(t("question-submit"), "Enter"))
                     .on_click(cx.listener(|this, _, _, cx| this.submit_free_text(cx))),
             );
         }
         actions = actions.child(
             pill(Button::new("question-cancel"))
                 .disabled(self.submitting)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_1_5))
-                        .child(keycap("Esc", theme.muted_foreground, kit.layer_02, kit.border_muted))
-                        .child(t("question-cancel")),
-                )
+                .child(action_label(t("question-cancel"), "Esc"))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
         );
 

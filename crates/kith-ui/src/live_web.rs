@@ -278,7 +278,7 @@ async fn create_session(client: &FetchSse, project: Option<Project>) -> Result<C
     client.create_session(opts).await
 }
 
-async fn connect(client: &FetchSse, out: &LinkOut) -> Result<SessionId, ClientError> {
+async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     publish_rules(client, out).await?;
@@ -286,7 +286,15 @@ async fn connect(client: &FetchSse, out: &LinkOut) -> Result<SessionId, ClientEr
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
-        let created = create_session(client, None).await?;
+        let created = match create_session(client, None).await {
+            Ok(created) => created,
+            Err(err) => {
+                out.send(UiUpdate::Projects(client.list_projects().await?));
+                out.send(UiUpdate::Sessions(sessions));
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                return Ok(None);
+            }
+        };
         sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
         if sessions.is_empty() {
             sessions.push(summary_from_created(created));
@@ -298,7 +306,7 @@ async fn connect(client: &FetchSse, out: &LinkOut) -> Result<SessionId, ClientEr
     out.send(UiUpdate::Projects(client.list_projects().await?));
     out.send(UiUpdate::Sessions(sessions));
     publish_memories(client, &current, out).await?;
-    Ok(current)
+    Ok(Some(current))
 }
 
 /// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
@@ -335,7 +343,7 @@ async fn memory_action(client: &FetchSse, out: &LinkOut, current: &SessionId, id
     }
 }
 
-async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
+async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<SessionId>, cmd: UiCmd) -> CmdEffect {
     match cmd {
         UiCmd::Logout => {
             match client.logout().await {
@@ -473,7 +481,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
         }
         UiCmd::Open { id, epoch } => {
             out.epoch = epoch;
-            *current = id;
+            *current = Some(id);
             CmdEffect::Reopen
         }
         UiCmd::DeleteRule(id) => {
@@ -579,7 +587,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                     report_error(out, err);
                 }
                 out.send(UiUpdate::Created(forked.id.clone()));
-                *current = forked.id;
+                *current = Some(forked.id);
                 out.send(UiUpdate::SessionAction(Ok(())));
                 CmdEffect::Reopen
             }
@@ -623,21 +631,29 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             CmdEffect::Stay
         }
         UiCmd::RefreshMemory => {
-            if let Err(err) = publish_memories(client, current, out).await {
+            if let Some(current) = current.as_ref()
+                && let Err(err) = publish_memories(client, current, out).await
+            {
                 report_error(out, err);
             }
             CmdEffect::Stay
         }
         UiCmd::ConfirmMemory(id) => {
-            memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::RejectMemory(id) => {
-            memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::UpdateMemory { id, content } => {
-            memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::BrowseWorkspace(epoch) => {
@@ -663,7 +679,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
             }
             CmdEffect::Stay
         }
-        UiCmd::DeleteSession(id) if &id != current => {
+        UiCmd::DeleteSession(id) if Some(&id) != current.as_ref() => {
             match client.delete_session(&id).await {
                 Ok(()) => {
                     out.send(UiUpdate::SessionDeleted(id));
@@ -680,17 +696,20 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                 let sessions = client.list_sessions(None, Some(50)).await;
                 match sessions {
                     Ok(mut sessions) => {
-                        if sessions.is_empty()
-                            && let Ok(created) = create_session(client, None).await
-                        {
-                            sessions.push(summary_from_created(created));
-                        }
-                        if let Some(first) = sessions.first() {
-                            *current = first.id.clone();
-                        }
                         out.send(UiUpdate::SessionDeleted(id));
+                        let mut message = String::new();
+                        if sessions.is_empty() {
+                            match create_session(client, None).await {
+                                Ok(created) => {
+                                    out.send(UiUpdate::Created(created.id.clone()));
+                                    sessions.push(summary_from_created(created));
+                                }
+                                Err(err) => message = super::i18n::localize_client_error(&err),
+                            }
+                        }
+                        *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
-                        out.send(UiUpdate::Link(String::new()));
+                        out.send(UiUpdate::Link(message));
                         CmdEffect::Reopen
                     }
                     Err(err) => {
@@ -786,12 +805,12 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut SessionId
                         Ok(()) => out.send(UiUpdate::Link(String::new())),
                         Err(err) => report_error(out, err),
                     }
-                    *current = created.id;
+                    *current = Some(created.id);
                     CmdEffect::Reopen
                 }
                 Err(err) => {
                     report_error(out, err);
-                    CmdEffect::Reopen
+                    CmdEffect::Stay
                 }
             }
         }
@@ -802,21 +821,32 @@ async fn follow(
     client: &FetchSse,
     out: &mut LinkOut,
     cmds: &mut UnboundedReceiver<UiCmd>,
-    mut current: SessionId,
-    mut after: u64,
+    mut current: Option<SessionId>,
 ) {
+    let mut after = 0;
+    let mut reopen = true;
     loop {
-        let mut stream = match client.subscribe(&current, Some(after)).await {
+        let Some(active) = current.as_ref() else {
+            let Some(cmd) = cmds.next().await else { return };
+            let _ = apply_cmd(client, out, &mut current, cmd).await;
+            continue;
+        };
+        if reopen {
+            after = open_and_publish(client, active, out).await.unwrap_or(after);
+            reopen = false;
+        }
+        let mut stream = match client.subscribe(active, Some(after)).await {
             Ok(stream) => stream,
             Err(err) => {
                 report_error(out, err);
                 TimeoutFuture::new(1000).await;
-                if let Some(seq) = open_and_publish(client, &current, out).await {
+                if let Some(seq) = open_and_publish(client, active, out).await {
                     after = seq;
                 }
                 continue;
             }
         };
+        let subscribed = active.clone();
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
         let (abort, registration) = AbortHandle::new_pair();
         wasm_bindgen_futures::spawn_local(async move {
@@ -860,9 +890,10 @@ async fn follow(
             }
         }
         abort.abort();
-        if let Some(seq) = open_and_publish(client, &current, out).await {
-            after = seq;
+        if current.as_ref() != Some(&subscribed) {
+            after = 0;
         }
+        reopen = true;
     }
 }
 
@@ -872,8 +903,7 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
     loop {
         match connect(&client, &out).await {
             Ok(current) => {
-                let after = open_and_publish(&client, &current, &out).await.unwrap_or(0);
-                follow(&client, &mut out, &mut cmds, current, after).await;
+                follow(&client, &mut out, &mut cmds, current).await;
                 return;
             }
             Err(err) => {

@@ -805,13 +805,13 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
         &app,
         Method::PUT,
         &format!("/v1/sessions/{}/mode", created.id),
-        Some(json!({ "mode": "yolo" })),
+        Some(json!({ "mode": "never_ask" })),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::Yolo);
+    assert_eq!(switched.permission_mode, PermissionMode::NeverAsk);
 
     let (status, _) = send_json(
         &app,
@@ -828,7 +828,7 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
     let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(snap.permission_mode, PermissionMode::Yolo);
+    assert_eq!(snap.permission_mode, PermissionMode::NeverAsk);
     assert!(snap.pending_permissions.is_empty());
     let results = tool_results(&snap.messages);
     assert_eq!(results.len(), 2);

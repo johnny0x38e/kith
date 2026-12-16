@@ -311,8 +311,8 @@ pub struct OwnerPermissions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxNetwork {
-    #[default]
     Restricted,
+    #[default]
     Enabled,
 }
 
@@ -340,7 +340,7 @@ fn sandbox_enabled_default() -> bool {
 
 impl Default for SandboxPrefs {
     fn default() -> Self {
-        Self { enabled: sandbox_enabled_default(), network: SandboxNetwork::Restricted }
+        Self { enabled: sandbox_enabled_default(), network: SandboxNetwork::default() }
     }
 }
 
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_settings_default_to_review_and_manual_mode() {
+    fn missing_settings_default_to_review_and_auto_mode() {
         let config: OwnerConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config, OwnerConfig::default());
         assert!(config.memory.global);
@@ -530,9 +530,9 @@ mod tests {
         assert!(!config.memory.layers(true, Some(false)).global);
         assert!(!config.memory.auto_adopt);
         assert_eq!(config.memory.recall_limit, 8);
-        assert_eq!(config.permissions.mode, PermissionMode::Ask);
+        assert_eq!(config.permissions.mode, PermissionMode::Auto);
         assert!(config.sandbox.enabled);
-        assert_eq!(config.sandbox.network, SandboxNetwork::Restricted);
+        assert_eq!(config.sandbox.network, SandboxNetwork::Enabled);
         assert!(config.sandbox.effective(None));
         assert!(!config.sandbox.effective(Some(false)));
         assert!(SandboxPrefs { enabled: false, ..SandboxPrefs::default() }.effective(Some(true)));

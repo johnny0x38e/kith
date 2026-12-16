@@ -3,7 +3,7 @@
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::event::ResolvedBy;
 
-use kith_protocol::permission::{PermissionReply, PermissionRequest, RuleScope};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_store::StoreHandle;
 use kith_store::layout::DataLayout;
 use kith_store::owner_audit_repo::OwnerAuditRepository;
@@ -45,7 +45,8 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let store = open_and_reconcile_store(temp.path()).unwrap();
     let write = || FakeOutcome::tool("write-1", "write", json!({"path":"note.txt","content":"ok"}));
     let first_manager = manager(store.clone(), &work, temp.path(), vec![write(), FakeOutcome::text("done")]);
-    let first = first_manager.create_session(CreateSessionParams::default()).await.unwrap();
+    let ask = || CreateSessionParams { permission_mode: Some(PermissionMode::Ask), ..Default::default() };
+    let first = first_manager.create_session(ask()).await.unwrap();
     first_manager.send_message(&first.id, "write".into()).await.unwrap();
     let request = wait_for_permission(&first_manager, &first.id).await;
     first_manager
@@ -66,7 +67,7 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     drop(first_manager);
 
     let restarted = manager(store.clone(), &work, temp.path(), vec![write(), FakeOutcome::text("done")]);
-    let second = restarted.create_session(CreateSessionParams::default()).await.unwrap();
+    let second = restarted.create_session(ask()).await.unwrap();
     assert_eq!(second.project_id, first.project_id);
     restarted.send_message(&second.id, "write again".into()).await.unwrap();
     restarted.wait_idle(&second.id).await;
@@ -79,7 +80,7 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let rule_id = rules[0].id.clone();
     store.call(move |s| PermissionRuleRepository::new(&s.conn).delete(&rule_id)).await.unwrap();
     let after_delete = manager(store.clone(), &work, temp.path(), vec![write(), FakeOutcome::text("unused")]);
-    let third = after_delete.create_session(CreateSessionParams::default()).await.unwrap();
+    let third = after_delete.create_session(ask()).await.unwrap();
     after_delete.send_message(&third.id, "write once more".into()).await.unwrap();
     let prompt = wait_for_permission(&after_delete, &third.id).await;
     assert_eq!(prompt.tool, "write");

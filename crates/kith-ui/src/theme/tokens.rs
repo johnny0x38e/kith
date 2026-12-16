@@ -45,10 +45,8 @@ pub const SIDEBAR_PROJECT_GAP: f32 = 16.;
 pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
 
-/// Standard conversation column, including its 24 pt side padding.
-pub const CONVERSATION_STANDARD_WIDTH: f32 = 744.;
-/// Reply measure inside the standard column.
-pub const CONVERSATION_CONTENT_WIDTH: f32 = 696.;
+/// Maximum width of the reply and composer before adding side padding.
+pub const CONVERSATION_CONTENT_WIDTH: f32 = 768.;
 pub const CONVERSATION_PAD_X: f32 = 24.;
 pub const CONVERSATION_PAD_X_NARROW: f32 = 16.;
 pub const CONVERSATION_NARROW_BREAKPOINT: f32 = 768.;
@@ -122,8 +120,7 @@ pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 pub const MODEL_PICKER_WIDTH: f32 = 300.;
 pub const MODEL_PICKER_MAX_HEIGHT: f32 = 320.;
-pub const PERMISSION_MENU_WIDTH: f32 = 300.;
-pub const PERMISSION_MENU_MAX_WIDTH: f32 = 360.;
+pub const PERMISSION_MENU_WIDTH: f32 = 180.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;
 pub const FILE_TREE_ROW_HEIGHT: f32 = 30.;

@@ -296,7 +296,17 @@ impl AppView {
             match self.owner_config.color_mode {
                 ColorMode::Light => (ThemeMode::Light, true),
                 ColorMode::Dark => (ThemeMode::Dark, true),
-                ColorMode::System => (ThemeMode::from(window.appearance()), false),
+                ColorMode::System => {
+                    // The window can still cache the forced appearance until the next native event.
+                    #[cfg(target_os = "macos")]
+                    let appearance = {
+                        cx.set_window_appearance(None);
+                        cx.window_appearance()
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let appearance = window.appearance();
+                    (ThemeMode::from(appearance), false)
+                }
             }
         };
         super::apply_theme(
@@ -768,22 +778,21 @@ impl AppView {
                 }
             }
             UiUpdate::Rules(rules) => self.rules = rules,
-            UiUpdate::Devices(devices) => self.devices = devices,
+            UiUpdate::Devices(devices) => {
+                if let Some(page) = &mut self.settings
+                    && let Some(Ok(issued)) = &page.device_result
+                    && devices.iter().any(|d| d.id == issued.device.id && d.revoked_at.is_some())
+                {
+                    page.device_result = None;
+                }
+                self.devices = devices;
+            }
             UiUpdate::DeviceIssued(result) => {
                 if let Some(page) = &mut self.settings {
-                    match result {
-                        Ok(issued) => {
-                            page.device_label.update(cx, |state, cx| state.set_value("", window, cx));
-                            page.device_message = Some(
-                                t_args(
-                                    "settings-device-created",
-                                    &[("token", kith_i18n::FluentValue::from(issued.token.as_str()))],
-                                )
-                                .to_string(),
-                            );
-                        }
-                        Err(message) => page.device_message = Some(message),
+                    if result.is_ok() {
+                        page.device_label.update(cx, |state, cx| state.set_value("", window, cx));
                     }
+                    page.device_result = Some(result);
                 }
             }
             UiUpdate::PlanChanged(result) => {

@@ -109,7 +109,10 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 }
 
 #[cfg(feature = "gpui")]
-gpui_kit::assets::icon_assets!(KithExtraIcons, [Brain, Layers, MessageSquare]);
+gpui_kit::assets::icon_assets!(
+    KithExtraIcons,
+    [Brain, Columns2, Layers, MessageSquare, ShieldCheck, ShieldQuestionMark, Zap]
+);
 
 #[cfg(feature = "gpui")]
 pub(crate) struct KithAssets;
@@ -223,6 +226,9 @@ mod asset_tests {
     fn session_icon_and_default_icons_are_bundled() {
         let assets = super::KithAssets;
         assert!(assets.load("icons/brain.svg").unwrap().is_some());
+        for path in ["icons/columns-2.svg", "icons/maximize.svg", "icons/copy.svg", "icons/check.svg"] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
         assert!(assets.load("icons/layers.svg").unwrap().is_some());
         assert!(assets.load("icons/message-square.svg").unwrap().is_some());
         assert!(assets.load("icons/settings.svg").unwrap().is_some());

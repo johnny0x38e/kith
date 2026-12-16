@@ -57,7 +57,7 @@ impl Default for SandboxRuntime {
 
 impl SandboxRuntime {
     pub fn off() -> Self {
-        Self { enabled: false, network: SandboxNetwork::Restricted, helper: None, kith_home: None }
+        Self { enabled: false, network: SandboxNetwork::default(), helper: None, kith_home: None }
     }
 
     /// `project_override` wins over the global switch. `None` inherits it.

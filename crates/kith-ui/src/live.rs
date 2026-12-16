@@ -301,7 +301,7 @@ async fn create_session(client: &HttpSseTransport, project: Option<Project>) -> 
     client.create_session(opts).await
 }
 
-async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, ClientError> {
+async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     publish_rules(client, out).await?;
@@ -309,7 +309,15 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
-        let created = create_session(client, None).await?;
+        let created = match create_session(client, None).await {
+            Ok(created) => created,
+            Err(err) => {
+                out.send(UiUpdate::Projects(client.list_projects().await?));
+                out.send(UiUpdate::Sessions(sessions));
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                return Ok(None);
+            }
+        };
         sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
         if sessions.is_empty() {
             sessions.push(summary_from_created(created));
@@ -321,7 +329,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<SessionId, 
     out.send(UiUpdate::Projects(client.list_projects().await?));
     out.send(UiUpdate::Sessions(sessions));
     publish_memories(client, &current, out).await?;
-    Ok(current)
+    Ok(Some(current))
 }
 
 /// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
@@ -358,7 +366,12 @@ async fn memory_action(client: &HttpSseTransport, out: &LinkOut, current: &Sessi
     }
 }
 
-async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut SessionId, cmd: UiCmd) -> CmdEffect {
+async fn apply_cmd(
+    client: &HttpSseTransport,
+    out: &mut LinkOut,
+    current: &mut Option<SessionId>,
+    cmd: UiCmd,
+) -> CmdEffect {
     match cmd {
         UiCmd::Browse(req, tool) => {
             let client = client.clone();
@@ -489,7 +502,7 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
         }
         UiCmd::Open { id, epoch } => {
             out.epoch = epoch;
-            *current = id;
+            *current = Some(id);
             CmdEffect::Reopen
         }
         UiCmd::DeleteRule(id) => {
@@ -587,7 +600,7 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                     out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 }
                 out.send(UiUpdate::Created(forked.id.clone()));
-                *current = forked.id;
+                *current = Some(forked.id);
                 out.send(UiUpdate::SessionAction(Ok(())));
                 CmdEffect::Reopen
             }
@@ -618,21 +631,29 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             CmdEffect::Stay
         }
         UiCmd::RefreshMemory => {
-            if let Err(err) = publish_memories(client, current, out).await {
+            if let Some(current) = current.as_ref()
+                && let Err(err) = publish_memories(client, current, out).await
+            {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             }
             CmdEffect::Stay
         }
         UiCmd::ConfirmMemory(id) => {
-            memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::RejectMemory(id) => {
-            memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::UpdateMemory { id, content } => {
-            memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
+            if let Some(current) = current.as_ref() {
+                memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
+            }
             CmdEffect::Stay
         }
         UiCmd::BrowseWorkspace(epoch) => {
@@ -658,7 +679,7 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
             }
             CmdEffect::Stay
         }
-        UiCmd::DeleteSession(id) if &id != current => {
+        UiCmd::DeleteSession(id) if Some(&id) != current.as_ref() => {
             match client.delete_session(&id).await {
                 Ok(()) => {
                     out.send(UiUpdate::SessionDeleted(id));
@@ -675,17 +696,20 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                 let sessions = client.list_sessions(None, Some(50)).await;
                 match sessions {
                     Ok(mut sessions) => {
-                        if sessions.is_empty()
-                            && let Ok(created) = create_session(client, None).await
-                        {
-                            sessions.push(summary_from_created(created));
-                        }
-                        if let Some(first) = sessions.first() {
-                            *current = first.id.clone();
-                        }
                         out.send(UiUpdate::SessionDeleted(id));
+                        let mut message = String::new();
+                        if sessions.is_empty() {
+                            match create_session(client, None).await {
+                                Ok(created) => {
+                                    out.send(UiUpdate::Created(created.id.clone()));
+                                    sessions.push(summary_from_created(created));
+                                }
+                                Err(err) => message = super::i18n::localize_client_error(&err),
+                            }
+                        }
+                        *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
-                        out.send(UiUpdate::Link(String::new()));
+                        out.send(UiUpdate::Link(message));
                         CmdEffect::Reopen
                     }
                     Err(err) => {
@@ -787,12 +811,12 @@ async fn apply_cmd(client: &HttpSseTransport, out: &mut LinkOut, current: &mut S
                         Ok(()) => out.send(UiUpdate::Link(String::new())),
                         Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
                     }
-                    *current = created.id;
+                    *current = Some(created.id);
                     CmdEffect::Reopen
                 }
                 Err(err) => {
                     out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                    CmdEffect::Reopen
+                    CmdEffect::Stay
                 }
             }
         }
@@ -803,11 +827,21 @@ async fn follow(
     client: &HttpSseTransport,
     out: &mut LinkOut,
     cmds: &mut UnboundedReceiver<UiCmd>,
-    mut current: SessionId,
-    mut after: u64,
+    mut current: Option<SessionId>,
 ) {
+    let mut after = 0;
+    let mut reopen = true;
     while !out.tx.is_closed() {
-        let mut stream = match client.subscribe_events(&current, Some(after)).await {
+        let Some(active) = current.as_ref() else {
+            let Some(cmd) = cmds.next().await else { return };
+            let _ = apply_cmd(client, out, &mut current, cmd).await;
+            continue;
+        };
+        if reopen {
+            after = open_and_publish(client, active, out).await.unwrap_or(after);
+            reopen = false;
+        }
+        let mut stream = match client.subscribe_events(active, Some(after)).await {
             Ok(stream) => {
                 out.send(UiUpdate::Link(String::new()));
                 stream
@@ -815,7 +849,7 @@ async fn follow(
             Err(err) => {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Some(seq) = open_and_publish(client, &current, out).await {
+                if let Some(seq) = open_and_publish(client, active, out).await {
                     after = seq;
                 }
                 continue;
@@ -823,6 +857,7 @@ async fn follow(
         };
         // Own the SSE stream on a task that is never cancelled mid-item. The select below only
         // polls this channel, which keeps an item if the other branch wins.
+        let subscribed = active.clone();
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
         // Background sessions have no event stream here; poll the list so sidebar badges stay current.
         let mut status_tick = tokio::time::interval(STATUS_POLL);
@@ -869,9 +904,10 @@ async fn follow(
             }
         }
         forward.abort();
-        if let Some(seq) = open_and_publish(client, &current, out).await {
-            after = seq;
+        if current.as_ref() != Some(&subscribed) {
+            after = 0;
         }
+        reopen = true;
     }
 }
 
@@ -888,8 +924,7 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
         };
         match connect(&client, &out).await {
             Ok(current) => {
-                let after = open_and_publish(&client, &current, &out).await.unwrap_or(0);
-                follow(&client, &mut out, &mut cmds, current, after).await;
+                follow(&client, &mut out, &mut cmds, current).await;
                 return;
             }
             Err(err) => {
@@ -897,5 +932,87 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn settings_survive_failed_first_session() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let client = HttpSseTransport::new(kith_client::Endpoint { base_url, token: None });
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).await.unwrap();
+                let mut size = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = value.trim().parse().unwrap();
+                    }
+                }
+                let mut data = vec![0; size];
+                reader.read_exact(&mut data).await.unwrap();
+                let mut status = "200 OK";
+                let body = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["GET", "/healthz", _] => "{}".into(),
+                    ["GET", "/v1/config", _] => serde_json::to_string(&OwnerConfig::default()).unwrap(),
+                    ["GET", "/v1/rules", _] => r#"{"rules":[]}"#.into(),
+                    ["GET", "/v1/providers", _] => r#"{"providers":[]}"#.into(),
+                    ["GET", "/v1/projects", _] => r#"{"projects":[]}"#.into(),
+                    ["GET", path, _] if path.starts_with("/v1/sessions?") => r#"{"sessions":[]}"#.into(),
+                    ["DELETE", "/v1/sessions/last", _] => "{}".into(),
+                    ["POST", "/v1/sessions", _] => {
+                        status = "400 Bad Request";
+                        "model disabled".into()
+                    }
+                    ["PUT", "/v1/config", _] => String::from_utf8(data).unwrap(),
+                    _ => panic!("unexpected request {request}"),
+                };
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let (tx, mut updates) = futures::channel::mpsc::unbounded();
+        let mut out = LinkOut { tx, epoch: 0 };
+        let current = connect(&client, &out).await.unwrap();
+        assert!(current.is_none());
+        let last = SessionId::new("last");
+        let mut current = Some(last.clone());
+        let effect = apply_cmd(&client, &mut out, &mut current, UiCmd::DeleteSession(last)).await;
+        assert!(matches!(effect, CmdEffect::Reopen));
+        assert!(current.is_none());
+        let (sender, mut cmds) = futures::channel::mpsc::unbounded();
+        let mut config = OwnerConfig::default();
+        config.model.default = Some("example/enabled".into());
+        sender.unbounded_send(UiCmd::SaveConfig { config: Box::new(config.clone()), dismiss: true }).unwrap();
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(5), follow(&client, &mut out, &mut cmds, current)).await.unwrap();
+        drop(out);
+        server.abort();
+        let mut projects = false;
+        let mut error = false;
+        let mut saved = false;
+        while let Some((_, update)) = updates.next().await {
+            match update {
+                UiUpdate::Projects(_) => projects = true,
+                UiUpdate::Link(message) => error = message.contains("model disabled"),
+                UiUpdate::ConfigSaved { result: Ok(value), dismiss: true } => saved = value == config,
+                _ => {}
+            }
+        }
+        assert!(projects && error && saved);
     }
 }

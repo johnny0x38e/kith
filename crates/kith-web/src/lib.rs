@@ -51,6 +51,7 @@ gpui_kit::assets::icon_assets!(
         CircleUser,
         CircleX,
         Close,
+        Columns2,
         Copy,
         Cpu,
         Dash,
@@ -110,6 +111,8 @@ gpui_kit::assets::icon_assets!(
         Search,
         Settings2,
         Settings,
+        ShieldCheck,
+        ShieldQuestionMark,
         SortAscending,
         SortDescending,
         SquareTerminal,
@@ -127,7 +130,8 @@ gpui_kit::assets::icon_assets!(
         WindowClose,
         WindowMaximize,
         WindowMinimize,
-        WindowRestore
+        WindowRestore,
+        Zap
     ]
 );
 

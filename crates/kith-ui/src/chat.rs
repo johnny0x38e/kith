@@ -54,7 +54,18 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child(div().text_color(cx.theme().muted_foreground).child(t(work_mode_key(self.workspace))))
+                    .child(super::app_icon::mark(self.owner_config.app_icon, cx.theme().is_dark(), 48.))
+                    .child(div().text_heading_1().child(t(welcome_key(self.workspace))))
+                    .when(self.link_is_error(), |column| {
+                        column.child(
+                            Button::new("workspace-model-settings")
+                                .outline()
+                                .label(t("settings-default-model"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings_at(super::settings_config::SettingsTab::Model, None, window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("workspace-start")
                             .ghost()
@@ -399,6 +410,8 @@ impl AppView {
         let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let mut column = v_flex()
+            .id("conversation-column")
+            .test_support()
             .w_full()
             .min_w_0()
             .pt(px(tokens::CONVERSATION_TOP_PAD))
@@ -407,7 +420,7 @@ impl AppView {
         if self.conversation_full() {
             column = column.px(px(side));
         } else {
-            column = column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH)).mx_auto().px(px(side));
+            column = column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto().px(px(side));
         }
 
         for (index, (role, thought, text, calls)) in rows.into_iter().enumerate() {
@@ -499,10 +512,7 @@ impl AppView {
             && self.transcript.thinking.is_empty()
             && !self.run_status.is_running()
         {
-            let key = match self.workspace {
-                kith_client::WorkMode::Coding => "workspace-welcome-coding",
-                kith_client::WorkMode::Office => "workspace-welcome-office",
-            };
+            let key = welcome_key(self.workspace);
             return div()
                 .flex_1()
                 .min_h_0()
@@ -549,23 +559,9 @@ impl AppView {
                 }))
                 .child(column),
         );
-        if scrolled_up {
+        if let Some(indicator) = self.render_chat_indicator(scrolled_up, cx) {
             root = root.child(
-                div().absolute().right(px(tokens::SPACE_4)).bottom(px(tokens::SPACE_4)).child(
-                    Button::new("chat-jump-latest")
-                        .outline()
-                        .small()
-                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .px(px(tokens::SPACE_3))
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .icon(IconName::ArrowDown)
-                        .label(t("chat-jump-latest"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.stick_bottom = true;
-                            this.scroll_to_bottom = true;
-                            cx.notify();
-                        })),
-                ),
+                h_flex().absolute().left_0().w_full().justify_center().bottom(px(tokens::SPACE_2)).child(indicator),
             );
         }
         root
@@ -600,12 +596,6 @@ impl AppView {
         let session_id = session.id.clone();
         let current = session.permission_mode;
         let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let dot = match current {
-            PermissionMode::Ask => kit.text_faint,
-            PermissionMode::Auto => theme.success_foreground,
-            PermissionMode::Yolo => theme.warning_foreground,
-        };
         let project_override = self
             .current_session()
             .and_then(|session| self.projects.iter().find(|project| project.id == session.project_id))
@@ -619,9 +609,9 @@ impl AppView {
                     tooltip.push(' ');
                     tooltip.push_str(&t("mode-auto-sandbox-off"));
                 }
-                PermissionMode::Yolo => {
+                PermissionMode::NeverAsk => {
                     tooltip.push(' ');
-                    tooltip.push_str(&t("mode-yolo-sandbox-off"));
+                    tooltip.push_str(&t("mode-never-ask-sandbox-off"));
                 }
             }
         }
@@ -640,7 +630,7 @@ impl AppView {
                         .gap(px(tokens::SPACE_1_5))
                         .text_ui_small()
                         .text_color(theme.foreground.opacity(0.86))
-                        .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
+                        .child(mode_icon(current))
                         .child(t(mode_key(current)))
                         .child(
                             Icon::new(IconName::ChevronDown)
@@ -821,21 +811,7 @@ impl AppView {
         let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
-        let status = self.render_run_status(cx);
-        let hint = self.render_pending_hint(cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let above = (status.is_some() || hint.is_some()).then(|| {
-            let row = h_flex()
-                .w_full()
-                .pb(px(tokens::SPACE_2))
-                .gap(px(tokens::SPACE_2))
-                .flex_wrap()
-                .items_center()
-                .children(status)
-                .child(div().flex_1())
-                .children(hint);
-            row
-        });
         let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
             Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
         );
@@ -869,6 +845,8 @@ impl AppView {
             kit.border_muted
         };
         let input = v_flex()
+            .id("composer-input-frame")
+            .test_support()
             .w_full()
             .gap(px(tokens::SPACE_1))
             .child(editor)
@@ -883,6 +861,7 @@ impl AppView {
             .shadow(composer_shadows);
         let mut frame = div()
             .id("composer")
+            .test_support()
             .w_full()
             .flex_none()
             .flex()
@@ -897,10 +876,9 @@ impl AppView {
                     cx.notify();
                 }
             }))
-            .children(above)
             .child(input);
         if !self.conversation_full() {
-            frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH)).mx_auto();
+            frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
         }
         frame
     }
@@ -1169,6 +1147,13 @@ fn user_message(text: &str, sending: bool, theme: &Theme, kit: &KithTokens) -> i
     )
 }
 
+fn welcome_key(mode: kith_client::WorkMode) -> &'static str {
+    match mode {
+        kith_client::WorkMode::Coding => "workspace-welcome-coding",
+        kith_client::WorkMode::Office => "workspace-welcome-office",
+    }
+}
+
 pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
     match mode {
         kith_client::WorkMode::Coding => "work-mode-coding",
@@ -1177,13 +1162,23 @@ pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
 }
 
 pub(super) const PERMISSION_MODES: [PermissionMode; 3] =
-    [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Yolo];
+    [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::NeverAsk];
+
+pub(super) fn mode_icon(mode: PermissionMode) -> Icon {
+    use gpui_kit::assets::IconName;
+    Icon::new(match mode {
+        PermissionMode::Ask => IconName::ShieldQuestionMark,
+        PermissionMode::Auto => IconName::ShieldCheck,
+        PermissionMode::NeverAsk => IconName::Zap,
+    })
+    .size(px(tokens::ICON_SIZE_SMALL))
+}
 
 pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Ask => "mode-ask",
         PermissionMode::Auto => "mode-auto",
-        PermissionMode::Yolo => "mode-yolo",
+        PermissionMode::NeverAsk => "mode-never-ask",
     }
 }
 
@@ -1191,32 +1186,8 @@ pub(super) fn mode_desc_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Ask => "mode-ask-desc",
         PermissionMode::Auto => "mode-auto-desc",
-        PermissionMode::Yolo => "mode-yolo-desc",
+        PermissionMode::NeverAsk => "mode-never-ask-desc",
     }
-}
-
-fn mode_menu_item(
-    mode: PermissionMode,
-    checked: bool,
-    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> PopupMenuItem {
-    let label = t(mode_key(mode));
-    let description = t(mode_desc_key(mode));
-    let accessibility: SharedString = format!("{label}: {description}").into();
-    PopupMenuItem::element(move |_, cx| {
-        let theme = cx.theme();
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(tokens::SPACE_0_5))
-            .child(div().text_ui_small().text_color(theme.popover_foreground).child(label.clone()))
-            .child(
-                div().text_caption().whitespace_normal().text_color(theme.kit().text_faint).child(description.clone()),
-            )
-    })
-    .accessibility_label(accessibility)
-    .checked(checked)
-    .on_click(handler)
 }
 
 /// Standard permission-mode dropdown shared by the composer pill and settings.
@@ -1225,13 +1196,15 @@ pub(super) fn permission_mode_menu(
     current: PermissionMode,
     on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
 ) -> PopupMenu {
-    menu = menu.min_w(px(tokens::PERMISSION_MENU_WIDTH)).max_w(px(tokens::PERMISSION_MENU_MAX_WIDTH));
-    menu = menu.item(PopupMenuItem::label(t("permission-mode-title")));
+    menu = menu.min_w(px(tokens::PERMISSION_MENU_WIDTH)).check_side(gpui_kit::component::Side::Right);
     for mode in PERMISSION_MODES {
         let on_select = Rc::clone(&on_select);
-        menu = menu.item(mode_menu_item(mode, mode == current, move |event, window, cx| {
-            on_select(mode, event, window, cx);
-        }));
+        menu =
+            menu.item(PopupMenuItem::new(t(mode_key(mode))).icon(mode_icon(mode)).checked(mode == current).on_click(
+                move |event, window, cx| {
+                    on_select(mode, event, window, cx);
+                },
+            ));
     }
     menu
 }

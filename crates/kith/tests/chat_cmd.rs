@@ -70,7 +70,7 @@ async fn kith_chat_runs_multi_turn_with_approval_ask_user_and_slash_commands() {
     let script = concat!(
         "create notes\n",
         "a\n",
-        "/mode yolo\n",
+        "/mode never_ask\n",
         "/help\n",
         "/session\n",
         "pick a language\n",
@@ -101,7 +101,7 @@ async fn kith_chat_runs_multi_turn_with_approval_ask_user_and_slash_commands() {
     assert!(stdout_text.contains("Wrote notes.txt."));
     assert!(stdout_text.contains("Using Rust."));
     assert!(stderr_text.contains("Permission needed"));
-    assert!(stderr_text.contains("Permission mode: yolo"));
+    assert!(stderr_text.contains("Permission mode: never_ask"));
     assert!(stderr_text.contains("Question from Kith"));
     assert!(stderr_text.contains("1. Rust"));
     assert!(stderr_text.contains("Bye."));

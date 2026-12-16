@@ -398,10 +398,9 @@ impl AppView {
                 .ghost()
                 .w_full()
                 .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
-                .px(px(tokens::SPACE_3))
-                .rounded(px(tokens::RADIUS_PILL))
-                .bg(theme.sidebar_accent)
-                .accessibility_label(mode_label.clone())
+                .px(px(tokens::SPACE_1_5))
+                .rounded(px(tokens::RADIUS_LG))
+                .accessibility_label(mode_label)
                 .child(
                     h_flex()
                         .flex_1()
@@ -409,21 +408,13 @@ impl AppView {
                         .items_center()
                         .gap(px(tokens::SPACE_1_5))
                         .child(
-                            Icon::new(work_mode_icon(mode))
-                                .flex_none()
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            div()
+                            h_flex()
+                                .id(super::chat::work_mode_key(mode))
+                                .test_support()
+                                .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .text_ui_small()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
-                                .child(mode_label),
+                                .child(work_mode_mark(mode, theme.foreground)),
                         )
-                        .child(div().flex_1())
                         .when(other_waiting, |row| {
                             row.child(
                                 div()
@@ -440,7 +431,7 @@ impl AppView {
                                 .text_color(theme.muted_foreground),
                         ),
                 )
-                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                     work_mode_menu(menu, mode_view.clone(), mode)
                 }),
         );
@@ -662,11 +653,12 @@ impl AppView {
     }
 }
 
-fn work_mode_icon(mode: WorkMode) -> IconName {
-    match mode {
-        WorkMode::Coding => IconName::SquareTerminal,
-        WorkMode::Office => IconName::FileText,
-    }
+fn work_mode_mark(mode: WorkMode, color: Hsla) -> impl IntoElement {
+    let (data, width, height): (&[u8], f32, f32) = match mode {
+        WorkMode::Coding => (include_bytes!("../assets/coding.svg"), 120., 20.),
+        WorkMode::Office => (include_bytes!("../assets/office.svg"), 110., 30.),
+    };
+    svg().data(data).w(px(width)).max_w_full().h(px(height)).text_color(color)
 }
 
 fn work_mode_menu(menu: PopupMenu, view: WeakEntity<AppView>, current: WorkMode) -> PopupMenu {
@@ -674,8 +666,8 @@ fn work_mode_menu(menu: PopupMenu, view: WeakEntity<AppView>, current: WorkMode)
     for mode in WorkMode::ALL {
         let view = view.clone();
         menu = menu.item(
-            PopupMenuItem::new(t(super::chat::work_mode_key(mode)))
-                .icon(Icon::new(work_mode_icon(mode)).size(px(tokens::ICON_SIZE_SMALL)))
+            PopupMenuItem::element(move |_, cx| work_mode_mark(mode, cx.theme().popover_foreground))
+                .accessibility_label(t(super::chat::work_mode_key(mode)))
                 .checked(mode == current)
                 .on_click(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| this.switch_workspace(mode, window, cx));
@@ -815,13 +807,16 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("popup-menu").is_some());
+                let trigger = window.find("workspace-mode").bounds();
+                let menu = window.find("popup-menu").bounds();
+                assert!(menu.top() >= trigger.bottom(), "{menu:?} overlaps {trigger:?}");
                 window.within("popup-menu").click(index, cx);
             });
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 assert_eq!(app.read(cx).workspace, mode);
+                assert!(window.try_find(crate::chat::work_mode_key(mode)).is_some());
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
                 window.click("workspace-mode", cx);
                 window.render_frame(cx);

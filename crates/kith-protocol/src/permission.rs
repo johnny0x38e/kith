@@ -30,13 +30,13 @@ pub enum Effect {
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     /// Ask for approval before any action above R0 unless a rule allows it.
-    #[default]
     Ask,
     /// Allow R0 and project-local R1; shell R2 runs without asking when the OS sandbox
     /// actually enforces writes; other R2 actions go to the classifier; R3 always asks.
+    #[default]
     Auto,
     /// Never prompt: allow everything except explicit deny rules and protected-path writes.
-    Yolo,
+    NeverAsk,
 }
 
 /// What a tool wants to do, normalised so rules can match it.
@@ -51,7 +51,7 @@ pub struct PermissionRequest {
     /// Resource the action targets: path, command line, URL, ...
     pub resource: String,
     pub risk: Risk,
-    /// Write targets a protected path (`.git`, `~/.ssh`, `KITH_HOME`, shell rc files). YOLO still denies these.
+    /// Write targets a protected path (`.git`, `~/.ssh`, `KITH_HOME`, shell rc files). NeverAsk still denies these.
     #[serde(default)]
     pub protected: bool,
     /// Human-readable one-liner for the prompt.

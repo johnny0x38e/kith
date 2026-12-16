@@ -1,15 +1,17 @@
 use super::app::AppView;
-use super::chat::{mode_desc_key, mode_key, permission_mode_menu};
+use super::chat::{PERMISSION_MODES, mode_desc_key, mode_key, permission_mode_menu};
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
-use super::settings_config::{SETTINGS_TABS, SettingsTab, updated_config};
+use super::settings_config::{SETTINGS_TABS, SettingsTab};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -38,12 +40,9 @@ pub(super) struct SettingsPage {
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     pub(super) project_tab: ProjectDetailTab,
     pub(super) models: super::model_settings::ModelSettingsState,
-    mode: PermissionMode,
     pub(super) device_label: Entity<InputState>,
-    pub(super) device_message: Option<String>,
+    pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
     pub(super) error: Option<String>,
-    sandbox_enabled: bool,
-    sandbox_network: SandboxNetwork,
 }
 
 /// Three-state toggle buttons: on, off, and inherit the next layer.
@@ -144,7 +143,6 @@ impl AppView {
     }
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.owner_config.permissions.mode;
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
         let models = super::model_settings::ModelSettingsState::new(window, cx);
@@ -157,12 +155,9 @@ impl AppView {
             project_id: None,
             project_tab: ProjectDetailTab::General,
             models,
-            mode,
             device_label,
-            device_message: None,
+            device_result: None,
             error: None,
-            sandbox_enabled: self.owner_config.sandbox.enabled,
-            sandbox_network: self.owner_config.sandbox.network,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
@@ -175,27 +170,12 @@ impl AppView {
         let label = page.device_label.read(cx).value().trim().to_owned();
         if label.is_empty() {
             if let Some(page) = &mut self.settings {
-                page.device_message = Some(t("settings-device-label-required").to_string());
+                page.device_result = Some(Err(t("settings-device-label-required").to_string()));
             }
         } else if self.cmd_tx.unbounded_send(UiCmd::CreateDevice { label }).is_err()
             && let Some(page) = &mut self.settings
         {
-            page.device_message = Some(t("settings-link-closed").to_string());
-        }
-        cx.notify();
-    }
-
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.settings else { return };
-        let config = updated_config(
-            self.owner_config.clone(),
-            self.owner_config.model.default.clone(),
-            page.mode,
-            page.sandbox_enabled,
-            page.sandbox_network,
-        );
-        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: true }).is_err() {
-            page.error = Some(t("settings-link-closed").to_string());
+            page.device_result = Some(Err(t("settings-link-closed").to_string()));
         }
         cx.notify();
     }
@@ -468,7 +448,7 @@ impl AppView {
             SettingsTab::General => self.general_cards(page, theme, kit, cx),
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
             SettingsTab::Usage => self.usage_cards(theme, kit),
-            SettingsTab::Permissions => self.permission_cards(page, theme, kit, cx),
+            SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Memory => {
                 let mut cards = self.memory_cards(None, theme, kit, cx);
@@ -833,60 +813,45 @@ impl AppView {
         cards
     }
 
-    fn permission_cards(
-        &self,
-        page: &SettingsPage,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn permission_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
         let default_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
             Rc::new(move |mode, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    if let Some(page) = &mut this.settings {
-                        page.mode = mode;
-                    }
+                    this.owner_config.permissions.mode = mode;
+                    this.save_owner_config(false, cx);
                     cx.notify();
                 });
             });
         let networks = vec![
             choice(
                 t("settings-sandbox-network-restricted"),
-                page.sandbox_network == SandboxNetwork::Restricted,
+                self.owner_config.sandbox.network == SandboxNetwork::Restricted,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(page) = &mut this.settings {
-                        page.sandbox_network = SandboxNetwork::Restricted;
-                    }
+                    this.owner_config.sandbox.network = SandboxNetwork::Restricted;
+                    this.save_owner_config(false, cx);
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-sandbox-network-enabled"),
-                page.sandbox_network == SandboxNetwork::Enabled,
+                self.owner_config.sandbox.network == SandboxNetwork::Enabled,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(page) = &mut this.settings {
-                        page.sandbox_network = SandboxNetwork::Enabled;
-                    }
+                    this.owner_config.sandbox.network = SandboxNetwork::Enabled;
+                    this.save_owner_config(false, cx);
                     cx.notify();
                 }),
             ),
         ];
-        let mut permission_rows = vec![
-            settings_row(
-                theme,
-                t("settings-default-mode"),
-                Some(t(mode_desc_key(page.mode))),
-                settings_mode_button("setting-default-mode", page.mode, default_select),
-            ),
+        let permission_rows = vec![
+            settings_mode_row(theme, self.owner_config.permissions.mode, default_select),
             settings_row(
                 theme,
                 t("settings-sandbox"),
                 Some(t("settings-sandbox-hint")),
-                settings_switch("setting-sandbox", page.sandbox_enabled, cx, |this, value, _, cx| {
-                    if let Some(page) = &mut this.settings {
-                        page.sandbox_enabled = value;
-                    }
+                settings_switch("setting-sandbox", self.owner_config.sandbox.enabled, cx, |this, value, _, cx| {
+                    this.owner_config.sandbox.enabled = value;
+                    this.save_owner_config(false, cx);
                     cx.notify();
                 }),
             ),
@@ -897,48 +862,7 @@ impl AppView {
                 settings_segmented_control("setting-sandbox-network", kit, networks),
             ),
         ];
-        permission_rows.push(
-            h_flex()
-                .w_full()
-                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-                .items_center()
-                .justify_end()
-                .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .child(
-                    pill(Button::new("save-settings"))
-                        .primary()
-                        .label(t("settings-save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
-                )
-                .into_any_element(),
-        );
         let mut cards = vec![settings_card(theme, kit, t("settings-tab-permissions"), permission_rows)];
-        if let Some(session) = self.current_session() {
-            let current = session.permission_mode;
-            let session_id = session.id.clone();
-            let view = cx.entity().downgrade();
-            let session_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
-                Rc::new(move |mode, _, _, cx| {
-                    let id = session_id.clone();
-                    let _ = view.update(cx, |this, cx| {
-                        if this.cmd_tx.unbounded_send(UiCmd::SetMode { id: id.clone(), mode }).is_err() {
-                            this.link = t("settings-link-closed").to_string();
-                            cx.notify();
-                        }
-                    });
-                });
-            cards.push(settings_card(
-                theme,
-                kit,
-                t("settings-current-mode"),
-                vec![settings_row(
-                    theme,
-                    t("permission-mode-title"),
-                    Some(t(mode_desc_key(current))),
-                    settings_mode_button("setting-current-mode", current, session_select),
-                )],
-            ));
-        }
         let mut rule_rows = Vec::new();
         if self.rules.is_empty() {
             rule_rows.push(settings_empty_row(theme, t("settings-rules-empty")));
@@ -1138,8 +1062,40 @@ impl AppView {
                 )
                 .into_any_element(),
         )];
-        if let Some(message) = page.device_message.as_ref() {
-            rows.push(div().py(px(tokens::SPACE_2)).text_ui_small().child(message.clone()).into_any_element());
+        if let Some(result) = &page.device_result {
+            rows.push(match result {
+                Ok(issued) => {
+                    let copy = t("settings-device-copy");
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(tokens::SPACE_3))
+                        .py(px(tokens::SPACE_2))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(tokens::SPACE_1))
+                                .text_ui_small()
+                                .child(t("settings-device-created"))
+                                .child(div().truncate().child(issued.token.clone())),
+                        )
+                        .child(
+                            Clipboard::new(SharedString::from(format!("copy-token-{}", issued.device.id)))
+                                .small()
+                                .tooltip(copy.clone())
+                                .accessibility_label(copy)
+                                .value(issued.token.clone()),
+                        )
+                        .into_any_element()
+                }
+                Err(message) => div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.danger_foreground)
+                    .child(message.clone())
+                    .into_any_element(),
+            });
         }
         if self.devices.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-devices-empty")));
@@ -1716,13 +1672,32 @@ pub(super) fn settings_choice_button(
         .into_any_element()
 }
 
-fn settings_mode_button(
-    id: impl Into<ElementId>,
+fn settings_mode_row(
+    theme: &Theme,
     current: PermissionMode,
     on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
 ) -> AnyElement {
-    Button::new(id)
+    let label = h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-default-mode")).child(
+        h_flex()
+            .id("setting-default-mode-help")
+            .p(px(tokens::SPACE_1))
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
+            .tooltip(|window, cx| {
+                Tooltip::element(|_, cx| {
+                    v_flex().gap(px(tokens::SPACE_1)).text_caption().text_color(cx.theme().muted_foreground).children(
+                        PERMISSION_MODES
+                            .map(|mode| div().child(format!("{}  {}", t(mode_key(mode)), t(mode_desc_key(mode))))),
+                    )
+                })
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_2))
+                .build(window, cx)
+            }),
+    );
+    let control = Button::new("setting-default-mode")
         .outline()
+        .icon(super::chat::mode_icon(current))
         .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
         .pl(px(tokens::SPACE_3))
         .pr(px(tokens::SPACE_2))
@@ -1733,7 +1708,8 @@ fn settings_mode_button(
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             permission_mode_menu(menu, current, Rc::clone(&on_select))
         })
-        .into_any_element()
+        .into_any_element();
+    settings_row_content(theme, label, None, control)
 }
 
 pub(super) fn settings_switch(
@@ -1821,6 +1797,15 @@ pub(super) fn settings_row(
     description: Option<SharedString>,
     control: AnyElement,
 ) -> AnyElement {
+    settings_row_content(theme, title.into(), description, control)
+}
+
+fn settings_row_content(
+    theme: &Theme,
+    title: impl IntoElement,
+    description: Option<SharedString>,
+    control: AnyElement,
+) -> AnyElement {
     let faint = theme.kit().text_faint;
     let min_height = if description.is_some() { tokens::SETTINGS_ROW_TALL_HEIGHT } else { tokens::SETTINGS_ROW_HEIGHT };
     h_flex()
@@ -1835,7 +1820,7 @@ pub(super) fn settings_row(
                 .flex_1()
                 .min_w_0()
                 .gap(px(tokens::SPACE_0_5))
-                .child(div().text_ui_medium().child(title.into()))
+                .child(div().text_ui_medium().child(title))
                 .when_some(description, |column, description| {
                     column.child(div().text_caption().text_color(faint).child(description))
                 }),
@@ -1920,6 +1905,123 @@ mod tests {
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
+
+    #[gpui::test]
+    fn device_copy_uses_only_the_new_token_and_disappears_on_revocation(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _commands) = unbounded();
+        let (_updates, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            let mut device = DeviceTokenSummary {
+                id: "test-device".into(),
+                label: "Test".into(),
+                created_at: 1,
+                last_used_at: None,
+                expires_at: None,
+                revoked_at: None,
+            };
+            let token = "test-only-".repeat(12);
+            app.update(cx, |view, cx| {
+                view.open_settings_at(SettingsTab::Devices, None, window, cx);
+                view.apply_update(0, UiUpdate::Devices(vec![device.clone()]), window, cx);
+                let issued = IssuedDeviceToken { device: device.clone(), token: token.clone() };
+                view.apply_update(0, UiUpdate::DeviceIssued(Ok(issued)), window, cx);
+            });
+            window.render_frame(cx);
+            window.click("copy-token-test-device", cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(token));
+            device.revoked_at = Some(2);
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Devices(vec![device]), window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("copy-token-test-device").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn switching_back_to_system_uses_the_os_palette_and_saves_system(cx: &mut TestAppContext) {
+        use super::UiCmd;
+        use gpui_kit::component::{Theme, ThemeMode};
+        use kith_protocol::owner::ColorMode;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            let dark = ThemeMode::from(window.appearance()).is_dark();
+            window.click(if dark { "setting-color-1" } else { "setting-color-2" }, cx);
+            window.render_frame(cx);
+            assert_ne!(Theme::global(cx).is_dark(), dark);
+            window.click("setting-color-0", cx);
+            window.render_frame(cx);
+            assert_eq!(Theme::global(cx).is_dark(), dark);
+            assert_eq!(app.read(cx).owner_config.color_mode, ColorMode::System);
+            assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| {
+                matches!(cmd, UiCmd::SaveConfig { config, dismiss: false } if config.color_mode == ColorMode::System)
+            }));
+        });
+    }
+
+    #[gpui::test]
+    fn permission_changes_save_without_dismissing_settings(cx: &mut TestAppContext) {
+        use super::{SandboxNetwork, UiCmd};
+        use crate::live::UiUpdate;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.owner_config.model.default = Some("provider/model".into());
+                view.owner_config.sandbox.network = SandboxNetwork::Restricted;
+                view.open_settings_at(SettingsTab::Permissions, None, window, cx);
+            });
+            window.render_frame(cx);
+            let mut expected = app.read(cx).owner_config.clone();
+            expected.sandbox.network = SandboxNetwork::Enabled;
+            window.click("setting-sandbox-network-1", cx);
+            let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                UiCmd::SaveConfig { config, dismiss: false } => Some(*config),
+                _ => None,
+            });
+            assert_eq!(saved.as_ref(), Some(&expected));
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::ConfigSaved { result: Ok(expected), dismiss: false }, window, cx);
+            });
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.tab), Some(SettingsTab::Permissions));
+        });
+    }
 
     #[gpui::test]
     fn accent_color_changes_apply_palette_and_save_without_dismissing_settings(cx: &mut TestAppContext) {
