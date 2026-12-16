@@ -8,7 +8,7 @@
 **在哪里**
 
 - 方向（2026-12-09 定，不再改变）和里程碑见 [ROADMAP](ROADMAP.md)，任务数和状态见 [TASKS](TASKS.md) 的统计表，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M0–M3.5 已完成（M3 剩 K-061、K-070），M4 进行中。
-- 最新预发布版 [v0.1.0-alpha.5](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.5) 包含模型设置重做、四套明暗协同配色、锚定模型下拉与思考强度分段滑杆、项目设置两级分页及统一胶囊侧栏与控件打磨。
+- 最新预发布版 [v0.1.0-alpha.6](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.6) 包含默认端口 `9495`、三档权限模式（`ask` / `auto` / `yolo`）与沙盒联动、编辑器语法主题、工作模式下拉、提问与权限卡片键盘操作、窗口尺寸记忆、内置 `shell` 工具改名与 macOS 新 SDK 构建。
 - 用户可见的改动写进 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
 
 **下一步**（顺序见 [ROADMAP §2.6](ROADMAP.md#26-思考模式模型目录与-provider-顺序2026-12-13--2026-12-14johnny-决定)）
@@ -22,6 +22,11 @@
 ---
 
 ## 2026-12-16
+
+### 发布 v0.1.0-alpha.6
+
+- 版本升到 `0.1.0-alpha.6`，CHANGELOG 记入默认端口改至 `9495`、三档权限模式与 OS 沙盒联动、编辑器语法主题、差异标记选项、侧栏工作模式下拉与间距统一、桌面窗口位置与尺寸记忆、输入框焦点与 placeholder 优化、提问与权限卡片键盘操作、macOS 新 SDK 发布构建，以及内置 `bash` 工具改名为 `shell`。
+- 通过 `Prerelease` workflow 从 `main` 发布 `v0.1.0-alpha.6`（Desktop 原生安装包与四平台 Server 压缩包及 `SHA256SUMS`）。预发布版不迁移旧配置和数据库，需使用新的 `KITH_HOME`。
 
 ### 内置 `bash` 工具改名为 `shell`
 
