@@ -10,21 +10,17 @@ use std::process::ExitCode;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliMode {
-    Plan,
-    Manual,
-    AcceptEdits,
+    Ask,
     Auto,
-    DontAsk,
+    Yolo,
 }
 
 impl From<CliMode> for PermissionMode {
     fn from(m: CliMode) -> Self {
         match m {
-            CliMode::Plan => PermissionMode::Plan,
-            CliMode::Manual => PermissionMode::Manual,
-            CliMode::AcceptEdits => PermissionMode::AcceptEdits,
-            CliMode::Auto => PermissionMode::Manual,
-            CliMode::DontAsk => PermissionMode::DontAsk,
+            CliMode::Ask => PermissionMode::Ask,
+            CliMode::Auto => PermissionMode::Auto,
+            CliMode::Yolo => PermissionMode::Yolo,
         }
     }
 }

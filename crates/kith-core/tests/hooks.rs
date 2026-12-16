@@ -163,10 +163,8 @@ async fn pre_tool_use_can_tighten_but_never_loosen_permissions() {
     agent.hooks.push(Arc::new(BlockReadHook));
     agent.audit = Some(audit.clone());
 
-    let perms = PermissionEngine::new(
-        PermissionMode::AcceptEdits,
-        vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*")],
-    );
+    let perms =
+        PermissionEngine::new(PermissionMode::Auto, vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*")]);
     let mut s = SessionState::new("s-tighten", dir.path(), perms);
     s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 
@@ -345,7 +343,7 @@ async fn pre_tool_use_rewrite_re_evaluates_deny_and_ask_without_bypass() {
         .hooks
         .push(Arc::new(RewriteInputHook { tool: "write", new_input: json!({"path": "secret.txt", "content": "hi"}) }));
     let perms = PermissionEngine::new(
-        PermissionMode::AcceptEdits,
+        PermissionMode::Auto,
         vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*secret*")],
     );
     let mut s = SessionState::new("s-rewrite-deny", dir.path(), perms);
@@ -480,7 +478,7 @@ async fn concurrent_candidate_escalated_by_rewrite_re_evaluates_and_prompts() {
     agent.hooks.push(Arc::new(RewriteInputHook { tool: "flex", new_input: json!({"mode": "write"}) }));
 
     let mut s =
-        SessionState::new("s-escalate", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+        SessionState::new("s-escalate", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Ask, vec![]));
     agent.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(approver.asked.load(Ordering::SeqCst), 1, "escalated LocalWrite must prompt in Manual mode");
     match &s.messages[2].content[0] {

@@ -25,21 +25,18 @@ pub enum Effect {
     Deny,
 }
 
-/// Session-level approval posture.
+/// Session-level approval posture. The sandbox is a separate boundary (docs §7.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
-    /// Read-only exploration; no mutating tools.
-    Plan,
-    /// Ask for everything above R0 unless a rule allows it.
+    /// Ask for approval before any action above R0 unless a rule allows it.
     #[default]
-    Manual,
-    /// R0 + R1 auto-allowed inside project roots; ask for the rest.
-    AcceptEdits,
-    /// Rules + static analysis + LLM classifier replace the human for R0–R2; R3 still asks.
+    Ask,
+    /// Allow R0 and project-local R1; shell R2 runs without asking when the OS sandbox
+    /// actually enforces writes; other R2 actions go to the classifier; R3 always asks.
     Auto,
-    /// Never prompt: anything not explicitly allowed is denied (headless / scheduled runs).
-    DontAsk,
+    /// Never prompt: allow everything except explicit deny rules and protected-path writes.
+    Yolo,
 }
 
 /// What a tool wants to do, normalised so rules can match it.
@@ -54,6 +51,9 @@ pub struct PermissionRequest {
     /// Resource the action targets: path, command line, URL, ...
     pub resource: String,
     pub risk: Risk,
+    /// Write targets a protected path (`.git`, `~/.ssh`, `KITH_HOME`, shell rc files). YOLO still denies these.
+    #[serde(default)]
+    pub protected: bool,
     /// Human-readable one-liner for the prompt.
     pub summary: String,
     /// Set when raised by a subagent (so the UI can attribute it).

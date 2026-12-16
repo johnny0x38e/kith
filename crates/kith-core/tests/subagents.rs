@@ -365,30 +365,28 @@ async fn run_child_write(
 }
 
 #[tokio::test]
-async fn child_requesting_a_looser_mode_keeps_parent_accept_edits() {
-    let (writes, asked, classified, result) =
-        run_child_write(PermissionMode::AcceptEdits, PermissionMode::Auto, false).await;
-    assert_eq!(writes, 1, "AcceptEdits allows an R1 write without asking");
+async fn child_requesting_a_looser_mode_keeps_parent_auto() {
+    let (writes, asked, classified, result) = run_child_write(PermissionMode::Auto, PermissionMode::Auto, false).await;
+    assert_eq!(writes, 1, "Auto allows an R1 write without asking");
     assert_eq!(asked, 0);
     assert_eq!(classified, 0);
     assert!(result.contains("wrote probe"), "{result}");
 }
 
 #[tokio::test]
-async fn child_can_tighten_to_plan_and_then_writes_are_denied() {
-    let (writes, asked, classified, result) =
-        run_child_write(PermissionMode::AcceptEdits, PermissionMode::Plan, false).await;
+async fn child_can_tighten_to_ask_and_then_writes_need_approval() {
+    let (writes, asked, classified, result) = run_child_write(PermissionMode::Auto, PermissionMode::Ask, false).await;
     assert_eq!(writes, 0);
-    assert_eq!(asked, 0);
+    assert_eq!(asked, 1);
     assert_eq!(classified, 0);
-    assert!(result.contains("plan mode is read-only"), "{result}");
+    assert!(result.contains("nope"), "{result}");
 }
 
 #[tokio::test]
-async fn child_cannot_loosen_manual_parent_into_auto() {
-    let (writes, asked, classified, result) = run_child_write(PermissionMode::Manual, PermissionMode::Auto, true).await;
+async fn child_cannot_loosen_ask_parent_into_auto() {
+    let (writes, asked, classified, result) = run_child_write(PermissionMode::Ask, PermissionMode::Auto, true).await;
     assert_eq!(writes, 0);
-    assert_eq!(asked, 1, "Manual still asks a human");
-    assert_eq!(classified, 0, "Auto classifier must not run when the child was tightened to Manual");
+    assert_eq!(asked, 1, "Ask still asks a human");
+    assert_eq!(classified, 0, "Auto classifier must not run when the child was tightened to Ask");
     assert!(result.contains("nope"), "{result}");
 }

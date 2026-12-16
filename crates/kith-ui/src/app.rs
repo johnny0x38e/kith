@@ -63,8 +63,10 @@ pub struct AppView {
     pub(super) chat_scroll: ScrollHandle,
     pub(super) preview_scroll: ScrollHandle,
     pub(super) drawer_scroll: ScrollHandle,
-    /// Scroll the conversation to its end on the next render.
+    /// Follow the latest output while the user has not scrolled away.
     pub(super) stick_bottom: bool,
+    /// Jump to the latest output on the next render even when the viewport is far above it.
+    pub(super) scroll_to_bottom: bool,
     pub(super) link: String,
     pub(super) sessions: Vec<SessionSummary>,
     pub(super) projects: Vec<Project>,
@@ -109,6 +111,8 @@ pub struct AppView {
     run_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
     pub(super) thinking_open: HashSet<usize>,
+    /// Resolved permission cards the owner expanded by hand; all start folded.
+    pub(super) resolved_prompts_open: HashSet<String>,
     /// How long each reply thought, by message index, when measured live.
     pub(super) thinking_secs: HashMap<usize, u64>,
     epoch: u64,
@@ -209,6 +213,7 @@ impl AppView {
             preview_scroll: ScrollHandle::new(),
             drawer_scroll: ScrollHandle::new(),
             stick_bottom: true,
+            scroll_to_bottom: true,
             link: t("link-connecting").to_string(),
             workspace: WorkMode::Coding,
             inactive: InactiveWorkspace::default(),
@@ -245,6 +250,7 @@ impl AppView {
             run_status: Default::default(),
             run_ticker: None,
             thinking_open: HashSet::new(),
+            resolved_prompts_open: HashSet::new(),
             thinking_secs: HashMap::new(),
             settings: None,
             settings_focus,
@@ -337,7 +343,6 @@ impl AppView {
             .or_else(|| self.sessions.first().map(|s| s.id.clone()))
         {
             self.open_session(id, cx);
-            self.stick_bottom = false;
         } else {
             self.reset_transcript(cx);
             self.epoch = self.epoch.saturating_add(1);
@@ -492,7 +497,9 @@ impl AppView {
         self.tool_diffs.clear();
         self.outgoing.clear();
         self.live.update(cx, |state, cx| state.set_text("", cx));
+        self.resolved_prompts_open.clear();
         self.stick_bottom = true;
+        self.scroll_to_bottom = true;
     }
 
     pub(super) fn tool_diff(&mut self, id: &ToolCallId, cx: &mut Context<Self>) -> Option<CachedToolDiff> {
@@ -629,6 +636,7 @@ impl AppView {
         self.outgoing.push(text.clone());
         let _ = self.cmd_tx.unbounded_send(UiCmd::Send(id, text));
         self.stick_bottom = true;
+        self.scroll_to_bottom = true;
         cx.notify();
     }
 
@@ -968,6 +976,7 @@ impl AppView {
                 }
                 self.run_status = super::run_status::RunStatus::from_status(&snap.status);
                 self.thinking_open.clear();
+                self.resolved_prompts_open.clear();
                 self.thinking_secs.clear();
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
@@ -1032,7 +1041,6 @@ impl AppView {
         self.sync_approval(window, cx);
         self.sync_question(window, cx);
         self.sync_run_ticker(cx);
-        self.stick_bottom = true;
         cx.notify();
     }
 }

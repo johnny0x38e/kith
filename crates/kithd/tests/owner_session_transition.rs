@@ -19,7 +19,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     let work = temp.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("note.txt"), "owner content").unwrap();
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = true\n[permissions]\nmode = \"plan\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = true\n[permissions]\nmode = \"auto\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
         .unwrap();
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -34,7 +34,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     config.data_layout = Some(DataLayout::new(temp.path()));
     let manager = SessionManager::new(store.clone(), config);
     let first = manager.create_session(CreateSessionParams::default()).await.unwrap();
-    assert_eq!(first.permission_mode, PermissionMode::Plan);
+    assert_eq!(first.permission_mode, PermissionMode::Auto);
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(DataLayout::new(temp.path())));
     let context = MemoryContext::new(first.project_id.clone(), true);
     plugin
@@ -42,7 +42,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         .remember(&context, MemoryScope::Project, "project fact for session".into(), vec![])
         .await
         .unwrap();
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = false\n[permissions]\nmode = \"manual\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
+    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = false\n[permissions]\nmode = \"ask\"\n[persona]\nsystem_prompt = \"second session settings\"\n")
         .unwrap();
     let project = first.project_id.clone();
     store
@@ -51,7 +51,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         .unwrap();
     let second =
         manager.create_session(CreateSessionParams { locale: Some("en".into()), ..Default::default() }).await.unwrap();
-    assert_eq!(second.permission_mode, PermissionMode::Manual);
+    assert_eq!(second.permission_mode, PermissionMode::Ask);
     assert_eq!(first.project_id, second.project_id);
     manager.send_message(&first.id, "read note".into()).await.unwrap();
     manager.wait_idle(&first.id).await;
@@ -62,7 +62,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     assert!(records[0].output_summary.as_deref().unwrap().contains("owner content"));
     assert!(provider.requests()[0].system.contains("project fact for session"));
     let snapshot = manager.snapshot(&first.id).await.unwrap();
-    assert_eq!(snapshot.permission_mode, PermissionMode::Plan);
+    assert_eq!(snapshot.permission_mode, PermissionMode::Auto);
     let resumed_provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("first"), FakeOutcome::text("second")]));
     let mut resumed_config = SessionManagerConfig::new(resumed_provider.clone());
     resumed_config.default_cwd = work;

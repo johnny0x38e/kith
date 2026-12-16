@@ -1,5 +1,5 @@
 use super::app::AppView;
-use super::chat::mode_key;
+use super::chat::{mode_desc_key, mode_key, permission_mode_menu};
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::settings_config::{SETTINGS_TABS, SettingsTab, updated_config};
@@ -58,14 +58,6 @@ fn scope_key(scope: RuleScope) -> &'static str {
         RuleScope::Session => "settings-rule-scope-session",
     }
 }
-
-const MODES: [PermissionMode; 5] = [
-    PermissionMode::Manual,
-    PermissionMode::Plan,
-    PermissionMode::AcceptEdits,
-    PermissionMode::Auto,
-    PermissionMode::DontAsk,
-];
 
 pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
     t_args(
@@ -799,22 +791,16 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mode_label = t(mode_key(page.mode));
-        let modes = MODES
-            .into_iter()
-            .map(|mode| {
-                choice(
-                    t(mode_key(mode)),
-                    page.mode == mode,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.mode = mode;
-                        }
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
+        let view = cx.entity().downgrade();
+        let default_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
+            Rc::new(move |mode, _, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(page) = &mut this.settings {
+                        page.mode = mode;
+                    }
+                    cx.notify();
+                });
+            });
         let networks = vec![
             choice(
                 t("settings-sandbox-network-restricted"),
@@ -841,8 +827,8 @@ impl AppView {
             settings_row(
                 theme,
                 t("settings-default-mode"),
-                None,
-                settings_choice_button("setting-default-mode", mode_label, modes),
+                Some(t(mode_desc_key(page.mode))),
+                settings_mode_button("setting-default-mode", page.mode, default_select),
             ),
             settings_row(
                 theme,
@@ -879,31 +865,28 @@ impl AppView {
         );
         let mut cards = vec![settings_card(theme, kit, t("settings-tab-permissions"), permission_rows)];
         if let Some(session) = self.current_session() {
-            let modes = MODES
-                .into_iter()
-                .map(|mode| {
-                    let id = session.id.clone();
-                    choice(
-                        t(mode_key(mode)),
-                        session.permission_mode == mode,
-                        cx.listener(move |this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::SetMode { id: id.clone(), mode }).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                                cx.notify();
-                            }
-                        }),
-                    )
-                })
-                .collect();
+            let current = session.permission_mode;
+            let session_id = session.id.clone();
+            let view = cx.entity().downgrade();
+            let session_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
+                Rc::new(move |mode, _, _, cx| {
+                    let id = session_id.clone();
+                    let _ = view.update(cx, |this, cx| {
+                        if this.cmd_tx.unbounded_send(UiCmd::SetMode { id: id.clone(), mode }).is_err() {
+                            this.link = t("settings-link-closed").to_string();
+                            cx.notify();
+                        }
+                    });
+                });
             cards.push(settings_card(
                 theme,
                 kit,
                 t("settings-current-mode"),
                 vec![settings_row(
                     theme,
-                    t("settings-current-mode"),
-                    None,
-                    settings_choice_button("setting-current-mode", t(mode_key(session.permission_mode)), modes),
+                    t("permission-mode-title"),
+                    Some(t(mode_desc_key(current))),
+                    settings_mode_button("setting-current-mode", current, session_select),
                 )],
             ));
         }
@@ -1680,6 +1663,26 @@ pub(super) fn settings_choice_button(
                 }));
             }
             menu
+        })
+        .into_any_element()
+}
+
+fn settings_mode_button(
+    id: impl Into<ElementId>,
+    current: PermissionMode,
+    on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
+) -> AnyElement {
+    Button::new(id)
+        .outline()
+        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .pl(px(tokens::SPACE_3))
+        .pr(px(tokens::SPACE_2))
+        .gap(px(tokens::SPACE_1_5))
+        .rounded(px(tokens::RADIUS_PILL))
+        .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui_small().child(t(mode_key(current))))
+        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            permission_mode_menu(menu, current, Rc::clone(&on_select))
         })
         .into_any_element()
 }

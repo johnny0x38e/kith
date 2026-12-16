@@ -326,6 +326,7 @@ mod tests {
             action: "bash.exec".into(),
             resource: "ls".into(),
             risk: Risk::Exec,
+            protected: false,
             summary: "run ls".into(),
             subagent: None,
         }

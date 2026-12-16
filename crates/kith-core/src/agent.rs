@@ -1373,6 +1373,8 @@ impl Agent {
                         (item.assessment, false)
                     };
 
+                    let protected = assessment.action == "fs.write"
+                        && kith_tools::is_protected_path(std::path::Path::new(&assessment.resource));
                     let req = PermissionRequest {
                         id: PermissionRequestId::new(session.fresh_id("perm")),
                         session_id: session.id.clone(),
@@ -1381,6 +1383,7 @@ impl Agent {
                         action: assessment.action,
                         resource: assessment.resource,
                         risk: assessment.risk,
+                        protected,
                         summary: assessment.summary,
                         subagent: session.subagent.clone(),
                     };
@@ -1755,6 +1758,8 @@ impl Agent {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
         };
+        let protected = assessment.action == "fs.write"
+            && kith_tools::is_protected_path(std::path::Path::new(&assessment.resource));
         let req = PermissionRequest {
             id: PermissionRequestId::new(session.fresh_id("perm")),
             session_id: session.id.clone(),
@@ -1763,6 +1768,7 @@ impl Agent {
             action: assessment.action,
             resource: assessment.resource,
             risk: assessment.risk,
+            protected,
             summary: assessment.summary,
             subagent: session.subagent.clone(),
         };
@@ -1888,7 +1894,8 @@ impl Agent {
         req: PermissionRequest,
         cancel: &CancellationToken,
     ) -> Result<ResolvedBy, AuthDenied> {
-        match session.permissions.evaluate(&req) {
+        let sandbox_active = self.sandbox_runtime().enforces();
+        match session.permissions.evaluate(&req, sandbox_active) {
             Verdict::Allow(by) => Ok(by),
             Verdict::Deny(reason) => Err(AuthDenied { message: reason, by: ResolvedBy::Rule, stop_turn: false }),
             Verdict::Ask => self.ask_human(session, req, cancel).await,
@@ -2435,6 +2442,7 @@ mod tests {
             action: "bash.exec".into(),
             resource: "cmd".into(),
             risk,
+            protected: false,
             summary: String::new(),
             subagent: None,
         };
@@ -2506,7 +2514,7 @@ mod tests {
         let dir = std::env::temp_dir().join("kith-core-test-deny");
         std::fs::create_dir_all(&dir).unwrap();
         let (a, _) = agent(vec![tool_call("c1", "write", json!({"path": "x.txt", "content": "z"})), text("ok")]);
-        let mut s = SessionState::new("s3", &dir, PermissionEngine::new(PermissionMode::Manual, vec![]));
+        let mut s = SessionState::new("s3", &dir, PermissionEngine::new(PermissionMode::Ask, vec![]));
         a.run_turn(&mut s, "write".into(), CancellationToken::new()).await.unwrap();
         assert!(!dir.join("x.txt").exists());
         assert!(matches!(&s.messages[2].content[0], ContentBlock::ToolResult { is_error: true, .. }));
@@ -2533,7 +2541,7 @@ mod tests {
         ]);
         let audit = Arc::new(MemoryAudit::default());
         a.audit = Some(audit.clone());
-        let mut s = SessionState::new("s-audit", &dir, PermissionEngine::new(PermissionMode::Manual, vec![]));
+        let mut s = SessionState::new("s-audit", &dir, PermissionEngine::new(PermissionMode::Ask, vec![]));
         s.project_id = Some(ProjectId::new("project"));
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
 
@@ -2744,7 +2752,7 @@ mod tests {
         ]));
         let sink = Arc::new(VecSink::default());
         let agent = Agent::new(provider, ToolRegistry::with_builtin(), Arc::new(DenyAll), sink.clone());
-        let mut session = SessionState::new("s-todo", dir.path(), PermissionEngine::new(PermissionMode::Plan, vec![]));
+        let mut session = SessionState::new("s-todo", dir.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
 
         let stop = agent.run_turn(&mut session, "track tasks".into(), CancellationToken::new()).await.unwrap();
         assert_eq!(stop, StopReason::EndTurn);

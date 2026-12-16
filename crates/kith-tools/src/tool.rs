@@ -266,7 +266,7 @@ fn home_dir() -> Option<PathBuf> {
         .and_then(|home| home.canonicalize().ok().or(Some(home)))
 }
 
-fn is_protected(path: &Path) -> bool {
+pub fn is_protected_path(path: &Path) -> bool {
     if path.components().any(|component| component.as_os_str() == ".git") {
         return true;
     }
@@ -333,7 +333,7 @@ pub(crate) fn is_sensitive_secret_file(path: &Path) -> bool {
 /// modes.
 pub(crate) fn fs_risk(ctx: &ToolContext, path: &Path, write: bool) -> Risk {
     let path = canonicalize_nearest(path);
-    if write && is_protected(&path) {
+    if write && is_protected_path(&path) {
         Risk::Critical
     } else if !path.starts_with(&ctx.project_root) || (!write && is_sensitive_secret_file(&path)) {
         Risk::Exec

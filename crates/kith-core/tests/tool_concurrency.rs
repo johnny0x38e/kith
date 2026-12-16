@@ -322,7 +322,7 @@ async fn mixed_batch_runs_read_segments_in_parallel_and_writes_exclusively() {
     ]));
 
     let agent = Agent::new(provider, tools, approver.clone(), Arc::new(VecSink::default()));
-    let mut s = SessionState::new("s-mix", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    let mut s = SessionState::new("s-mix", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Ask, vec![]));
 
     let r = agent.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(r, StopReason::EndTurn);
@@ -383,8 +383,7 @@ async fn requires_both_read_only_spec_and_r0_risk_for_concurrency() {
         Arc::new(RecordingApprover::new(vec![PermissionReply::AllowOnce, PermissionReply::AllowOnce])),
         Arc::new(VecSink::default()),
     );
-    let mut s =
-        SessionState::new("s-excl", std::env::temp_dir(), PermissionEngine::new(PermissionMode::AcceptEdits, vec![]));
+    let mut s = SessionState::new("s-excl", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Auto, vec![]));
 
     agent.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(trace.max_active(), 1);
@@ -398,10 +397,8 @@ async fn approvals_run_serially_in_model_order_and_allow_always_applies_to_follo
     tools.register(Arc::new(BarrierReadTool { name: "r", barrier, trace: trace.clone() }));
 
     // Force Ask on test.read so even R0 read-only tools go through the approver.
-    let perms = PermissionEngine::new(
-        PermissionMode::Manual,
-        vec![Rule::new(Effect::Ask, RuleScope::Session, "test.read", "*")],
-    );
+    let perms =
+        PermissionEngine::new(PermissionMode::Ask, vec![Rule::new(Effect::Ask, RuleScope::Session, "test.read", "*")]);
 
     // c1 gets AllowAlways for `a*` (matching c1 and c2), c3 is denied.
     let approver = Arc::new(RecordingApprover::new(vec![

@@ -126,7 +126,7 @@ async fn create_session_applies_owner_defaults_and_registers_project() {
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![])));
     let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
     assert_eq!(meta.status, SessionStatus::Idle);
-    assert_eq!(meta.permission_mode, PermissionMode::Manual);
+    assert_eq!(meta.permission_mode, PermissionMode::Ask);
     assert_eq!(mgr.snapshot(&meta.id).await.unwrap().project_id, meta.project_id);
     assert!(matches!(
         mgr.snapshot(&SessionId::new("missing")).await,
@@ -253,7 +253,7 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     let mgr = env.manager(provider);
 
     let meta = mgr
-        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
     let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
@@ -326,7 +326,7 @@ async fn interrupt_cancels_pending_approval() {
     let mgr = env.manager(provider);
 
     let meta = mgr
-        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
     let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
@@ -507,7 +507,7 @@ async fn steer_injects_into_running_turn_at_next_step_boundary() {
     let mgr = env.manager(Arc::clone(&provider) as Arc<dyn Provider>);
 
     let meta = mgr
-        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
     let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
@@ -569,7 +569,7 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
                         subagent: None,
                         cwd: None,
                         model: Some("unconfigured/unconfigured"),
-                        permission_mode: PermissionMode::Manual,
+                        permission_mode: PermissionMode::Ask,
                         work_mode: Default::default(),
                         owner_config: Default::default(),
                         created_at: 100,
@@ -682,7 +682,8 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
             ""
         };
         std::fs::write(env._tmp.path().join("config.toml"), config).unwrap();
-        let mut main_script = vec![FakeOutcome::tool("c1", "write", json!({"path":"result.txt","content":"ok"}))];
+        let outside = env._tmp.path().join("result.txt");
+        let mut main_script = vec![FakeOutcome::tool("c1", "write", json!({"path": outside, "content":"ok"}))];
         if !independent {
             main_script.push(FakeOutcome::text("ALLOW"));
         }
@@ -700,7 +701,7 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
             .unwrap();
         manager.send_message(&session.id, "write result.txt".into()).await.unwrap();
         manager.wait_idle(&session.id).await;
-        assert_eq!(std::fs::read_to_string(env.work_dir.join("result.txt")).unwrap(), "ok");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "ok");
         if independent {
             assert_eq!(cheap.requests().len(), 1);
             assert_eq!(cheap.requests()[0].model, "reviewer");

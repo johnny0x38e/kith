@@ -103,6 +103,8 @@ pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 pub const MODEL_PICKER_WIDTH: f32 = 300.;
 pub const MODEL_PICKER_MAX_HEIGHT: f32 = 320.;
+pub const PERMISSION_MENU_WIDTH: f32 = 300.;
+pub const PERMISSION_MENU_MAX_WIDTH: f32 = 360.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;
 pub const FILE_TREE_ROW_HEIGHT: f32 = 30.;

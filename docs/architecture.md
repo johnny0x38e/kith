@@ -236,8 +236,8 @@ sequenceDiagram
 实现（`kith_core::subagent` + `Agent::run_subagent`）：
 
 - 触发：模型调用 loop 内置工具 `task { agent, prompt }`（由 loop 拦截，不是普通 `Tool`）。
-- `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep，`Plan` 模式，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，从 `KITH_HOME/agents/` 与项目 `.kith/agents/`（兼容 `.claude/agents/`）加载（K-141 已实现）。
-- **权限只能收紧**：子 mode = `tighten(parent, requested)`（严格度 Plan < DontAsk < Manual < AcceptEdits < Auto 中取更严者）；规则集继承父的全部 deny；子不能获得父没有的工具。
+- `SubagentSpec { name, system_prompt, tools(allow-list), mode, max_steps, model }`；内置 `explore`（只读：read/glob/grep 工具白名单，可配便宜模型）与 `general`；自定义 agent 以 `agents/*.md`（frontmatter + 提示词）声明，从 `KITH_HOME/agents/` 与项目 `.kith/agents/`（兼容 `.claude/agents/`）加载（K-141 已实现）。
+- **权限只能收紧**：子 mode = `tighten(parent, requested)`（严格度 Ask < Auto < Yolo 中取更严者）；规则集继承父的全部 deny；子不能获得父没有的工具。
 - **深度**：MVP 限 1（`MAX_SUBAGENT_DEPTH = 1`，subagent 不能再起 subagent，与 Goose 一致；OpenCode 为可配深度）。放开需先解决预算与审批归属问题。
 - **审批冒泡**：子 session 的 `PermissionRequested` 事件转发给父会话的客户端，并带 `subagent` 名字做归属；不转发子的文本流（只发 `SubagentStarted/Finished`，UI 可展开查看子会话）。
 - **预算**：`max_steps`、token 上限、墙钟超时；超限返回已有结果 + 说明。
@@ -283,39 +283,52 @@ sequenceDiagram
 
 工具的 `assess()` 给出初始风险，**权限引擎只能抬高、不能压低**。插件工具必须在 manifest 里声明默认风险。
 
-### 7.2 评估顺序（`PermissionEngine::evaluate`）
+### 7.2 权限模式与审批
 
-规则：`Rule { effect: allow|ask|deny, action(glob), resource(glob), scope }`，`action` 形如 `fs.read` / `fs.write` / `bash.exec` / `net.fetch` / `plugin.<id>.<tool>`；`resource` 为路径、命令行、URL 等。分层：**global < project < session**。
+审批（权限模式 + 规则）和 OS 沙盒是两个正交的控制：权限模式决定要不要问、谁来批；沙盒决定命令跑起来以后能写哪里、能不能联网。模型工具调用、插件工具和 shell 都过同一套规则/模式判定，shell 另外受 OS 沙盒约束（§7.6）。
 
 ```mermaid
 flowchart TD
-  A["PermissionRequest<br/>(action, resource, risk)"] --> B{"任意层有匹配的<br/>deny 规则?"}
-  B -- 是 --> DENY["Deny"]
-  B -- 否 --> C{"mode = Plan<br/>且 risk > R0?"}
-  C -- 是 --> DENY
-  C -- 否 --> D{"有匹配的<br/>allow/ask 规则?<br/>(层级高者后写, last-match-wins)"}
-  D -- allow --> ALLOW["Allow"]
-  D -- ask --> ASK["Ask human"]
-  D -- 无 --> E{"mode 默认策略"}
-  E -- "R0" --> ALLOW
-  E -- "Manual: R1+" --> ASK
-  E -- "AcceptEdits: R1" --> ALLOW
-  E -- "AcceptEdits: R2+" --> ASK
-  E -- "Auto: R3" --> ASK
-  E -- "Auto: R1/R2" --> CLS["Classify<br/>(规则→静态分析→LLM)"]
-  E -- "DontAsk" --> DENY
-  CLS -- allow --> ALLOW
-  CLS -- block --> DENY
-  CLS -- unsure --> ASK
+  E{"evaluate(request, sandbox_active)"}
+  D0{"命中 deny 规则？"}
+  M{"mode"}
+  P{"protected 写入？"}
+  E --> D0
+  D0 -- 是 --> DENY["DENY（所有模式，包括 YOLO）"]
+  D0 -- 否 --> M
+  M -- "YOLO" --> P
+  P -- 是 --> DENY2["DENY（受保护路径）"]
+  P -- 否 --> ALLOW["ALLOW (mode)"]
+  M -- "Ask / Auto" --> R{"命中最后一条 allow/ask 规则？"}
+  R -- allow/ask --> RULE["ALLOW / ASK (rule)"]
+  R -- 否 --> RISK{"risk"}
+  RISK -- "R0" --> ALLOW
+  RISK -- "Ask: R1+" --> ASK["ASK"]
+  RISK -- "Auto: R1" --> ALLOW
+  RISK -- "Auto: bash R2 且沙盒生效" --> ALLOW
+  RISK -- "Auto: 其他 R2" --> CLS["Classify（分类器复核）"]
+  RISK -- "Auto: R3" --> ASK
+  CLS -- allow --> CAT["ALLOW (classifier)"]
+  CLS -- block --> CBLOCK["DENY (classifier)"]
+  CLS -- "unsure / 失败 / 无分类器" --> ASK
 ```
 
-- **deny 绝对优先**（跨层、任何 mode，包括 Auto），借鉴 Claude Code「deny 规则在所有模式下生效」。
+- **deny 绝对优先**（跨层、任何 mode，包括 YOLO），借鉴 Claude Code「deny 规则在所有模式下生效」。
 - 单 owner：规则只有 owner 一个人写，没有角色分级。
-- 文件工具按项目根和规范化路径（含符号链接）评估风险：项目根外读写为 R2；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入为 R3。显式 allow 规则仍可覆盖。
+- 文件工具按项目根和规范化路径（含符号链接）评估风险：项目根外读写为 R2；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入为 R3 并标记 `protected`，YOLO 下仍拒绝。显式 allow 规则在 Ask/Auto 下可覆盖 R3；YOLO 忽略 allow/ask 规则。
 - 「Always allow」产生规则：客户端选择 scope（session / project / global）与 pattern，kithd 写入 `permission_rules`；创建和恢复会话时加载对应层，重启后仍生效。
 - 所有判决写入 `tool_calls`（什么工具/动作/资源、风险、决定、由谁决定：rule|mode|classifier|human）。
 
-模式（`PermissionMode`）：`Plan`（只读探索）· `Manual`（默认）· `AcceptEdits` · `Auto` · `DontAsk`（无头/定时任务：未预批准即拒绝，不卡死）。**没有 bypass 模式**（Claude Code 的 `bypassPermissions` 仅限隔离容器；Kith 若要加，只能在 CLI 且需沙箱存在，见 Q7）。
+模式（`PermissionMode`，2026-12-16 简化为三种）：
+
+| 模式                    | 行为                                                                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Ask`（默认，请求批准） | R0 直接允许；其余先问人，命中 allow 规则直接放行、ask 规则强制询问。                                                                                                                                                                                   |
+| `Auto`（自动）          | R0 和项目内 R1 直接允许；shell R2 仅在 OS 沙盒实际强制写边界（`SandboxRuntime::enforces()`）时直接允许；其他 R2（联网、项目外写入、插件/MCP、沙盒关闭或不可用时的 shell）交给分类器复核；R3 始终询问。分类器不可用或 `UNSURE` 转人工，无审批人时拒绝。 |
+| `YOLO`                  | 不弹窗；除显式 deny 规则和受保护路径写入外全部放行。沙盒仍约束 shell（启用且生效时）；关闭沙盒时等同于 no sandbox + no approvals，UI 持续提示风险。                                                                                                    |
+
+- 沙盒关闭或平台后端不可用（`enabled` 为真但 `enforces()` 为假）时，Auto 不再直接放行 shell，全部交给分类器或人工；Ask 行为不变；YOLO 仍不询问，但没有沙盒隔离。
+- 无头/定时任务没有审批人时，`Ask`/`Auto` 的询问直接按拒绝处理，不需要单独的「不询问」模式；任务可通过预批准规则放行。
 
 ### 7.3 Bash 命令分析（M1）
 
@@ -325,24 +338,23 @@ flowchart TD
 
 ### 7.4 自动审批（Auto 模式）
 
-三级流水线，越便宜越先：
+参考 Codex 的两层结构（沙盒边界 + 审批复核）：Auto 先用确定性规则处理沙盒内安全动作，只有「本来需要询问」的越界 R2 请求才交给分类器复核。三级顺序：
 
 1. **规则**（allow/deny/ask）。
-2. **静态分析**（§7.3；路径是否在项目根内；URL 是否在白名单域）。
-3. **LLM 分类器**（`AutoApprover`）：参考 Claude Code auto mode ——
+2. **静态分析**（§7.3；路径是否在项目根内；风险分级；OS 沙盒是否实际生效）。
+3. **LLM 分类器**（`AutoApprover`，只复核 Auto 下的越界 R2 请求）：
     - 两阶段：先判断 `ALLOW` 或 `REVIEW`，需要复核时再判断 `ALLOW`、`BLOCK` 或 `UNSURE`；
     - **reasoning-blind**：分类器只看「用户消息 + agent 的工具调用」，**看不到 agent 自己的文字和工具输出**，以降低被提示词注入带偏的概率；
-    - 输入层另有**注入探针**：工具输出（网页、文件、shell 输出）进入上下文前扫描，可疑则附加警告（M2，可选，见 Q8）；
-    - 公开数据表明它不是银弹（其「真实越权」漏报率仍有两位数百分比），所以 **R3 永不由分类器放行**，必须有用户在本会话中的明确授权信号或人工确认；
-    - 连续 3 次 block 后转人工；unsure 立即转人工。无头场景不能应答时拒绝执行。
-4. 分类器可通过 `model.classifier_model` 独立配置 `provider/model`，留空时使用当前会话的主模型；请求超时、失败、响应无法解析、输入超过 64 KiB 或会话含压缩摘要时转人工。
-
-> **现状（K-088，`100ff9a`）**：分类器、独立模型配置和 Auto 入口已接入。关掉沙箱不会跳过分类器。真实模型验收仍待做。
+    - `max_tokens = 512`，足够覆盖分类器答案及少量格式/思考 token；截断、超时、解析失败都按 `Unsure` 处理，转人工（无审批人则拒绝），不静默放行；
+    - 按模型能力选择最省思考档：支持关闭的模型显式关闭思考（`ThinkingMode::Effort(None)` 或 `Off`），不支持关闭的模型用支持的最低档，不继承会话的高思考档；
+    - 输入超过 64 KiB 或会话含压缩摘要时转人工；
+    - **R3 永不由分类器放行**，必须有显式 allow 规则或人工确认；连续 3 次 block 后转人工；
+    - 分类器可通过 `model.classifier_model` 独立配置 `provider/model`，留空时使用当前会话的主模型。
 
 ### 7.5 其他场景
 
-- **无头任务（如将来恢复的定时任务插件）**：只允许 `DontAsk`（或 Auto 且无 R3），任务创建时由用户一次性批准其规则集（类似「任务级授权」）。
-- 与 **OS 沙箱** 的关系：审批决定能不能跑，沙箱决定跑起来之后能碰什么。两者同时生效。关掉沙箱只去掉 OS 隔离，权限模式和 Auto 分类器不变（§7.6）。
+- **无头任务（如将来恢复的定时任务插件）**：没有人工审批人，询问一律按拒绝处理；任务创建时由用户一次性批准其规则集（类似「任务级授权」），或使用 `Auto` 让沙盒内安全动作自动运行。
+- 与 **OS 沙箱** 的关系：审批决定能不能跑，沙箱决定跑起来之后能碰什么。两者同时生效。沙盒关闭或后端不可用时，Auto 不再把 shell 当作已约束动作直接放行，而是交给分类器复核或询问；YOLO 不再弹窗但仍受 deny 规则和受保护路径限制（§7.6）。
 
 ### 7.6 OS 沙箱（K-097–K-099）
 
@@ -646,7 +658,7 @@ flowchart BT
 
 授权只有一层：**权限规则（§7）管「agent 能做什么」**。通过鉴权的人就是 owner，可以做所有管理操作。凭据的存储见 [data-model.md](data-model.md) §2，部署和登录步骤见 [web.md](web.md)。
 
-**执行风险（重要）**：bash 和文件工具在 kithd 所在机器上以 kithd 进程的身份运行。开放远程访问等于把这台机器的 shell 交给持有凭据的人，所以：远程访问必须 TLS + 强凭据；默认权限模式保持 `Manual`，没有 bypass；R3 永不自动放行；OS 沙箱（K-097–K-099）用来约束 agent 的 bash。
+**执行风险（重要）**：bash 和文件工具在 kithd 所在机器上以 kithd 进程的身份运行。开放远程访问等于把这台机器的 shell 交给持有凭据的人，所以：远程访问必须 TLS + 强凭据；默认权限模式保持 `Ask`；Auto 下 R3 永不自动放行；YOLO 不弹窗但仍受 deny 规则、受保护路径和沙盒约束，关闭沙盒时等同完全放开；OS 沙箱（K-097–K-099）用来约束 agent 的 bash。
 
 ---
 
@@ -718,23 +730,23 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 
 每一条都已有结论，按提出时的编号保留。2026-12-09 转向后不再成立的 Q6、Q9 已删除。
 
-| #       | 问题                                                                          | 选项                                                                  | 决定                                                                                                                                                                                                                                                |
-| ------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Q1**  | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP）                              | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | ✅ **已决定**（2026-12-11）：**B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 范围：本地 stdio + 远程 HTTP（K-087）。 |
-| **Q2**  | 首批 LLM provider？                                                           | Anthropic / OpenAI-compat / Gemini / Ollama                           | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible、DeepSeek、Anthropic 均已实现。                                                                                      |
-| **Q3**  | GPUI Kit 太新（crate 2026-09 创建、GPUI 为快照、社区验证少）怎么控风险？      | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行         | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。`gpui-kit` 已精确锁定 `=0.13.0`。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。                                                                              |
-| **Q4**  | WebSocket 何时引入？                                                          | M0 就上 / 需要时再上                                                  | ✅ **已决定**（2026-12-08）：**需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。                                                                                                                                                        |
-| **Q5**  | 本机 kithd 监听方式？                                                         | loopback TCP+token / UDS(named pipe)                                  | ✅ **已决定**：**loopback TCP + token**（已实现）。本机 UDS 附加监听是 K-070，排期未定。                                                                                                                                                            |
-| **Q7**  | OS 沙箱何时做？是否提供 bypass 模式？                                         | M1 / M3；有 / 无 bypass                                               | ✅ **已决定**（2026-12-11）：**沙箱提前到 M4，与 Auto 一起做**（K-097–K-099）；**不提供 bypass**，`DontAsk` 已覆盖无人值守场景。**2026-12-12**：新安装默认开启；平台机制不可用时执行命令并标明 unavailable。                                        |
-| **Q8**  | Auto 模式的分类器与注入探针？                                                 | 用主模型 / 独立便宜模型；要不要探针                                   | ✅ **已决定**（2026-12-11）：**分类模型可单独配置**（可跨 provider；未配置时使用会话主模型）；探针 M2 做成可选开关；**R3 永不自动放行**。                                                                                                           |
-| **Q10** | 记忆自动写入策略？                                                            | 自动生效 / 默认待审                                                   | ✅ 2026-12-08 决定默认 `pending_review`；**2026-12-10 确认修订**：只有全局、项目两层，两层的 agent 提议默认待审，owner 可在配置里打开 `memory.auto_adopt`。                                                                                         |
-| **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA                                                       | ✅ **已决定**（2026-12-11）：**允许**一个手写的静态 `sw.js`（不引入 Node 工具链，由 Rust 构建脚本内嵌）；K-078 做。                                                                                                                                 |
-| **Q12** | 项目指令文件命名？                                                            | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md`                             | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。                                                                                                                                                                    |
-| **Q13** | 许可证与可见性？                                                              | Apache-2.0 / MIT / 闭源                                               | ✅ **已决定**（2026-12-11）：**Apache-2.0**（与 GPUI Kit 一致，含专利授权），根目录有 `LICENSE` 全文（K-168）；仓库仍保持私有，是否开源以后再定。                                                                                                   |
-| **Q14** | 工具链基线？                                                                  | 当前 stable / 固定版本                                                | ✅ **已决定**：`rust-toolchain.toml` 与 workspace `rust-version` 统一固定 **1.100.1**（`edition = "2024"`，已验证 GPUI native + wasm 可编）。升级工具链走单独提交 + CI。                                                                            |
-| **Q15** | Web 端是否接受 `web-threads` 需 nightly？                                     | 用 nightly+build-std / 单线程 stable                                  | ✅ **已决定**（2026-12-09）：单线程 stable（关掉 `web-threads`），性能不够再评估 nightly。                                                                                                                                                          |
-| **Q16** | 数据库静态加密？                                                              | 无 / SQLCipher / 文件系统加密                                         | ✅ **已决定**（2026-12-11）：**不加密数据库**，依赖操作系统的磁盘加密（建议开启）；密钥不进数据库；K-105 取消。                                                                                                                                     |
-| **Q17** | 国际化（i18n）？                                                              | Fluent / rust-i18n / 自写                                             | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`kith-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。                                                                                                                  |
+| #       | 问题                                                                          | 选项                                                                  | 决定                                                                                                                                                                                                                                                       |
+| ------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Q1**  | 插件协议是否兼容 MCP？（你说不用 ACP，没提 MCP）                              | A. 完全自有；B. 自有 + MCP 适配器；C. 以 MCP 为内部协议（Goose 路线） | ✅ **已决定**（2026-12-11）：**B**。内部用 `kith-plugin-api`（可表达 hooks/记忆/权限声明），MCP server 经适配器当 `Process` 插件接入，白拿现成生态；不把 MCP 当内部协议（它不表达 hooks、记忆、风险声明）。 范围：本地 stdio + 远程 HTTP（K-087）。        |
+| **Q2**  | 首批 LLM provider？                                                           | Anthropic / OpenAI-compat / Gemini / Ollama                           | ✅ **已决定**：**Anthropic + OpenAI-compatible + DeepSeek**（后期开发用 DeepSeek 模型测试）；M2 再加 Gemini。OpenAI-compatible、DeepSeek、Anthropic 均已实现。                                                                                             |
+| **Q3**  | GPUI Kit 太新（crate 2026-09 创建、GPUI 为快照、社区验证少）怎么控风险？      | A. 直接绑；B. 薄抽象 + 精确锁版本；C. 先不做 UI，CLI/Web 先行         | ✅ **已决定**（2026-12-08）：做 spike（聊天列表、Markdown、流式输出、输入法）。`gpui-kit` 已精确锁定 `=0.13.0`。界面抽到 `kith-ui`，桌面和浏览器共用。不行再评估回退。                                                                                     |
+| **Q4**  | WebSocket 何时引入？                                                          | M0 就上 / 需要时再上                                                  | ✅ **已决定**（2026-12-08）：**需要时再上**（终端 PTY、协同光标等双向场景）；默认 HTTP+SSE。                                                                                                                                                               |
+| **Q5**  | 本机 kithd 监听方式？                                                         | loopback TCP+token / UDS(named pipe)                                  | ✅ **已决定**：**loopback TCP + token**（已实现）。本机 UDS 附加监听是 K-070，排期未定。                                                                                                                                                                   |
+| **Q7**  | OS 沙箱何时做？是否提供 bypass 模式？                                         | M1 / M3；有 / 无 bypass                                               | ✅ **已决定**（2026-12-11）：**沙箱提前到 M4，与 Auto 一起做**（K-097–K-099）。**2026-12-16**：权限简化为 Ask / Auto / YOLO，YOLO 不弹审批但保留 deny 规则、受保护路径和沙盒；**2026-12-12**：新安装默认开启；平台机制不可用时执行命令并标明 unavailable。 |
+| **Q8**  | Auto 模式的分类器与注入探针？                                                 | 用主模型 / 独立便宜模型；要不要探针                                   | ✅ **已决定**（2026-12-11）：**分类模型可单独配置**（可跨 provider；未配置时使用会话主模型）；探针 M2 做成可选开关；**R3 永不自动放行**。                                                                                                                  |
+| **Q10** | 记忆自动写入策略？                                                            | 自动生效 / 默认待审                                                   | ✅ 2026-12-08 决定默认 `pending_review`；**2026-12-10 确认修订**：只有全局、项目两层，两层的 agent 提议默认待审，owner 可在配置里打开 `memory.auto_adopt`。                                                                                                |
+| **Q11** | PWA 需要 Service Worker（JS）——「不用 Node/Python」是否允许这 ~50 行静态 JS？ | 允许 / 不做 PWA                                                       | ✅ **已决定**（2026-12-11）：**允许**一个手写的静态 `sw.js`（不引入 Node 工具链，由 Rust 构建脚本内嵌）；K-078 做。                                                                                                                                        |
+| **Q12** | 项目指令文件命名？                                                            | `KITH.md` / 兼容 `AGENTS.md`、`CLAUDE.md`                             | ✅ **已决定**（2026-12-08）：不引入 `KITH.md`。只读 `AGENTS.md` 和 `CLAUDE.md`。                                                                                                                                                                           |
+| **Q13** | 许可证与可见性？                                                              | Apache-2.0 / MIT / 闭源                                               | ✅ **已决定**（2026-12-11）：**Apache-2.0**（与 GPUI Kit 一致，含专利授权），根目录有 `LICENSE` 全文（K-168）；仓库仍保持私有，是否开源以后再定。                                                                                                          |
+| **Q14** | 工具链基线？                                                                  | 当前 stable / 固定版本                                                | ✅ **已决定**：`rust-toolchain.toml` 与 workspace `rust-version` 统一固定 **1.100.1**（`edition = "2024"`，已验证 GPUI native + wasm 可编）。升级工具链走单独提交 + CI。                                                                                   |
+| **Q15** | Web 端是否接受 `web-threads` 需 nightly？                                     | 用 nightly+build-std / 单线程 stable                                  | ✅ **已决定**（2026-12-09）：单线程 stable（关掉 `web-threads`），性能不够再评估 nightly。                                                                                                                                                                 |
+| **Q16** | 数据库静态加密？                                                              | 无 / SQLCipher / 文件系统加密                                         | ✅ **已决定**（2026-12-11）：**不加密数据库**，依赖操作系统的磁盘加密（建议开启）；密钥不进数据库；K-105 取消。                                                                                                                                            |
+| **Q17** | 国际化（i18n）？                                                              | Fluent / rust-i18n / 自写                                             | ✅ **已决定**：首批 zh-CN + en；服务端与共享层用 **Fluent（`kith-i18n`）**；仅桌面端为 gpui-kit 组件字符串另挂 rust-i18n；见 §18。                                                                                                                         |
 
 ---
 
@@ -819,18 +831,18 @@ crates/kith-i18n/
 
 单 owner 下，安全边界回答的是「agent 能做什么、谁能连上 kithd、插件能碰什么」，而不是「哪个用户能看哪个用户的数据」。
 
-| 边界                         | 机制                                                                                                                      | 代码位置                                                                        | 现状 / 任务                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| **网络入口**                 | 默认只监听 loopback；校验 `Host`、`Origin`、`Content-Type`，防 DNS rebinding 和 CSRF                                      | `kithd/src/auth.rs`                                                             | 已实现（K-041）；UDS 计划 K-070                                                                       |
-| **鉴权（是不是 owner）**     | 本机 Bearer token（`0600`）；浏览器用 token、设备令牌或口令换 Cookie；远程 TLS + 口令 + 可撤销设备令牌；CORS 白名单       | `kithd/src/auth.rs`、`kithd/src/tls.rs`                                         | 已实现（K-041、K-077、K-079、K-145）                                                                  |
-| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式 → 审批；R3 永不自动放行；没有 bypass | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、审批和规则持久化已实现（K-132）；Auto 分类器已接入（K-088）                                     |
-| **文件路径**                 | 文件工具按项目根评估风险；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入升级为 R3                          | `kith_tools::tool::fs_risk`、`kith_tools::builtin::{read,write,edit,glob,grep}` | 已实现（K-133）                                                                                       |
-| **shell 命令**               | `tree-sitter-bash` 拆子命令分别评估；OS 沙箱（Seatbelt / Landlock+seccomp，可选 bubblewrap / restricted token）           | `kith_tools::builtin::bash`、`kith-sandbox`                                     | 分析已实现（K-063）；Windows 用 PowerShell（K-137）；bash 沙箱已实现（K-097–K-099）。插件进程见 K-180 |
-| **出站网络**                 | `web_fetch` 拒绝回环、内网、链路本地和云元数据地址（含重定向和 DNS 解析后检查与地址固定），支持域名白名单                 | `kith_tools::builtin::web_fetch`                                                | 已实现（K-142）                                                                                       |
-| **插件**                     | manifest 声明能力，owner 逐项授权；hooks 只能收紧权限；进程插件崩溃隔离与退避重启                                         | `kith_plugin_api::{manifest,hooks,host}`、`kithd/src/plugins.rs`                | 目录监听、原子替换与崩溃自动重启已实现（K-084）；能力授权仍是自动授予（K-149，暂缓）                  |
-| **密钥与敏感内容**           | 密钥只走环境变量或 0600 `api_keys.toml`；工具输出、事件、日志、`tool_calls` 里的密钥打码；读取 `.env` 与密钥文件需审批    | `kith_core::redact`、`kith_tools::tool::is_sensitive_secret_file`               | 已实现（K-143）；数据库不加密，依赖操作系统磁盘加密（Q16，K-105 已取消）                              |
-| **提示词注入**               | Auto 分类器 reasoning-blind；注入探针（可选）；subagent 返回检查                                                          | `kith_core::agent`                                                              | 分类器已实现（K-088）；注入探针 K-089、subagent 返回检查 K-090 计划中                                 |
-| **上下文内容**               | 关闭的插件、MCP server、skills 不进入 LLM 上下文（§9.5）                                                                  | 插件已实现（K-158b–f）；skills 计划 K-158g                                      | 这是上下文预算问题，也减少不需要的能力被模型调用                                                      |
+| 边界                         | 机制                                                                                                                                                                                             | 代码位置                                                                        | 现状 / 任务                                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| **网络入口**                 | 默认只监听 loopback；校验 `Host`、`Origin`、`Content-Type`，防 DNS rebinding 和 CSRF                                                                                                             | `kithd/src/auth.rs`                                                             | 已实现（K-041）；UDS 计划 K-070                                                                       |
+| **鉴权（是不是 owner）**     | 本机 Bearer token（`0600`）；浏览器用 token、设备令牌或口令换 Cookie；远程 TLS + 口令 + 可撤销设备令牌；CORS 白名单                                                                              | `kithd/src/auth.rs`、`kithd/src/tls.rs`                                         | 已实现（K-041、K-077、K-079、K-145）                                                                  |
+| **agent 的动作（权限引擎）** | 工具 `assess` 给风险 R0–R3 → 规则（global < project < session，deny 优先）→ 权限模式（Ask / Auto / YOLO）→ 沙盒状态 → 分类器复核或审批；Auto 下 R3 永不自动放行；YOLO 仍受 deny 与受保护路径限制 | `kith_core::permission`、`kith_protocol::permission`                            | 引擎、三模式、规则持久化与 Auto 越界复核已实现（K-132）；沙盒状态联动（2026-12-16）                   |
+| **文件路径**                 | 文件工具按项目根评估风险；受保护路径（`.git/`、`~/.ssh`、`~/.kith`、shell rc 文件）写入升级为 R3                                                                                                 | `kith_tools::tool::fs_risk`、`kith_tools::builtin::{read,write,edit,glob,grep}` | 已实现（K-133）                                                                                       |
+| **shell 命令**               | `tree-sitter-bash` 拆子命令分别评估；OS 沙箱（Seatbelt / Landlock+seccomp，可选 bubblewrap / restricted token）                                                                                  | `kith_tools::builtin::bash`、`kith-sandbox`                                     | 分析已实现（K-063）；Windows 用 PowerShell（K-137）；bash 沙箱已实现（K-097–K-099）。插件进程见 K-180 |
+| **出站网络**                 | `web_fetch` 拒绝回环、内网、链路本地和云元数据地址（含重定向和 DNS 解析后检查与地址固定），支持域名白名单                                                                                        | `kith_tools::builtin::web_fetch`                                                | 已实现（K-142）                                                                                       |
+| **插件**                     | manifest 声明能力，owner 逐项授权；hooks 只能收紧权限；进程插件崩溃隔离与退避重启                                                                                                                | `kith_plugin_api::{manifest,hooks,host}`、`kithd/src/plugins.rs`                | 目录监听、原子替换与崩溃自动重启已实现（K-084）；能力授权仍是自动授予（K-149，暂缓）                  |
+| **密钥与敏感内容**           | 密钥只走环境变量或 0600 `api_keys.toml`；工具输出、事件、日志、`tool_calls` 里的密钥打码；读取 `.env` 与密钥文件需审批                                                                           | `kith_core::redact`、`kith_tools::tool::is_sensitive_secret_file`               | 已实现（K-143）；数据库不加密，依赖操作系统磁盘加密（Q16，K-105 已取消）                              |
+| **提示词注入**               | Auto 分类器 reasoning-blind；注入探针（可选）；subagent 返回检查                                                                                                                                 | `kith_core::agent`                                                              | 分类器已实现（K-088）；注入探针 K-089、subagent 返回检查 K-090 计划中                                 |
+| **上下文内容**               | 关闭的插件、MCP server、skills 不进入 LLM 上下文（§9.5）                                                                                                                                         | 插件已实现（K-158b–f）；skills 计划 K-158g                                      | 这是上下文预算问题，也减少不需要的能力被模型调用                                                      |
 
 **执行风险**：bash 和文件工具以 kithd 进程的身份运行在 kithd 所在机器上。开放远程访问等于把这台机器的 shell 交给持有凭据的人（§13）。
 

@@ -95,6 +95,15 @@ pub(super) fn outcome_key(record: &PromptRecord) -> (&'static str, Option<String
     }
 }
 
+/// Tolerance for treating the conversation as scrolled to the bottom.
+pub(super) const SCROLL_BOTTOM_SLACK: f32 = 24.;
+
+/// Whether the conversation viewport is at (or within one small nudge of) the bottom.
+/// `offset_y` is the scroll offset (zero or negative), `max_y` how far the content can scroll.
+pub(super) fn near_bottom(offset_y: f32, max_y: f32) -> bool {
+    max_y <= 0. || -offset_y >= max_y - SCROLL_BOTTOM_SLACK
+}
+
 /// Show the "N waiting" chip when cards are open and the conversation is scrolled away from its end.
 /// `offset_y` is the scroll offset (zero or negative), `max_y` how far the content can scroll.
 pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) -> bool {
@@ -420,7 +429,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
@@ -459,6 +468,7 @@ mod tests {
             action: "fs.write".into(),
             resource: "note.txt".into(),
             risk: Risk::LocalWrite,
+            protected: false,
             summary: "Write a note".into(),
             subagent: Some(child.into()),
         };
@@ -514,7 +524,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
@@ -552,7 +562,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
@@ -615,7 +625,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
@@ -645,7 +655,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: Some(EntryId::new("e1")),
@@ -702,6 +712,7 @@ mod tests {
             action: "bash.exec".into(),
             resource: "ls".into(),
             risk: kith_protocol::permission::Risk::LocalWrite,
+            protected: false,
             summary: "run ls".into(),
             subagent: None,
         }
@@ -752,7 +763,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "waiting_permission".into(),
             leaf_entry_id: None,
@@ -772,6 +783,15 @@ mod tests {
         assert!(!transcript.prompts[0].is_pending());
         assert!(transcript.prompts[1].is_pending());
         assert!(transcript.thinking.is_empty());
+    }
+
+    #[test]
+    fn near_bottom_respects_offset_and_slack() {
+        assert!(super::near_bottom(0., 0.));
+        assert!(!super::near_bottom(0., 500.));
+        assert!(super::near_bottom(-480., 500.));
+        assert!(!super::near_bottom(-300., 500.));
+        assert!(!super::near_bottom(-475., 500.));
     }
 
     #[test]

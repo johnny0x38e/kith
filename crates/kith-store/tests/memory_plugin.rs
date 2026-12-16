@@ -119,8 +119,7 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
     let mut agent = Agent::new(fake.clone(), ToolRegistry::new(), Arc::new(DenyAll), Arc::new(VecSink::default()));
     agent.memory = Some(provider);
 
-    let mut session =
-        SessionState::new("s-mem", env._tmp.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    let mut session = SessionState::new("s-mem", env._tmp.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
     session.project_id = Some(env.mem_ctx.project.clone());
     session.owner_config.memory.auto_adopt = true;
 

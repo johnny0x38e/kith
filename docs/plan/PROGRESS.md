@@ -23,6 +23,22 @@
 
 ## 2026-12-16
 
+### 对话流滚动：向上翻看时不再被拉回底部
+
+- `kith-ui` 对话流在流式输出期间不再每次更新都把 `stick_bottom` 设为 true：`stick_bottom` 表示「跟随底部」，用户滚动（`on_scroll`）或渲染时发现已离开底部就置 false；发送消息、打开会话、点击跳转按钮才用独立的 `scroll_to_bottom` 强制跳到底部。
+- 离开底部时在对话区右下角显示胶囊按钮「回到最新 / Jump to latest」（`chat-jump-latest`），点击滚到当前输出位置；`near_bottom` 容差 24 px，单元测试覆盖。已有待审批提示按钮同步设置 `scroll_to_bottom`。
+- 已处理的权限请求卡片（`PromptCard::Resolved(PromptRecord::Permission)`）默认折叠成「结果图标 + 结果 + 摘要 + 展开箭头」一行，点击 `resolved-permission-toggle` 展开查看工具摘要和资源路径；展开状态存在 `AppView::resolved_prompts_open`，切换会话/快照时清空。UI 测试覆盖自动折叠和手动展开/收起。
+- 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
+### 权限模型简化为三模式并与沙盒联动
+
+- 权限模式从五个简化为 `Ask`（请求批准，默认）、`Auto`、`Yolo`，删除 `Plan`、`AcceptEdits`、`DontAsk`；子代理严格度改为 Ask < Auto < Yolo，只读 explore 子代理靠 read/glob/grep 工具白名单保证。CLI `--mode` 改为 `ask|auto|yolo`，修复原先 `--mode auto` 被映射成 Manual 的问题。
+- `PermissionEngine::evaluate` 接收沙盒实际生效状态（`SandboxRuntime::enforces()`，探测 helper 而非只看开关）：Auto 放行 R0、R1 和沙盒内 shell R2，其他 R2 交给分类器复核，R3 询问；沙盒关闭或不可用时 shell R2 也进入分类器/人工。Yolo 放行除 deny 规则与受保护路径写入（`PermissionRequest.protected`）外的全部动作。`PermissionRequest` 增加 `protected` 字段并更新测试与协议事件。
+- 分类器 `max_tokens` 从 16 改为 512；按模型能力选择最省思考档（effort 模型带 `none` 时发送 `Effort(None)`，toggle 发送 `Off`，不支持关闭时取最低档），解析容忍空白/引号/代码围栏但拒绝多词回答，失败或截断仍转人工并记录。同步更新设置页分类器说明。
+- 输入框权限胶囊与设置页改为三模式双行菜单（名称 + 行为说明），胶囊 tooltip 显示当前模式说明，沙盒关闭时在 Auto/YOLO 说明后追加警告；设置页当前会话权限卡片去掉重复标题并显示模式说明。中英文 Fluent 文案和 `i18n_keys` 自测同步更新。
+- 架构 §7.2/§7.4/§7.5、数据模型、CLI 参考、ROADMAP §2.8、CHANGELOG 已同步。按预发布约定不做数据迁移，旧 `KITH_HOME` 的模式值需要新目录。
+- 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
 ### 默认端口改为 9495
 
 - `kithd` 默认监听地址由 `127.0.0.1:7433` 改为 `127.0.0.1:9495`，同步 CLI `--url` 默认值、`Endpoint::default()`、桌面端 `DEFAULT_URL` 与启动兜底、`listen_addr_from_url` 兜底，以及 README、`docs/reference.md`、`docs/web.md`、Justfile 注释。测试里的端口字面量统一用 `19495`。

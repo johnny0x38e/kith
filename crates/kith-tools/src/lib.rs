@@ -8,4 +8,5 @@ pub use kith_sandbox::SandboxRuntime;
 pub use registry::ToolRegistry;
 pub use tool::{
     ActionAssessment, ReadTracker, TodoStore, Tool, ToolContext, ToolError, ToolOutput, ToolSpec, UserQuestionBroker,
+    is_protected_path,
 };

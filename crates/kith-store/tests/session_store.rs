@@ -39,7 +39,7 @@ fn setup() -> (StoreHandle, SessionId) {
             subagent: None,
             cwd: Some("/tmp"),
             model: Some("mock-1"),
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             owner_config: Default::default(),
             created_at: T,
@@ -71,7 +71,7 @@ async fn append_and_load_linear_branch_and_track_leaf() {
         Entry {
             id: EntryId::new("e2"),
             parent: Some(EntryId::new("e1")),
-            kind: EntryKind::ModeChange(PermissionMode::AcceptEdits),
+            kind: EntryKind::ModeChange(PermissionMode::Auto),
         },
     )
     .await
@@ -243,7 +243,7 @@ async fn rejects_cross_session_parent_entries() {
                 subagent: None,
                 cwd: None,
                 model: None,
-                permission_mode: PermissionMode::Manual,
+                permission_mode: PermissionMode::Ask,
                 work_mode: Default::default(),
                 owner_config: Default::default(),
                 created_at: T,
@@ -602,7 +602,7 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
     agent.store = Some(Arc::new(handle.clone()));
     agent.audit = Some(Arc::new(StoreToolAudit::new(handle.clone())));
 
-    let mut state = SessionState::new(sid.as_str(), dir.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    let mut state = SessionState::new(sid.as_str(), dir.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
     state.project_id = Some(project.clone());
 
     agent.run_turn(&mut state, "read and write".into(), CancellationToken::new()).await.unwrap();

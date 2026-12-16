@@ -461,7 +461,7 @@ mod tests {
         assert!(!config.memory.layers(true, Some(false)).global);
         assert!(!config.memory.auto_adopt);
         assert_eq!(config.memory.recall_limit, 8);
-        assert_eq!(config.permissions.mode, PermissionMode::Manual);
+        assert_eq!(config.permissions.mode, PermissionMode::Ask);
         assert!(config.sandbox.enabled);
         assert_eq!(config.sandbox.network, SandboxNetwork::Restricted);
         assert!(config.sandbox.effective(None));
@@ -475,7 +475,7 @@ mod tests {
             locale: Some("zh-CN".into()),
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..ModelPrefs::default() },
             memory: MemoryPrefs { auto_adopt: true, ..MemoryPrefs::default() },
-            permissions: OwnerPermissions { mode: PermissionMode::Plan },
+            permissions: OwnerPermissions { mode: PermissionMode::Auto },
             web_fetch: WebFetchPrefs { allowed_domains: vec!["docs.rs".into(), "*.rust-lang.org".into()] },
             ..OwnerConfig::default()
         };

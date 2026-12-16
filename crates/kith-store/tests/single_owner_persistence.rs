@@ -37,7 +37,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
                 subagent: None,
                 cwd: Some("/repo"),
                 model: None,
-                permission_mode: PermissionMode::Manual,
+                permission_mode: PermissionMode::Ask,
                 work_mode: Default::default(),
                 owner_config: kith_protocol::owner::OwnerConfig::default(),
                 created_at: 10,

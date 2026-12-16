@@ -162,7 +162,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
@@ -415,6 +415,7 @@ mod tests {
             action: "fs.write".into(),
             resource: "a.txt".into(),
             risk: Risk::LocalWrite,
+            protected: false,
             summary: "Write a.txt".into(),
             subagent: None,
         };

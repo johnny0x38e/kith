@@ -21,7 +21,7 @@ fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
             subagent: None,
             cwd: Some("/repo"),
             model: None,
-            permission_mode: kith_protocol::permission::PermissionMode::Manual,
+            permission_mode: kith_protocol::permission::PermissionMode::Ask,
             work_mode: Default::default(),
             owner_config: Default::default(),
             created_at: 20,

@@ -23,6 +23,78 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let muted = |text: String| div().text_ui().text_color(theme.muted_foreground).child(text);
+        if let PromptCard::Resolved(PromptRecord::Permission { request, allowed, by, reply }) = &card {
+            let record =
+                PromptRecord::Permission { request: request.clone(), allowed: *allowed, by: *by, reply: reply.clone() };
+            let (key, quoted) = outcome_key(&record);
+            let outcome = match quoted {
+                Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
+                None => t(key),
+            };
+            let color = if *allowed { theme.success_foreground } else { theme.muted_foreground };
+            let summary = format!("{} · {}", request.tool, request.summary);
+            let card_key = card.key();
+            let expanded = self.resolved_prompts_open.contains(&card_key);
+            let toggle_key = card_key.clone();
+            let header = div()
+                .id(("resolved-permission-toggle", ix))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.resolved_prompts_open.remove(&toggle_key) {
+                        this.resolved_prompts_open.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_2))
+                        .child(
+                            Icon::new(if *allowed { IconName::Check } else { IconName::Close })
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(color),
+                        )
+                        .child(div().flex_none().text_ui_medium().text_color(color).child(outcome))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_ui_small()
+                                .text_color(kit.text_faint)
+                                .child(summary.clone()),
+                        )
+                        .child(
+                            Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(kit.text_faint),
+                        ),
+                );
+            let mut card_el = v_flex()
+                .id(("inline-card", ix))
+                .w_full()
+                .min_w_0()
+                .p(px(tokens::SPACE_3))
+                .rounded(px(tokens::RADIUS_LG))
+                .border_1()
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .child(header);
+            if expanded {
+                let mut details = v_flex().gap_1().pt(px(tokens::SPACE_2)).child(muted(summary));
+                if !request.resource.is_empty() {
+                    details =
+                        details.child(div().text_ui_small().text_color(kit.text_faint).child(request.resource.clone()));
+                }
+                card_el = card_el.child(details);
+            }
+            return Some(card_el.into_any_element());
+        }
         let (title, body) = match &card {
             PromptCard::Permission(request) => {
                 let form = self.approval.clone().filter(|form| form.read(cx).request.id == request.id);
@@ -236,6 +308,7 @@ impl AppView {
                 .label(t_args("prompt-pending", &[("count", FluentValue::from(count))]))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stick_bottom = true;
+                    this.scroll_to_bottom = true;
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -270,6 +343,7 @@ mod tests {
             action: "bash.exec".into(),
             resource: "cargo test".into(),
             risk: Risk::Exec,
+            protected: false,
             summary: "Run cargo test".into(),
             subagent: None,
         }
@@ -282,7 +356,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: status.into(),
             leaf_entry_id: None,
@@ -319,7 +393,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn approvals_render_inline_and_stay_after_resolving(cx: &mut TestAppContext) {
+    fn approvals_render_inline_and_collapse_after_resolving(cx: &mut TestAppContext) {
         let (app, cx, update_tx, mut cmd_rx) = open(cx);
         let earlier = PromptRecord::Question {
             question: UserQuestion {
@@ -386,8 +460,17 @@ mod tests {
                 &view.transcript.prompts[1],
                 PromptCard::Resolved(PromptRecord::Permission { reply: Some(PermissionReply::AllowOnce), .. })
             ));
+            // The resolved card folds itself; its detail is one click away.
+            assert!(view.resolved_prompts_open.is_empty());
+            assert!(window.try_find(("resolved-permission-toggle", 1usize)).is_some());
             // The next open approval takes input in its own card.
             assert_eq!(view.approval.as_ref().unwrap().read(cx).request.id, PermissionRequestId::new("r2"));
+            window.click(("resolved-permission-toggle", 1usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).resolved_prompts_open.contains("p:r1"));
+            window.click(("resolved-permission-toggle", 1usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).resolved_prompts_open.is_empty());
         });
     }
 

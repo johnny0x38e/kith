@@ -7,7 +7,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -21,6 +21,7 @@ use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::owner::PreviewLayout;
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
+use std::rc::Rc;
 
 impl AppView {
     fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -504,7 +505,6 @@ impl AppView {
                 kith_client::WorkMode::Office => "workspace-welcome-office",
             };
             return div()
-                .id("chat-scroll")
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -518,18 +518,58 @@ impl AppView {
                 .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 48.))
                 .child(div().text_heading_1().child(t(key)));
         }
-        if std::mem::take(&mut self.stick_bottom) {
+        let offset_y = f32::from(self.chat_scroll.offset().y);
+        let max_y = f32::from(self.chat_scroll.max_offset().y);
+        let jumped = std::mem::take(&mut self.scroll_to_bottom);
+        let scrolled_up = !jumped
+            && max_y > super::transcript::SCROLL_BOTTOM_SLACK
+            && !super::transcript::near_bottom(offset_y, max_y);
+        if jumped {
+            self.stick_bottom = true;
             self.chat_scroll.scroll_to_bottom();
-            cx.notify();
+        } else if self.stick_bottom {
+            if max_y > super::transcript::SCROLL_BOTTOM_SLACK && !super::transcript::near_bottom(offset_y, max_y) {
+                self.stick_bottom = false;
+            } else {
+                self.chat_scroll.scroll_to_bottom();
+            }
+        } else if super::transcript::near_bottom(offset_y, max_y) {
+            self.stick_bottom = true;
         }
-        div()
-            .id("chat-scroll")
-            .track_scroll(&self.chat_scroll)
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .child(column)
+        let mut root = div().relative().flex_1().min_h_0().w_full().child(
+            div()
+                .id("chat-scroll")
+                .track_scroll(&self.chat_scroll)
+                .size_full()
+                .overflow_y_scroll()
+                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                    if this.stick_bottom {
+                        this.stick_bottom = false;
+                        cx.notify();
+                    }
+                }))
+                .child(column),
+        );
+        if scrolled_up {
+            root = root.child(
+                div().absolute().right(px(tokens::SPACE_4)).bottom(px(tokens::SPACE_4)).child(
+                    Button::new("chat-jump-latest")
+                        .outline()
+                        .small()
+                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                        .px(px(tokens::SPACE_3))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .icon(IconName::ArrowDown)
+                        .label(t("chat-jump-latest"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.stick_bottom = true;
+                            this.scroll_to_bottom = true;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        root
     }
 
     /// The selected model's reasoning choices, or `None` when the model does not support them.
@@ -563,12 +603,29 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let dot = match current {
-            PermissionMode::Manual => kit.text_faint,
-            PermissionMode::Plan => theme.info_foreground,
-            PermissionMode::AcceptEdits => theme.primary,
+            PermissionMode::Ask => kit.text_faint,
             PermissionMode::Auto => theme.success_foreground,
-            PermissionMode::DontAsk => theme.warning_foreground,
+            PermissionMode::Yolo => theme.warning_foreground,
         };
+        let project_override = self
+            .current_session()
+            .and_then(|session| self.projects.iter().find(|project| project.id == session.project_id))
+            .and_then(|project| project.sandbox);
+        let sandbox_enabled = self.owner_config.sandbox.effective(project_override);
+        let mut tooltip = t(mode_desc_key(current)).to_string();
+        if !sandbox_enabled {
+            match current {
+                PermissionMode::Ask => {}
+                PermissionMode::Auto => {
+                    tooltip.push(' ');
+                    tooltip.push_str(&t("mode-auto-sandbox-off"));
+                }
+                PermissionMode::Yolo => {
+                    tooltip.push(' ');
+                    tooltip.push_str(&t("mode-yolo-sandbox-off"));
+                }
+            }
+        }
         let view = cx.entity().downgrade();
         Some(
             Button::new("composer-mode")
@@ -578,7 +635,7 @@ impl AppView {
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .rounded(px(tokens::RADIUS_PILL))
                 .bg(kit.layer_02)
-                .tooltip(t("settings-current-mode"))
+                .tooltip(tooltip)
                 .child(
                     h_flex()
                         .items_center()
@@ -594,29 +651,19 @@ impl AppView {
                         ),
                 )
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                    let mut menu = menu;
-                    for mode in [
-                        PermissionMode::Manual,
-                        PermissionMode::Plan,
-                        PermissionMode::AcceptEdits,
-                        PermissionMode::Auto,
-                        PermissionMode::DontAsk,
-                    ] {
-                        let view = view.clone();
-                        let id = session_id.clone();
-                        menu = menu.item(PopupMenuItem::new(t(mode_key(mode))).checked(mode == current).on_click(
-                            move |_, _, cx| {
-                                let id = id.clone();
-                                let _ = view.update(cx, |view, cx| {
-                                    if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
-                                        view.link = t("settings-link-closed").to_string();
-                                        cx.notify();
-                                    }
-                                });
-                            },
-                        ));
-                    }
-                    menu
+                    let view = view.clone();
+                    let id = session_id.clone();
+                    let on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
+                        Rc::new(move |mode, _, _, cx| {
+                            let id = id.clone();
+                            let _ = view.update(cx, |view, cx| {
+                                if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
+                                    view.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    permission_mode_menu(menu, current, on_select)
                 })
                 .into_any_element(),
         )
@@ -1154,14 +1201,64 @@ pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
     }
 }
 
+pub(super) const PERMISSION_MODES: [PermissionMode; 3] =
+    [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Yolo];
+
 pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Manual => "mode-manual",
-        PermissionMode::AcceptEdits => "mode-accept-edits",
+        PermissionMode::Ask => "mode-ask",
         PermissionMode::Auto => "mode-auto",
-        PermissionMode::Plan => "mode-plan",
-        PermissionMode::DontAsk => "mode-dont-ask",
+        PermissionMode::Yolo => "mode-yolo",
     }
+}
+
+pub(super) fn mode_desc_key(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Ask => "mode-ask-desc",
+        PermissionMode::Auto => "mode-auto-desc",
+        PermissionMode::Yolo => "mode-yolo-desc",
+    }
+}
+
+fn mode_menu_item(
+    mode: PermissionMode,
+    checked: bool,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    let label = t(mode_key(mode));
+    let description = t(mode_desc_key(mode));
+    let accessibility: SharedString = format!("{label}: {description}").into();
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.theme();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(tokens::SPACE_0_5))
+            .child(div().text_ui_small().text_color(theme.popover_foreground).child(label.clone()))
+            .child(
+                div().text_caption().whitespace_normal().text_color(theme.kit().text_faint).child(description.clone()),
+            )
+    })
+    .accessibility_label(accessibility)
+    .checked(checked)
+    .on_click(handler)
+}
+
+/// Standard permission-mode dropdown shared by the composer pill and settings.
+pub(super) fn permission_mode_menu(
+    mut menu: PopupMenu,
+    current: PermissionMode,
+    on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
+) -> PopupMenu {
+    menu = menu.min_w(px(tokens::PERMISSION_MENU_WIDTH)).max_w(px(tokens::PERMISSION_MENU_MAX_WIDTH));
+    menu = menu.item(PopupMenuItem::label(t("permission-mode-title")));
+    for mode in PERMISSION_MODES {
+        let on_select = Rc::clone(&on_select);
+        menu = menu.item(mode_menu_item(mode, mode == current, move |event, window, cx| {
+            on_select(mode, event, window, cx);
+        }));
+    }
+    menu
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

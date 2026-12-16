@@ -492,11 +492,9 @@ fn first_line_preview(body: &str) -> String {
 
 fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "plan" => Some(PermissionMode::Plan),
-        "manual" => Some(PermissionMode::Manual),
-        "accept-edits" | "accept_edits" | "acceptedits" => Some(PermissionMode::AcceptEdits),
-        "dont-ask" | "dont_ask" | "dontask" => Some(PermissionMode::DontAsk),
+        "ask" | "manual" | "request-approval" | "request_approval" => Some(PermissionMode::Ask),
         "auto" => Some(PermissionMode::Auto),
+        "yolo" => Some(PermissionMode::Yolo),
         _ => None,
     }
 }
@@ -731,7 +729,7 @@ mod tests {
         fs::create_dir_all(home.path().join("agents")).unwrap();
         fs::write(
             home.path().join("agents/reviewer.md"),
-            "---\ndescription: global reviewer\nmode: plan\ntools:\n  - read\n  - grep\nmax_steps: 12\n---\nGlobal reviewer prompt\n",
+            "---\ndescription: global reviewer\nmode: auto\ntools:\n  - read\n  - grep\nmax_steps: 12\n---\nGlobal reviewer prompt\n",
         )
         .unwrap();
         fs::create_dir_all(home.path().join("commands")).unwrap();
@@ -771,7 +769,7 @@ mod tests {
         fs::create_dir_all(project.path().join(".kith/agents")).unwrap();
         fs::write(
             project.path().join(".kith/agents/reviewer.md"),
-            "---\ndescription: project reviewer\ntools: [read, glob]\nmode: plan\n---\nProject reviewer prompt\n",
+            "---\ndescription: project reviewer\ntools: [read, glob]\nmode: auto\n---\nProject reviewer prompt\n",
         )
         .unwrap();
         fs::create_dir_all(project.path().join(".kith/commands/git")).unwrap();
@@ -809,7 +807,7 @@ mod tests {
         assert_eq!(agents[0].name, "reviewer");
         assert_eq!(agents[0].system_prompt, "Project reviewer prompt");
         assert_eq!(agents[0].tools, Some(vec!["read".into(), "glob".into()]));
-        assert_eq!(agents[0].mode, Some(PermissionMode::Plan));
+        assert_eq!(agents[0].mode, Some(PermissionMode::Auto));
 
         // Slash commands precedence & expansion
         let exp = reg.expand_slash_command("/check src/lib.rs").unwrap();

@@ -53,7 +53,7 @@ impl SubagentSpec {
                 "You are a read-only codebase explorer. Search and read, then report concise findings with file paths."
                     .into(),
             tools: Some(vec!["read".into(), "glob".into(), "grep".into()]),
-            mode: Some(PermissionMode::Plan),
+            mode: None,
             max_steps: 30,
             max_tokens: None,
             max_wall_time: None,
@@ -76,14 +76,12 @@ impl SubagentSpec {
     }
 }
 
-/// Strictness order: Plan < DontAsk < Manual < AcceptEdits < Auto. A child may move *down* this list only.
+/// Strictness order: Ask < Auto < YOLO. A child may move *down* this list only.
 fn strictness(m: PermissionMode) -> u8 {
     match m {
-        PermissionMode::Plan => 0,
-        PermissionMode::DontAsk => 1,
-        PermissionMode::Manual => 2,
-        PermissionMode::AcceptEdits => 3,
-        PermissionMode::Auto => 4,
+        PermissionMode::Ask => 0,
+        PermissionMode::Auto => 1,
+        PermissionMode::Yolo => 2,
     }
 }
 
@@ -139,8 +137,9 @@ mod tests {
 
     #[test]
     fn child_never_looser() {
-        assert_eq!(tighten(PermissionMode::Manual, Some(PermissionMode::Auto)), PermissionMode::Manual);
-        assert_eq!(tighten(PermissionMode::Auto, Some(PermissionMode::Plan)), PermissionMode::Plan);
+        assert_eq!(tighten(PermissionMode::Ask, Some(PermissionMode::Auto)), PermissionMode::Ask);
+        assert_eq!(tighten(PermissionMode::Yolo, Some(PermissionMode::Ask)), PermissionMode::Ask);
+        assert_eq!(tighten(PermissionMode::Auto, Some(PermissionMode::Yolo)), PermissionMode::Auto);
         assert_eq!(tighten(PermissionMode::Auto, None), PermissionMode::Auto);
     }
 }

@@ -78,12 +78,12 @@ mod tests {
             app_icon: kith_protocol::owner::AppIcon::Perched,
             conversation_width: kith_protocol::owner::ConversationWidth::Full,
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..Default::default() },
-            permissions: OwnerPermissions { mode: PermissionMode::Manual },
+            permissions: OwnerPermissions { mode: PermissionMode::Ask },
             memory: kith_protocol::owner::MemoryPrefs { global: false, ..Default::default() },
             ..OwnerConfig::default()
         };
         let saved =
-            updated_config(config, Some("provider/model".into()), PermissionMode::Plan, false, SandboxNetwork::Enabled);
+            updated_config(config, Some("provider/model".into()), PermissionMode::Auto, false, SandboxNetwork::Enabled);
         assert_eq!(saved.locale.as_deref(), Some("zh-CN"));
         assert_eq!(saved.color_mode, kith_protocol::owner::ColorMode::Dark);
         assert_eq!(saved.app_icon, kith_protocol::owner::AppIcon::Perched);
@@ -91,7 +91,7 @@ mod tests {
         assert!(!saved.memory.global);
         assert_eq!(saved.model.default.as_deref(), Some("provider/model"));
         assert_eq!(saved.model.compaction_model.as_deref(), Some("provider/summary"));
-        assert_eq!(saved.permissions.mode, PermissionMode::Plan);
+        assert_eq!(saved.permissions.mode, PermissionMode::Auto);
         assert!(!saved.sandbox.enabled);
         assert_eq!(saved.sandbox.network, SandboxNetwork::Enabled);
     }

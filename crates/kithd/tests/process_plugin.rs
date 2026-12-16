@@ -842,7 +842,7 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
     // 3. Run a session using acme.echo and verify plugin hook blocks read(secret.txt).
     let s1 = client
         .create_session(kith_client::CreateSessionOpts {
-            permission_mode: Some(PermissionMode::Manual),
+            permission_mode: Some(PermissionMode::Ask),
             ..Default::default()
         })
         .await
@@ -875,7 +875,7 @@ async fn test_process_plugin_lifecycle_tools_hooks_and_reload() {
 
     let s2 = client
         .create_session(kith_client::CreateSessionOpts {
-            permission_mode: Some(PermissionMode::Manual),
+            permission_mode: Some(PermissionMode::Ask),
             ..Default::default()
         })
         .await
@@ -1059,7 +1059,7 @@ async fn test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_
 
     let session = client
         .create_session(kith_client::CreateSessionOpts {
-            permission_mode: Some(PermissionMode::Manual),
+            permission_mode: Some(PermissionMode::Ask),
             ..Default::default()
         })
         .await
@@ -1504,7 +1504,7 @@ async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
     let session = client
         .create_session(kith_client::CreateSessionOpts {
-            permission_mode: Some(PermissionMode::Manual),
+            permission_mode: Some(PermissionMode::Ask),
             ..Default::default()
         })
         .await

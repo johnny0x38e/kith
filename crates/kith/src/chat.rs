@@ -52,11 +52,9 @@ pub enum SlashCommand {
 /// Parse a permission mode name accepted by `/mode <name>`.
 pub fn parse_mode_name(raw: &str) -> Option<PermissionMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "plan" => Some(PermissionMode::Plan),
-        "manual" => Some(PermissionMode::Manual),
-        "accept-edits" | "accept_edits" => Some(PermissionMode::AcceptEdits),
+        "ask" | "manual" => Some(PermissionMode::Ask),
         "auto" => Some(PermissionMode::Auto),
-        "dont-ask" | "dont_ask" => Some(PermissionMode::DontAsk),
+        "yolo" => Some(PermissionMode::Yolo),
         _ => None,
     }
 }
@@ -64,11 +62,9 @@ pub fn parse_mode_name(raw: &str) -> Option<PermissionMode> {
 /// Canonical CLI label for a [`PermissionMode`].
 pub fn mode_label(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Plan => "plan",
-        PermissionMode::Manual => "manual",
-        PermissionMode::AcceptEdits => "accept-edits",
+        PermissionMode::Ask => "ask",
         PermissionMode::Auto => "auto",
-        PermissionMode::DontAsk => "dont-ask",
+        PermissionMode::Yolo => "yolo",
     }
 }
 
@@ -567,11 +563,8 @@ mod tests {
         assert_eq!(parse_slash_command("/agents"), Some(SlashCommand::Agents));
         assert_eq!(parse_slash_command("/commands"), Some(SlashCommand::Commands));
         assert_eq!(parse_slash_command("/mode"), Some(SlashCommand::ShowMode));
-        assert_eq!(
-            parse_slash_command("/mode accept-edits"),
-            Some(SlashCommand::SetMode(Ok(PermissionMode::AcceptEdits)))
-        );
-        assert_eq!(parse_slash_command("/mode plan"), Some(SlashCommand::SetMode(Ok(PermissionMode::Plan))));
+        assert_eq!(parse_slash_command("/mode yolo"), Some(SlashCommand::SetMode(Ok(PermissionMode::Yolo))));
+        assert_eq!(parse_slash_command("/mode ask"), Some(SlashCommand::SetMode(Ok(PermissionMode::Ask))));
         assert_eq!(parse_slash_command("/mode nope"), Some(SlashCommand::SetMode(Err("nope".into()))));
         assert_eq!(parse_slash_command("/work-mode"), Some(SlashCommand::ShowWorkMode));
         assert_eq!(parse_slash_command("/work-mode office"), Some(SlashCommand::SetWorkMode(Ok(WorkMode::Office))));

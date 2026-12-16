@@ -184,9 +184,9 @@ mod owner_config_tests {
     fn reads_current_settings_each_time_and_rejects_invalid_files() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Manual);
-        std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"plan\"\n").unwrap();
-        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Plan);
+        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Ask);
+        std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"auto\"\n").unwrap();
+        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Auto);
         std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"invalid\"\n").unwrap();
         assert!(load_owner_config(home).is_err());
     }

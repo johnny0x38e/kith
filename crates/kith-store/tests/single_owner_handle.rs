@@ -34,7 +34,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
                 subagent: None,
                 cwd: Some("/repo"),
                 model: None,
-                permission_mode: PermissionMode::Manual,
+                permission_mode: PermissionMode::Ask,
                 work_mode: Default::default(),
                 owner_config: kith_protocol::owner::OwnerConfig::default(),
                 created_at: 1,

@@ -95,7 +95,7 @@ async fn plain_user_deny_stops_turn_with_denied_and_skips_remaining_calls() {
     let approver = Arc::new(ScriptedApprover::new(vec![PermissionReply::Deny { reason: None }]));
     let sink = Arc::new(VecSink::default());
     let agent = Agent::new(provider.clone(), ToolRegistry::with_builtin(), approver.clone(), sink.clone());
-    let mut s = SessionState::new("s-deny", dir.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    let mut s = SessionState::new("s-deny", dir.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
 
     let reason = agent.run_turn(&mut s, "write two files".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::Denied);
@@ -124,7 +124,7 @@ async fn user_deny_with_reason_returns_feedback_and_continues_turn() {
     let approver =
         Arc::new(ScriptedApprover::new(vec![PermissionReply::Deny { reason: Some("edit b.txt instead".into()) }]));
     let agent = Agent::new(provider.clone(), ToolRegistry::with_builtin(), approver, Arc::new(VecSink::default()));
-    let mut s = SessionState::new("s-reason", dir.path(), PermissionEngine::new(PermissionMode::Manual, vec![]));
+    let mut s = SessionState::new("s-reason", dir.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
 
     let reason = agent.run_turn(&mut s, "write a.txt".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::EndTurn);
@@ -149,7 +149,7 @@ async fn rule_deny_and_classifier_block_still_continue_turn() {
     let agent =
         Agent::new(provider.clone(), ToolRegistry::with_builtin(), Arc::new(DenyAll), Arc::new(VecSink::default()));
     let perms = PermissionEngine::new(
-        PermissionMode::AcceptEdits,
+        PermissionMode::Auto,
         vec![Rule::new(Effect::Deny, RuleScope::Global, "fs.write", "*secret*")],
     );
     let mut s = SessionState::new("s-rule", dir.path(), perms);
@@ -158,16 +158,16 @@ async fn rule_deny_and_classifier_block_still_continue_turn() {
     assert_eq!(provider.stream_calls(), 2);
     assert_eq!(s.messages.last().unwrap().text(), "handled rule deny");
 
-    // 2. Classifier block in Auto mode
+    // 2. Classifier block in Auto mode (unsandboxed shell command)
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::tool("w1", "write", json!({"path": "a.txt", "content": "x"})),
+        FakeOutcome::tool("w1", "bash", json!({"command": "cargo test"})),
         FakeOutcome::text("handled classifier block"),
     ]));
     let mut agent =
         Agent::new(provider.clone(), ToolRegistry::with_builtin(), Arc::new(DenyAll), Arc::new(VecSink::default()));
     agent.auto = Some(Arc::new(BlockingClassifier("looks suspicious")));
     let mut s = SessionState::new("s-auto", dir.path(), PermissionEngine::new(PermissionMode::Auto, vec![]));
-    let reason = agent.run_turn(&mut s, "write a".into(), CancellationToken::new()).await.unwrap();
+    let reason = agent.run_turn(&mut s, "run tests".into(), CancellationToken::new()).await.unwrap();
     assert_eq!(reason, StopReason::EndTurn);
     assert_eq!(provider.stream_calls(), 2);
     match &s.messages[2].content[0] {
@@ -198,10 +198,8 @@ async fn plain_deny_in_concurrent_batch_cancels_previously_authorized_calls_befo
     let mut agent = Agent::new(provider.clone(), tools, approver.clone(), Arc::new(VecSink::default()));
     agent.audit = Some(audit.clone());
 
-    let perms = PermissionEngine::new(
-        PermissionMode::Manual,
-        vec![Rule::new(Effect::Ask, RuleScope::Session, "test.read", "*")],
-    );
+    let perms =
+        PermissionEngine::new(PermissionMode::Ask, vec![Rule::new(Effect::Ask, RuleScope::Session, "test.read", "*")]);
     let mut s = SessionState::new("s-batch-deny", std::env::temp_dir(), perms);
     s.project_id = Some(kith_protocol::ids::ProjectId::new("project"));
 

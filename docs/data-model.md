@@ -124,22 +124,22 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 7. owner 配置（`config.toml`）
 
-| 段                   | 内容                                                                                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locale`             | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                                                                  |
-| `color_mode`         | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                                                        |
-| `accent_color`       | 主题配色：`ink`（炭墨，缺省时省略）、`vermilion`（朱砂）、`slate`（靛青）、`sage`（青黛）。明暗模式下同步调整画布底色、侧栏底色与强调色（K-200）                                              |
-| `app_icon`           | `flying`（墨燕，缺省时省略）或 `perched`（幼燕）。独立于 `color_mode`（K-196）                                                                                                                |
-| `thinking_display`   | 思考过程的显示方式：`expanded`（完全展开）、`collapse`（缺省，思考完折叠）、`ticker`（固定高度的滚动窗口，思考完折叠）。缺省时不写（K-174）                                                   |
-| `conversation_width` | 会话列宽：`standard`（缺省，744 居中）或 `full`（占满中间区域）。缺省时不写（K-190）                                                                                                          |
-| `display`            | `ui_font_size` 为界面字号（12–20，默认 14），`code_font_size` 为代码字号（10–24，默认 13），单位为逻辑像素。`preview_layout` 可选 `full`（默认）或 `split`。全部为默认值时省略此段（K-193）。 |
-| `persona`            | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                                                                  |
-| `model`              | 默认模型 `default`、按模型保存的 `thinking`、能力和启用状态 `overrides`、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 分类器模型 `classifier_model`（留空使用会话主模型）    |
-| `limits`             | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                                                                    |
-| `memory`             | `global`（全局记忆开关，默认开，K-176）、`auto_adopt`（默认关）、`recall_limit`（每次注入的记忆条数上限，默认 8）                                                                             |
-| `permissions`        | 默认权限模式                                                                                                                                                                                  |
-| `sandbox`            | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                                                       |
-| `web_fetch`          | `allowed_domains`：`web_fetch` 的域名白名单（精确主机如 `docs.rs`，或 `*.rust-lang.org`）；为空时允许任何公网主机，回环、内网、链路本地和云元数据地址始终拒绝（K-142）                        |
+| 段                   | 内容                                                                                                                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locale`             | 界面与内容语言。缺省（不写这个键）表示界面语言跟随系统；写成 `en` 或 `zh-CN` 则固定（K-175）                                                                                                       |
+| `color_mode`         | `system`（缺省）、`light`、`dark`。标题栏的深浅色切换写回这里（K-175）                                                                                                                             |
+| `accent_color`       | 主题配色：`ink`（炭墨，缺省时省略）、`vermilion`（朱砂）、`slate`（靛青）、`sage`（青黛）。明暗模式下同步调整画布底色、侧栏底色与强调色（K-200）                                                   |
+| `app_icon`           | `flying`（墨燕，缺省时省略）或 `perched`（幼燕）。独立于 `color_mode`（K-196）                                                                                                                     |
+| `thinking_display`   | 思考过程的显示方式：`expanded`（完全展开）、`collapse`（缺省，思考完折叠）、`ticker`（固定高度的滚动窗口，思考完折叠）。缺省时不写（K-174）                                                        |
+| `conversation_width` | 会话列宽：`standard`（缺省，744 居中）或 `full`（占满中间区域）。缺省时不写（K-190）                                                                                                               |
+| `display`            | `ui_font_size` 为界面字号（12–20，默认 14），`code_font_size` 为代码字号（10–24，默认 13），单位为逻辑像素。`preview_layout` 可选 `full`（默认）或 `split`。全部为默认值时省略此段（K-193）。      |
+| `persona`            | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                                                                       |
+| `model`              | 默认模型 `default`、按模型保存的 `thinking`、能力和启用状态 `overrides`、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 越界复核分类器模型 `classifier_model`（留空使用会话主模型） |
+| `limits`             | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                                                                         |
+| `memory`             | `global`（全局记忆开关，默认开，K-176）、`auto_adopt`（默认关）、`recall_limit`（每次注入的记忆条数上限，默认 8）                                                                                  |
+| `permissions`        | 默认权限模式：`ask`（请求批准，缺省）、`auto`（自动）或 `yolo`；含义见 [architecture §7.2](architecture.md#72-权限模式与审批)                                                                      |
+| `sandbox`            | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 restricted）。项目覆盖不在这个文件里，见 `projects.sandbox_override`                                                            |
+| `web_fetch`          | `allowed_domains`：`web_fetch` 的域名白名单（精确主机如 `docs.rs`，或 `*.rust-lang.org`）；为空时允许任何公网主机，回环、内网、链路本地和云元数据地址始终拒绝（K-142）                             |
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。模型能力和思考设置每轮重新读取。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
@@ -207,6 +207,6 @@ compatibility = { max_tokens_field = "max_completion_tokens" }
 
 ## 9. 决定记录
 
-- 2026-12-09 的方向调整（以编程为核心、办公通过可开关的插件兼顾、单用户、两层记忆、两个工作模式）见 [`plan/ROADMAP.md`](plan/ROADMAP.md) §2.0。此前多用户模型下的决定（角色、共享记忆由管理员确认、Profile 配置库为准、一人多 workspace 等）整体作废；仍沿用的有：记忆 FTS 用 `trigram`、定时任务无头模式用 `dont_ask`（定时任务插件回来时沿用）。
+- 2026-12-09 的方向调整（以编程为核心、办公通过可开关的插件兼顾、单用户、两层记忆、两个工作模式）见 [`plan/ROADMAP.md`](plan/ROADMAP.md) §2.0。此前多用户模型下的决定（角色、共享记忆由管理员确认、Profile 配置库为准、一人多 workspace 等）整体作废；仍沿用的有：记忆 FTS 用 `trigram`、定时任务无头模式没有审批人时询问即拒绝（定时任务插件回来时沿用）。
 - K-158 工作模式与插件开关的决定 W1–W7（2026-12-11）见 architecture §9.5。
 - 数据相关的决定写在各节：记忆确认策略（§5，Q10 的修订）、`config.toml` 为准（§7，2026-12-10 确认）、预发布数据不迁移（[`AGENTS.md`](../AGENTS.md) §3）。

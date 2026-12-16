@@ -14,10 +14,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 ### English
 
 - Changed the default `kithd` port from `7433` to `9495`. The default listen address, the CLI and desktop default URL, and the `KITH_URL` fallback all follow the new port; override with `--listen` or `KITH_URL` as before.
+- Reworked permission modes into three choices — Request approval (`ask`), Auto (`auto`), and YOLO (`yolo`) — paired with the OS sandbox. Auto allows project edits and sandboxed shell commands without prompting, sends other R2 actions to the classifier, and still asks for high-risk actions; when the sandbox is off or unavailable it falls back to classifier review or asks. YOLO never prompts but still honors deny rules and protected-path writes, and keeps the sandbox when active. Removed the Plan only, Accept edits, and Don't ask modes; CLI `--mode` accepts `ask`, `auto`, and `yolo`; the classifier uses a 512-token limit with the cheapest supported thinking mode and falls back to human approval. The composer and Settings mode menus now describe each mode and warn when the sandbox is off.
+- The conversation no longer forces itself back to the bottom while the agent streams when you scroll up; it keeps following only while you are at the bottom, and a "Jump to latest" button appears when you scroll away. Resolved permission requests fold into a compact summary after you act on them and can be expanded again with a click.
 
 ### 简体中文
 
 - `kithd` 默认端口由 `7433` 改为 `9495`：默认监听地址、CLI 与桌面端默认地址以及 `KITH_URL` 回退值都改用新端口，仍可用 `--listen` 或 `KITH_URL` 覆盖。
+- 权限模式简化为三种——请求批准（`ask`）、自动（`auto`）和 YOLO（`yolo`），并与 OS 沙盒联动。自动会直接放行项目内修改和沙盒内 shell 命令，其余 R2 操作交给分类器复核，高危操作仍会询问；沙盒关闭或不可用时退回分类器复核或询问。YOLO 从不弹窗，但仍遵守 deny 规则和受保护路径拒绝，沙盒生效时 shell 仍受沙盒约束。移除「仅规划」「自动接受编辑」「不询问」；CLI `--mode` 接受 `ask`、`auto`、`yolo`；分类器输出上限改为 512 token，按模型能力选择最省的思考档，无法判断时转人工审批。输入框和设置页的模式菜单会显示各模式说明，并在沙盒关闭时给出警告。
+- 对话流不再在模型流式输出时强制把视图拉回底部：只有停在底部时才继续跟随，向上滚动后会出现「回到最新」按钮。对话中的权限请求处理后会折叠成一行结果摘要，点击可再次展开。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 

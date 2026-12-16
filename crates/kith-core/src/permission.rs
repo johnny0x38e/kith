@@ -2,9 +2,9 @@
 //!
 //! Evaluation order (docs §7.2):
 //!  1. any matching **deny** rule (any layer)            -> Deny
-//!  2. `Plan` mode and risk > ReadOnly                    -> Deny
+//!  2. YOLO: protected-path writes -> Deny; everything else -> Allow
 //!  3. last matching allow/ask rule (layer order: global < project < session) -> that effect
-//!  4. mode default by risk tier                          -> Allow | Ask | Classify | Deny
+//!  4. mode default by risk tier (and OS sandbox state)   -> Allow | Ask | Classify
 
 use async_trait::async_trait;
 use kith_protocol::event::ResolvedBy;
@@ -68,7 +68,7 @@ pub enum Verdict {
     Allow(ResolvedBy),
     /// Prompt the human.
     Ask,
-    /// Auto mode: let the [`AutoApprover`] decide; falls back to `Ask` if unsure.
+    /// Auto mode boundary action: let the [`AutoApprover`] review; falls back to `Ask` if unsure.
     Classify,
     Deny(String),
 }
@@ -135,13 +135,18 @@ impl PermissionEngine {
         self.sort_layers();
     }
 
-    pub fn evaluate(&self, req: &PermissionRequest) -> Verdict {
+    /// Evaluate one request. `sandbox_active` must reflect whether the OS sandbox actually
+    /// enforces the shell write boundary (`SandboxRuntime::enforces`), not just the preference.
+    pub fn evaluate(&self, req: &PermissionRequest, sandbox_active: bool) -> Verdict {
         if let Some(r) = self.rules.iter().find(|r| r.effect == Effect::Deny && r.matches(req)) {
             return Verdict::Deny(format!("denied by {:?}-level rule `{} {}`", r.scope, r.action, r.resource));
         }
         let mode = self.mode();
-        if mode == PermissionMode::Plan && req.risk > Risk::ReadOnly {
-            return Verdict::Deny("plan mode is read-only".into());
+        if mode == PermissionMode::Yolo {
+            if req.protected {
+                return Verdict::Deny("protected path is not writable in YOLO mode".into());
+            }
+            return Verdict::Allow(ResolvedBy::Mode);
         }
         if let Some(r) = self.rules.iter().rev().find(|r| r.matches(req)) {
             return match r.effect {
@@ -152,13 +157,14 @@ impl PermissionEngine {
         }
         match (mode, req.risk) {
             (_, Risk::ReadOnly) => Verdict::Allow(ResolvedBy::Mode),
-            (PermissionMode::Plan, _) => Verdict::Deny("plan mode is read-only".into()),
-            (PermissionMode::Manual, _) => Verdict::Ask,
-            (PermissionMode::AcceptEdits, Risk::LocalWrite) => Verdict::Allow(ResolvedBy::Mode),
-            (PermissionMode::AcceptEdits, _) => Verdict::Ask,
+            (PermissionMode::Ask, _) => Verdict::Ask,
+            (PermissionMode::Auto, Risk::LocalWrite) => Verdict::Allow(ResolvedBy::Mode),
+            (PermissionMode::Auto, Risk::Exec) if req.action == "bash.exec" && sandbox_active => {
+                Verdict::Allow(ResolvedBy::Mode)
+            }
+            (PermissionMode::Auto, Risk::Exec) => Verdict::Classify,
             (PermissionMode::Auto, Risk::Critical) => Verdict::Ask,
-            (PermissionMode::Auto, _) => Verdict::Classify,
-            (PermissionMode::DontAsk, _) => Verdict::Deny("not pre-approved (dont_ask mode)".into()),
+            (PermissionMode::Yolo, _) => unreachable!("YOLO handled above"),
         }
     }
 }
@@ -208,6 +214,7 @@ mod tests {
             action: action.into(),
             resource: resource.into(),
             risk,
+            protected: false,
             summary: String::new(),
             subagent: None,
         }
@@ -230,58 +237,83 @@ mod tests {
                 Rule::new(Effect::Allow, RuleScope::Session, "bash.exec", "*"),
             ],
         );
-        assert!(matches!(e.evaluate(&req("bash.exec", "rm x", Risk::Exec)), Verdict::Deny(_)));
-        assert_eq!(e.evaluate(&req("bash.exec", "ls", Risk::Exec)), Verdict::Allow(ResolvedBy::Rule));
+        assert!(matches!(e.evaluate(&req("bash.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
+        assert_eq!(e.evaluate(&req("bash.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Rule));
     }
 
     #[test]
     fn last_layer_wins_for_allow_ask() {
         let e = PermissionEngine::new(
-            PermissionMode::Manual,
+            PermissionMode::Ask,
             vec![
                 Rule::new(Effect::Allow, RuleScope::Global, "fs.write", "*"),
                 Rule::new(Effect::Ask, RuleScope::Project, "fs.write", "/etc/*"),
             ],
         );
-        assert_eq!(e.evaluate(&req("fs.write", "/etc/hosts", Risk::LocalWrite)), Verdict::Ask);
-        assert_eq!(e.evaluate(&req("fs.write", "/tmp/x", Risk::LocalWrite)), Verdict::Allow(ResolvedBy::Rule));
+        assert_eq!(e.evaluate(&req("fs.write", "/etc/hosts", Risk::LocalWrite), false), Verdict::Ask);
+        assert_eq!(e.evaluate(&req("fs.write", "/tmp/x", Risk::LocalWrite), false), Verdict::Allow(ResolvedBy::Rule));
     }
 
     #[test]
-    fn mode_defaults() {
+    fn mode_defaults_and_sandbox_aware_auto() {
         let m = |mode| PermissionEngine::new(mode, vec![]);
         let w = req("fs.write", "/x", Risk::LocalWrite);
         let x = req("bash.exec", "make", Risk::Exec);
+        let net = req("net.fetch", "https://example.com", Risk::Exec);
         let c = req("bash.exec", "rm -rf /", Risk::Critical);
-        assert_eq!(m(PermissionMode::Manual).evaluate(&w), Verdict::Ask);
-        assert_eq!(m(PermissionMode::AcceptEdits).evaluate(&w), Verdict::Allow(ResolvedBy::Mode));
-        assert_eq!(m(PermissionMode::AcceptEdits).evaluate(&x), Verdict::Ask);
-        assert_eq!(m(PermissionMode::Auto).evaluate(&x), Verdict::Classify);
-        assert_eq!(m(PermissionMode::Auto).evaluate(&c), Verdict::Ask);
-        assert!(matches!(m(PermissionMode::Plan).evaluate(&w), Verdict::Deny(_)));
-        assert!(matches!(m(PermissionMode::DontAsk).evaluate(&x), Verdict::Deny(_)));
+
+        assert_eq!(m(PermissionMode::Ask).evaluate(&w, false), Verdict::Ask);
+        assert_eq!(m(PermissionMode::Ask).evaluate(&x, true), Verdict::Ask);
+
+        assert_eq!(m(PermissionMode::Auto).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Auto).evaluate(&x, true), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Auto).evaluate(&x, false), Verdict::Classify);
+        assert_eq!(m(PermissionMode::Auto).evaluate(&net, true), Verdict::Classify);
+        assert_eq!(m(PermissionMode::Auto).evaluate(&c, true), Verdict::Ask);
+
+        assert_eq!(m(PermissionMode::Yolo).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Yolo).evaluate(&x, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Yolo).evaluate(&c, false), Verdict::Allow(ResolvedBy::Mode));
+
+        let mut protected = w.clone();
+        protected.protected = true;
+        assert!(matches!(m(PermissionMode::Yolo).evaluate(&protected, false), Verdict::Deny(_)));
+        assert!(matches!(
+            m(PermissionMode::Yolo).evaluate(&protected, false),
+            Verdict::Deny(reason) if reason.contains("protected path")
+        ));
+    }
+
+    #[test]
+    fn yolo_still_honors_deny_rules() {
+        let e = PermissionEngine::new(
+            PermissionMode::Yolo,
+            vec![Rule::new(Effect::Deny, RuleScope::Session, "bash.exec", "rm *")],
+        );
+        assert!(matches!(e.evaluate(&req("bash.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
+        assert_eq!(e.evaluate(&req("bash.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Mode));
     }
 
     #[test]
     fn set_mode_updates_shared_slot_and_child_keeps_its_own() {
-        let parent = PermissionEngine::new(PermissionMode::Manual, vec![]);
+        let parent = PermissionEngine::new(PermissionMode::Ask, vec![]);
         let write = req("fs.write", "/x", Risk::LocalWrite);
-        assert_eq!(parent.evaluate(&write), Verdict::Ask);
+        assert_eq!(parent.evaluate(&write, false), Verdict::Ask);
 
         let slot = parent.mode_slot();
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = PermissionMode::AcceptEdits;
-        assert_eq!(parent.mode(), PermissionMode::AcceptEdits);
-        assert_eq!(parent.evaluate(&write), Verdict::Allow(ResolvedBy::Mode));
-
-        let child = parent.child(PermissionMode::Plan);
-        parent.set_mode(PermissionMode::Auto);
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = PermissionMode::Auto;
         assert_eq!(parent.mode(), PermissionMode::Auto);
-        assert_eq!(child.mode(), PermissionMode::Plan);
-        assert!(matches!(child.evaluate(&write), Verdict::Deny(_)));
+        assert_eq!(parent.evaluate(&write, false), Verdict::Allow(ResolvedBy::Mode));
+
+        let child = parent.child(PermissionMode::Ask);
+        parent.set_mode(PermissionMode::Yolo);
+        assert_eq!(parent.mode(), PermissionMode::Yolo);
+        assert_eq!(child.mode(), PermissionMode::Ask);
+        assert_eq!(child.evaluate(&write, false), Verdict::Ask);
 
         let cloned = parent.clone();
-        parent.set_mode(PermissionMode::Plan);
-        assert_eq!(cloned.mode(), PermissionMode::Auto);
-        assert_eq!(parent.mode(), PermissionMode::Plan);
+        parent.set_mode(PermissionMode::Ask);
+        assert_eq!(cloned.mode(), PermissionMode::Yolo);
+        assert_eq!(parent.mode(), PermissionMode::Ask);
     }
 }

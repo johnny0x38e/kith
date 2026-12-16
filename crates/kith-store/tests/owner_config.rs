@@ -17,7 +17,7 @@ max_steps = 42
 [memory]
 auto_adopt = true
 [permissions]
-mode = "plan"
+mode = "auto"
 "#;
     let config: OwnerConfig = toml::from_str(text).unwrap();
     assert_eq!(config.locale.as_deref(), Some("zh-CN"));
@@ -26,7 +26,7 @@ mode = "plan"
     assert!(config.memory.global);
     assert_eq!(config.color_mode, kith_protocol::owner::ColorMode::System);
     assert!(config.memory.auto_adopt);
-    assert_eq!(config.permissions.mode, PermissionMode::Plan);
+    assert_eq!(config.permissions.mode, PermissionMode::Auto);
     let rendered = toml::to_string_pretty(&config).unwrap();
     assert_eq!(toml::from_str::<OwnerConfig>(&rendered).unwrap(), config);
     assert!(!rendered.contains("color_mode"));

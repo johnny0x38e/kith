@@ -256,6 +256,7 @@ mod tests {
             action: "bash.exec".into(),
             resource: "cargo test".into(),
             risk: Risk::Exec,
+            protected: false,
             summary: "Run cargo test".into(),
             subagent: None,
         }
@@ -268,7 +269,7 @@ mod tests {
             title: None,
             cwd: None,
             model: None,
-            permission_mode: PermissionMode::Manual,
+            permission_mode: PermissionMode::Ask,
             work_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,

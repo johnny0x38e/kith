@@ -20,6 +20,14 @@ pub struct SpawnPlan {
     pub status_line: String,
 }
 
+impl SandboxRuntime {
+    /// Whether shell commands will actually be wrapped by an enforceable OS backend.
+    /// `enabled` alone is not enough: a missing or failing helper means commands run unsandboxed.
+    pub fn enforces(&self) -> bool {
+        self.enabled && self.helper.as_deref().is_some_and(|helper| probe_helper(helper).is_ok())
+    }
+}
+
 pub fn plan_shell(
     runtime: &SandboxRuntime,
     project_root: &Path,

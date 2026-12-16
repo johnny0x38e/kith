@@ -82,7 +82,7 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
                 "--cwd",
                 work_c.to_string_lossy().as_ref(),
                 "--mode",
-                "manual",
+                "ask",
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

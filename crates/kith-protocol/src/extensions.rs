@@ -74,7 +74,7 @@ mod tests {
                 name: "reviewer".into(),
                 description: "Code reviewer".into(),
                 scope: ExtensionScope::Global,
-                mode: Some(PermissionMode::Plan),
+                mode: Some(PermissionMode::Auto),
                 tools: Some(vec!["read".into(), "grep".into()]),
                 model: None,
                 source: "global".into(),

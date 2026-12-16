@@ -135,11 +135,11 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let display = json!({"ui_font_size":16,"code_font_size":14,"preview_layout":"split"});
-    let config = json!({"locale":"zh-CN","permissions":{"mode":"plan"},"display":display,"app_icon":"perched"});
+    let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"display":display,"app_icon":"perched"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["locale"], "zh-CN");
-    assert_eq!(body["permissions"]["mode"], "plan");
+    assert_eq!(body["permissions"]["mode"], "auto");
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
     assert_eq!(saved["locale"], "zh-CN");
     assert_eq!(saved["display"], display);
@@ -151,7 +151,7 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(created.permission_mode, PermissionMode::Plan);
+    assert_eq!(created.permission_mode, PermissionMode::Auto);
 }
 
 #[tokio::test]
@@ -191,14 +191,14 @@ async fn session_creation_and_errors_use_owner_authentication() {
         &app,
         Method::POST,
         "/v1/sessions",
-        Some(json!({"model":{"model":"custom-model"}, "permission_mode":"plan"})),
+        Some(json!({"model":{"model":"custom-model"}, "permission_mode":"auto"})),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     assert_eq!(created.model.as_deref(), Some("fake/custom-model"));
-    assert_eq!(created.permission_mode, PermissionMode::Plan);
+    assert_eq!(created.permission_mode, PermissionMode::Auto);
     let (status, _) = send_json(
         &app,
         Method::POST,
@@ -260,7 +260,7 @@ async fn resolve_permission_via_http_allows_tool_and_second_resolve_returns_404(
     let app = env.app();
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -317,7 +317,7 @@ async fn interrupt_cancels_waiting_approval() {
     let app = env.app();
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -371,7 +371,7 @@ async fn steer_and_send_now_via_http() {
     let app = env.app();
 
     let (_, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
     // Blank steer is rejected with 400.
@@ -738,39 +738,39 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
     let app = env.app();
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(created.permission_mode, PermissionMode::Manual);
+    assert_eq!(created.permission_mode, PermissionMode::Ask);
 
     let (status, body) = send_json(
         &app,
         Method::PUT,
         &format!("/v1/sessions/{}/mode", created.id),
-        Some(json!({ "mode": "accept_edits" })),
+        Some(json!({ "mode": "auto" })),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::AcceptEdits);
+    assert_eq!(switched.permission_mode, PermissionMode::Auto);
 
     let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     assert_eq!(status, StatusCode::OK);
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
-    assert_eq!(snap.permission_mode, PermissionMode::AcceptEdits);
+    assert_eq!(snap.permission_mode, PermissionMode::Auto);
     let leaf = snap.leaf_entry_id.clone().unwrap();
     let sid = created.id.clone();
     let leaf_for_load = leaf.clone();
     let entries = env.sessions.store().call(move |s| s.load_branch_entries(&sid, &leaf_for_load)).await.unwrap();
-    assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::ModeChange(PermissionMode::AcceptEdits))));
+    assert!(entries.iter().any(|e| matches!(e.kind, EntryKind::ModeChange(PermissionMode::Auto))));
 
     // Setting the same mode again does not append another entry.
     let (status, _) = send_json(
         &app,
         Method::PUT,
         &format!("/v1/sessions/{}/mode", created.id),
-        Some(json!({ "mode": "accept_edits" })),
+        Some(json!({ "mode": "auto" })),
         None,
     )
     .await;
@@ -805,13 +805,13 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
         &app,
         Method::PUT,
         &format!("/v1/sessions/{}/mode", created.id),
-        Some(json!({ "mode": "plan" })),
+        Some(json!({ "mode": "yolo" })),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::Plan);
+    assert_eq!(switched.permission_mode, PermissionMode::Yolo);
 
     let (status, _) = send_json(
         &app,
@@ -824,17 +824,15 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
     assert_eq!(status, StatusCode::ACCEPTED);
     env.sessions.wait_idle(&created.id).await;
 
-    assert!(!env.work.join("other.txt").exists());
+    assert_eq!(std::fs::read_to_string(env.work.join("other.txt")).unwrap(), "nope");
     let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(snap.permission_mode, PermissionMode::Plan);
+    assert_eq!(snap.permission_mode, PermissionMode::Yolo);
     assert!(snap.pending_permissions.is_empty());
     let results = tool_results(&snap.messages);
-    assert!(
-        results.iter().any(|(is_error, content)| *is_error && content.contains("plan mode is read-only")),
-        "{results:?}"
-    );
+    assert_eq!(results.len(), 2);
+    assert!(!results[1].0, "{}", results[1].1);
 }
 
 #[tokio::test]
@@ -843,7 +841,7 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
     let app = env.app();
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "accept_edits" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "auto" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let parent: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -877,20 +875,20 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
             .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    // The child cannot use Auto when the parent is in AcceptEdits mode.
-    assert_eq!(switched.permission_mode, PermissionMode::AcceptEdits);
+    // The child cannot be looser than its Auto-mode parent.
+    assert_eq!(switched.permission_mode, PermissionMode::Auto);
 
     let (status, body) =
-        send_json(&app, Method::PUT, &format!("/v1/sessions/{child_id}/mode"), Some(json!({ "mode": "plan" })), None)
+        send_json(&app, Method::PUT, &format!("/v1/sessions/{child_id}/mode"), Some(json!({ "mode": "ask" })), None)
             .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::Plan);
+    assert_eq!(switched.permission_mode, PermissionMode::Ask);
 
     let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{child_id}"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
-    assert_eq!(snap.permission_mode, PermissionMode::Plan);
+    assert_eq!(snap.permission_mode, PermissionMode::Ask);
 }
 
 #[tokio::test]
@@ -1513,7 +1511,7 @@ async fn checkpoints_capture_multi_turn_edits_block_on_external_conflict_and_res
     let app = env.app();
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "accept_edits" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "auto" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -1697,7 +1695,7 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
 
     let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "manual" })), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -1862,7 +1860,7 @@ async fn remote_diff_uses_content_captured_before_overwrite() {
     let file = env.work.join("note.txt");
     std::fs::write(&file, "before").unwrap();
     let (_, created) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"manual"})), None).await;
+        send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"ask"})), None).await;
     let session: CreateSessionResponse = serde_json::from_value(created).unwrap();
     let id = session.id;
     let _ = send_json(&app, Method::POST, &format!("/v1/sessions/{id}/messages"), Some(json!({"text":"write"})), None)

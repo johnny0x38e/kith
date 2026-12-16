@@ -288,7 +288,7 @@ fn scan_finds_literal_and_helper_keys() {
     let found: BTreeSet<String> = scan(&namespaces).keys.into_iter().map(|(key, _)| key).collect();
     for key in [
         "chat-send",
-        "mode-dont-ask",
+        "mode-yolo",
         "memory-scope-global",
         "approval-risk-r3",
         "drawer-tab-changes",

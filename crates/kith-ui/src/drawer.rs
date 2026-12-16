@@ -842,6 +842,7 @@ mod tests {
                             action: "fs.write".into(),
                             resource: repo.path().join("lib.rs").display().to_string(),
                             risk: Risk::LocalWrite,
+                            protected: false,
                             summary: "Edit lib.rs".into(),
                             subagent: None,
                         },

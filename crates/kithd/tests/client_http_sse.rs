@@ -67,21 +67,21 @@ async fn http_client_set_mode_updates_the_session_snapshot() {
     let daemon = LiveDaemon::start(vec![]).await;
     let client = daemon.client();
     let created = client
-        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
 
-    let updated = client.set_mode(&created.id, PermissionMode::AcceptEdits).await.unwrap();
+    let updated = client.set_mode(&created.id, PermissionMode::Auto).await.unwrap();
     assert_eq!(updated.session_id, created.id);
-    assert_eq!(updated.permission_mode, PermissionMode::AcceptEdits);
+    assert_eq!(updated.permission_mode, PermissionMode::Auto);
     let snap = client.get_session(&created.id).await.unwrap();
-    assert_eq!(snap.permission_mode, PermissionMode::AcceptEdits);
+    assert_eq!(snap.permission_mode, PermissionMode::Auto);
 
-    Transport::send(&client, ClientCommand::SetMode { session_id: created.id.clone(), mode: PermissionMode::Plan })
+    Transport::send(&client, ClientCommand::SetMode { session_id: created.id.clone(), mode: PermissionMode::Ask })
         .await
         .unwrap();
     let snap = client.get_session(&created.id).await.unwrap();
-    assert_eq!(snap.permission_mode, PermissionMode::Plan);
+    assert_eq!(snap.permission_mode, PermissionMode::Ask);
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn http_sse_client_roundtrips_sessions_messages_events_and_approvals() {
 
     // Create session and verify it appears in list_sessions.
     let created = client
-        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
     let list = client.list_sessions(None, None).await.unwrap();
@@ -204,7 +204,7 @@ async fn reconnect_mid_multi_step_turn_preserves_every_durable_event_without_dup
 
     let client = daemon.client();
     let created = client
-        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Manual), ..Default::default() })
+        .create_session(CreateSessionOpts { permission_mode: Some(PermissionMode::Ask), ..Default::default() })
         .await
         .unwrap();
 

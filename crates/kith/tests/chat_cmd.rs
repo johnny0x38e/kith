@@ -70,7 +70,7 @@ async fn kith_chat_runs_multi_turn_with_approval_ask_user_and_slash_commands() {
     let script = concat!(
         "create notes\n",
         "a\n",
-        "/mode accept-edits\n",
+        "/mode yolo\n",
         "/help\n",
         "/session\n",
         "pick a language\n",
@@ -85,7 +85,7 @@ async fn kith_chat_runs_multi_turn_with_approval_ask_user_and_slash_commands() {
         &daemon.client,
         ChatOptions {
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
-            mode: Some(PermissionMode::Manual),
+            mode: Some(PermissionMode::Ask),
             ..ChatOptions::default()
         },
         "en",
@@ -101,7 +101,7 @@ async fn kith_chat_runs_multi_turn_with_approval_ask_user_and_slash_commands() {
     assert!(stdout_text.contains("Wrote notes.txt."));
     assert!(stdout_text.contains("Using Rust."));
     assert!(stderr_text.contains("Permission needed"));
-    assert!(stderr_text.contains("Permission mode: accept-edits"));
+    assert!(stderr_text.contains("Permission mode: yolo"));
     assert!(stderr_text.contains("Question from Kith"));
     assert!(stderr_text.contains("1. Rust"));
     assert!(stderr_text.contains("Bye."));
@@ -139,7 +139,7 @@ async fn kith_chat_interrupts_pending_approval_and_continues_session() {
         let mut err = Vec::new();
         execute_chat_with_interrupt(
             &client,
-            ChatOptions { cwd: Some(cwd), mode: Some(PermissionMode::Manual), ..ChatOptions::default() },
+            ChatOptions { cwd: Some(cwd), mode: Some(PermissionMode::Ask), ..ChatOptions::default() },
             "zh-CN",
             &mut buf_reader,
             &mut out,
@@ -300,7 +300,7 @@ async fn kith_chat_lists_checkpoints_rewinds_and_aborts_on_external_conflict() {
         &daemon.client,
         ChatOptions {
             cwd: Some(daemon.work_dir.to_string_lossy().into_owned()),
-            mode: Some(PermissionMode::AcceptEdits),
+            mode: Some(PermissionMode::Auto),
             ..ChatOptions::default()
         },
         "en",
@@ -331,7 +331,7 @@ async fn kith_chat_lists_checkpoints_rewinds_and_aborts_on_external_conflict() {
         .client
         .create_session(kith_client::CreateSessionOpts {
             cwd: Some(daemon2.work_dir.to_string_lossy().into_owned()),
-            permission_mode: Some(PermissionMode::AcceptEdits),
+            permission_mode: Some(PermissionMode::Auto),
             ..Default::default()
         })
         .await
@@ -384,7 +384,7 @@ async fn kith_chat_lists_and_invokes_custom_extensions() {
     std::fs::create_dir_all(daemon.work_dir.join(".kith/agents")).unwrap();
     std::fs::write(
         daemon.work_dir.join(".kith/agents/qa.md"),
-        "---\ndescription: QA checker\nmode: plan\n---\nVerify test coverage.\n",
+        "---\ndescription: QA checker\nmode: auto\n---\nVerify test coverage.\n",
     )
     .unwrap();
     std::fs::create_dir_all(daemon.work_dir.join(".kith/commands")).unwrap();
