@@ -137,6 +137,19 @@ fn thinking_display_is_default(display: &ThinkingDisplay) -> bool {
     *display == ThinkingDisplay::default()
 }
 
+/// How changed lines are marked in code diffs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffChangeStyle {
+    /// Tinted row background plus `+`/`−` signs.
+    #[default]
+    Both,
+    /// Tinted background with a colored bar.
+    Color,
+    /// Only `+`/`−` signs, with no background tint.
+    Signs,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewLayout {
@@ -153,11 +166,22 @@ pub struct DisplayPrefs {
     #[serde(deserialize_with = "code_size")]
     pub code_font_size: u8,
     pub preview_layout: PreviewLayout,
+    #[serde(default, skip_serializing_if = "diff_changes_is_both")]
+    pub diff_changes: DiffChangeStyle,
+}
+
+fn diff_changes_is_both(style: &DiffChangeStyle) -> bool {
+    *style == DiffChangeStyle::Both
 }
 
 impl Default for DisplayPrefs {
     fn default() -> Self {
-        Self { ui_font_size: 14, code_font_size: 13, preview_layout: PreviewLayout::Full }
+        Self {
+            ui_font_size: 14,
+            code_font_size: 13,
+            preview_layout: PreviewLayout::Full,
+            diff_changes: DiffChangeStyle::Both,
+        }
     }
 }
 
@@ -400,10 +424,13 @@ mod tests {
         assert_eq!(defaults.display.ui_font_size, 14);
         assert_eq!(defaults.display.code_font_size, 13);
         assert_eq!(defaults.display.preview_layout, PreviewLayout::Full);
+        assert_eq!(defaults.display.diff_changes, DiffChangeStyle::Both);
         let config: OwnerConfig =
-            serde_json::from_str(r#"{"display":{"ui_font_size":18,"preview_layout":"split"}}"#).unwrap();
+            serde_json::from_str(r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs"}}"#)
+                .unwrap();
         assert_eq!(config.display.code_font_size, 13);
         assert_eq!(config.display.preview_layout, PreviewLayout::Split);
+        assert_eq!(config.display.diff_changes, DiffChangeStyle::Signs);
         assert_eq!(config.display.ui_font_size, 18);
         assert_eq!(serde_json::from_str::<OwnerConfig>(&serde_json::to_string(&config).unwrap()).unwrap(), config);
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"ui_font_size":0}}"#).is_err());

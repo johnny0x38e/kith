@@ -3,12 +3,22 @@ use super::i18n::t;
 use super::tabs::{SessionTabs, TabKind, preview_language};
 use crate::theme::{KithTextStyle as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode};
+use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::owner::PreviewLayout;
+use kith_protocol::owner::{DiffChangeStyle, PreviewLayout};
+
+/// Build a diff view with the user's selected change-marker style.
+pub(super) fn styled_diff(state: &Entity<DiffState>, style: DiffChangeStyle) -> Diff {
+    let (indicator, background) = match style {
+        DiffChangeStyle::Both => (DiffChangeIndicator::Signs, true),
+        DiffChangeStyle::Color => (DiffChangeIndicator::Bars, true),
+        DiffChangeStyle::Signs => (DiffChangeIndicator::Signs, false),
+    };
+    Diff::new(state).change_indicator(indicator).change_background(background)
+}
 
 impl AppView {
     pub(super) fn current_tabs(&self) -> Option<&SessionTabs> {
@@ -227,7 +237,11 @@ impl AppView {
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
-                            .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                            .child(
+                                styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                                    .soft_wrap(true)
+                                    .size_full(),
+                            ),
                     )
                     .into_any_element()
             }

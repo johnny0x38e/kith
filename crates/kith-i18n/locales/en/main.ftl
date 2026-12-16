@@ -297,6 +297,11 @@ settings-thinking = Thinking display
 settings-thinking-expanded = Expanded
 settings-thinking-collapse = Fold when done
 settings-thinking-ticker = Scrolling window
+settings-diff-changes = Diff change markers
+settings-diff-changes-hint = How changed lines stand out: colored backgrounds with +/- signs, color only, or +/- only.
+settings-diff-both = Color + +/-
+settings-diff-color = Color only
+settings-diff-signs = +/- only
 
 ## CLI strings (`kith run` / `kith daemon`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:

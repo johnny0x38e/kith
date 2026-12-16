@@ -288,6 +288,11 @@ settings-thinking = 思考过程显示
 settings-thinking-expanded = 始终展开
 settings-thinking-collapse = 完成后折叠
 settings-thinking-ticker = 滚动窗口
+settings-diff-changes = 代码变更标记
+settings-diff-changes-hint = 控制变更行的标识方式：同时用底色和 +/-，或只用颜色，或只用 +/-。
+settings-diff-both = 颜色 + +/-
+settings-diff-color = 仅颜色
+settings-diff-signs = 仅 +/-
 
 ## CLI 文案（`kith run` / `kith daemon`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:

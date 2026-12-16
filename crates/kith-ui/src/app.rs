@@ -561,8 +561,10 @@ impl AppView {
                 self.load_preview(path, Some(request.tool_call_id.clone()));
             }
             let approval_diff = self.build_approval_diff(&request, cx);
-            self.approval =
-                Some(cx.new(|cx| ApprovalForm::new(request, session, approval_diff, self.cmd_tx.clone(), window, cx)));
+            let diff_changes = self.owner_config.display.diff_changes;
+            self.approval = Some(cx.new(|cx| {
+                ApprovalForm::new(request, session, approval_diff, diff_changes, self.cmd_tx.clone(), window, cx)
+            }));
         }
     }
 

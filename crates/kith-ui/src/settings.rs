@@ -13,7 +13,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::owner::{AccentColor, AppIcon, ConversationWidth, DisplayPrefs, PreviewLayout, SandboxNetwork};
+use kith_protocol::owner::{
+    AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DisplayPrefs, PreviewLayout, SandboxNetwork,
+};
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
 use std::rc::Rc;
@@ -700,6 +702,25 @@ impl AppView {
                 }),
             ),
         ];
+        let diff_changes = self.owner_config.display.diff_changes;
+        let diff_styles = [
+            (DiffChangeStyle::Both, "settings-diff-both"),
+            (DiffChangeStyle::Color, "settings-diff-color"),
+            (DiffChangeStyle::Signs, "settings-diff-signs"),
+        ]
+        .into_iter()
+        .map(|(style, label)| {
+            choice(
+                t(label),
+                diff_changes == style,
+                cx.listener(move |this, _, _, cx| {
+                    this.owner_config.display.diff_changes = style;
+                    this.save_owner_config(false, cx);
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
         let cards = vec![settings_card(
             theme,
             kit,
@@ -753,6 +774,12 @@ impl AppView {
                     t("settings-thinking"),
                     None,
                     settings_choice_button("setting-thinking", thinking_label, thinkings),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-diff-changes"),
+                    Some(t("settings-diff-changes-hint")),
+                    settings_segmented_control("setting-diff-changes", kit, diff_styles),
                 ),
             ],
         )];

@@ -5,7 +5,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode};
+use gpui_kit::component::diff::DiffMode;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
@@ -346,12 +346,11 @@ impl AppView {
                                 ),
                         )
                         .child(
-                            div()
-                                .id(("inline-diff-view", tool_ix))
-                                .w_full()
-                                .h(px(height))
-                                .overflow_hidden()
-                                .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                            div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
+                                super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                                    .soft_wrap(true)
+                                    .size_full(),
+                            ),
                         );
                 }
                 None => {

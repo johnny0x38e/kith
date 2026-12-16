@@ -3,12 +3,13 @@ use super::live::UiCmd;
 use crate::theme::{KithTextStyle as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffMode, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::SessionId;
+use kith_protocol::owner::DiffChangeStyle;
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
 
 /// Scope preselected when the owner picks "Always allow" (K-167): the rule applies to this project.
@@ -31,6 +32,7 @@ pub(super) struct ApprovalForm {
     rule_scope: RuleScope,
     confirming_rule: bool,
     submitting: bool,
+    diff_changes: DiffChangeStyle,
     error: Option<String>,
 }
 
@@ -39,6 +41,7 @@ impl ApprovalForm {
         request: PermissionRequest,
         session: SessionId,
         diff: Option<ApprovalDiff>,
+        diff_changes: DiffChangeStyle,
         tx: UnboundedSender<UiCmd>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -53,6 +56,7 @@ impl ApprovalForm {
             rule_scope: DEFAULT_RULE_SCOPE,
             confirming_rule: false,
             submitting: false,
+            diff_changes,
             error: None,
         }
     }
@@ -156,7 +160,11 @@ impl Render for ApprovalForm {
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
-                            .child(Diff::new(&diff.state).soft_wrap(true).size_full()),
+                            .child(
+                                super::main_tabs::styled_diff(&diff.state, self.diff_changes)
+                                    .soft_wrap(true)
+                                    .size_full(),
+                            ),
                     ),
             );
         }

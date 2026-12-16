@@ -33,6 +33,8 @@
 - 输入框权限模式触发器移除常态胶囊背景（`bg(kit.layer_02)`），统一为与模型/思考触发器一致的 ghost 样式。
 - 移除 `kith.json` 中独立的 `editor.gutter.background`（浅色 `#fafafa` / 深色 `#080808`），让编辑器 gutter 回退到 `editor.background` 与编辑区域一致；主题测试断言 gutter 与编辑区背景相同。
 - 文件预览在编辑器上方增加相对路径行（`file-preview-path`，`rel_path` 从文件树根目录开始），左右留 16、顶部留 12、与编辑器间距 8，保持呼吸感。
+- `provider_icon.rs` 中 Command Code 图标换成官方 `symbol.svg` 的命令键符号路径，DeepSeek 图标换成 DeepSeek 官方仓库 `DeepSeek-V2/figures/logo.svg` 的鲸鱼路径，均为单色随主题着色。
+- `OwnerConfig.display` 新增 `diff_changes`（`both` 默认 / `color` / `signs`），设置页「通用 → 外观」提供三态切换；inline diff、diff 标签页和审批卡片统一通过 `styled_diff` 映射到 `DiffChangeIndicator` 与 `change_background`：`both` 用 Signs+底色，`color` 用 Bars+底色，`signs` 用 Signs 且关闭底色。协议测试和 UI 测试同步。
 - 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
 
 ### 对话流滚动：向上翻看时不再被拉回底部
