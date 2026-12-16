@@ -20,6 +20,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Added bundled editor syntax themes under Settings → General → Appearance: Kith (default), Ayu, Flexoki, Catppuccin (Latte and Mocha), and Gruvbox. Each follows light and dark mode and applies to file previews, diffs, and code blocks while keeping the Kith interface palette.
 - Turned the sidebar work-mode switch into a dropdown beside the app icon, keeping each mode's icon and showing a waiting dot when the other workspace has a pending approval. The modes are named Kith Coding and Kith Office in both English and Chinese. The gap between the mode selector and New session is now 16 px, while the Projects section sits closer below New session.
 - macOS release builds now compile on Xcode 27 for Apple Silicon and with the macOS 26 SDK for Intel, so the packaged app draws the same native window controls and traffic lights as the running macOS version. Local builds already used the newer SDK.
+- Made the stop button a solid red danger button with a high-contrast icon, gave the composer the same horizontal padding and width as the conversation content, and set a 960×600 minimum size for the desktop window.
 
 ### 简体中文
 
@@ -30,6 +31,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 「设置 → 通用 → 外观」新增编辑器语法主题：Kith（默认）、Ayu、Flexoki、Catppuccin（Latte 与 Mocha）和 Gruvbox。主题自动跟随明暗模式，用于文件预览、差异和代码块，界面仍保持 Kith 配色。
 - 侧栏工作模式切换改为应用图标旁的下拉按钮，保留模式图标；另一个工作区有待审批会话时触发器显示圆点。中英文模式名统一为「Kith Coding」和「Kith Office」。工作模式选择器与「新建会话」的间距增加到 16 px，同时收紧「新建会话」下方项目分组的间距。
 - macOS 发布包的 Apple 芯片构建改用 Xcode 27，Intel 构建改用 macOS 26 SDK，打包后的应用会使用与运行系统一致的原生窗口控件和红绿灯样式；本地构建此前已使用较新的 SDK。
+- 停止按钮改为高对比度的实心红色危险按钮；输入框使用与对话内容相同的水平内边距和宽度；桌面窗口最小尺寸设为 960×600。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 

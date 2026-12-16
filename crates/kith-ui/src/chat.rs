@@ -818,7 +818,6 @@ impl AppView {
     fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let full = self.conversation_full();
         let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
         let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
@@ -826,7 +825,7 @@ impl AppView {
         let hint = self.render_pending_hint(cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let above = (status.is_some() || hint.is_some()).then(|| {
-            let mut row = h_flex()
+            let row = h_flex()
                 .w_full()
                 .pb(px(tokens::SPACE_2))
                 .gap(px(tokens::SPACE_2))
@@ -835,9 +834,6 @@ impl AppView {
                 .children(status)
                 .child(div().flex_1())
                 .children(hint);
-            if !full {
-                row = row.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
-            }
             row
         });
         let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
@@ -872,7 +868,7 @@ impl AppView {
         } else {
             kit.border_muted
         };
-        let mut input = v_flex()
+        let input = v_flex()
             .w_full()
             .gap(px(tokens::SPACE_1))
             .child(editor)
@@ -885,15 +881,13 @@ impl AppView {
             .border_color(composer_border)
             .bg(kit.composer_fill)
             .shadow(composer_shadows);
-        if !full {
-            input = input.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
-        }
         let mut frame = div()
             .id("composer")
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
+            .px(px(side))
             .pt(px(tokens::SPACE_2))
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -904,8 +898,8 @@ impl AppView {
             }))
             .children(above)
             .child(input);
-        if full || narrow {
-            frame = frame.px(px(side - tokens::COMPOSER_DOCK_SIDE));
+        if !self.conversation_full() {
+            frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH)).mx_auto();
         }
         frame
     }

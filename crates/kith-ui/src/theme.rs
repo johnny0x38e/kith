@@ -488,6 +488,10 @@ mod tests {
         assert_eq!(dark.colors.border.as_deref(), Some("#ffffff17"));
         assert_eq!(light.colors.primary.as_deref(), Some("#1c1b1a"));
         assert_eq!(dark.colors.primary.as_deref(), Some("#e8e6e1"));
+        assert_eq!(light.colors.button_danger.as_deref(), Some("#b82d35"));
+        assert_eq!(light.colors.button_danger_foreground.as_deref(), Some("#ffffff"));
+        assert_eq!(dark.colors.button_danger.as_deref(), Some("#f17471"));
+        assert_eq!(dark.colors.button_danger_foreground.as_deref(), Some("#161617"));
         assert_eq!(light.font_size, Some(16.));
         assert_eq!(light.radius, Some(10));
         assert_eq!(light.radius_lg, Some(12));

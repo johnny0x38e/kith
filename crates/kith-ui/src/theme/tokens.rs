@@ -21,6 +21,9 @@ pub const SESSION_HEADER_HEIGHT: f32 = 48.;
 pub const TAB_MAX_WIDTH: f32 = 184.;
 pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 
+/// Smallest usable application window; keeps both sidebars and the conversation pane in view.
+pub const WINDOW_MIN_WIDTH: f32 = 960.;
+pub const WINDOW_MIN_HEIGHT: f32 = 600.;
 pub const SIDEBAR_WIDTH: f32 = 240.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 360.;
@@ -78,7 +81,6 @@ pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 
 pub const COMPOSER_RADIUS: f32 = 20.;
-pub const COMPOSER_STANDARD_WIDTH: f32 = CONVERSATION_CONTENT_WIDTH + 2. * COMPOSER_DOCK_SIDE;
 pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
 pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;

@@ -157,6 +157,10 @@ mod gpui_app {
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(
+                    px(super::theme::tokens::WINDOW_MIN_WIDTH),
+                    px(super::theme::tokens::WINDOW_MIN_HEIGHT),
+                )),
                 titlebar: Some(TitlebarOptions {
                     title: Some(super::i18n::t("app-name")),
                     #[cfg(target_os = "macos")]

@@ -23,6 +23,12 @@
 
 ## 2026-12-16
 
+### 输入框边距、停止按钮与窗口最小尺寸
+
+- 输入框外框改为与对话列完全一致的布局：非全宽时最大宽度 `CONVERSATION_CONTENT_WIDTH = 696` 并居中，始终使用与对话列相同的水平内边距（常规 24、窄窗口和半屏 16）；删除不再使用的 `COMPOSER_STANDARD_WIDTH`。上方运行状态/待审批行随外框对齐。
+- `kith.json` 补齐 `button.danger.*` 颜色：浅色主题用深红底白图标，深色主题用 `danger_foreground` 红底深色图标；停止按钮改用该变体恢复明显对比，并修正 gpui-kit 默认 danger 按钮前景回退到暗色背景色的问题。
+- 桌面窗口通过 `WindowOptions.window_min_size` 设置最小 960×600（`WINDOW_MIN_WIDTH` / `WINDOW_MIN_HEIGHT`），避免侧栏、对话区和右侧面板被压缩到不可用。主题测试补充 danger 按钮颜色断言，界面测试和 `just ci` 同步。
+
 ### macOS 发布包红绿灯样式
 
 - 现象来自构建 SDK，而不是 Kith 自绘控件：macOS 的系统红绿灯外观跟随应用链接的 macOS SDK；CI 发布包此前在 `macos-15` / `macos-15-intel` 上构建（Xcode 16 / macOS 15 SDK），在新系统上保留旧版平面外观，而本地用 Xcode 26/27 SDK 构建时显示当前系统样式。
