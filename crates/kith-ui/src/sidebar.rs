@@ -9,9 +9,9 @@ use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::tag::Tag;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
-use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -44,20 +44,32 @@ pub(super) fn project_badges(sessions: &[SessionSummary], project: &ProjectId) -
     })
 }
 
-fn badge_tag(badge: SessionBadge, count: Option<usize>) -> Tag {
-    let label = match badge {
-        SessionBadge::Running => t("sidebar-status-running"),
-        SessionBadge::WaitingApproval => t("sidebar-status-waiting"),
+/// Compact status icon matching the run-status line: spinner while running, alert while waiting.
+fn badge_indicator(badge: SessionBadge, count: Option<usize>, theme: &Theme) -> AnyElement {
+    let icon: AnyElement = match badge {
+        SessionBadge::Running => Spinner::new().xsmall().color(theme.muted_foreground).into_any_element(),
+        SessionBadge::WaitingApproval => Icon::new(gpui_kit::assets::IconName::CircleAlert)
+            .size(px(tokens::ICON_SIZE_SMALL))
+            .text_color(theme.warning_foreground)
+            .into_any_element(),
     };
-    let text = match count {
-        Some(n) => format!("{label} {n}"),
-        None => label.to_string(),
-    };
-    let tag = match badge {
-        SessionBadge::Running => Tag::info(),
-        SessionBadge::WaitingApproval => Tag::warning(),
-    };
-    tag.xsmall().child(text)
+    match count {
+        Some(n) if n > 0 => h_flex()
+            .items_center()
+            .gap(px(tokens::SPACE_0_5))
+            .child(icon)
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(match badge {
+                        SessionBadge::Running => theme.muted_foreground,
+                        SessionBadge::WaitingApproval => theme.warning_foreground,
+                    })
+                    .child(n.to_string()),
+            )
+            .into_any_element(),
+        _ => icon,
+    }
 }
 
 #[derive(Clone)]
@@ -93,9 +105,38 @@ impl SidebarItem for SidebarSection {
         let sessions = self.sessions.map(|menu| menu.w_full().render(sessions_menu, window, cx));
         v_flex()
             .w_full()
-            .gap_2()
+            .gap(px(tokens::SIDEBAR_SESSIONS_GAP))
             .when_some(header, |this, header| this.child(header))
             .when_some(sessions, |this, sessions| this.child(sessions))
+    }
+}
+
+/// Vertical stack of project sections with the sidebar's project-block spacing.
+#[derive(Clone)]
+struct SidebarBlocks {
+    sections: Vec<SidebarSection>,
+    gap: f32,
+}
+
+impl Collapsible for SidebarBlocks {
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.sections = self.sections.into_iter().map(|section| section.collapsed(collapsed)).collect();
+        self
+    }
+
+    fn is_collapsed(&self) -> bool {
+        self.sections.iter().all(Collapsible::is_collapsed)
+    }
+}
+
+impl SidebarItem for SidebarBlocks {
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id: ElementId = id.into();
+        let mut blocks = v_flex().w_full().gap(px(self.gap));
+        for (ix, section) in self.sections.into_iter().enumerate() {
+            blocks = blocks.child(section.render(format!("{id}-{ix}"), window, cx));
+        }
+        blocks
     }
 }
 
@@ -114,6 +155,7 @@ impl AppView {
             let menu_view = view.clone();
             let actions_group: SharedString = format!("project-actions-{}", project.id).into();
             let suffix_group = actions_group.clone();
+            let header_theme = theme.clone();
             let header = SidebarMenuItem::new(project.name.clone())
                 .id(SharedString::from(format!("project-{}", project.id)))
                 .rounded_full()
@@ -129,14 +171,15 @@ impl AppView {
                     let new_view = suffix_view.clone();
                     let more_project = suffix_project.clone();
                     let more_view = suffix_view.clone();
+                    let badge_theme = header_theme.clone();
                     h_flex()
                         .gap_1()
                         .items_center()
                         .when(collapsed && running > 0, |row| {
-                            row.child(badge_tag(SessionBadge::Running, Some(running)))
+                            row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
                         })
                         .when(collapsed && waiting > 0, |row| {
-                            row.child(badge_tag(SessionBadge::WaitingApproval, Some(waiting)))
+                            row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
                         })
                         .child(
                             h_flex()
@@ -173,7 +216,7 @@ impl AppView {
             let sessions = if collapsed {
                 None
             } else {
-                let mut menu = SidebarMenu::new();
+                let mut menu = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
                 for session in self.sessions.iter().filter(|session| session.project_id == project.id) {
                     menu = menu.child(self.session_item(session, &view, cx));
                 }
@@ -201,17 +244,17 @@ impl AppView {
                             let _ = add_view.update(cx, |this, cx| this.add_project(window, cx));
                         })
                 })
-                .children(sections),
+                .child(SidebarBlocks { sections, gap: tokens::SIDEBAR_PROJECT_GAP }),
         ];
         if !orphans.is_empty() {
-            let mut unlisted = SidebarMenu::new();
+            let mut unlisted = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
             for session in &orphans {
                 unlisted = unlisted.child(self.session_item(session, &view, cx));
             }
-            groups.push(
-                SidebarGroup::new(t("sidebar-sessions"))
-                    .child(SidebarSection { header: None, sessions: Some(unlisted) }),
-            );
+            groups.push(SidebarGroup::new(t("sidebar-sessions")).child(SidebarBlocks {
+                sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }],
+                gap: tokens::SIDEBAR_PROJECT_GAP,
+            }));
         }
 
         let kit = theme.kit();
@@ -374,6 +417,7 @@ impl AppView {
         let id = session.id.clone();
         let active = self.current.as_ref() == Some(&session.id);
         let badge = session_badge(session);
+        let badge_theme = cx.theme().clone();
         let menu_session = session.clone();
         let menu_view = view.clone();
         SidebarMenuItem::new(session_label(session))
@@ -387,7 +431,7 @@ impl AppView {
                 h_flex()
                     .gap(px(tokens::SPACE_1))
                     .items_center()
-                    .when_some(badge, |row, badge| row.child(badge_tag(badge, None)))
+                    .when_some(badge, |row, badge| row.child(badge_indicator(badge, None, &badge_theme)))
             })
             .context_menu(move |menu, _, _| session_menu(menu, &menu_view, &menu_session))
     }
@@ -622,6 +666,12 @@ mod tests {
     use kith_client::SessionSummary;
     use kith_protocol::ids::{ProjectId, SessionId};
     use kith_protocol::model::Project;
+
+    #[test]
+    fn sidebar_spacing_hierarchy_is_ordered() {
+        assert!(crate::theme::tokens::SIDEBAR_SESSION_GAP < crate::theme::tokens::SIDEBAR_SESSIONS_GAP);
+        assert!(crate::theme::tokens::SIDEBAR_SESSIONS_GAP < crate::theme::tokens::SIDEBAR_PROJECT_GAP);
+    }
 
     #[gpui::test]
     fn sidebar_tabs_switch_without_creating_sessions(cx: &mut TestAppContext) {

@@ -8,7 +8,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableMask;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::owner::PreviewLayout;
@@ -97,7 +97,7 @@ fn tab(container: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div>
         .on_double_click(|_, _, cx| cx.stop_propagation())
 }
 
-fn tool(button: Button, icon: IconName, hint: &'static str) -> Button {
+fn tool(button: Button, icon: impl Into<Icon>, hint: &'static str) -> Button {
     button
         .ghost()
         .small()
@@ -125,17 +125,13 @@ fn content_icon(kind: &TabKind) -> IconName {
 
 impl AppView {
     fn navigation_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, hint) = if self.sidebar_open {
-            (IconName::PanelLeftClose, "toolbar-sidebar-hide")
-        } else {
-            (IconName::PanelLeftOpen, "toolbar-sidebar-show")
-        };
+        let hint = if self.sidebar_open { "toolbar-sidebar-hide" } else { "toolbar-sidebar-show" };
         h_flex()
             .items_center()
             .flex_none()
             .gap(px(2.))
             .child(
-                tool(Button::new("sidebar-toggle"), icon, hint)
+                tool(Button::new("sidebar-toggle"), IconName::PanelLeft, hint)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
             .child(
@@ -156,12 +152,9 @@ impl AppView {
     }
 
     fn drawer_toggle(&self, cx: &mut Context<Self>) -> Button {
-        let (icon, hint) = if self.drawer_open {
-            (IconName::PanelRightClose, "toolbar-drawer-hide")
-        } else {
-            (IconName::PanelRightOpen, "toolbar-drawer-show")
-        };
-        tool(Button::new("drawer"), icon, hint).on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx)))
+        let hint = if self.drawer_open { "toolbar-drawer-hide" } else { "toolbar-drawer-show" };
+        tool(Button::new("drawer"), IconName::PanelRight, hint)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx)))
     }
 
     fn session_title_label(&self) -> (String, AnyElement) {
@@ -210,8 +203,11 @@ impl AppView {
 
     fn layout_toggle(&self, cx: &mut Context<Self>) -> Button {
         let split = self.preview_layout() == PreviewLayout::Split;
-        let (icon, hint) =
-            if split { (IconName::Maximize, "preview-use-full") } else { (IconName::PanelRight, "preview-use-split") };
+        let (icon, hint): (Icon, &'static str) = if split {
+            (Icon::new(IconName::Maximize), "preview-use-full")
+        } else {
+            (Icon::new(gpui_kit::assets::IconName::Columns2), "preview-use-split")
+        };
         tool(Button::new("preview-layout"), icon, hint)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_preview_layout(cx)))
     }
@@ -332,20 +328,23 @@ impl AppView {
 
     pub(super) fn drawer_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let keys = [
-            "drawer-tab-files",
-            "drawer-tab-changes",
-            "drawer-tab-tasks",
-            "drawer-tab-terminal",
-            "drawer-tab-artifacts",
+        let tabs = [
+            ("drawer-tab-artifacts", IconName::Inbox),
+            ("drawer-tab-files", IconName::FolderOpen),
+            ("drawer-tab-changes", IconName::File),
+            ("drawer-tab-tasks", IconName::CircleCheck),
+            ("drawer-tab-terminal", IconName::SquareTerminal),
         ];
-        let items = keys
+        let items = tabs
             .into_iter()
             .enumerate()
-            .map(|(index, key)| {
-                tab(h_flex().id(("drawer-tab", index)), self.drawer_tab == index, &theme)
-                    .test_support()
-                    .child(t(key))
+            .map(|(index, (key, icon))| {
+                let selected = self.drawer_tab == index;
+                let label = t(key);
+                tool(Button::new(("drawer-tab", index)), icon, key)
+                    .selected(selected)
+                    .toggled(selected)
+                    .accessibility_label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.drawer_tab = index;
                         this.drawer_scroll.scroll_to_item(index);

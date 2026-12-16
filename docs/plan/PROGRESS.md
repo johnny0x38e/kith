@@ -23,6 +23,16 @@
 
 ## 2026-12-16
 
+### 界面细节：对话留白、侧栏间距与状态图标、右侧图标标签
+
+- 对话流列底部留白由 32 改为 `CONVERSATION_BOTTOM_PAD = 48`，拉大最后一条内容与输入框的距离。
+- 侧栏间距定成三档并写入 tokens：`SIDEBAR_SESSION_GAP = 2`（会话行之间）、`SIDEBAR_SESSIONS_GAP = 4`（项目标题到会话列表）、`SIDEBAR_PROJECT_GAP = 16`（项目块之间）；`SidebarMenu` 显式使用会话行间距，新增 `SidebarBlocks` 控制项目块间距。
+- 侧栏会话状态不再用文字 Tag：运行中显示与对话区一致的转圈（`Spinner`），等待审批显示 `CircleAlert` 图标；项目折叠时用图标加数量。删除 `sidebar-status-running` / `sidebar-status-waiting` 文案。
+- 右侧面板顶部标签改为纯图标按钮（带 tooltip 和 accessibility label）；顺序改为 Artifacts、文件、变更、任务、终端，Artifacts 与文件互换；中文界面 `drawer-tab-artifacts = Artifacts` 不翻译。同步更新架构文档、CHANGELOG 和测试。
+- 左右边栏开关图标统一为 `PanelLeft` / `PanelRight`（不再按展开状态切换 Close/Open 变体），原本用于半屏预览的 `PanelRight` 换成 `Columns2` 双栏图标。
+- 输入框权限模式触发器移除常态胶囊背景（`bg(kit.layer_02)`），统一为与模型/思考触发器一致的 ghost 样式。
+- 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
 ### 对话流滚动：向上翻看时不再被拉回底部
 
 - `kith-ui` 对话流在流式输出期间不再每次更新都把 `stick_bottom` 设为 true：`stick_bottom` 表示「跟随底部」，用户滚动（`on_scroll`）或渲染时发现已离开底部就置 false；发送消息、打开会话、点击跳转按钮才用独立的 `scroll_to_bottom` 强制跳到底部。

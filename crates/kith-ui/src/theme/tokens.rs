@@ -25,7 +25,11 @@ pub const SIDEBAR_WIDTH: f32 = 240.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 360.;
 pub const SIDEBAR_ROW_HEIGHT: f32 = 30.;
-pub const SIDEBAR_ROW_GAP: f32 = 3.;
+/// Sidebar spacing rule: session rows sit close together, sessions attach to their project
+/// header with a slightly wider gap, and project blocks are separated by a full section gap.
+pub const SIDEBAR_SESSION_GAP: f32 = 2.;
+pub const SIDEBAR_SESSIONS_GAP: f32 = 4.;
+pub const SIDEBAR_PROJECT_GAP: f32 = 16.;
 pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
 
@@ -39,6 +43,8 @@ pub const CONVERSATION_NARROW_BREAKPOINT: f32 = 768.;
 /// Minimum width of the conversation pane in split preview so the composer toolbar never wraps.
 pub const CONVERSATION_SPLIT_MIN_WIDTH: f32 = 440.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
+/// Breathing room between the last line of the conversation and the composer.
+pub const CONVERSATION_BOTTOM_PAD: f32 = 48.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
 pub const USER_BUBBLE_PAD_X: f32 = 14.;
 pub const USER_BUBBLE_PAD_Y: f32 = 10.;

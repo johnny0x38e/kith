@@ -403,7 +403,7 @@ impl AppView {
             .w_full()
             .min_w_0()
             .pt(px(tokens::CONVERSATION_TOP_PAD))
-            .pb(px(tokens::SPACE_8))
+            .pb(px(tokens::CONVERSATION_BOTTOM_PAD))
             .gap(px(tokens::RHYTHM_S));
         if self.conversation_full() {
             column = column.px(px(side));
@@ -634,7 +634,6 @@ impl AppView {
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .rounded(px(tokens::RADIUS_PILL))
-                .bg(kit.layer_02)
                 .tooltip(tooltip)
                 .child(
                     h_flex()
