@@ -204,7 +204,7 @@ impl AppView {
         let connecting = self.link == t("link-connecting").as_ref();
         self.owner_config.locale = locale.map(str::to_owned);
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
-        self.composer.update(cx, |s, cx| s.set_placeholder(t("chat-placeholder"), window, cx));
+        self.sync_composer_placeholder(window, cx);
         if connecting {
             self.link = t("link-connecting").to_string();
         }

@@ -23,6 +23,12 @@
 
 ## 2026-12-16
 
+### 输入框失焦与 placeholder
+
+- 根容器 `app-root` 冒泡阶段监听左键 `on_mouse_down`：若输入框仍聚焦则 `window.blur(cx)` 并刷新；输入框 frame 同级处理器调用 `stop_propagation`，确保点击输入框内部（含工具栏）不会误触发失焦。点击其他可聚焦输入控件时子控件先接管焦点，根处理器不再命中 composer 焦点，不会把新焦点清掉。
+- composer 初始不设置 placeholder；通过 composer 的 `InputEvent::Focus` / `Blur` 调用 `sync_composer_placeholder`，聚焦时写入当前语言的 `chat-placeholder`，失焦时清空。设置语言、加载 owner 配置时也走同一 helper，避免非聚焦状态重新写回 placeholder。
+- 新增 UI 测试 `composer_placeholder_shows_only_while_focused_and_outside_click_blurs`：初始 placeholder 为空，聚焦后显示，点击对话区空白后失焦且 placeholder 清空；`cargo test -p kith-ui --features ui-tests` 与 `just ci` 同步。
+
 ### 输入框聚焦描边收敛
 
 - 输入框聚焦保留 `theme.ring` 描边（与四套 accent palette 协调），但去掉 `composer_shadows` 里额外 2.5 px spread 的外圈光晕，避免出现双层轮廓；描边 alpha 由深色 0.72 / 浅色 0.55 收敛到深色 0.62 / 浅色 0.48，其余柔和阴影不变，和全局细边框与低对比层次一致。

@@ -134,16 +134,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).placeholder(t("chat-placeholder")));
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
         let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
-        let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-            if let InputEvent::PressEnter { secondary: false, .. } = event {
-                this.send_message(window, cx);
-            }
+        let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { secondary: false, .. } => this.send_message(window, cx),
+            InputEvent::Focus | InputEvent::Blur => this.sync_composer_placeholder(window, cx),
+            _ => {}
         });
         let handle = window.window_handle();
         let view = cx.weak_entity();
@@ -287,7 +285,7 @@ impl AppView {
         self.owner_config = config;
         self.conversation_width = self.owner_config.conversation_width;
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
-        self.composer.update(cx, |state, cx| state.set_placeholder(t("chat-placeholder"), window, cx));
+        self.sync_composer_placeholder(window, cx);
         self.paint_saved_theme(window, cx);
     }
 
@@ -310,6 +308,14 @@ impl AppView {
             lock,
         );
         super::theme::apply_sizes(self.owner_config.display, cx);
+    }
+
+    /// Show the composer placeholder only while the input is focused.
+    pub(super) fn sync_composer_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.composer.focus_handle(cx).is_focused(window);
+        let placeholder: SharedString = if focused { t("chat-placeholder") } else { SharedString::default() };
+        self.composer.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        cx.notify();
     }
 
     pub(super) fn set_color_mode(&mut self, mode: ColorMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1091,8 +1097,23 @@ impl Render for AppView {
             Some(page) => self.render_session_actions(page, cx),
             None => self.render_main(window, cx).into_any_element(),
         };
-        let mut root =
-            v_flex().relative().size_full().bg(theme.background).text_sm().text_color(theme.foreground).child(
+        let mut root = v_flex()
+            .id("app-root")
+            .relative()
+            .size_full()
+            .bg(theme.background)
+            .text_sm()
+            .text_color(theme.foreground)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.composer.focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("main-split")
                         .child(

@@ -890,6 +890,7 @@ impl AppView {
             .px(px(side))
             .pt(px(tokens::SPACE_2))
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if this.composer_hovered != *hovered {
                     this.composer_hovered = *hovered;
@@ -1242,7 +1243,7 @@ mod tests {
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use kith_client::{SessionSnapshot, SessionSummary};
     use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
     use kith_protocol::message::{ContentBlock, Message, Role};
@@ -1315,6 +1316,80 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
+        });
+    }
+
+    #[gpui::test]
+    fn composer_placeholder_shows_only_while_focused_and_outside_click_blurs(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let summary = SessionSummary {
+            id: SessionId::new("s-placeholder"),
+            project_id: ProjectId::new("p-placeholder"),
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s-placeholder"),
+            project_id: ProjectId::new("p-placeholder"),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(app.read(cx).composer.read(cx).presentation().placeholder().is_empty());
+            app.update(cx, |view, cx| view.composer.focus_handle(cx).focus(window, cx));
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).composer.focus_handle(cx).is_focused(window));
+            assert_eq!(
+                app.read(cx).composer.read(cx).presentation().placeholder().as_ref(),
+                crate::i18n::t("chat-placeholder").as_ref()
+            );
+            window.click("conversation-pane", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!app.read(cx).composer.focus_handle(cx).is_focused(window));
+            assert!(app.read(cx).composer.read(cx).presentation().placeholder().is_empty());
         });
     }
 
