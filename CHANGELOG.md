@@ -11,9 +11,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.5] - 2026-12-16
+
 ### English
 
-- Replaced the modal model-picker dialog in Settings and the chat composer with an anchored dropdown (matching `PopupMenu` with provider brand icons up to 10 options, and a searchable popover above 10); replaced the composer reasoning dropdown with a stepped slider popover, upgraded the composer shadow and empty-state swallow greeting, refined the sidebar header with Add Project moved into the Projects section header, and removed the session title capsule outside full preview.
+- Download Desktop for the full app (`.dmg` on macOS, `-setup.exe` on Windows, `.deb` / `.rpm` on Linux) or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. These builds lack publisher signatures and macOS notarization. Pre-release data is not migrated; use a fresh `KITH_HOME` for this release.
+- Replaced the modal model-picker dialog in Settings and the chat composer with an anchored dropdown (matching `PopupMenu` with provider brand icons up to 10 options, and a searchable popover above 10); replaced the composer reasoning dropdown with a stepped slider popover, upgraded the composer shadow and empty-state swallow greeting, refined the sidebar header with a fixed swallow mark and Add Project moved into the Projects section header, and removed the session title capsule outside full preview.
 - Reworked Settings → Projects into a two-level list overview and tabbed per-project detail view (`General`, `Memory`, `Plugins`, `Skills`), converted short 2–3 option settings (language, color mode, preview layout, conversation width, server mode, sandbox network, project/plugin overrides) into capsule segmented toggles, unified the sidebar workspace switcher and session selection highlight to match the Settings full-pill style, standardized Settings card header and row height tiers (`46 / 54 / 64 px`), and compacted provider model rows to a single line with protocol badges and context/thinking icons.
 - Replaced the default blue accent with four coordinated full-app palettes (Ink charcoal by default, plus Vermilion, Slate, and Sage) selectable under Settings → General → Appearance; each palette harmonizes canvas, sidebar, card, border, and primary control colors across light and dark modes.
 - Reworked the chat composer into a two-tier rounded card (`20 px`) with a full-width model trigger, an interactive permission mode pill in the bottom toolbar, a circular send/stop button, and extra bottom spacing below the conversation stream.
@@ -22,7 +25,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
-- 设置页与会话输入框的模型选择器改为贴合按钮展开的下拉浮层（`<= 10` 项复用带服务商图标的统一菜单，`> 10` 项展示可搜索浮层）；输入框思考强度改为分段滑杆浮层、优化多层柔光阴影与居中燕子欢迎语，侧栏重整「新建会话」与「添加项目」归属，非完整预览时去掉顶部会话胶囊。
+- Desktop 提供各平台原生安装包（macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm`），Server 提供适合无图形环境的压缩包。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请换用新的 `KITH_HOME`。
+- 设置页与会话输入框的模型选择器改为贴合按钮展开的下拉浮层（`<= 10` 项复用带服务商图标的统一菜单，`> 10` 项展示可搜索浮层）；输入框思考强度改为分段滑杆浮层、优化多层柔光阴影与居中燕子欢迎语，侧栏顶部左侧常驻透明底燕子标识并重整「新建会话」与「添加项目」归属，非完整预览时去掉顶部会话胶囊。
 - 「设置 → 项目」改为列表总览加横向分页详情（`通用` / `记忆` / `插件` / `Skills`），将语言、颜色模式、内容打开方式、对话宽度、服务器连接、沙箱网络以及项目/插件三态覆盖等短选项改为胶囊分段切换，主侧栏「编码 / 办公」切换与项目/会话选中态统一为与设置侧栏一致的全圆角胶囊，统一设置页卡片顶栏与行高规格（`46 / 54 / 64 px`），服务商详情页模型列表改为单行紧凑排布（协议徽章 + 上下文/思考图标）。
 - 默认配色由亮蓝改为炭墨，并在「设置 → 通用 → 外观」提供炭墨、朱砂、靛青、青黛四套明暗协同主题配色，同时调整画布底色、侧边栏色调、卡片层次与主控件颜色。
 - 主界面输入框改为双层大圆角卡片（20 px）：上方为宽敞输入区，底部工具栏内嵌可交互权限模式胶囊、`提供方 / 模型` 完整展示与圆形发送/停止按钮；对话区底部增加留白，与输入框拉开距离。
