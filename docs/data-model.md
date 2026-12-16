@@ -72,6 +72,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   api_keys.toml  API key（0600，不进版本控制）
   openai-oauth.json  OpenAI ChatGPT OAuth 注册、令牌与订阅模型列表（0600，不进版本控制）
   desktop-server.json  桌面端的连接模式、一个远程地址和设备令牌（明文，Unix 权限 0600，仅在客户端保存）
+  desktop-window.json  桌面端上次窗口位置、尺寸和窗口状态（普通 / 最大化 / 全屏，仅在客户端保存）
   cache/models-<provider_id>.json  聚合 provider 模型列表缓存（K-161）
   logs/  kithd 滚动日志
   memory/MEMORY.md  全局记忆镜像
@@ -84,6 +85,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 - `config.toml`、`providers.toml`、`api_keys.toml` 在设置页保存之后才出现；`openai-oauth.json` 在发起 ChatGPT 登录之后才出现。
 - `desktop-server.json` 只在「保存并连接」验证成功后写入。切回本机仍保留上次的远程地址和令牌。换地址要重新输入令牌。要删除保存的连接，退出桌面端后删除此文件。要让令牌失效，在服务端撤销对应设备。
+- `desktop-window.json` 在窗口位置、尺寸或最大化/全屏状态变化后写入。启动时读取上次值，把位置和尺寸夹到当前显示器可用区域内，并保证不小于 `960 × 600`；文件不存在或损坏时回到主屏居中的 `1280 × 800`。删除此文件可恢复默认窗口大小和位置。
 - 记忆镜像放在 `KITH_HOME` 下而不是代码仓库里，避免把记忆提交进别人的仓库。项目目录里不写 kith 的文件。
 - 目录名是**不可变 ID**，必须通过 `safe_segment` 校验（拒绝 `..`、分隔符、空串），改名不搬目录。
 

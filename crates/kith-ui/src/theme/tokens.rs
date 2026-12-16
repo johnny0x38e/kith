@@ -21,6 +21,9 @@ pub const SESSION_HEADER_HEIGHT: f32 = 48.;
 pub const TAB_MAX_WIDTH: f32 = 184.;
 pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 
+/// First-launch window size; centered on the primary display.
+pub const WINDOW_DEFAULT_WIDTH: f32 = 1280.;
+pub const WINDOW_DEFAULT_HEIGHT: f32 = 800.;
 /// Smallest usable application window; keeps both sidebars and the conversation pane in view.
 pub const WINDOW_MIN_WIDTH: f32 = 960.;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;

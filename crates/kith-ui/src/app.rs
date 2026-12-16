@@ -197,6 +197,13 @@ impl AppView {
                 }
             });
         });
+        let subscriptions = vec![enter, theme_sub];
+        #[cfg(feature = "gpui")]
+        let subscriptions = {
+            let mut subscriptions = subscriptions;
+            subscriptions.push(super::window_state::observe(window, cx));
+            subscriptions
+        };
         let live = cx.new(|cx| TextViewState::markdown("", cx));
         let updates_task = cx.spawn_in(window, async move |this, cx| {
             while let Some((epoch, update)) = updates.next().await {
@@ -265,7 +272,7 @@ impl AppView {
             session_actions: None,
             epoch: 0,
             cmd_tx,
-            _subscriptions: vec![enter, theme_sub],
+            _subscriptions: subscriptions,
         }
     }
 

@@ -23,6 +23,12 @@
 
 ## 2026-12-16
 
+### 记住上次窗口位置与尺寸
+
+- 新增仅桌面端使用的 `window_state` 模块：`AppView::init_view` 通过 `Context::observe_window_bounds` 监听窗口变化，250 ms 去抖后把位置、尺寸和模式（`windowed` / `maximized` / `fullscreen`）原子写入 `<KITH_HOME>/desktop-window.json`（`kith_home()`，与 `desktop-server.json` 同目录）。
+- 启动时 `gpui_app::run` 调用 `window_state::initial_bounds`：读取上次值，按与当前显示器可见区域重叠最大的方式选屏（找不到则回退主屏），把宽高夹到 `960 × 600` 与显示器可用尺寸之间，并把位置夹进该区域；文件缺失、损坏或数值非法时回到主屏居中的 `1280 × 800`。默认尺寸抽到 `WINDOW_DEFAULT_WIDTH` / `WINDOW_DEFAULT_HEIGHT`，`WindowBounds` 的 `Windowed` / `Maximized` / `Fullscreen` 状态原样恢复。
+- `docs/data-model.md` 记录新文件与删除恢复默认；单元测试覆盖 JSON 往返、最小尺寸与位置裁剪、多显示器选择、主屏回退和损坏文件忽略。`cargo test -p kith-ui --features ui-tests` 与 `just ci` 同步。
+
 ### 输入框边距、停止按钮与窗口最小尺寸
 
 - 输入框外框改为与对话列完全一致的布局：非全宽时最大宽度 `CONVERSATION_CONTENT_WIDTH = 696` 并居中，始终使用与对话列相同的水平内边距（常规 24、窄窗口和半屏 16）；删除不再使用的 `COMPOSER_STANDARD_WIDTH`。上方运行状态/待审批行随外框对齐。

@@ -21,6 +21,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Turned the sidebar work-mode switch into a dropdown beside the app icon, keeping each mode's icon and showing a waiting dot when the other workspace has a pending approval. The modes are named Kith Coding and Kith Office in both English and Chinese. The gap between the mode selector and New session is now 16 px, while the Projects section sits closer below New session.
 - macOS release builds now compile on Xcode 27 for Apple Silicon and with the macOS 26 SDK for Intel, so the packaged app draws the same native window controls and traffic lights as the running macOS version. Local builds already used the newer SDK.
 - Made the stop button a solid red danger button with a high-contrast icon, gave the composer the same horizontal padding and width as the conversation content, and set a 960×600 minimum size for the desktop window.
+- The desktop app now remembers the last window position, size, and maximized or full-screen state in `<KITH_HOME>/desktop-window.json`. Restored bounds are clamped to the current display and minimum size; first launch stays centered at 1280×800.
 
 ### 简体中文
 
@@ -32,6 +33,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 侧栏工作模式切换改为应用图标旁的下拉按钮，保留模式图标；另一个工作区有待审批会话时触发器显示圆点。中英文模式名统一为「Kith Coding」和「Kith Office」。工作模式选择器与「新建会话」的间距增加到 16 px，同时收紧「新建会话」下方项目分组的间距。
 - macOS 发布包的 Apple 芯片构建改用 Xcode 27，Intel 构建改用 macOS 26 SDK，打包后的应用会使用与运行系统一致的原生窗口控件和红绿灯样式；本地构建此前已使用较新的 SDK。
 - 停止按钮改为高对比度的实心红色危险按钮；输入框使用与对话内容相同的水平内边距和宽度；桌面窗口最小尺寸设为 960×600。
+- 桌面端在 `<KITH_HOME>/desktop-window.json` 记住上次窗口位置、尺寸以及最大化/全屏状态；启动时把恢复的窗口夹到当前显示器可用区域并保持不小于 960×600，首次启动仍以 1280×800 居中。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 

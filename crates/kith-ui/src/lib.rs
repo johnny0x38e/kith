@@ -59,6 +59,8 @@ mod sidebar;
 mod spike;
 mod tabs;
 mod transcript;
+#[cfg(feature = "gpui")]
+mod window_state;
 
 #[cfg(any(feature = "gpui", feature = "web"))]
 pub mod theme;
@@ -154,9 +156,9 @@ mod gpui_app {
                 pinned.is_some(),
             );
 
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let bounds = super::window_state::initial_bounds(cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 window_min_size: Some(size(
                     px(super::theme::tokens::WINDOW_MIN_WIDTH),
                     px(super::theme::tokens::WINDOW_MIN_HEIGHT),
