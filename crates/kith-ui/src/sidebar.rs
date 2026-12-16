@@ -4,19 +4,21 @@ use super::live::{UiCmd, session_label};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::Side;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
 use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_client::SessionSummary;
+use kith_client::{SessionSummary, WorkMode};
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::model::Project;
+use std::rc::Rc;
 
 /// What a session row shows next to its title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,9 +142,84 @@ impl SidebarItem for SidebarBlocks {
     }
 }
 
+/// Sidebar section with a compact header so New session sits closer to Projects.
+#[derive(Clone)]
+struct SidebarSectionGroup {
+    label: SharedString,
+    suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
+    collapsed: bool,
+    blocks: SidebarBlocks,
+}
+
+impl SidebarSectionGroup {
+    fn new(label: impl Into<SharedString>, blocks: SidebarBlocks) -> Self {
+        Self { label: label.into(), suffix: None, collapsed: false, blocks }
+    }
+
+    fn suffix<F, S>(mut self, builder: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) -> S + 'static,
+        S: IntoElement,
+    {
+        self.suffix = Some(Rc::new(move |window, cx| builder(window, cx).into_any_element()));
+        self
+    }
+}
+
+impl Collapsible for SidebarSectionGroup {
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+}
+
+impl SidebarItem for SidebarSectionGroup {
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id: ElementId = id.into();
+        let theme = cx.theme().clone();
+        let SidebarSectionGroup { label, suffix, collapsed, blocks } = self;
+        let header = h_flex()
+            .w_full()
+            .h(px(tokens::SIDEBAR_GROUP_HEADER_HEIGHT))
+            .px(px(tokens::SPACE_2))
+            .items_center()
+            .text_caption()
+            .text_color(theme.sidebar_foreground.opacity(0.7))
+            .map(|row| match suffix {
+                Some(suffix) => row
+                    .gap(px(tokens::SPACE_2))
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label.clone()),
+                    )
+                    .child(h_flex().flex_shrink_0().items_center().child(suffix(window, cx))),
+                None => row.child(label.clone()),
+            });
+        v_flex()
+            .id(id.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(label)
+            .w_full()
+            .when(!collapsed, |this| this.child(header))
+            .child(blocks.collapsed(collapsed).render(format!("{id}-0"), window, cx))
+    }
+}
+
 impl AppView {
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let kit = theme.kit();
         let view = cx.entity().downgrade();
         let mut sections = Vec::new();
         for (project_ix, project) in self.projects.iter().enumerate() {
@@ -232,32 +309,36 @@ impl AppView {
             .collect();
         let add_project_view = view.clone();
         let mut groups = vec![
-            SidebarGroup::new(t("sidebar-projects"))
-                .suffix(move |_, _| {
-                    let add_view = add_project_view.clone();
-                    Button::new("add-project")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip(t("sidebar-add-project"))
-                        .on_click(move |_, window, cx| {
-                            let _ = add_view.update(cx, |this, cx| this.add_project(window, cx));
-                        })
-                })
-                .child(SidebarBlocks { sections, gap: tokens::SIDEBAR_PROJECT_GAP }),
+            SidebarSectionGroup::new(
+                t("sidebar-projects"),
+                SidebarBlocks { sections, gap: tokens::SIDEBAR_PROJECT_GAP },
+            )
+            .suffix(move |_, _| {
+                let add_view = add_project_view.clone();
+                Button::new("add-project")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t("sidebar-add-project"))
+                    .on_click(move |_, window, cx| {
+                        let _ = add_view.update(cx, |this, cx| this.add_project(window, cx));
+                    })
+            }),
         ];
         if !orphans.is_empty() {
             let mut unlisted = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
             for session in &orphans {
                 unlisted = unlisted.child(self.session_item(session, &view, cx));
             }
-            groups.push(SidebarGroup::new(t("sidebar-sessions")).child(SidebarBlocks {
-                sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }],
-                gap: tokens::SIDEBAR_PROJECT_GAP,
-            }));
+            groups.push(SidebarSectionGroup::new(
+                t("sidebar-sessions"),
+                SidebarBlocks {
+                    sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }],
+                    gap: tokens::SIDEBAR_PROJECT_GAP,
+                },
+            ));
         }
 
-        let kit = theme.kit();
         let connecting = self.link == t("link-connecting").as_ref();
         let dot = if self.link_is_error() {
             kit.status_unreachable
@@ -308,57 +389,68 @@ impl AppView {
             .child(div().min_w_0().truncate().text_ui().child(server_name))
             .into_any_element();
 
-        let mut modes = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h(px(tokens::SIDEBAR_ROW_HEIGHT + 4.))
-            .p(px(tokens::SPACE_0_5))
-            .rounded_full()
-            .bg(theme.sidebar_accent);
-        for mode in kith_client::WorkMode::ALL {
-            let active = mode == self.workspace;
-            modes = modes.child(
-                h_flex()
-                    .id(mode.as_str())
-                    .test_support()
-                    .flex_1()
-                    .h_full()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(tokens::SPACE_1_5))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_ui_small()
-                    .when(active, |item| {
-                        item.font_weight(FontWeight::MEDIUM)
-                            .bg(kit.composer_fill)
-                            .shadow_xs()
-                            .text_color(theme.foreground)
-                    })
-                    .when(!active, |item| {
-                        item.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
-                    })
-                    .child(
-                        Icon::new(match mode {
-                            kith_client::WorkMode::Coding => IconName::SquareTerminal,
-                            kith_client::WorkMode::Office => IconName::FileText,
+        let mode = self.workspace;
+        let mode_label = t(super::chat::work_mode_key(mode));
+        let other_waiting = self.other_waiting();
+        let mode_view = view.clone();
+        let mode_trigger = div().flex_1().min_w_0().child(
+            Button::new("workspace-mode")
+                .ghost()
+                .w_full()
+                .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
+                .px(px(tokens::SPACE_3))
+                .rounded(px(tokens::RADIUS_PILL))
+                .bg(theme.sidebar_accent)
+                .accessibility_label(mode_label.clone())
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(
+                            Icon::new(work_mode_icon(mode))
+                                .flex_none()
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_ui_small()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(mode_label),
+                        )
+                        .child(div().flex_1())
+                        .when(other_waiting, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(tokens::SIDEBAR_STATUS_DOT))
+                                    .rounded_full()
+                                    .bg(kit.status_unknown),
+                            )
                         })
-                        .size(px(tokens::ICON_SIZE_SMALL)),
-                    )
-                    .child(t(super::chat::work_mode_key(mode)))
-                    .when(!active && self.other_waiting(), |item| {
-                        item.child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(kit.status_unknown))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.switch_workspace(mode, window, cx))),
-            );
-        }
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .flex_none()
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    work_mode_menu(menu, mode_view.clone(), mode)
+                }),
+        );
         let header_top = h_flex()
             .w_full()
             .items_center()
             .gap(px(tokens::SPACE_2))
             .pl(px(tokens::SPACE_1_5))
             .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 26.))
-            .child(modes);
+            .child(mode_trigger);
         let new_session = h_flex()
             .id("new-session")
             .test_support()
@@ -380,12 +472,9 @@ impl AppView {
             .border_r_0()
             .w_full()
             .header(
-                div()
-                    .w_full()
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .child(v_flex().w_full().gap_2().child(header_top).child(new_session)),
+                div().w_full().px_2().pt_2().child(
+                    v_flex().w_full().gap(px(tokens::SIDEBAR_WORKSPACE_GAP)).child(header_top).child(new_session),
+                ),
             )
             .children(groups)
             .footer(
@@ -573,6 +662,29 @@ impl AppView {
     }
 }
 
+fn work_mode_icon(mode: WorkMode) -> IconName {
+    match mode {
+        WorkMode::Coding => IconName::SquareTerminal,
+        WorkMode::Office => IconName::FileText,
+    }
+}
+
+fn work_mode_menu(menu: PopupMenu, view: WeakEntity<AppView>, current: WorkMode) -> PopupMenu {
+    let mut menu = menu.min_w(px(tokens::SIDEBAR_WORKSPACE_MENU_WIDTH)).check_side(Side::Right);
+    for mode in WorkMode::ALL {
+        let view = view.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t(super::chat::work_mode_key(mode)))
+                .icon(Icon::new(work_mode_icon(mode)).size(px(tokens::ICON_SIZE_SMALL)))
+                .checked(mode == current)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.switch_workspace(mode, window, cx));
+                }),
+        );
+    }
+    menu
+}
+
 fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project) -> PopupMenu {
     let new_view = view.clone();
     let new_project = project.clone();
@@ -669,8 +781,11 @@ mod tests {
 
     #[test]
     fn sidebar_spacing_hierarchy_is_ordered() {
-        assert!(crate::theme::tokens::SIDEBAR_SESSION_GAP < crate::theme::tokens::SIDEBAR_SESSIONS_GAP);
-        assert!(crate::theme::tokens::SIDEBAR_SESSIONS_GAP < crate::theme::tokens::SIDEBAR_PROJECT_GAP);
+        use crate::theme::tokens::*;
+        assert!(SIDEBAR_SESSION_GAP < SIDEBAR_SESSIONS_GAP);
+        assert!(SIDEBAR_SESSIONS_GAP < SIDEBAR_PROJECT_GAP);
+        assert!(SIDEBAR_GROUP_HEADER_HEIGHT < SIDEBAR_ROW_HEIGHT);
+        assert!(SIDEBAR_WORKSPACE_GAP >= SIDEBAR_PROJECT_GAP);
     }
 
     #[gpui::test]
@@ -688,17 +803,40 @@ mod tests {
         let app = app.unwrap();
         cx.update(|window, cx| {
             window.activate_window();
-            for mode in [WorkMode::Office, WorkMode::Coding] {
+            window.render_frame(cx);
+            assert!(window.try_find("new-session").is_some());
+        });
+        for mode in [WorkMode::Office, WorkMode::Coding] {
+            let index = WorkMode::ALL.iter().position(|candidate| *candidate == mode).unwrap();
+            cx.update(|window, cx| {
+                window.click("workspace-mode", cx);
                 window.render_frame(cx);
-                assert!(window.try_find("new-session").is_some());
-                window.click(mode.as_str(), cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("popup-menu").is_some());
+                window.within("popup-menu").click(index, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
                 window.render_frame(cx);
                 assert_eq!(app.read(cx).workspace, mode);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
-                window.click(mode.as_str(), cx);
+                window.click("workspace-mode", cx);
+                window.render_frame(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window.within("popup-menu").click(index, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
                 assert!(commands.try_recv().is_err());
-            }
-        });
+            });
+        }
     }
 
     #[gpui::test]

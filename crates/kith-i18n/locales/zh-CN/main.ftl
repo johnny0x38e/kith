@@ -380,12 +380,12 @@ cli-auth-device-active = 有效
 cli-auth-device-status-revoked = 已撤销
 
 # Work mode and plugin toggles (K-158)
-work-mode-coding = 编码
-work-mode-office = 办公
+work-mode-coding = Kith Coding
+work-mode-office = Kith Office
 workspace-welcome-coding = 今天想构建什么？
 workspace-welcome-office = 今天有什么可以帮你的？
 project-other-mode = 此目录已属于另一工作模式，请选择其他目录。
-palette-toggle-work-mode = 切换工作模式（编码 / 办公）
+palette-toggle-work-mode = 切换工作模式（Kith Coding / Kith Office）
 settings-plugins = 插件
 settings-plugins-empty = 未安装插件
 settings-plugin-on = 已启用

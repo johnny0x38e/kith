@@ -23,6 +23,12 @@
 
 ## 2026-12-16
 
+### 工作模式下拉与侧栏顶部间距
+
+- 侧栏工作模式从分段胶囊改为应用图标旁的下拉按钮：触发器保留当前模式图标、名称和下拉箭头，菜单项保留模式图标与右侧勾选；另一工作区有待审批会话时触发器显示状态点。中英文工作模式名统一为 Kith Coding / Kith Office，命令面板说明同步。
+- 侧栏顶部间距重排：`SIDEBAR_WORKSPACE_GAP = 16`（工作模式下拉到新建会话），去掉 header 底部原来的 4 px，并新增 `SIDEBAR_GROUP_HEADER_HEIGHT = 24` 的紧凑分组标题，拉近新建会话到项目标题与首行的距离；工作模式触发器高度 `SIDEBAR_WORKSPACE_HEIGHT = 34`，下拉菜单宽度 `SIDEBAR_WORKSPACE_MENU_WIDTH = 184`。
+- 项目与会话分组标题改用 `SidebarSectionGroup` 自定义项（保留分组 role、折叠状态与右侧添加项目按钮）；侧栏 UI 测试改为打开下拉并选择菜单项。下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
 ### 编辑器语法主题
 
 - 内置四套 GPUI Kit 编辑器语法主题（Ayu、Flexoki、Catppuccin、Gruvbox），只保留选中变体的 `highlight` 部分：Catppuccin 用 Latte 与 Mocha，其余各含 Light 与 Dark。资源放在 `crates/kith-ui/assets/theme/editor/` 并在 README 记录来源与原始作者。

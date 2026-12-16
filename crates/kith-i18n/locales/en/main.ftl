@@ -389,12 +389,12 @@ cli-auth-device-active = active
 cli-auth-device-status-revoked = revoked
 
 # Work mode and plugin toggles (K-158)
-work-mode-coding = Coding
-work-mode-office = Office
+work-mode-coding = Kith Coding
+work-mode-office = Kith Office
 workspace-welcome-coding = What would you like to build?
 workspace-welcome-office = What can I help you with today?
 project-other-mode = This folder belongs to the other workspace. Choose another folder.
-palette-toggle-work-mode = Switch work mode (coding / office)
+palette-toggle-work-mode = Switch work mode (Kith Coding / Kith Office)
 settings-plugins = Plugins
 settings-plugins-empty = No plugins installed
 settings-plugin-on = enabled

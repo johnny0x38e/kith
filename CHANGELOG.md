@@ -18,6 +18,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The conversation no longer forces itself back to the bottom while the agent streams when you scroll up; it keeps following only while you are at the bottom, and a "Jump to latest" button appears when you scroll away. Resolved permission requests fold into a compact summary after you act on them and can be expanded again with a click.
 - Increased the gap between the conversation content and the composer to 48 px, standardized sidebar spacing (2 px between session rows, 4 px between a project header and its sessions, 16 px between project blocks), replaced sidebar running/approval text tags with spinner/alert icons, and turned the right panel tabs into icon buttons. Artifacts is now the first tab, Files is second, and the Chinese interface keeps the name "Artifacts". The left and right sidebar toggles now use `panel-left` and `panel-right` icons, and the split-preview toggle uses a two-column icon instead. The permission mode trigger in the composer now uses the same borderless ghost style as the model and reasoning triggers. The file editor gutter now uses the same background as the editing area, and an open file shows its path relative to the project root above the editor. Replaced the Command Code and DeepSeek provider icons with their official brand marks. Added a Settings → General → Appearance option for diff change markers: color + +/-, color only, or +/- only.
 - Added bundled editor syntax themes under Settings → General → Appearance: Kith (default), Ayu, Flexoki, Catppuccin (Latte and Mocha), and Gruvbox. Each follows light and dark mode and applies to file previews, diffs, and code blocks while keeping the Kith interface palette.
+- Turned the sidebar work-mode switch into a dropdown beside the app icon, keeping each mode's icon and showing a waiting dot when the other workspace has a pending approval. The modes are named Kith Coding and Kith Office in both English and Chinese. The gap between the mode selector and New session is now 16 px, while the Projects section sits closer below New session.
 
 ### 简体中文
 
@@ -26,6 +27,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 对话流不再在模型流式输出时强制把视图拉回底部：只有停在底部时才继续跟随，向上滚动后会出现「回到最新」按钮。对话中的权限请求处理后会折叠成一行结果摘要，点击可再次展开。
 - 对话内容底部与输入框之间的留白增加到 48 px；侧栏纵向间距统一为三档（会话行之间 2 px、项目标题到会话 4 px、项目块之间 16 px）；侧栏运行中和等待审批的文字标签改为转圈/提示图标；右侧面板顶部标签改为图标按钮，Artifacts 移到第一个、文件移到第二个，中文界面下仍叫 Artifacts；左右边栏开关分别改用 `panel-left` 和 `panel-right` 图标，半屏预览开关改用双栏图标；输入框的权限模式触发器去掉常态胶囊背景，与模型、思考触发器统一；文件编辑器行号栏（gutter）底色改为与编辑区域一致，打开的文件在编辑器上方显示从项目根目录开始的相对路径。Command Code 与 DeepSeek 的服务商图标换成官方品牌 mark；「设置 → 通用 → 外观」新增代码变更标记选项：颜色 + +/-、仅颜色或仅 +/-。
 - 「设置 → 通用 → 外观」新增编辑器语法主题：Kith（默认）、Ayu、Flexoki、Catppuccin（Latte 与 Mocha）和 Gruvbox。主题自动跟随明暗模式，用于文件预览、差异和代码块，界面仍保持 Kith 配色。
+- 侧栏工作模式切换改为应用图标旁的下拉按钮，保留模式图标；另一个工作区有待审批会话时触发器显示圆点。中英文模式名统一为「Kith Coding」和「Kith Office」。工作模式选择器与「新建会话」的间距增加到 16 px，同时收紧「新建会话」下方项目分组的间距。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 
