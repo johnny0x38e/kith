@@ -23,6 +23,12 @@
 
 ## 2026-12-16
 
+### macOS 发布包红绿灯样式
+
+- 现象来自构建 SDK，而不是 Kith 自绘控件：macOS 的系统红绿灯外观跟随应用链接的 macOS SDK；CI 发布包此前在 `macos-15` / `macos-15-intel` 上构建（Xcode 16 / macOS 15 SDK），在新系统上保留旧版平面外观，而本地用 Xcode 26/27 SDK 构建时显示当前系统样式。
+- 发布 workflow 改为 Apple 芯片使用 `xcode-27`（macOS 27 + Xcode 27 / macOS 27 SDK），Intel 使用 `macos-26-intel`（macOS 26 SDK，Intel 最后支持到 macOS 26）；`ci.yaml` 只跑测试，不需要打包 SDK 调整。
+- Kith 标题栏仍使用 AppKit 原生 `standardWindowButton`，没有改成自绘红绿灯；后续每次升级 macOS SDK 时检查发布包外观即可。下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
 ### 右侧面板标签顺序修正
 
 - 修正右侧面板顺序为 Changes（变更）、Files（文件）、Tasks（任务）、Terminal（终端）、Artifacts；Artifacts 固定在最后，中文界面仍显示 Artifacts。同步更新 `drawer.rs` 序号常量与顺序测试、`chrome.rs` 标签表、architecture §20 与 CHANGELOG。

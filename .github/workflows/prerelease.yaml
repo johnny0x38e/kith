@@ -68,8 +68,8 @@ jobs:
       fail-fast: false
       matrix: &platforms
         include:
-          - { os: macos-15, platform: macos-arm64 }
-          - { os: macos-15-intel, platform: macos-x86_64 }
+          - { os: xcode-27, platform: macos-arm64 }
+          - { os: macos-26-intel, platform: macos-x86_64 }
           - { os: ubuntu-24.04, platform: linux-x86_64 }
           - { os: windows-2025, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
