@@ -24,6 +24,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The desktop app now remembers the last window position, size, and maximized or full-screen state in `<KITH_HOME>/desktop-window.json`. Restored bounds are clamped to the current display and minimum size; first launch stays centered at 1280×800.
 - Simplified the composer focus state to one accent-coordinated border line and removed the extra outer focus halo so it matches the rest of the border system.
 - Clicking outside the composer now clears its focus, and the composer placeholder is shown only while the input is focused.
+- Left-aligned the option labels inside ask_user question buttons.
 
 ### 简体中文
 
@@ -38,6 +39,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 桌面端在 `<KITH_HOME>/desktop-window.json` 记住上次窗口位置、尺寸以及最大化/全屏状态；启动时把恢复的窗口夹到当前显示器可用区域并保持不小于 960×600，首次启动仍以 1280×800 居中。
 - 输入框聚焦状态收敛为一条与强调色协调的描边，去掉外圈第二层光晕，和全应用的细边框语言统一。
 - 点击输入框之外的区域会取消输入框焦点，placeholder 只在输入框聚焦时显示。
+- ask_user 提问卡片的选项按钮文字改为左对齐。
 
 ## [v0.1.0-alpha.5] - 2026-12-16
 

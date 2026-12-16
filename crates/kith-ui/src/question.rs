@@ -104,8 +104,15 @@ impl Render for QuestionForm {
                 options = options.child(
                     Button::new(("question-option", index))
                         .small()
+                        .w_full()
                         .disabled(self.submitting)
-                        .label(option.clone())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .justify_start()
+                                .child(div().min_w_0().truncate().child(option.clone())),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.submit_answer(value.clone(), cx))),
                 );
             }

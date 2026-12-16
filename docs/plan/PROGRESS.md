@@ -23,6 +23,10 @@
 
 ## 2026-12-16
 
+### ask_user 选项左对齐
+
+- `question.rs` 的选项按钮不再用 `.label()`（Button 内部内容默认居中），改为 `.child(h_flex().w_full().min_w_0().justify_start().child(...))`，保留按钮全宽点击区域和原有小号按钮尺寸，只把选项文字改为左对齐。
+
 ### 输入框失焦与 placeholder
 
 - 根容器 `app-root` 冒泡阶段监听左键 `on_mouse_down`：若输入框仍聚焦则 `window.blur(cx)` 并刷新；输入框 frame 同级处理器调用 `stop_propagation`，确保点击输入框内部（含工具栏）不会误触发失焦。点击其他可聚焦输入控件时子控件先接管焦点，根处理器不再命中 composer 焦点，不会把新焦点清掉。
