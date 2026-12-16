@@ -601,8 +601,18 @@ impl AppView {
             }
             let approval_diff = self.build_approval_diff(&request, cx);
             let diff_changes = self.owner_config.display.diff_changes;
+            let take_focus = self.settings.is_none() && self.session_actions.is_none();
             self.approval = Some(cx.new(|cx| {
-                ApprovalForm::new(request, session, approval_diff, diff_changes, self.cmd_tx.clone(), window, cx)
+                ApprovalForm::new(
+                    request,
+                    session,
+                    approval_diff,
+                    diff_changes,
+                    self.cmd_tx.clone(),
+                    take_focus,
+                    window,
+                    cx,
+                )
             }));
         }
     }
@@ -625,7 +635,9 @@ impl AppView {
         if let (Some(question), Some(session)) =
             (self.transcript.pending_questions.first().cloned(), self.current.clone())
         {
-            self.question = Some(cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), window, cx)));
+            let take_focus = self.settings.is_none() && self.session_actions.is_none();
+            self.question =
+                Some(cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), take_focus, window, cx)));
         }
     }
 
@@ -653,6 +665,18 @@ impl AppView {
                 }
             }
         }));
+    }
+
+    /// Move keyboard focus to the active inline card, if one is visible.
+    pub(super) fn focus_active_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.session_actions.is_some() {
+            return;
+        }
+        if let Some(form) = self.approval.clone() {
+            form.update(cx, |form, cx| form.focus(window, cx));
+        } else if let Some(form) = self.question.clone() {
+            form.update(cx, |form, cx| form.focus(window, cx));
+        }
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1109,6 +1133,7 @@ impl Render for AppView {
                 cx.listener(|this, _, window, cx| {
                     if this.composer.focus_handle(cx).is_focused(window) {
                         window.blur(cx);
+                        this.focus_active_prompt(window, cx);
                         cx.notify();
                     }
                 }),

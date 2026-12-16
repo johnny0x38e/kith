@@ -1,8 +1,10 @@
 use super::i18n::t;
 use super::live::UiCmd;
-use crate::theme::{KithTextStyle as _, tokens};
+use super::settings::pill;
+use super::shortcuts::{keycap, shortcut_key};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,6 +23,7 @@ pub(super) struct QuestionForm {
     pub session: SessionId,
     tx: UnboundedSender<UiCmd>,
     answer: Entity<TextareaState>,
+    focus_handle: FocusHandle,
     submitting: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -31,6 +34,7 @@ impl QuestionForm {
         question: UserQuestion,
         session: SessionId,
         tx: UnboundedSender<UiCmd>,
+        take_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -41,7 +45,29 @@ impl QuestionForm {
                 this.submit_free_text(cx);
             }
         });
-        Self { question, session, tx, answer, submitting: false, error: None, _subscriptions: vec![enter] }
+        let focus_handle = cx.focus_handle();
+        let form = Self {
+            question,
+            session,
+            tx,
+            answer,
+            focus_handle,
+            submitting: false,
+            error: None,
+            _subscriptions: vec![enter],
+        };
+        if take_focus {
+            form.focus(window, cx);
+        }
+        form
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question.options.is_empty() {
+            self.answer.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
     }
 
     fn send_cmd(&mut self, cmd: UiCmd, cx: &mut Context<Self>) {
@@ -77,6 +103,26 @@ impl QuestionForm {
         self.send_cmd(UiCmd::CancelQuestion { session: self.session.clone(), id: self.question.id.clone() }, cx);
     }
 
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting || event.is_held || self.answer.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(key) = shortcut_key(event) else { return };
+        if key == "escape" {
+            self.cancel(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let Ok(number) = key.parse::<usize>() else { return };
+        let Some(index) = number.checked_sub(1) else { return };
+        if index >= 9 {
+            return;
+        }
+        let Some(answer) = self.question.options.get(index).cloned() else { return };
+        self.submit_answer(answer, cx);
+        cx.stop_propagation();
+    }
+
     pub fn failed(&mut self, error: String, cx: &mut Context<Self>) {
         self.submitting = false;
         self.error = Some(error);
@@ -86,6 +132,8 @@ impl QuestionForm {
 
 impl Render for QuestionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
         let free_text = allows_free_text(&self.question);
         let prompt = div()
             .id("question-details")
@@ -95,7 +143,12 @@ impl Render for QuestionForm {
             .text_ui()
             .child(self.question.question.clone());
 
-        let mut body = v_flex().gap_3().child(prompt);
+        let mut body = v_flex()
+            .id("question-card")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
+            .gap_3()
+            .child(prompt);
 
         if !self.question.options.is_empty() {
             let mut options = v_flex().gap_2();
@@ -103,14 +156,37 @@ impl Render for QuestionForm {
                 let value = option.clone();
                 options = options.child(
                     Button::new(("question-option", index))
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(kit.border_muted)
+                                .foreground(theme.foreground)
+                                .hover(kit.layer_03)
+                                .active(kit.layer_04),
+                        )
                         .small()
                         .w_full()
+                        .h(px(tokens::QUESTION_OPTION_HEIGHT))
+                        .px(px(tokens::SPACE_3))
+                        .rounded(px(tokens::RADIUS_MD))
+                        .border_1()
+                        .border_color(kit.border_muted)
+                        .bg(kit.layer_02)
                         .disabled(self.submitting)
                         .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
+                                .items_center()
                                 .justify_start()
+                                .gap(px(tokens::SPACE_2))
+                                .when(index < 9, |row| {
+                                    row.child(keycap(
+                                        (index + 1).to_string(),
+                                        theme.muted_foreground,
+                                        kit.layer_01,
+                                        kit.border_muted,
+                                    ))
+                                })
                                 .child(div().min_w_0().truncate().child(option.clone())),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.submit_answer(value.clone(), cx))),
@@ -123,27 +199,38 @@ impl Render for QuestionForm {
             body = body.child(Textarea::new(&self.answer));
         }
 
+        let primary_key = theme.primary_foreground;
         let mut actions = h_flex().gap_2().flex_wrap();
         if free_text {
             actions = actions.child(
-                Button::new("question-submit")
-                    .small()
+                pill(Button::new("question-submit"))
                     .primary()
                     .disabled(self.submitting)
-                    .label(t("question-submit"))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_1_5))
+                            .child(keycap("Enter", primary_key, primary_key.opacity(0.16), primary_key.opacity(0.24)))
+                            .child(t("question-submit")),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| this.submit_free_text(cx))),
             );
         }
         actions = actions.child(
-            Button::new("question-cancel")
-                .small()
+            pill(Button::new("question-cancel"))
                 .disabled(self.submitting)
-                .label(t("question-cancel"))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(keycap("Esc", theme.muted_foreground, kit.layer_02, kit.border_muted))
+                        .child(t("question-cancel")),
+                )
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
         );
 
         body.child(actions).when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_ui().text_color(cx.theme().danger).child(err.clone()))
+            el.child(div().text_ui().text_color(theme.danger_foreground).child(err.clone()))
         })
     }
 }
@@ -156,7 +243,7 @@ mod tests {
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
     use kith_client::SessionSnapshot;
     use kith_protocol::event::{AgentEvent, EventEnvelope, UserQuestion};
     use kith_protocol::ids::{ProjectId, QuestionId, SessionId};
@@ -245,6 +332,75 @@ mod tests {
             assert!(app.read(cx).question.is_none());
             assert!(app.read(cx).transcript.pending_questions.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn keyboard_shortcuts_answer_options_and_leave_text_entry_alone(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        let first = make_question("qk1", &["Rust", "Go", "Zig"], true);
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![first])))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.press("2", cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::AnswerQuestion { id, answer, .. } => {
+                assert_eq!(id, QuestionId::new("qk1"));
+                assert_eq!(answer, "Go");
+            }
+            other => panic!("expected AnswerQuestion, got {other:?}"),
+        }
+
+        // With the free-text field focused, digits and Escape belong to the textarea.
+        let second = make_question("qk2", &["Rust", "Go"], true);
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![second])))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let answer = app.read(cx).question.as_ref().unwrap().read(cx).answer.clone();
+            answer.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            window.press("2", cx);
+            window.render_frame(cx);
+            assert_eq!(answer.read(cx).value(), "2");
+            assert!(cmd_rx.try_recv().is_err());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).question.is_some());
+            assert!(cmd_rx.try_recv().is_err());
+        });
+
+        // Escape on the card itself cancels the question.
+        let third = make_question("qk3", &["Yes", "No"], false);
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![third])))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.press("escape", cx);
+        });
+        cx.run_until_parked();
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::CancelQuestion { id, .. } => assert_eq!(id, QuestionId::new("qk3")),
+            other => panic!("expected CancelQuestion, got {other:?}"),
+        }
     }
 
     #[gpui::test]

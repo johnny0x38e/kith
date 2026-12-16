@@ -54,6 +54,8 @@ mod session_actions;
 mod settings;
 mod settings_config;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod shortcuts;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;

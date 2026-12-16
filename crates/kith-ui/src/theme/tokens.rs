@@ -78,6 +78,8 @@ pub const APPROVAL_DETAILS_MAX_HEIGHT: f32 = 180.;
 pub const APPROVAL_DIFF_HEIGHT: f32 = 280.;
 pub const APPROVAL_RULE_MAX_HEIGHT: f32 = 100.;
 pub const QUESTION_PROMPT_MAX_HEIGHT: f32 = 200.;
+pub const QUESTION_OPTION_HEIGHT: f32 = 36.;
+pub const KEYCAP_SIZE: f32 = 20.;
 
 pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;

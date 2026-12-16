@@ -23,6 +23,14 @@
 
 ## 2026-12-16
 
+### 提问与权限卡片键盘操作
+
+- 新增 `shortcuts.rs`：`shortcut_key` 只接受无 control / alt / platform / function 修饰键的普通数字、字母和 Escape / Enter（允许 Shift 字母，拒绝 Shift 数字），`keycap` 统一绘制 20 px 按键徽标；新增 `KEYCAP_SIZE` 与 `QUESTION_OPTION_HEIGHT` token。
+- `QuestionForm` 与 `ApprovalForm` 的卡片根节点用 `track_focus` + `on_key_down` 响应键盘；卡片在可见时（未打开设置弹窗或会话操作页）自动获取焦点，空白处点击使 composer 失焦后也把焦点交给当前待处理卡片。卡片文本框（提问自由输入、拒绝理由）聚焦时跳过快捷键，保证正常输入。
+- 映射：提问选项 1–9 直接作答、Esc 取消；权限主界面 1 / Y 仅此一次、2 / A 总是允许、3 / D 拒绝；总是允许确认页 1 / 2 / 3 选择会话 / 项目 / 全局作用域，Esc 返回，Enter 仅在卡片本身聚焦时确认（避免与按钮原生 Enter 重复触发）。鼠标点选「总是允许」或「返回」时把焦点移回卡片，键盘路径不中断。
+- 样式与按键提示同步：提问选项改为全宽圆角行 + 数字徽标 + 左对齐文字，提交 / 取消及权限操作按钮统一为胶囊按钮，作用域选择改为设置页同款分段胶囊；选项与按钮内嵌 `keycap`（提问 Enter / Esc，权限 1 / Y 等）。
+- 新增测试：`shortcuts::tests` 覆盖普通按键、Shift 字母与命令修饰键过滤；UI 测试覆盖提问数字作答、Esc 取消、文本框内数字与 Esc 不触发快捷键，以及权限 y / 1 / a / 2 / 3 / d / Enter / Esc、作用域选择、拒绝理由输入隔离和鼠标点选后 Enter 确认。`cargo test -p kith-ui --features ui-tests` 与 `just ci` 同步。
+
 ### ask_user 选项左对齐
 
 - `question.rs` 的选项按钮不再用 `.label()`（Button 内部内容默认居中），改为 `.child(h_flex().w_full().min_w_0().justify_start().child(...))`，保留按钮全宽点击区域和原有小号按钮尺寸，只把选项文字改为左对齐。
