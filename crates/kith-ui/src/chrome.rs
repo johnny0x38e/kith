@@ -232,20 +232,20 @@ impl AppView {
         } else {
             let visible = self.current_tabs().is_some_and(|tabs| tabs.visible);
             let has_tabs = self.current_tabs().is_some_and(|tabs| !tabs.tabs.is_empty());
-            row = row.child(self.session_title_tab(&theme, has_tabs, visible, cx));
             row = if has_tabs {
-                row.child(
-                    div()
-                        .flex_none()
-                        .h(px(tokens::SPACE_4))
-                        .w(px(1.))
-                        .mx(px(tokens::SPACE_1))
-                        .rounded_full()
-                        .bg(theme.border),
-                )
-                .child(self.preview_tabs(cx))
+                row.child(self.session_title_tab(&theme, has_tabs, visible, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(tokens::SPACE_4))
+                            .w(px(1.))
+                            .mx(px(tokens::SPACE_1))
+                            .rounded_full()
+                            .bg(theme.border),
+                    )
+                    .child(self.preview_tabs(cx))
             } else {
-                row.child(div().flex_1())
+                row.child(self.session_title_static(&theme)).child(div().flex_1())
             };
             if visible {
                 row = row.child(self.layout_toggle(cx));

@@ -10,7 +10,7 @@
             "font.family": "Inter",
             "mono_font.family": "JetBrains Mono",
             "mono_font.size": 13,
-            "radius": 8,
+            "radius": 10,
             "radius.lg": 12,
             "shadow": false,
             "colors": {
@@ -200,7 +200,7 @@
             "font.family": "Inter",
             "mono_font.family": "JetBrains Mono",
             "mono_font.size": 13,
-            "radius": 8,
+            "radius": 10,
             "radius.lg": 12,
             "shadow": false,
             "colors": {

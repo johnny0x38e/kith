@@ -116,6 +116,8 @@ impl AppView {
             let suffix_group = actions_group.clone();
             let header = SidebarMenuItem::new(project.name.clone())
                 .id(SharedString::from(format!("project-{}", project.id)))
+                .rounded_full()
+                .px(px(tokens::SPACE_3))
                 .icon(
                     Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
                         .text_color(theme.muted_foreground),
@@ -185,7 +187,22 @@ impl AppView {
             .filter(|session| !self.projects.iter().any(|p| p.id == session.project_id))
             .cloned()
             .collect();
-        let mut groups = vec![SidebarGroup::new(t("sidebar-projects")).children(sections)];
+        let add_project_view = view.clone();
+        let mut groups = vec![
+            SidebarGroup::new(t("sidebar-projects"))
+                .suffix(move |_, _| {
+                    let add_view = add_project_view.clone();
+                    Button::new("add-project")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .tooltip(t("sidebar-add-project"))
+                        .on_click(move |_, window, cx| {
+                            let _ = add_view.update(cx, |this, cx| this.add_project(window, cx));
+                        })
+                })
+                .children(sections),
+        ];
         if !orphans.is_empty() {
             let mut unlisted = SidebarMenu::new();
             for session in &orphans {
@@ -248,7 +265,13 @@ impl AppView {
             .child(div().min_w_0().truncate().text_ui().child(server_name))
             .into_any_element();
 
-        let mut modes = h_flex().w_full().h(px(32.)).p(px(2.)).rounded_full().bg(theme.sidebar_accent);
+        let mut modes = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(tokens::SIDEBAR_ROW_HEIGHT + 4.))
+            .p(px(tokens::SPACE_0_5))
+            .rounded_full()
+            .bg(theme.sidebar_accent);
         for mode in kith_client::WorkMode::ALL {
             let active = mode == self.workspace;
             modes = modes.child(
@@ -259,54 +282,67 @@ impl AppView {
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .gap_1()
+                    .gap(px(tokens::SPACE_1_5))
                     .rounded_full()
                     .cursor_pointer()
-                    .text_ui_medium()
-                    .text_color(if active { theme.foreground } else { theme.muted_foreground })
-                    .when(active, |item| item.bg(theme.background).shadow_sm())
-                    .when(!active, |item| item.hover(|style| style.text_color(theme.foreground)))
+                    .text_ui_small()
+                    .when(active, |item| {
+                        item.font_weight(FontWeight::MEDIUM)
+                            .bg(kit.composer_fill)
+                            .shadow_xs()
+                            .text_color(theme.foreground)
+                    })
+                    .when(!active, |item| {
+                        item.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
+                    })
                     .child(
                         Icon::new(match mode {
                             kith_client::WorkMode::Coding => IconName::SquareTerminal,
                             kith_client::WorkMode::Office => IconName::FileText,
                         })
-                        .size(px(16.)),
+                        .size(px(tokens::ICON_SIZE_SMALL)),
                     )
                     .child(t(super::chat::work_mode_key(mode)))
                     .when(!active && self.other_waiting(), |item| {
-                        item.child(div().size(px(6.)).rounded_full().bg(kit.status_unknown))
+                        item.child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(kit.status_unknown))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_workspace(mode, window, cx))),
             );
         }
+        let header_top = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .pl(px(tokens::SPACE_1_5))
+            .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 26.))
+            .child(modes);
+        let new_session = h_flex()
+            .id("new-session")
+            .test_support()
+            .w_full()
+            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+            .px(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_2))
+            .items_center()
+            .rounded_full()
+            .cursor_pointer()
+            .text_ui_small()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
+            .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx)))
+            .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+            .child(t("sidebar-new-session"));
         Sidebar::new("sidebar")
             .border_r_0()
             .w_full()
             .header(
-                div().w_full().p_2().child(
-                    v_flex().w_full().gap_2().child(modes).child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .child(
-                                Button::new("new-session")
-                                    .ghost()
-                                    .icon(IconName::Plus)
-                                    .label(t("sidebar-new-session"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx))),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("add-project")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .tooltip(t("sidebar-add-project"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx))),
-                            ),
-                    ),
-                ),
+                div()
+                    .w_full()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .child(v_flex().w_full().gap_2().child(header_top).child(new_session)),
             )
             .children(groups)
             .footer(
@@ -342,7 +378,9 @@ impl AppView {
         let menu_view = view.clone();
         SidebarMenuItem::new(session_label(session))
             .id(SharedString::from(format!("session-{}", session.id)))
+            .rounded_full()
             .pl(px(tokens::SIDEBAR_SESSION_INDENT))
+            .pr(px(tokens::SPACE_3))
             .active(active)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(id.clone(), cx)))
             .suffix(move |_, _| {

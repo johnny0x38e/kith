@@ -1,16 +1,17 @@
 use super::app::AppView;
 use super::i18n::t;
+use super::model_picker::ModelPickerPopover;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -502,14 +503,20 @@ impl AppView {
                 kith_client::WorkMode::Coding => "workspace-welcome-coding",
                 kith_client::WorkMode::Office => "workspace-welcome-office",
             };
-            column = column.child(
-                v_flex()
-                    .items_center()
-                    .gap_2()
-                    .pt(px(88.))
-                    .child(div().text_ui_medium().text_color(theme.muted_foreground).child(t("app-name")))
-                    .child(div().text_heading_1().child(t(key))),
-            );
+            return div()
+                .id("chat-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .px(px(side))
+                .pb(px(tokens::SPACE_8))
+                .gap(px(tokens::SPACE_3))
+                .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 48.))
+                .child(div().text_heading_1().child(t(key)));
         }
         if std::mem::take(&mut self.stick_bottom) {
             self.chat_scroll.scroll_to_bottom();
@@ -523,74 +530,6 @@ impl AppView {
             .w_full()
             .overflow_y_scroll()
             .child(column)
-    }
-
-    /// Open the searchable model picker. Models are grouped by provider and limited to what the
-    /// composer can actually switch to.
-    fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session_id) = self.current.clone() else { return };
-        let current = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
-        let prefs = &self.owner_config.model;
-        let mut groups = Vec::new();
-        let mut targets: Vec<Vec<(String, String)>> = Vec::new();
-        for option in &self.providers.providers {
-            if !(option.has_key || option.plan_account.is_some()) {
-                continue;
-            }
-            let mut items = Vec::new();
-            let mut section = Vec::new();
-            for item in &option.models {
-                if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
-                    continue;
-                }
-                let label = item.display_name.as_ref().unwrap_or(&item.id).to_string();
-                let selected = current == format!("{}/{}", option.id, item.id);
-                items.push(CommandItem::new().label(label).checked(selected));
-                section.push((option.id.clone(), item.id.clone()));
-            }
-            if !items.is_empty() {
-                groups.push(CommandGroup::new().label(provider_label(&option.id)).items(items));
-                targets.push(section);
-            }
-        }
-        let targets = std::rc::Rc::new(targets);
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let focus = state.focus_handle(cx);
-        let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let targets = targets.clone();
-            let view = view.clone();
-            let session_id = session_id.clone();
-            let mut command = Command::new(&state)
-                .placeholder(t("model-search"))
-                .aria_label(t("settings-model-picker"))
-                .empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("model-empty")));
-            for group in groups.clone() {
-                command = command.group(group);
-            }
-            let command = command.on_confirm(move |path, window, cx| {
-                let Some((provider, model)) = targets.get(path.section).and_then(|section| section.get(path.row))
-                else {
-                    return;
-                };
-                let provider = provider.clone();
-                let model = model.clone();
-                let session_id = session_id.clone();
-                let _ = view.update(cx, |view, cx| {
-                    window.close_dialog(cx);
-                    if view
-                        .cmd_tx
-                        .unbounded_send(super::live::UiCmd::SelectModel { id: session_id, provider, model })
-                        .is_err()
-                    {
-                        view.link = t("settings-link-closed").to_string();
-                    }
-                    cx.notify();
-                });
-            });
-            dialog.title(t("settings-model-picker")).child(command)
-        });
-        focus.focus(window, cx);
     }
 
     /// The selected model's reasoning choices, or `None` when the model does not support them.
@@ -654,7 +593,7 @@ impl AppView {
                                 .text_color(theme.muted_foreground),
                         ),
                 )
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     let mut menu = menu;
                     for mode in [
                         PermissionMode::Manual,
@@ -716,22 +655,42 @@ impl AppView {
             .child(
                 Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground),
             );
+        let session_id = self.current.clone()?;
+        let groups = self.model_picker_groups(Some(spec), false);
+        let view = cx.weak_entity();
+        let trigger = Button::new("choose-model")
+            .ghost()
+            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+            .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+            .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
+            .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+            .rounded(px(tokens::RADIUS_PILL))
+            .tooltip(t("settings-model-picker"))
+            .child(label);
         Some(
             div()
                 .min_w_0()
                 .flex_shrink_1()
-                .child(
-                    Button::new("choose-model")
-                        .ghost()
-                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
-                        .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
-                        .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .tooltip(t("settings-model-picker"))
-                        .child(label)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_model_picker(window, cx))),
-                )
+                .child(ModelPickerPopover::new(
+                    "choose-model",
+                    Anchor::BottomRight,
+                    trigger,
+                    groups,
+                    move |chosen, _, cx| {
+                        let Some((provider, model)) = chosen else { return };
+                        let session_id = session_id.clone();
+                        let _ = view.update(cx, |view, cx| {
+                            if view
+                                .cmd_tx
+                                .unbounded_send(super::live::UiCmd::SelectModel { id: session_id, provider, model })
+                                .is_err()
+                            {
+                                view.link = t("settings-link-closed").to_string();
+                            }
+                            cx.notify();
+                        });
+                    },
+                ))
                 .into_any_element(),
         )
     }
@@ -742,60 +701,38 @@ impl AppView {
         let shown =
             !matches!(effort.selected, ThinkingMode::ProviderDefault) || self.composer_hovered || self.effort_menu_open;
         let view = cx.entity().downgrade();
-        let key = spec.to_string();
-        let selected = effort.selected;
-        let choices = effort.choices.clone();
-        let label = effort.label.clone();
+        let trigger = Button::new("effort")
+            .ghost()
+            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+            .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
+            .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
+            .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+            .rounded(px(tokens::RADIUS_PILL))
+            .opacity(if shown { 1. } else { 0. })
+            .tooltip(t("model-thinking"))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(tokens::COMPOSER_TRIGGER_GAP))
+                    .text_ui_small()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::Brain)
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(effort.label.clone()),
+            );
         Some(
-            Button::new("effort")
-                .ghost()
-                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
-                .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
-                .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                .rounded(px(tokens::RADIUS_PILL))
-                .opacity(if shown { 1. } else { 0. })
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                        .text_ui_small()
-                        .text_color(theme.muted_foreground)
-                        .child(label)
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
-                        ),
-                )
-                .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu;
-                    for (mode, label) in choices.iter().cloned() {
-                        let view = view.clone();
-                        let key = key.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label).checked(mode == selected).on_click(move |_, _, cx| {
-                                let key = key.clone();
-                                let _ = view.update(cx, |view, cx| {
-                                    let Some((provider, model)) = key.split_once('/') else { return };
-                                    view.owner_config
-                                        .model
-                                        .thinking
-                                        .entry(provider.to_string())
-                                        .or_default()
-                                        .insert(model.to_string(), mode);
-                                    view.save_owner_config(false, cx);
-                                    cx.notify();
-                                });
-                            }));
-                    }
-                    menu
-                })
-                .on_open_change(cx.listener(|this, open, _, cx| {
-                    this.effort_menu_open = *open;
-                    cx.notify();
-                }))
-                .into_any_element(),
+            EffortSliderPopover {
+                spec: spec.to_string(),
+                selected: effort.selected,
+                label: effort.label,
+                choices: effort.choices,
+                trigger,
+                view,
+            }
+            .into_any_element(),
         )
     }
 
@@ -881,19 +818,28 @@ impl AppView {
             .children(self.model_trigger(&model, cx))
             .children(self.effort_trigger(&model, cx))
             .child(self.send_or_stop(cx));
+        let dark = theme.is_dark();
+        let composer_shadows = composer_shadows(dark, focused, theme.ring);
+        let composer_border = if focused {
+            theme.ring.opacity(if dark { 0.72 } else { 0.55 })
+        } else if dark {
+            theme.border
+        } else {
+            kit.border_muted
+        };
         let mut input = v_flex()
             .w_full()
             .gap(px(tokens::SPACE_1))
             .child(editor)
             .child(toolbar)
-            .px(px(tokens::SPACE_2 + tokens::SPACE_1))
-            .pt(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+            .pt(px(tokens::SPACE_3))
             .pb(px(tokens::SPACE_2))
             .rounded(px(tokens::COMPOSER_RADIUS))
             .border_1()
-            .border_color(if focused { theme.ring } else { theme.border })
+            .border_color(composer_border)
             .bg(kit.composer_fill)
-            .shadow_sm();
+            .shadow(composer_shadows);
         if !full {
             input = input.max_w(px(tokens::COMPOSER_STANDARD_WIDTH)).mx_auto();
         }
@@ -945,6 +891,229 @@ struct EffortChoices {
     selected: ThinkingMode,
     label: SharedString,
     choices: Vec<(ThinkingMode, SharedString)>,
+}
+
+struct EffortSliderSlot {
+    slider: Entity<SliderState>,
+    _subscription: Subscription,
+}
+
+#[derive(IntoElement)]
+struct EffortSliderPopover {
+    spec: String,
+    selected: ThinkingMode,
+    label: SharedString,
+    choices: Vec<(ThinkingMode, SharedString)>,
+    trigger: Button,
+    view: WeakEntity<AppView>,
+}
+
+fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingMode, save: bool, cx: &mut App) {
+    let Some((provider, model)) = spec.split_once('/') else { return };
+    let provider = provider.to_string();
+    let model = model.to_string();
+    let _ = view.update(cx, |view, cx| {
+        let entry = view.owner_config.model.thinking.entry(provider).or_default();
+        let changed = entry.get(&model).copied() != Some(mode);
+        if changed {
+            entry.insert(model, mode);
+        }
+        if save {
+            view.save_owner_config(false, cx);
+        }
+        if changed || save {
+            cx.notify();
+        }
+    });
+}
+
+impl RenderOnce for EffortSliderPopover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let max_index = self.choices.len().saturating_sub(1);
+        let selected_ix = self.choices.iter().position(|(mode, _)| *mode == self.selected).unwrap_or(0);
+        let slot_key: ElementId =
+            SharedString::from(format!("effort-slider:{}:{}", self.spec, self.choices.len())).into();
+        let choices_for_sub = self.choices.clone();
+        let spec_for_sub = self.spec.clone();
+        let view_for_sub = self.view.clone();
+        let slot = window.use_keyed_state(slot_key, cx, |window, cx| {
+            let slider =
+                cx.new(|_| SliderState::new().min(0.).max(max_index as f32).step(1.).default_value(selected_ix as f32));
+            let _subscription = window.subscribe(&slider, cx, move |_, event: &SliderEvent, _, cx| {
+                let (val, save) = match event {
+                    SliderEvent::Change(value) => (value.end(), false),
+                    SliderEvent::Release(value) => (value.end(), true),
+                };
+                let ix = (val.round().max(0.) as usize).min(choices_for_sub.len().saturating_sub(1));
+                if let Some((mode, _)) = choices_for_sub.get(ix) {
+                    apply_thinking_choice(&view_for_sub, &spec_for_sub, *mode, save, cx);
+                }
+            });
+            EffortSliderSlot { slider, _subscription }
+        });
+        let slider = slot.read(cx).slider.clone();
+        if (slider.read(cx).value().end().round().max(0.) as usize) != selected_ix {
+            slider.update(cx, |state, cx| state.set_value(selected_ix as f32, window, cx));
+        }
+
+        let view_for_open = self.view.clone();
+        let view_for_ticks = self.view.clone();
+        let spec_for_ticks = self.spec.clone();
+        let choices = self.choices;
+        let current_label = self.label;
+        let popover_width = (choices.len() as f32 * 44.).clamp(220., 308.);
+
+        Popover::new("effort-popover")
+            .anchor(Anchor::BottomRight)
+            .w(px(popover_width))
+            .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+            .py(px(tokens::SPACE_3))
+            .trigger(self.trigger)
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                let _ = view_for_open.update(cx, |view, cx| {
+                    view.effort_menu_open = open;
+                    cx.notify();
+                });
+            })
+            .content(move |_, _, cx| {
+                let theme = cx.theme().clone();
+                let kit = theme.kit();
+                let mut stops = h_flex().w_full().items_center().justify_between();
+                for (ix, (mode, stop_label)) in choices.iter().enumerate() {
+                    let active = ix == selected_ix;
+                    let reached = ix <= selected_ix;
+                    let mode = *mode;
+                    let view = view_for_ticks.clone();
+                    let spec = spec_for_ticks.clone();
+                    let slider = slider.clone();
+                    stops = stops.child(
+                        v_flex()
+                            .id(("effort-stop", ix))
+                            .test_support()
+                            .items_center()
+                            .gap(px(tokens::SPACE_1))
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                slider.update(cx, |state, cx| state.set_value(ix as f32, window, cx));
+                                apply_thinking_choice(&view, &spec, mode, true, cx);
+                            })
+                            .child(div().size(px(if active { 6. } else { 4. })).rounded_full().bg(if reached {
+                                theme.primary
+                            } else {
+                                theme.border
+                            }))
+                            .child(
+                                div()
+                                    .text_caption()
+                                    .text_color(if active { theme.foreground } else { kit.text_faint })
+                                    .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                                    .child(stop_label.clone()),
+                            ),
+                    );
+                }
+
+                v_flex()
+                    .id("effort-slider-panel")
+                    .test_support()
+                    .w_full()
+                    .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_1_5))
+                                    .text_caption()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        Icon::new(gpui_kit::assets::IconName::Brain)
+                                            .size(px(tokens::ICON_SIZE_SMALL - 1.))
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .child(t("model-thinking")),
+                            )
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(current_label.clone()),
+                            ),
+                    )
+                    .child(div().w_full().px(px(tokens::SPACE_1)).child(Slider::new(&slider)))
+                    .child(stops)
+            })
+    }
+}
+
+fn composer_shadows(dark: bool, focused: bool, ring: Hsla) -> Vec<BoxShadow> {
+    if dark {
+        let mut shadows = vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., if focused { 0.42 } else { 0.30 }),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(-3.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.22),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ];
+        if focused {
+            shadows.push(BoxShadow {
+                color: ring.alpha(0.20),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.5),
+                inset: false,
+            });
+        }
+        shadows
+    } else {
+        let mut shadows = vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., if focused { 0.055 } else { 0.04 }),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(1.5),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., if focused { 0.045 } else { 0.03 }),
+                offset: point(px(0.), px(3.)),
+                blur_radius: px(6.),
+                spread_radius: px(-1.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., if focused { 0.08 } else { 0.055 }),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(20.),
+                spread_radius: px(-6.),
+                inset: false,
+            },
+        ];
+        if focused {
+            shadows.push(BoxShadow {
+                color: ring.alpha(0.18),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.5),
+                inset: false,
+            });
+        }
+        shadows
+    }
 }
 
 fn reply_style(kit: &KithTokens) -> TextViewStyle {
@@ -1075,6 +1244,132 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
+        });
+    }
+
+    #[gpui::test]
+    fn effort_slider_popover_updates_thinking_mode(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
+        use kith_protocol::reasoning::{
+            Capabilities, Capability, Efforts, Reasoning, ReasoningEffort, Source, ThinkingMode,
+        };
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session_id = SessionId::new("s-effort");
+        let project_id = ProjectId::new("p-effort");
+        let summary = SessionSummary {
+            id: session_id.clone(),
+            project_id: project_id.clone(),
+            title: Some("Effort".into()),
+            archived_at: None,
+            cwd: None,
+            model: Some("deepseek/r1".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: session_id,
+            project_id,
+            title: Some("Effort".into()),
+            cwd: None,
+            model: Some("deepseek/r1".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.composer_hovered = true;
+                view.providers = ProviderSettings {
+                    default: Some("deepseek/r1".into()),
+                    providers: vec![ProviderOption {
+                        plan_account: None,
+                        id: "deepseek".into(),
+                        kind: "deepseek".into(),
+                        base_url: "https://api.deepseek.com/v1".into(),
+                        api_key_env: "DEEPSEEK_API_KEY".into(),
+                        models: vec![ProviderModelInfo {
+                            display_name: Some("R1".into()),
+                            id: "r1".into(),
+                            protocol: Some("chat".into()),
+                            context_window: 128_000,
+                            max_output: 8192,
+                            capabilities: Capabilities {
+                                reasoning: Capability::Supported {
+                                    source: Source::Catalog,
+                                    value: Reasoning::Effort {
+                                        levels: Efforts::List(vec![
+                                            ReasoningEffort::Low,
+                                            ReasoningEffort::Medium,
+                                            ReasoningEffort::High,
+                                        ]),
+                                        default: Some(ReasoningEffort::Medium),
+                                    },
+                                },
+                                ..Default::default()
+                            },
+                            custom: false,
+                            default_context_window: 128_000,
+                            default_max_output: 8192,
+                            detected_capabilities: Default::default(),
+                        }],
+                        has_key: true,
+                        selected: true,
+                        current_model: "r1".into(),
+                        custom: false,
+                        editable: false,
+                        require_api_key: true,
+                        has_stored_key: true,
+                        key_from_env: false,
+                        supports_discovery: false,
+                    }],
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            while commands.try_recv().is_ok() {}
+            window.click("effort", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("effort-slider-panel").is_some());
+
+            // Choices: 0=Default, 1=Low, 2=Medium, 3=High
+            window.click(("effort-stop", 3usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).owner_config.model.thinking.get("deepseek").and_then(|m| m.get("r1")).copied(),
+                Some(ThinkingMode::Effort(ReasoningEffort::High))
+            );
+            let saved = std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|cmd| matches!(cmd, UiCmd::SaveConfig { dismiss: false, .. }));
+            assert!(saved);
         });
     }
 }

@@ -1,12 +1,10 @@
 //! Pure owner-setting updates and tab layout used by the settings page.
 
-use kith_protocol::ids::ProjectId;
-use kith_protocol::model::Project;
 use kith_protocol::owner::{OwnerConfig, SandboxNetwork};
 use kith_protocol::permission::PermissionMode;
 
-/// Settings tabs. All tabs but `Projects` hold owner-wide settings; `Projects` holds the
-/// per-project settings of one picked project.
+/// Settings tabs. All tabs but `Projects` hold owner-wide settings; `Projects` lists registered
+/// projects and opens per-project settings on demand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 pub(super) enum SettingsTab {
@@ -39,22 +37,6 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::About, "settings-tab-about"),
 ];
 
-/// Project the Projects tab shows: the requested one, else the current session's, else the most
-/// recently used. Ids that are not registered projects are skipped.
-#[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
-pub(super) fn settings_project(
-    projects: &[Project],
-    requested: Option<&ProjectId>,
-    current: Option<&ProjectId>,
-) -> Option<ProjectId> {
-    [requested, current]
-        .into_iter()
-        .flatten()
-        .find(|id| projects.iter().any(|project| &project.id == *id))
-        .cloned()
-        .or_else(|| projects.iter().max_by_key(|project| project.last_used_at).map(|project| project.id.clone()))
-}
-
 /// Apply the settings page fields without dropping the rest of the owner configuration.
 #[cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 pub(super) fn updated_config(
@@ -76,20 +58,6 @@ mod tests {
     use super::*;
     use kith_protocol::owner::{ModelPrefs, OwnerPermissions};
 
-    fn project(id: &str, last_used_at: i64) -> Project {
-        Project {
-            id: ProjectId::new(id),
-            root_path: format!("/code/{id}"),
-            name: id.into(),
-            default_work_mode: Default::default(),
-            sandbox: None,
-            memory_enabled: true,
-            use_global_memory: None,
-            created_at: 0,
-            last_used_at,
-        }
-    }
-
     #[test]
     fn projects_tab_sits_after_memory_and_tab_keys_are_unique() {
         let tabs: Vec<_> = SETTINGS_TABS.iter().map(|(tab, _)| *tab).collect();
@@ -100,20 +68,6 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS_TABS.len());
-    }
-
-    #[test]
-    fn projects_tab_picks_requested_then_current_then_most_recent() {
-        let projects = vec![project("a", 10), project("b", 30), project("c", 20)];
-        let a = ProjectId::new("a");
-        let c = ProjectId::new("c");
-        let missing = ProjectId::new("gone");
-        assert_eq!(settings_project(&projects, Some(&a), Some(&c)), Some(a.clone()));
-        assert_eq!(settings_project(&projects, None, Some(&c)), Some(c.clone()));
-        assert_eq!(settings_project(&projects, Some(&missing), Some(&c)), Some(c));
-        assert_eq!(settings_project(&projects, None, Some(&missing)), Some(ProjectId::new("b")));
-        assert_eq!(settings_project(&projects, None, None), Some(ProjectId::new("b")));
-        assert_eq!(settings_project(&[], Some(&a), None), None);
     }
 
     #[test]

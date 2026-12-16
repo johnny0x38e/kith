@@ -4,7 +4,6 @@ use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::question::QuestionForm;
-use super::settings_config::settings_project;
 use super::transcript::{self, Transcript};
 use crate::theme::tokens;
 use futures::StreamExt;
@@ -688,11 +687,11 @@ impl AppView {
             UiUpdate::Projects(projects) => {
                 (self.projects, self.inactive.projects) =
                     projects.into_iter().partition(|p| p.default_work_mode == self.workspace);
-                let current = self.current_session().map(|session| session.project_id.clone());
                 if let Some(page) = &mut self.settings
-                    && page.project_id.is_none()
+                    && let Some(selected) = page.project_id.as_ref()
+                    && !self.projects.iter().any(|project| &project.id == selected)
                 {
-                    page.project_id = settings_project(&self.projects, None, current.as_ref());
+                    page.project_id = None;
                 }
             }
             UiUpdate::Rules(rules) => self.rules = rules,

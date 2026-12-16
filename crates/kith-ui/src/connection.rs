@@ -1,7 +1,7 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, kith_home};
-use super::settings::{choice, pill, settings_card, settings_choice_button, settings_row};
+use super::settings::{choice, pill, settings_card, settings_row, settings_segmented_control};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -236,7 +236,6 @@ impl AppView {
         let kit = theme.kit();
         let current = if self.server.remote { self.server.url.clone() } else { Endpoint::default().base_url };
         let remote = form.remote;
-        let mode_label = if remote { t("server-remote") } else { t("server-local") };
         let modes = vec![
             choice(
                 t("server-local"),
@@ -267,7 +266,7 @@ impl AppView {
             &theme,
             t("settings-tab-server"),
             Some(SharedString::from(current)),
-            settings_choice_button("server-mode", mode_label, modes),
+            settings_segmented_control("server-mode", &kit, modes),
         )];
         if remote {
             rows.push(settings_row(
@@ -296,6 +295,8 @@ impl AppView {
         rows.push(
             h_flex()
                 .w_full()
+                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+                .items_center()
                 .justify_end()
                 .gap(px(tokens::SPACE_2))
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
@@ -322,6 +323,6 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        settings_card(&theme, &kit, t("settings-tab-server").into(), rows)
+        settings_card(&theme, &kit, t("settings-tab-server"), rows)
     }
 }

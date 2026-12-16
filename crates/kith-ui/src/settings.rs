@@ -2,7 +2,7 @@ use super::app::AppView;
 use super::chat::mode_key;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
-use super::settings_config::{SETTINGS_TABS, SettingsTab, settings_project, updated_config};
+use super::settings_config::{SETTINGS_TABS, SettingsTab, updated_config};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,14 +18,23 @@ use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProjectDetailTab {
+    General,
+    Memory,
+    Plugins,
+    Skills,
+}
+
 pub(super) struct SettingsPage {
     #[cfg(feature = "gpui")]
     pub(super) connection: super::connection::ConnectionForm,
     #[cfg(feature = "gpui")]
     pub(super) picker: super::remote_files::FolderPicker,
     pub(super) tab: SettingsTab,
-    /// Project shown in the Projects tab.
+    /// Project shown in the Projects tab; `None` shows the project list overview.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
+    pub(super) project_tab: ProjectDetailTab,
     pub(super) models: super::model_settings::ModelSettingsState,
     mode: PermissionMode,
     pub(super) device_label: Entity<InputState>,
@@ -75,8 +84,8 @@ impl AppView {
         self.open_settings_at(SettingsTab::General, None, window, cx);
     }
 
-    /// Open settings at `tab`. With `SettingsTab::Projects`, `project` selects the project; the project
-    /// rows in the sidebar (K-170) call this to jump straight to one project's settings.
+    /// Open settings at `tab`. With `SettingsTab::Projects`, `Some(project)` jumps straight to
+    /// that project's detail page while `None` opens the project list overview.
     pub(super) fn open_settings_at(
         &mut self,
         tab: SettingsTab,
@@ -88,17 +97,27 @@ impl AppView {
         if newly_opened {
             self.init_settings_page(window, cx);
         }
-        let current = self.current_session().map(|session| session.project_id.clone());
         if let Some(page) = &mut self.settings
-            && (project.is_some() || page.project_id.is_none())
+            && tab == SettingsTab::Projects
         {
-            let requested = project.as_ref().or(page.project_id.as_ref());
-            page.project_id = settings_project(&self.projects, requested, current.as_ref());
+            page.project_id = project.filter(|id| self.projects.iter().any(|p| &p.id == id));
+            page.project_tab = ProjectDetailTab::General;
         }
         self.select_settings_tab(tab, cx);
         if newly_opened {
             self.settings_focus.focus(window, cx);
         }
+    }
+
+    /// Switch tabs from the Settings navigation bar, returning Projects to its list overview.
+    fn switch_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.settings
+            && tab == SettingsTab::Projects
+        {
+            page.project_id = None;
+            page.project_tab = ProjectDetailTab::General;
+        }
+        self.select_settings_tab(tab, cx);
     }
 
     /// Switch tabs and load what the new tab lists.
@@ -134,8 +153,6 @@ impl AppView {
         let mode = self.owner_config.permissions.mode;
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         self.session_actions = None;
-        let current = self.current_session().map(|session| session.project_id.clone());
-        let project_id = settings_project(&self.projects, None, current.as_ref());
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
@@ -143,7 +160,8 @@ impl AppView {
             #[cfg(feature = "gpui")]
             picker: super::remote_files::FolderPicker::new(window, cx),
             tab: SettingsTab::General,
-            project_id,
+            project_id: None,
+            project_tab: ProjectDetailTab::General,
             models,
             mode,
             device_label,
@@ -276,7 +294,7 @@ impl AppView {
             .iter()
             .copied()
             .map(|(tab, key)| {
-                choice(t(key), page.tab == tab, cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx)))
+                choice(t(key), page.tab == tab, cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)))
             })
             .collect();
         let cards = self.settings_cards(page, &theme, &kit, cx);
@@ -405,7 +423,7 @@ impl AppView {
                                             })
                                         })
                                         .child(t(key))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx)))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)))
                                         .into_any_element()
                                 })),
                         ),
@@ -464,7 +482,7 @@ impl AppView {
                     theme,
                     kit,
                     t("settings-memory-pending"),
-                    vec![self.pending_memory_rows(cx).into_any_element()],
+                    self.pending_memory_rows(theme, cx),
                 ));
                 cards
             }
@@ -577,11 +595,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let saved_locale = self.owner_config.locale.clone();
-        let language_label = match saved_locale.as_deref() {
-            None => t("settings-language-system"),
-            Some("zh-CN") => "简体中文".into(),
-            Some(_) => "English".into(),
-        };
         let languages = vec![
             choice(
                 t("settings-language-system"),
@@ -600,11 +613,6 @@ impl AppView {
             ),
         ];
         let color = self.owner_config.color_mode;
-        let color_label = match color {
-            kith_protocol::owner::ColorMode::System => t("settings-color-system"),
-            kith_protocol::owner::ColorMode::Light => t("settings-color-light"),
-            kith_protocol::owner::ColorMode::Dark => t("settings-color-dark"),
-        };
         let colors = vec![
             choice(
                 t("settings-color-system"),
@@ -653,10 +661,6 @@ impl AppView {
             })
             .collect();
         let width = self.owner_config.conversation_width;
-        let width_label = match width {
-            ConversationWidth::Standard => t("settings-conversation-standard"),
-            ConversationWidth::Full => t("settings-conversation-full"),
-        };
         let widths = vec![
             choice(
                 t("settings-conversation-standard"),
@@ -713,13 +717,13 @@ impl AppView {
                     theme,
                     t("settings-language"),
                     None,
-                    settings_choice_button("setting-language", language_label, languages),
+                    settings_segmented_control("setting-language", kit, languages),
                 ),
                 settings_row(
                     theme,
                     t("settings-color"),
                     None,
-                    settings_choice_button("setting-color", color_label, colors),
+                    settings_segmented_control("setting-color", kit, colors),
                 ),
                 settings_row(
                     theme,
@@ -744,13 +748,13 @@ impl AppView {
                     theme,
                     t("settings-preview-layout"),
                     Some(t("settings-preview-hint")),
-                    settings_choice_button("setting-preview", layout_label(layout), layouts),
+                    settings_segmented_control("setting-preview", kit, layouts),
                 ),
                 settings_row(
                     theme,
                     t("settings-conversation-width"),
                     Some(t("settings-conversation-width-hint")),
-                    settings_choice_button("setting-width", width_label, widths),
+                    settings_segmented_control("setting-width", kit, widths),
                 ),
                 settings_row(
                     theme,
@@ -811,10 +815,6 @@ impl AppView {
                 )
             })
             .collect();
-        let network_label = match page.sandbox_network {
-            SandboxNetwork::Restricted => t("settings-sandbox-network-restricted"),
-            SandboxNetwork::Enabled => t("settings-sandbox-network-enabled"),
-        };
         let networks = vec![
             choice(
                 t("settings-sandbox-network-restricted"),
@@ -859,12 +859,14 @@ impl AppView {
                 theme,
                 t("settings-sandbox-network"),
                 None,
-                settings_choice_button("setting-sandbox-network", network_label, networks),
+                settings_segmented_control("setting-sandbox-network", kit, networks),
             ),
         ];
         permission_rows.push(
             h_flex()
                 .w_full()
+                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+                .items_center()
                 .justify_end()
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
                 .child(
@@ -907,14 +909,7 @@ impl AppView {
         }
         let mut rule_rows = Vec::new();
         if self.rules.is_empty() {
-            rule_rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-rules-empty"))
-                    .into_any_element(),
-            );
+            rule_rows.push(settings_empty_row(theme, t("settings-rules-empty")));
         }
         for (index, rule) in self.rules.iter().enumerate() {
             let id = rule.id.clone();
@@ -938,16 +933,24 @@ impl AppView {
         cards
     }
 
-    fn pending_memory_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let mut column = v_flex()
-            .gap(px(tokens::SPACE_2))
-            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("settings-memory-hint")));
+    fn pending_memory_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
         if let Some(error) = &self.memory_error {
-            column = column.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
+                    .items_center()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.danger_foreground)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
         }
         if self.pending_memories.is_empty() {
-            column = column.child(div().text_ui().child(t("memory-pending-empty")));
+            rows.push(settings_empty_row(theme, t("memory-pending-empty")));
+            return rows;
         }
         for (index, memory) in self.pending_memories.iter().enumerate() {
             let id = memory.id.clone();
@@ -958,12 +961,10 @@ impl AppView {
                 kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
             };
             let mut card = v_flex()
-                .gap(px(tokens::SPACE_1))
-                .rounded(px(tokens::RADIUS_MD))
-                .border_1()
-                .border_color(theme.border)
-                .p(px(tokens::SPACE_2))
-                .child(div().text_ui_small().text_color(theme.muted_foreground).child(scope));
+                .w_full()
+                .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                .gap(px(tokens::SPACE_1_5))
+                .child(div().text_caption().text_color(theme.muted_foreground).child(scope));
             if editing {
                 let save_id = id.clone();
                 card = card.child(Input::new(&self.memory_edit)).child(
@@ -1026,9 +1027,9 @@ impl AppView {
                         )),
                 );
             }
-            column = column.child(card);
+            rows.push(card.into_any_element());
         }
-        column
+        rows
     }
 
     fn memory_cards(
@@ -1048,21 +1049,14 @@ impl AppView {
             rows.push(settings_row(
                 theme,
                 t("settings-memory-global"),
-                Some(t("settings-memory-project-hint")),
+                None,
                 settings_switch("setting-global-memory", self.owner_config.memory.global, cx, |this, value, _, cx| {
                     this.set_global_memory(value, cx);
                 }),
             ));
         }
         if self.listed_memories.is_empty() {
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-memory-empty"))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t("settings-memory-empty")));
         }
         for (index, item) in self.listed_memories.iter().enumerate() {
             let id = item.id.clone();
@@ -1116,14 +1110,7 @@ impl AppView {
             rows.push(div().py(px(tokens::SPACE_2)).text_ui_small().child(message.clone()).into_any_element());
         }
         if self.devices.is_empty() {
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-devices-empty"))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t("settings-devices-empty")));
         }
         for (index, device) in self.devices.iter().enumerate() {
             let id = device.id.clone();
@@ -1231,11 +1218,7 @@ impl AppView {
                         )
                     })
                     .collect();
-                control = control.child(settings_choice_button(
-                    ("plugin-project", index),
-                    status_label(plugin.project),
-                    choices,
-                ));
+                control = control.child(settings_segmented_control(format!("plugin-project-{index}"), kit, choices));
             } else if !plugin.project_only {
                 let choices = TOGGLES
                     .into_iter()
@@ -1263,11 +1246,7 @@ impl AppView {
                         )
                     })
                     .collect();
-                control = control.child(settings_choice_button(
-                    ("plugin-global", index),
-                    status_label(plugin.global),
-                    choices,
-                ));
+                control = control.child(settings_segmented_control(format!("plugin-global-{index}"), kit, choices));
             }
             rows.push(settings_row(
                 theme,
@@ -1284,14 +1263,7 @@ impl AppView {
             ));
         }
         if rows.is_empty() {
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-plugins-empty"))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t("settings-plugins-empty")));
         }
         vec![settings_card(theme, kit, t("settings-plugins"), rows)]
     }
@@ -1303,145 +1275,313 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if self.projects.is_empty() {
-            return vec![settings_card(
-                theme,
-                kit,
-                t("settings-tab-projects"),
-                vec![
-                    div()
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .text_ui()
-                        .text_color(theme.muted_foreground)
-                        .child(t("settings-project-empty"))
-                        .into_any_element(),
-                ],
-            )];
-        }
-        let project_choices: Vec<SettingsChoice> = self
-            .projects
-            .iter()
-            .enumerate()
-            .map(|(_index, project)| {
-                let id = project.id.clone();
-                let selected = page.project_id.as_ref() == Some(&project.id);
-                choice(
-                    project.name.clone(),
-                    selected,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.project_id = Some(id.clone());
-                        }
-                        this.refresh_project_settings();
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
-        let mut current_label = t("settings-project-pick");
-        if let Some(id) = page.project_id.as_ref()
-            && let Some(project) = self.projects.iter().find(|project| &project.id == id)
+        if let Some(project_id) = page.project_id.as_ref()
+            && let Some(project) = self.projects.iter().find(|project| &project.id == project_id)
         {
-            current_label = project.name.clone().into();
+            return self.project_detail_cards(project, page.project_tab, theme, kit, cx);
         }
-        let mut rows = vec![settings_row(
-            theme,
-            t("settings-project-selected"),
-            page.project_id
-                .as_ref()
-                .and_then(|id| self.projects.iter().find(|project| &project.id == id))
-                .map(|project| SharedString::from(project.root_path.clone())),
-            settings_choice_button("setting-project", current_label, project_choices),
-        )];
-        let Some(project_id) = page.project_id.clone() else {
-            return vec![settings_card(theme, kit, t("settings-tab-projects"), rows)];
-        };
-        let Some(project) = self.projects.iter().find(|project| project.id == project_id) else {
-            return vec![settings_card(theme, kit, t("settings-tab-projects"), rows)];
-        };
-        let session_here = self.current_session().filter(|session| session.project_id == project_id).cloned();
-        let sandbox_choices = TOGGLES
-            .into_iter()
-            .map(|(value, key)| {
+        self.project_overview_cards(page, theme, kit, cx)
+    }
+
+    fn project_overview_cards(
+        &self,
+        #[cfg_attr(not(feature = "gpui"), allow(unused_variables))] page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        if self.projects.is_empty() {
+            rows.push(settings_empty_row(theme, t("settings-project-empty")));
+        } else {
+            for (index, project) in self.projects.iter().enumerate() {
                 let id = project.id.clone();
-                choice(
-                    t(key),
-                    project.sandbox == value,
-                    cx.listener(move |this, _, _, cx| {
-                        if this
-                            .cmd_tx
-                            .unbounded_send(UiCmd::SetProjectSandbox { project: id.clone(), enabled: value })
-                            .is_err()
-                        {
-                            this.link = t("settings-link-closed").to_string();
+                let summary = project_status_summary(project);
+                let badge = div()
+                    .px(px(tokens::SPACE_2))
+                    .py(px(1.))
+                    .rounded_full()
+                    .bg(kit.layer_02)
+                    .text_caption()
+                    .text_color(theme.muted_foreground)
+                    .child(work_mode_label(project.default_work_mode));
+                rows.push(
+                    h_flex()
+                        .id(("project-row", index))
+                        .test_support()
+                        .w_full()
+                        .min_h(px(tokens::SETTINGS_ROW_TALL_HEIGHT))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_3))
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.project_id = Some(id.clone());
+                                page.project_tab = ProjectDetailTab::General;
+                            }
+                            this.refresh_project_settings();
                             cx.notify();
-                        }
-                    }),
-                )
-            })
-            .collect();
-        rows.push(settings_row(
-            theme,
-            t("settings-sandbox-project"),
-            None,
-            settings_choice_button("setting-project-sandbox", status_label(project.sandbox), sandbox_choices),
-        ));
-        rows.push(settings_row(
-            theme,
-            t("settings-memory-project"),
-            None,
-            settings_switch("setting-project-memory", project.memory_enabled, cx, {
-                let id = project.id.clone();
-                move |this, value, _, cx| {
-                    if this
-                        .cmd_tx
-                        .unbounded_send(UiCmd::SetProjectMemory { project: id.clone(), enabled: value })
-                        .is_err()
-                    {
-                        this.link = t("settings-link-closed").to_string();
-                        cx.notify();
-                    }
-                }
-            }),
-        ));
-        let use_choices = TOGGLES
-            .into_iter()
-            .map(|(value, key)| {
-                let id = project.id.clone();
-                choice(
-                    t(key),
-                    project.use_global_memory == value,
-                    cx.listener(move |this, _, _, cx| {
-                        let setting = match value {
-                            None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
-                            Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
-                            Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
-                        };
-                        if this
-                            .cmd_tx
-                            .unbounded_send(UiCmd::SetProjectUseGlobal { project: id.clone(), setting })
-                            .is_err()
-                        {
-                            this.link = t("settings-link-closed").to_string();
-                            cx.notify();
-                        }
-                    }),
-                )
-            })
-            .collect();
-        rows.push(settings_row(
-            theme,
-            t("settings-memory-use-global"),
-            None,
-            settings_choice_button("setting-project-use-global", status_label(project.use_global_memory), use_choices),
-        ));
-        let mut cards = vec![settings_card(theme, kit, t("settings-tab-projects"), rows)];
-        cards.extend(self.memory_cards(Some(project_id.clone()), theme, kit, cx));
-        cards.extend(self.plugin_cards(Some(project_id.clone()), theme, kit, cx));
-        cards.push(self.skill_card(session_here.is_some(), theme, kit));
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(tokens::SPACE_3))
+                                .child(
+                                    Icon::new(IconName::FolderClosed)
+                                        .size(px(tokens::ICON_SIZE_SMALL))
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(tokens::SPACE_2))
+                                                .child(div().text_ui_medium().truncate().child(project.name.clone()))
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_caption()
+                                                .text_color(kit.text_faint)
+                                                .truncate()
+                                                .child(project.root_path.clone()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2))
+                                .child(div().text_caption().text_color(kit.text_faint).child(summary))
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(tokens::ICON_SIZE_SMALL))
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let list_card = settings_card(theme, kit, t("settings-tab-projects"), rows);
         #[cfg(feature = "gpui")]
         if self.server.remote {
-            cards.insert(0, self.folder_panel(&page.picker, cx));
+            let folder_card = div()
+                .w_full()
+                .max_w(px(tokens::SETTINGS_CARD_WIDTH))
+                .rounded(px(tokens::SETTINGS_CARD_RADIUS))
+                .border_1()
+                .border_color(theme.border)
+                .bg(kit.layer_01)
+                .p(px(tokens::SETTINGS_CARD_PAD_X))
+                .child(self.folder_panel(&page.picker, cx))
+                .into_any_element();
+            return vec![folder_card, list_card];
+        }
+        vec![list_card]
+    }
+
+    fn project_detail_cards(
+        &self,
+        project: &kith_protocol::model::Project,
+        active_tab: ProjectDetailTab,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let project_id = project.id.clone();
+        let session_here = self.current_session().filter(|session| session.project_id == project_id).cloned();
+        let memory_count = self.listed_memories.len();
+        let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != "memory").count();
+        let skill_count = if session_here.is_some() { self.extensions.skills.len() } else { 0 };
+        let badge = div()
+            .px(px(tokens::SPACE_2))
+            .py(px(1.))
+            .rounded_full()
+            .bg(kit.layer_02)
+            .text_caption()
+            .text_color(theme.muted_foreground)
+            .child(work_mode_label(project.default_work_mode));
+
+        let tab_label = |label: SharedString, count: usize| -> SharedString {
+            if count > 0 { format!("{label} · {count}").into() } else { label }
+        };
+        let detail_tabs = [
+            (ProjectDetailTab::General, t("settings-tab-general")),
+            (ProjectDetailTab::Memory, tab_label(t("settings-tab-memory"), memory_count)),
+            (ProjectDetailTab::Plugins, tab_label(t("settings-tab-plugins"), plugin_count)),
+            (ProjectDetailTab::Skills, tab_label(t("settings-skills"), skill_count)),
+        ];
+        let mut tab_strip = h_flex().p(px(2.)).rounded_full().bg(kit.layer_02).gap(px(2.));
+        for (tab, label) in detail_tabs {
+            let selected = active_tab == tab;
+            tab_strip = tab_strip.child(
+                pill(Button::new(("project-tab", tab as usize)))
+                    .ghost()
+                    .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                    .toggled(selected)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.project_tab = tab;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let header = v_flex()
+            .w_full()
+            .max_w(px(tokens::SETTINGS_CARD_WIDTH))
+            .gap(px(tokens::SPACE_2))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(tokens::SPACE_1))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(tokens::SPACE_3))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_2))
+                                    .child(
+                                        pill(Button::new("projects-back-overview"))
+                                            .ghost()
+                                            .icon(IconName::ChevronLeft)
+                                            .label(t("settings-tab-projects"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(page) = &mut this.settings {
+                                                    page.project_id = None;
+                                                    page.project_tab = ProjectDetailTab::General;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                                    .child(div().text_ui_medium().truncate().child(project.name.clone())),
+                            )
+                            .child(badge),
+                    )
+                    .child(
+                        div()
+                            .px(px(tokens::SPACE_2))
+                            .text_caption()
+                            .text_color(kit.text_faint)
+                            .truncate()
+                            .child(project.root_path.clone()),
+                    ),
+            )
+            .child(h_flex().w_full().child(tab_strip))
+            .into_any_element();
+
+        let mut cards = vec![header];
+        match active_tab {
+            ProjectDetailTab::General => {
+                let sandbox_choices = TOGGLES
+                    .into_iter()
+                    .map(|(value, key)| {
+                        let id = project.id.clone();
+                        choice(
+                            t(key),
+                            project.sandbox == value,
+                            cx.listener(move |this, _, _, cx| {
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::SetProjectSandbox { project: id.clone(), enabled: value })
+                                    .is_err()
+                                {
+                                    this.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    })
+                    .collect();
+                let use_choices = TOGGLES
+                    .into_iter()
+                    .map(|(value, key)| {
+                        let id = project.id.clone();
+                        choice(
+                            t(key),
+                            project.use_global_memory == value,
+                            cx.listener(move |this, _, _, cx| {
+                                let setting = match value {
+                                    None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
+                                    Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
+                                    Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
+                                };
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::SetProjectUseGlobal { project: id.clone(), setting })
+                                    .is_err()
+                                {
+                                    this.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    })
+                    .collect();
+
+                let rows = vec![
+                    settings_row(
+                        theme,
+                        t("settings-sandbox-project"),
+                        None,
+                        settings_segmented_control("setting-project-sandbox", kit, sandbox_choices),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-memory-project"),
+                        None,
+                        settings_switch("setting-project-memory", project.memory_enabled, cx, {
+                            let id = project.id.clone();
+                            move |this, value, _, cx| {
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::SetProjectMemory { project: id.clone(), enabled: value })
+                                    .is_err()
+                                {
+                                    this.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            }
+                        }),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-memory-use-global"),
+                        None,
+                        settings_segmented_control("setting-project-use-global", kit, use_choices),
+                    ),
+                ];
+                cards.push(settings_card(theme, kit, t("settings-tab-general"), rows));
+            }
+            ProjectDetailTab::Memory => {
+                cards.extend(self.memory_cards(Some(project_id), theme, kit, cx));
+            }
+            ProjectDetailTab::Plugins => {
+                cards.extend(self.plugin_cards(Some(project_id), theme, kit, cx));
+            }
+            ProjectDetailTab::Skills => {
+                cards.push(self.skill_card(session_here.is_some(), theme, kit));
+            }
         }
         cards
     }
@@ -1449,23 +1589,9 @@ impl AppView {
     fn skill_card(&self, session_here: bool, theme: &Theme, kit: &KithTokens) -> AnyElement {
         let mut rows = Vec::new();
         if !session_here {
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-skills-open-session"))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t("settings-skills-open-session")));
         } else if self.extensions.skills.is_empty() {
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t("settings-skills-empty"))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t("settings-skills-empty")));
         } else {
             for skill in &self.extensions.skills {
                 let scope = match skill.scope {
@@ -1508,6 +1634,27 @@ pub(super) fn pill(button: Button) -> Button {
         .rounded(px(tokens::RADIUS_PILL))
 }
 
+pub(super) fn settings_segmented_control(
+    id: impl Into<SharedString>,
+    kit: &KithTokens,
+    choices: Vec<SettingsChoice>,
+) -> AnyElement {
+    let base: SharedString = id.into();
+    let mut strip = h_flex().id(base.clone()).test_support().p(px(2.)).rounded_full().bg(kit.layer_02).gap(px(2.));
+    for (index, (label, selected, handler)) in choices.into_iter().enumerate() {
+        let item_id: ElementId = SharedString::from(format!("{base}-{index}")).into();
+        strip = strip.child(
+            pill(Button::new(item_id))
+                .ghost()
+                .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
+                .toggled(selected)
+                .label(label)
+                .on_click(move |event, window, cx| handler(event, window, cx)),
+        );
+    }
+    strip.into_any_element()
+}
+
 pub(super) fn settings_choice_button(
     id: impl Into<ElementId>,
     current: impl Into<SharedString>,
@@ -1522,7 +1669,7 @@ pub(super) fn settings_choice_button(
         .rounded(px(tokens::RADIUS_PILL))
         .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui_small().child(current.into()))
         .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
-        .dropdown_menu(move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let mut menu = menu;
             for (label, selected, handler) in &choices {
                 let label = label.clone();
@@ -1576,11 +1723,12 @@ pub(super) fn settings_card_with_header(
         .child(
             h_flex()
                 .w_full()
+                .min_h(px(tokens::SETTINGS_CARD_HEADER_HEIGHT))
                 .items_center()
                 .justify_between()
                 .gap(px(tokens::SPACE_3))
                 .px(px(tokens::SETTINGS_CARD_PAD_X))
-                .py(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_2))
                 .border_b_1()
                 .border_color(kit.border_muted)
                 .child(
@@ -1603,6 +1751,18 @@ pub(super) fn settings_card_with_header(
     card.into_any_element()
 }
 
+pub(super) fn settings_empty_row(theme: &Theme, text: SharedString) -> AnyElement {
+    h_flex()
+        .w_full()
+        .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
+        .items_center()
+        .py(px(tokens::SPACE_2))
+        .text_ui_small()
+        .text_color(theme.muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
 pub(super) fn settings_row(
     theme: &Theme,
     title: impl Into<SharedString>,
@@ -1610,8 +1770,10 @@ pub(super) fn settings_row(
     control: AnyElement,
 ) -> AnyElement {
     let faint = theme.kit().text_faint;
+    let min_height = if description.is_some() { tokens::SETTINGS_ROW_TALL_HEIGHT } else { tokens::SETTINGS_ROW_HEIGHT };
     h_flex()
         .w_full()
+        .min_h(px(min_height))
         .items_center()
         .justify_between()
         .gap(px(tokens::SPACE_4))
@@ -1667,6 +1829,25 @@ fn status_label(value: Option<bool>) -> SharedString {
         Some(false) => t("settings-plugin-off"),
         None => t("settings-plugin-inherit"),
     }
+}
+
+fn work_mode_label(mode: kith_protocol::work_mode::WorkMode) -> SharedString {
+    match mode {
+        kith_protocol::work_mode::WorkMode::Coding => t("work-mode-coding"),
+        kith_protocol::work_mode::WorkMode::Office => t("work-mode-office"),
+    }
+}
+
+fn project_status_summary(project: &kith_protocol::model::Project) -> SharedString {
+    let sandbox = status_label(project.sandbox);
+    let memory = if project.memory_enabled { t("settings-memory-on") } else { t("settings-memory-off") };
+    t_args(
+        "settings-project-summary",
+        &[
+            ("sandbox", kith_i18n::FluentValue::from(sandbox.as_ref())),
+            ("memory", kith_i18n::FluentValue::from(memory.as_ref())),
+        ],
+    )
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
@@ -1835,6 +2016,98 @@ mod tests {
             window.press("escape", cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn projects_tab_navigates_between_overview_and_detail(cx: &mut TestAppContext) {
+        use kith_protocol::ids::ProjectId;
+        use kith_protocol::model::Project;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        let alpha = Project {
+            id: ProjectId::new("p-alpha"),
+            root_path: "/code/alpha".into(),
+            name: "Alpha".into(),
+            default_work_mode: Default::default(),
+            sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
+            created_at: 0,
+            last_used_at: 10,
+        };
+        let beta = Project {
+            id: ProjectId::new("p-beta"),
+            root_path: "/code/beta".into(),
+            name: "Beta".into(),
+            default_work_mode: Default::default(),
+            sandbox: Some(false),
+            memory_enabled: false,
+            use_global_memory: Some(true),
+            created_at: 0,
+            last_used_at: 20,
+        };
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.projects = vec![alpha.clone(), beta.clone()];
+                view.open_settings_at(SettingsTab::Projects, None, window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), None);
+            assert!(window.try_find(("project-row", 0usize)).is_some());
+            assert!(window.try_find(("project-row", 1usize)).is_some());
+            assert!(window.try_find("projects-back-overview").is_none());
+
+            while cmd_rx.try_recv().is_ok() {}
+            window.click(("project-row", 1usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), Some(beta.id.clone()));
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.project_tab), Some(super::ProjectDetailTab::General));
+            assert!(window.try_find("projects-back-overview").is_some());
+            assert!(window.try_find("setting-project-sandbox").is_some());
+            let refreshed = std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(
+                |cmd| matches!(cmd, crate::live::UiCmd::RefreshPlugins { project: Some(id), .. } if id == beta.id),
+            );
+            assert!(refreshed);
+
+            // Switch horizontal detail tabs inside the project.
+            window.click(("project-tab", super::ProjectDetailTab::Memory as usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.project_tab), Some(super::ProjectDetailTab::Memory));
+            assert!(window.try_find("setting-project-sandbox").is_none());
+
+            window.click(("project-tab", super::ProjectDetailTab::Skills as usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.project_tab), Some(super::ProjectDetailTab::Skills));
+
+            window.click("projects-back-overview", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), None);
+            assert_eq!(app.read(cx).settings.as_ref().map(|p| p.project_tab), Some(super::ProjectDetailTab::General));
+            assert!(window.try_find(("project-row", 0usize)).is_some());
+
+            // Opening directly from a sidebar project jumps straight into its detail page.
+            app.update(cx, |view, cx| {
+                view.open_settings_at(SettingsTab::Projects, Some(alpha.id.clone()), window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), Some(alpha.id.clone()));
+            assert!(window.try_find("projects-back-overview").is_some());
+
+            // Clicking the Projects nav item returns to the overview list.
+            window.click(("settings-nav", SettingsTab::Projects as usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), None);
         });
     }
 }

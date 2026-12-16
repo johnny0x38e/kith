@@ -34,11 +34,15 @@ mod live;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod main_tabs;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod model_picker;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod model_settings;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod prompt_cards;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod provider_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod question;
 #[cfg(feature = "gpui")]
@@ -100,7 +104,7 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 }
 
 #[cfg(feature = "gpui")]
-gpui_kit::assets::icon_assets!(KithExtraIcons, [MessageSquare]);
+gpui_kit::assets::icon_assets!(KithExtraIcons, [Brain, Layers, MessageSquare]);
 
 #[cfg(feature = "gpui")]
 pub(crate) struct KithAssets;
@@ -208,6 +212,8 @@ mod asset_tests {
     #[test]
     fn session_icon_and_default_icons_are_bundled() {
         let assets = super::KithAssets;
+        assert!(assets.load("icons/brain.svg").unwrap().is_some());
+        assert!(assets.load("icons/layers.svg").unwrap().is_some());
         assert!(assets.load("icons/message-square.svg").unwrap().is_some());
         assert!(assets.load("icons/settings.svg").unwrap().is_some());
         assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/message-square.svg"));

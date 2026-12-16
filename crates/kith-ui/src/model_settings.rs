@@ -1,16 +1,17 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
+use super::model_picker::ModelPickerPopover;
+use super::provider_icon::provider_icon;
 use super::settings::{
-    choice, pill, provider_name, settings_card, settings_card_with_header, settings_choice_button, settings_row,
-    settings_switch,
+    choice, pill, provider_name, settings_card, settings_card_with_header, settings_choice_button, settings_empty_row,
+    settings_row, settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTokens, tokens};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,7 +19,6 @@ use kith_protocol::provider::{
     ProviderModelInfo, ProviderOption, SaveProviderRequest, is_valid_model_id, is_valid_provider_id,
 };
 use kith_protocol::reasoning::{Capability, Efforts, ModelOptions, Reasoning, ReasoningEffort, ReasoningOverride};
-use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModelFilter {
@@ -230,18 +230,21 @@ fn reasoning_choice_label(kind: ReasoningKindChoice, detected: &Capability<Reaso
     }
 }
 
-fn model_row_summary(item: &ProviderModelInfo) -> String {
-    let mut parts = Vec::new();
-    if item.context_window > 0 {
-        parts.push(format!("{}k ctx", item.context_window / 1000));
+fn protocol_short_label(protocol: &str) -> &str {
+    match protocol {
+        "chat" => "Chat Completions",
+        "messages" => "Messages",
+        "responses" => "Responses",
+        other => other,
     }
-    if let Some(proto) = item.protocol.as_deref() {
-        parts.push(proto.to_string());
+}
+
+fn format_context_window(tokens: u32) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else {
+        format!("{}k", tokens / 1_000)
     }
-    if matches!(&item.capabilities.reasoning, Capability::Supported { .. }) {
-        parts.push(t("model-thinking").to_string());
-    }
-    parts.join(" · ")
 }
 
 fn format_model_spec_label(providers: &[ProviderOption], spec: &str) -> SharedString {
@@ -320,76 +323,44 @@ impl AppView {
         )]
     }
 
-    fn open_settings_model_picker(&mut self, for_classifier: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn settings_model_picker(
+        &self,
+        id: &'static str,
+        label: SharedString,
+        for_classifier: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let current = if for_classifier {
-            self.owner_config.model.classifier_model.clone()
+            self.owner_config.model.classifier_model.as_deref()
         } else {
-            self.owner_config.model.default.clone().or_else(|| self.providers.default.clone())
+            self.owner_config.model.default.as_deref().or(self.providers.default.as_deref())
         };
-        let prefs = &self.owner_config.model;
-        let mut groups = Vec::new();
-        let mut targets: Vec<Vec<Option<String>>> = Vec::new();
-        if for_classifier {
-            groups.push(
-                CommandGroup::new()
-                    .label(t("model-default"))
-                    .items(vec![CommandItem::new().label(t("settings-classifier-follow")).checked(current.is_none())]),
-            );
-            targets.push(vec![None]);
-        }
-        for option in &self.providers.providers {
-            if !(option.has_key || option.plan_account.is_some()) {
-                continue;
-            }
-            let mut items = Vec::new();
-            let mut section = Vec::new();
-            for item in &option.models {
-                if !prefs.enabled(&option.id, &item.id, option.kind != "aggregator") {
-                    continue;
-                }
-                let spec = format!("{}/{}", option.id, item.id);
-                let label = item.display_name.as_ref().unwrap_or(&item.id).to_string();
-                let selected = current.as_deref() == Some(spec.as_str());
-                items.push(CommandItem::new().label(label).checked(selected));
-                section.push(Some(spec));
-            }
-            if !items.is_empty() {
-                groups.push(CommandGroup::new().label(provider_name(&option.id)).items(items));
-                targets.push(section);
-            }
-        }
-        let targets = Rc::new(targets);
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let focus = state.focus_handle(cx);
+        let groups = self.model_picker_groups(current, for_classifier);
+        let current_provider = current.and_then(|spec| spec.split_once('/').map(|(provider, _)| provider));
         let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let targets = targets.clone();
-            let view = view.clone();
-            let mut command = Command::new(&state)
-                .placeholder(t("model-search"))
-                .aria_label(t("settings-model-picker"))
-                .empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("model-empty")));
-            for group in groups.clone() {
-                command = command.group(group);
-            }
-            let command = command.on_confirm(move |path, window, cx| {
-                let Some(chosen) = targets.get(path.section).and_then(|s| s.get(path.row)).cloned() else {
-                    return;
-                };
-                let _ = view.update(cx, |view, cx| {
-                    if for_classifier {
-                        view.owner_config.model.classifier_model = chosen;
-                    } else {
-                        view.owner_config.model.default = chosen;
-                    }
-                    view.save_owner_config(false, cx);
-                    cx.notify();
-                });
-                window.close_dialog(cx);
+        let trigger = Button::new(id)
+            .outline()
+            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+            .pl(px(tokens::SPACE_3))
+            .pr(px(tokens::SPACE_2))
+            .gap(px(tokens::SPACE_1_5))
+            .rounded(px(tokens::RADIUS_PILL))
+            .when_some(current_provider, |btn, pid| btn.child(provider_icon(pid, 14.)))
+            .child(div().text_ui_small().child(label))
+            .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)));
+        ModelPickerPopover::new(id, Anchor::TopRight, trigger, groups, move |chosen, _, cx| {
+            let spec = chosen.map(|(provider, model)| format!("{provider}/{model}"));
+            let _ = view.update(cx, |view, cx| {
+                if for_classifier {
+                    view.owner_config.model.classifier_model = spec;
+                } else {
+                    view.owner_config.model.default = spec;
+                }
+                view.save_owner_config(false, cx);
+                cx.notify();
             });
-            dialog.p_0().overlay_closable(true).close_button(false).child(command)
-        });
-        focus.focus(window, cx);
+        })
+        .into_any_element()
     }
 
     fn model_overview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -414,37 +385,13 @@ impl AppView {
                     theme,
                     t("settings-default-model"),
                     Some(t("settings-default-model-hint")),
-                    Button::new("pick-default-model")
-                        .outline()
-                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                        .pl(px(tokens::SPACE_3))
-                        .pr(px(tokens::SPACE_2))
-                        .gap(px(tokens::SPACE_1_5))
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .child(div().text_ui_small().child(default_label))
-                        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings_model_picker(false, window, cx);
-                        }))
-                        .into_any_element(),
+                    self.settings_model_picker("pick-default-model", default_label, false, cx),
                 ),
                 settings_row(
                     theme,
                     t("settings-classifier-model"),
                     Some(t("settings-classifier-hint")),
-                    Button::new("pick-classifier-model")
-                        .outline()
-                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                        .pl(px(tokens::SPACE_3))
-                        .pr(px(tokens::SPACE_2))
-                        .gap(px(tokens::SPACE_1_5))
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .child(div().text_ui_small().child(classifier_label))
-                        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings_model_picker(true, window, cx);
-                        }))
-                        .into_any_element(),
+                    self.settings_model_picker("pick-classifier-model", classifier_label, true, cx),
                 ),
             ],
         );
@@ -475,10 +422,11 @@ impl AppView {
                     .id(("provider-row", index))
                     .test_support()
                     .w_full()
+                    .min_h(px(tokens::SETTINGS_ROW_TALL_HEIGHT))
                     .items_center()
                     .justify_between()
                     .gap(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_3))
+                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let option = this.providers.providers.iter().find(|p| p.id == id).cloned();
@@ -500,7 +448,16 @@ impl AppView {
                             .min_w_0()
                             .items_center()
                             .gap(px(tokens::SPACE_3))
-                            .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).flex_none().rounded_full().bg(dot_color))
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .size(px(30.))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(tokens::RADIUS_LG))
+                                    .bg(kit.layer_02)
+                                    .child(provider_icon(&option.id, 16.).text_color(theme.foreground)),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -513,7 +470,19 @@ impl AppView {
                                             .child(div().text_ui_medium().child(provider_name(&option.id)))
                                             .when_some(custom_badge, |row, badge| row.child(badge)),
                                     )
-                                    .child(div().text_caption().text_color(kit.text_faint).child(status_text)),
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(tokens::SPACE_1_5))
+                                            .child(
+                                                div()
+                                                    .size(px(tokens::SIDEBAR_STATUS_DOT))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(dot_color),
+                                            )
+                                            .child(div().text_caption().text_color(kit.text_faint).child(status_text)),
+                                    ),
                             ),
                     )
                     .child(
@@ -634,6 +603,7 @@ impl AppView {
         rows.push(
             h_flex()
                 .w_full()
+                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
                 .items_center()
                 .justify_end()
                 .gap(px(tokens::SPACE_2))
@@ -743,6 +713,7 @@ impl AppView {
                             })),
                     )
                     .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                    .child(provider_icon(&option.id, 15.).text_color(theme.foreground))
                     .child(div().text_ui_medium().child(provider_name(&option.id))),
             )
             .child(
@@ -1055,6 +1026,7 @@ impl AppView {
                 rows.push(
                     h_flex()
                         .w_full()
+                        .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
                         .items_center()
                         .justify_between()
                         .gap(px(tokens::SPACE_2))
@@ -1316,11 +1288,14 @@ impl AppView {
             let is_editing =
                 state.editing_model.as_ref().is_some_and(|ed| ed.provider == provider && ed.model_id == item.id);
             let label: SharedString = item.display_name.as_ref().unwrap_or(&item.id).clone().into();
-            let summary = model_row_summary(item);
+            let has_thinking = matches!(&item.capabilities.reasoning, Capability::Supported { .. });
+            let ctx_text = (item.context_window > 0).then(|| format_context_window(item.context_window));
+            let proto_text = item.protocol.as_deref().map(protocol_short_label);
             let model_id = item.id.clone();
             let item_clone = item.clone();
             let custom_badge = item.custom.then(|| {
                 div()
+                    .flex_none()
                     .px(px(tokens::SPACE_2))
                     .py(px(1.))
                     .rounded_full()
@@ -1330,34 +1305,76 @@ impl AppView {
                     .child(t("settings-provider-custom-badge"))
             });
 
+            let mut meta = h_flex().flex_none().items_center().gap(px(tokens::SPACE_2)).mr(px(tokens::SPACE_1));
+            if let Some(proto) = proto_text {
+                meta = meta.child(
+                    div()
+                        .px(px(tokens::SPACE_1_5))
+                        .py(px(1.))
+                        .rounded(px(tokens::RADIUS_SM))
+                        .bg(kit.layer_02)
+                        .text_caption()
+                        .text_color(kit.text_faint)
+                        .child(proto.to_string()),
+                );
+            }
+            if let Some(ctx_label) = ctx_text {
+                let tooltip_text = format!("{}: {ctx_label}", t("model-context"));
+                meta = meta.child(
+                    h_flex()
+                        .id(("model-ctx", index))
+                        .items_center()
+                        .gap(px(tokens::SPACE_1))
+                        .text_caption()
+                        .text_color(kit.text_faint)
+                        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::Layers)
+                                .size(px(tokens::ICON_SIZE_SMALL - 1.))
+                                .text_color(kit.text_faint),
+                        )
+                        .child(ctx_label),
+                );
+            }
+            if has_thinking {
+                let thinking_tip = t("model-thinking");
+                meta = meta.child(
+                    div()
+                        .id(("model-thinking", index))
+                        .flex()
+                        .items_center()
+                        .tooltip(move |window, cx| Tooltip::new(thinking_tip.clone()).build(window, cx))
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::Brain)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground),
+                        ),
+                );
+            }
+
             let mut row_block = v_flex().w_full().child(
                 h_flex()
                     .w_full()
+                    .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
                     .items_center()
                     .justify_between()
                     .gap(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
                     .child(
-                        v_flex()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(tokens::SPACE_2))
-                                    .child(div().text_ui_medium().child(label))
-                                    .when_some(custom_badge, |r, b| r.child(b)),
-                            )
-                            .when(!summary.is_empty(), |col| {
-                                col.child(div().text_caption().text_color(kit.text_faint).child(summary))
-                            }),
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .child(div().min_w_0().truncate().text_ui_medium().child(label))
+                            .when_some(custom_badge, |r, b| r.child(b)),
                     )
                     .child(
                         h_flex()
                             .flex_none()
                             .items_center()
                             .gap(px(tokens::SPACE_2))
+                            .child(meta)
                             .child(
                                 Button::new(("edit-model", index))
                                     .ghost()
@@ -1395,14 +1412,7 @@ impl AppView {
 
         if shown == 0 {
             let empty_key = if option.models.is_empty() { "settings-models-empty" } else { "model-empty" };
-            rows.push(
-                div()
-                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                    .text_ui()
-                    .text_color(theme.muted_foreground)
-                    .child(t(empty_key))
-                    .into_any_element(),
-            );
+            rows.push(settings_empty_row(theme, t(empty_key)));
         }
 
         settings_card_with_header(theme, kit, title, Some(header_actions.into_any_element()), rows)
@@ -1606,14 +1616,7 @@ impl AppView {
                 .items_center()
                 .justify_between()
                 .gap(px(tokens::SPACE_3))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(div().text_ui_medium().child(t("model-thinking")))
-                        .child(div().text_caption().text_color(kit.text_faint).child(t("model-thinking-hint"))),
-                )
+                .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-thinking")))
                 .child(settings_choice_button(
                     "editor-reasoning-kind",
                     reasoning_choice_label(editor.reasoning_kind, &detected.reasoning),
