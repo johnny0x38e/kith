@@ -6,9 +6,11 @@
 
 pub mod tokens;
 
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
+use gpui_kit::component::highlighter::HighlightThemeStyle;
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
 use gpui_kit::{App, Hsla, SharedString, Window, rgba};
-use kith_protocol::owner::AccentColor;
+use kith_protocol::owner::{AccentColor, EditorTheme};
+use serde::Deserialize;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -322,8 +324,81 @@ fn with_palette(base: &Rc<ThemeConfig>, palette: Option<&AccentPalette>, dark: b
     Rc::new(config)
 }
 
-/// Apply the coordinated light/dark palette for `accent` and switch to `mode`.
-pub(super) fn apply_palette(accent: AccentColor, mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
+#[derive(Deserialize, Default)]
+struct RawHighlight {
+    #[serde(rename = "editor.background", alias = "editor_background")]
+    editor_background: Option<Hsla>,
+    #[serde(rename = "editor.foreground", alias = "editor_foreground")]
+    editor_foreground: Option<Hsla>,
+    #[serde(rename = "editor.active_line.background", alias = "editor_active_line")]
+    editor_active_line: Option<Hsla>,
+    #[serde(rename = "editor.line_number", alias = "editor_line_number")]
+    editor_line_number: Option<Hsla>,
+    #[serde(rename = "editor.active_line_number", alias = "editor_active_line_number")]
+    editor_active_line_number: Option<Hsla>,
+    #[serde(rename = "editor.invisible", alias = "editor_invisible")]
+    editor_invisible: Option<Hsla>,
+}
+
+#[derive(Deserialize)]
+struct RawTheme {
+    mode: Option<ThemeMode>,
+    #[serde(default)]
+    highlight: Option<RawHighlight>,
+}
+
+#[derive(Deserialize)]
+struct RawThemeSet {
+    themes: Vec<RawTheme>,
+}
+
+/// Read a highlight style from theme JSON. gpui-kit's syntect build uses its
+/// fallback schema, which expects snake_case editor keys, while theme files use
+/// the dotted Zed keys; read those fields directly and keep `ThemeSet` for syntax.
+fn highlight_style(source: &str, mode: ThemeMode) -> Option<HighlightThemeStyle> {
+    let set: ThemeSet = serde_json::from_str(source).ok()?;
+    let mut style = set.themes.into_iter().find(|theme| theme.mode == mode)?.highlight?;
+    let raw: RawThemeSet = serde_json::from_str(source).ok()?;
+    let raw = raw.themes.into_iter().find(|theme| theme.mode == Some(mode))?.highlight.unwrap_or_default();
+    style.editor_background = raw.editor_background;
+    style.editor_foreground = raw.editor_foreground;
+    style.editor_active_line = raw.editor_active_line;
+    style.editor_line_number = raw.editor_line_number;
+    style.editor_active_line_number = raw.editor_active_line_number;
+    style.editor_invisible = raw.editor_invisible;
+    // The gutter follows the editor surface instead of using a separate band color.
+    style.editor_gutter_background = None;
+    Some(style)
+}
+
+fn editor_source(theme: EditorTheme) -> &'static str {
+    match theme {
+        EditorTheme::Kith => THEME_JSON,
+        EditorTheme::Ayu => include_str!("../assets/theme/editor/ayu.json"),
+        EditorTheme::Flexoki => include_str!("../assets/theme/editor/flexoki.json"),
+        EditorTheme::Catppuccin => include_str!("../assets/theme/editor/catppuccin.json"),
+        EditorTheme::Gruvbox => include_str!("../assets/theme/editor/gruvbox.json"),
+    }
+}
+
+fn with_highlight(base: Rc<ThemeConfig>, theme: EditorTheme, mode: ThemeMode) -> Rc<ThemeConfig> {
+    let Some(highlight) = highlight_style(editor_source(theme), mode) else {
+        return base;
+    };
+    let mut config = (*base).clone();
+    config.highlight = Some(highlight);
+    Rc::new(config)
+}
+
+/// Apply the coordinated light/dark palette for `accent`, the selected editor syntax theme,
+/// and switch to `mode`.
+pub(super) fn apply_palette(
+    accent: AccentColor,
+    editor_theme: EditorTheme,
+    mode: ThemeMode,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
     let (light_base, dark_base) = {
         let registry = ThemeRegistry::global(cx);
         (registry.themes().get(LIGHT_THEME_NAME).cloned(), registry.themes().get(DARK_THEME_NAME).cloned())
@@ -331,6 +406,8 @@ pub(super) fn apply_palette(accent: AccentColor, mode: ThemeMode, window: Option
     if let (Some(light_base), Some(dark_base)) = (light_base, dark_base) {
         let light = with_palette(&light_base, palette_for(accent, false), false);
         let dark = with_palette(&dark_base, palette_for(accent, true), true);
+        let light = with_highlight(light, editor_theme, ThemeMode::Light);
+        let dark = with_highlight(dark, editor_theme, ThemeMode::Dark);
         Theme::update(cx, |theme| {
             theme.light_theme = light;
             theme.dark_theme = dark;
@@ -377,6 +454,8 @@ fn install_theme(cx: &mut App) {
         eprintln!("kith-ui: theme file is missing {LIGHT_THEME_NAME} or {DARK_THEME_NAME}");
         return;
     };
+    let light = with_highlight(light, EditorTheme::Kith, ThemeMode::Light);
+    let dark = with_highlight(dark, EditorTheme::Kith, ThemeMode::Dark);
     let mode = ThemeMode::Light;
     Theme::update(cx, |theme| {
         theme.light_theme = light;
@@ -452,6 +531,90 @@ mod tests {
         });
     }
 
+    #[test]
+    fn bundled_editor_themes_expose_light_and_dark_highlights() {
+        let cases = [
+            (
+                EditorTheme::Ayu,
+                include_str!("../assets/theme/editor/ayu.json"),
+                "Zed Industries",
+                "Ayu Light",
+                "Ayu Dark",
+            ),
+            (
+                EditorTheme::Flexoki,
+                include_str!("../assets/theme/editor/flexoki.json"),
+                "kepano",
+                "Flexoki Light",
+                "Flexoki Dark",
+            ),
+            (
+                EditorTheme::Catppuccin,
+                include_str!("../assets/theme/editor/catppuccin.json"),
+                "Catppuccino",
+                "Catppuccin Latte",
+                "Catppuccin Mocha",
+            ),
+            (
+                EditorTheme::Gruvbox,
+                include_str!("../assets/theme/editor/gruvbox.json"),
+                "Pavel Pertsev",
+                "Gruvbox Light",
+                "Gruvbox Dark",
+            ),
+        ];
+        for (theme, source, author, light_name, dark_name) in cases {
+            let set: ThemeSet = serde_json::from_str(source).expect("bundled editor theme parses");
+            assert_eq!(set.author.as_deref(), Some(author), "{theme:?}");
+            assert_eq!(set.themes.len(), 2, "{theme:?}");
+            assert_eq!(set.themes[0].name.as_ref(), light_name, "{theme:?}");
+            assert_eq!(set.themes[0].mode, ThemeMode::Light, "{theme:?}");
+            assert_eq!(set.themes[1].name.as_ref(), dark_name, "{theme:?}");
+            assert_eq!(set.themes[1].mode, ThemeMode::Dark, "{theme:?}");
+            for (mode, name) in [(ThemeMode::Light, light_name), (ThemeMode::Dark, dark_name)] {
+                let highlight = highlight_style(source, mode).expect("highlight style");
+                let variant = set.themes.iter().find(|variant| variant.name.as_ref() == name).unwrap();
+                assert_eq!(variant.mode, mode, "{theme:?}");
+                assert_eq!(variant.highlight.as_ref().map(|style| &style.syntax), Some(&highlight.syntax), "{theme:?}");
+                assert!(highlight.editor_background.is_some(), "{theme:?}");
+                assert!(highlight.editor_foreground.is_some(), "{theme:?}");
+                assert!(highlight.editor_gutter_background.is_none(), "{theme:?}");
+                assert!(highlight.syntax.keyword.is_some(), "{theme:?}");
+                assert!(highlight.syntax.string.is_some(), "{theme:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn editor_theme_switches_syntax_colors_without_changing_surfaces(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let cases = [
+                (EditorTheme::Kith, ThemeMode::Light, "#ffffff", "#f8f7f5"),
+                (EditorTheme::Kith, ThemeMode::Dark, "#161616", "#161617"),
+                (EditorTheme::Ayu, ThemeMode::Light, "#FCFCFC", "#f8f7f5"),
+                (EditorTheme::Ayu, ThemeMode::Dark, "#0d1016", "#161617"),
+                (EditorTheme::Flexoki, ThemeMode::Light, "#FFFCF0", "#f8f7f5"),
+                (EditorTheme::Flexoki, ThemeMode::Dark, "#100F0F", "#161617"),
+                (EditorTheme::Catppuccin, ThemeMode::Light, "#EFF1F5", "#f8f7f5"),
+                (EditorTheme::Catppuccin, ThemeMode::Dark, "#181825", "#161617"),
+                (EditorTheme::Gruvbox, ThemeMode::Light, "#fbf1c7", "#f8f7f5"),
+                (EditorTheme::Gruvbox, ThemeMode::Dark, "#1d2021", "#161617"),
+            ];
+            for (editor_theme, mode, editor_bg, surface_bg) in cases {
+                apply_palette(AccentColor::Ink, editor_theme, mode, None, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(
+                    theme.highlight_theme.style.editor_background,
+                    Some(try_parse_color(editor_bg).unwrap()),
+                    "{editor_theme:?} {mode:?} editor background"
+                );
+                assert_eq!(theme.background, try_parse_color(surface_bg).unwrap(), "{editor_theme:?} {mode:?} surface");
+            }
+        });
+    }
+
     #[gpui::test]
     fn accent_palettes_coordinate_surfaces_and_primary_in_light_and_dark(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -468,7 +631,7 @@ mod tests {
                 (AccentColor::Sage, ThemeMode::Dark, "#121c18", "#0c1411", "#569c81"),
             ];
             for (accent, mode, bg, sidebar, primary) in cases {
-                apply_palette(accent, mode, None, cx);
+                apply_palette(accent, EditorTheme::Kith, mode, None, cx);
                 let theme = Theme::global(cx);
                 assert_eq!(theme.background, try_parse_color(bg).unwrap(), "{accent:?} {mode:?} bg");
                 assert_eq!(theme.sidebar, try_parse_color(sidebar).unwrap(), "{accent:?} {mode:?} sidebar");

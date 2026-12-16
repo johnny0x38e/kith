@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::owner::{
-    AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DisplayPrefs, PreviewLayout, SandboxNetwork,
+    AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DisplayPrefs, EditorTheme, PreviewLayout, SandboxNetwork,
 };
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
@@ -702,6 +702,22 @@ impl AppView {
                 }),
             ),
         ];
+        let editor_theme = self.owner_config.display.editor_theme;
+        let editor_label = editor_theme_label(editor_theme);
+        let editor_themes = EditorTheme::ALL
+            .into_iter()
+            .map(|value| {
+                choice(
+                    editor_theme_label(value),
+                    editor_theme == value,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.owner_config.display.editor_theme != value {
+                            this.set_editor_theme(value, window, cx);
+                        }
+                    }),
+                )
+            })
+            .collect();
         let diff_changes = self.owner_config.display.diff_changes;
         let diff_styles = [
             (DiffChangeStyle::Both, "settings-diff-both"),
@@ -743,6 +759,12 @@ impl AppView {
                     t("settings-accent-color"),
                     Some(t("settings-accent-color-hint")),
                     self.accent_picker(theme, cx),
+                ),
+                settings_row(
+                    theme,
+                    t("settings-editor-theme"),
+                    Some(t("settings-editor-theme-hint")),
+                    settings_choice_button("setting-editor-theme", editor_label, editor_themes),
                 ),
                 settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
                 settings_row(
@@ -1822,6 +1844,16 @@ pub(super) fn settings_row(
         .into_any_element()
 }
 
+fn editor_theme_label(theme: EditorTheme) -> &'static str {
+    match theme {
+        EditorTheme::Kith => "Kith",
+        EditorTheme::Ayu => "Ayu",
+        EditorTheme::Flexoki => "Flexoki",
+        EditorTheme::Catppuccin => "Catppuccin",
+        EditorTheme::Gruvbox => "Gruvbox",
+    }
+}
+
 fn accent_key(accent: AccentColor) -> &'static str {
     match accent {
         AccentColor::Ink => "settings-accent-ink",
@@ -1963,6 +1995,54 @@ mod tests {
                     _ => None,
                 });
                 assert_eq!(saved, Some(icon));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn editor_theme_changes_apply_syntax_theme_and_save_without_dismissing_settings(cx: &mut TestAppContext) {
+        use super::{EditorTheme, UiCmd};
+        use gpui_kit::component::{Theme, try_parse_color};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).owner_config.display.editor_theme, EditorTheme::Kith);
+            let dark = Theme::global(cx).is_dark();
+            for (theme, light_bg, dark_bg) in [
+                (EditorTheme::Ayu, "#FCFCFC", "#0d1016"),
+                (EditorTheme::Flexoki, "#FFFCF0", "#100F0F"),
+                (EditorTheme::Catppuccin, "#EFF1F5", "#181825"),
+                (EditorTheme::Gruvbox, "#fbf1c7", "#1d2021"),
+                (EditorTheme::Kith, "#ffffff", "#161616"),
+            ] {
+                app.update(cx, |view, cx| view.set_editor_theme(theme, window, cx));
+                window.render_frame(cx);
+                assert_eq!(app.read(cx).owner_config.display.editor_theme, theme);
+                assert!(app.read(cx).settings.is_some());
+                assert_eq!(
+                    Theme::global(cx).highlight_theme.style.editor_background,
+                    Some(try_parse_color(if dark { dark_bg } else { light_bg }).unwrap())
+                );
+                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
+                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.display.editor_theme),
+                    _ => None,
+                });
+                assert_eq!(saved, Some(theme));
             }
         });
     }

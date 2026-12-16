@@ -174,6 +174,7 @@ impl AppView {
         let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
         super::apply_theme(
             kith_protocol::owner::AccentColor::default(),
+            kith_protocol::owner::EditorTheme::default(),
             initial,
             Some(window),
             cx,
@@ -184,7 +185,14 @@ impl AppView {
             let mode = ThemeMode::from(window.appearance());
             let _ = theme_view.update(cx, |this, cx| {
                 if this.theme_env.is_none() && this.owner_config.color_mode == ColorMode::System {
-                    super::apply_theme(this.owner_config.accent_color, mode, None, cx, false);
+                    super::apply_theme(
+                        this.owner_config.accent_color,
+                        this.owner_config.display.editor_theme,
+                        mode,
+                        None,
+                        cx,
+                        false,
+                    );
                     super::theme::apply_sizes(this.owner_config.display, cx);
                 }
             });
@@ -286,7 +294,14 @@ impl AppView {
                 ColorMode::System => (ThemeMode::from(window.appearance()), false),
             }
         };
-        super::apply_theme(self.owner_config.accent_color, mode, Some(window), cx, lock);
+        super::apply_theme(
+            self.owner_config.accent_color,
+            self.owner_config.display.editor_theme,
+            mode,
+            Some(window),
+            cx,
+            lock,
+        );
         super::theme::apply_sizes(self.owner_config.display, cx);
     }
 
@@ -304,6 +319,17 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.owner_config.accent_color = accent;
+        self.paint_saved_theme(window, cx);
+        self.save_owner_config(false, cx);
+    }
+
+    pub(super) fn set_editor_theme(
+        &mut self,
+        editor_theme: kith_protocol::owner::EditorTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.owner_config.display.editor_theme = editor_theme;
         self.paint_saved_theme(window, cx);
         self.save_owner_config(false, cx);
     }

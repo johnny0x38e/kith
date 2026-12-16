@@ -23,6 +23,14 @@
 
 ## 2026-12-16
 
+### 编辑器语法主题
+
+- 内置四套 GPUI Kit 编辑器语法主题（Ayu、Flexoki、Catppuccin、Gruvbox），只保留选中变体的 `highlight` 部分：Catppuccin 用 Latte 与 Mocha，其余各含 Light 与 Dark。资源放在 `crates/kith-ui/assets/theme/editor/` 并在 README 记录来源与原始作者。
+- `OwnerConfig.display` 新增 `editor_theme`（默认 `kith` 省略，可选 `ayu` / `flexoki` / `catppuccin` / `gruvbox`）；`theme::apply_palette` 按当前明暗模式把对应 `highlight` 写入 Kith 主题配置，界面底色和强调色保持不变；主题自带的 gutter 背景忽略，继续跟随编辑器背景。gpui-kit 的 syntect 构建使用 `wasm_stub` 的 `HighlightThemeStyle`，编辑器相关字段是下划线键名而主题文件用 Zed 的点号键名，因此 `theme::highlight_style` 额外读取点号键补全 `editor.background` 等字段，Kith 主题的编辑器背景也随之生效。
+- 「设置 → 通用 → 外观」新增「编辑器主题」下拉选择，切换即时应用并保存；文件预览、差异和代码块共用 `Theme::highlight_theme`。协议测试、主题测试和设置页 UI 测试同步。
+- 上游 GPUI Kit 主题目录当前没有 One Dark，因此本轮未内置 One Dark。
+- 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
+
 ### 界面细节：对话留白、侧栏间距与状态图标、右侧图标标签
 
 - 对话流列底部留白由 32 改为 `CONVERSATION_BOTTOM_PAD = 48`，拉大最后一条内容与输入框的距离。

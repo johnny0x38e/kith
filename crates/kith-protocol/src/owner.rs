@@ -108,6 +108,26 @@ fn accent_color_is_default(accent: &AccentColor) -> bool {
     *accent == AccentColor::default()
 }
 
+/// Syntax palette for file previews, diffs, and code blocks. `Kith` is the default and omitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorTheme {
+    #[default]
+    Kith,
+    Ayu,
+    Flexoki,
+    Catppuccin,
+    Gruvbox,
+}
+
+impl EditorTheme {
+    pub const ALL: [Self; 5] = [Self::Kith, Self::Ayu, Self::Flexoki, Self::Catppuccin, Self::Gruvbox];
+}
+
+fn editor_theme_is_kith(theme: &EditorTheme) -> bool {
+    *theme == EditorTheme::Kith
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {
@@ -168,6 +188,8 @@ pub struct DisplayPrefs {
     pub preview_layout: PreviewLayout,
     #[serde(default, skip_serializing_if = "diff_changes_is_both")]
     pub diff_changes: DiffChangeStyle,
+    #[serde(default, skip_serializing_if = "editor_theme_is_kith")]
+    pub editor_theme: EditorTheme,
 }
 
 fn diff_changes_is_both(style: &DiffChangeStyle) -> bool {
@@ -181,6 +203,7 @@ impl Default for DisplayPrefs {
             code_font_size: 13,
             preview_layout: PreviewLayout::Full,
             diff_changes: DiffChangeStyle::Both,
+            editor_theme: EditorTheme::Kith,
         }
     }
 }
@@ -425,16 +448,35 @@ mod tests {
         assert_eq!(defaults.display.code_font_size, 13);
         assert_eq!(defaults.display.preview_layout, PreviewLayout::Full);
         assert_eq!(defaults.display.diff_changes, DiffChangeStyle::Both);
-        let config: OwnerConfig =
-            serde_json::from_str(r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs"}}"#)
-                .unwrap();
+        assert_eq!(defaults.display.editor_theme, EditorTheme::Kith);
+        assert!(!serde_json::to_string(&defaults).unwrap().contains("editor_theme"));
+        let config: OwnerConfig = serde_json::from_str(
+            r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs","editor_theme":"ayu"}}"#,
+        )
+        .unwrap();
         assert_eq!(config.display.code_font_size, 13);
         assert_eq!(config.display.preview_layout, PreviewLayout::Split);
         assert_eq!(config.display.diff_changes, DiffChangeStyle::Signs);
+        assert_eq!(config.display.editor_theme, EditorTheme::Ayu);
         assert_eq!(config.display.ui_font_size, 18);
         assert_eq!(serde_json::from_str::<OwnerConfig>(&serde_json::to_string(&config).unwrap()).unwrap(), config);
+        let mut default_editor = config.clone();
+        default_editor.display.editor_theme = EditorTheme::Kith;
+        assert!(!serde_json::to_string(&default_editor).unwrap().contains("editor_theme"));
+        for (theme, name) in [
+            (EditorTheme::Kith, "kith"),
+            (EditorTheme::Ayu, "ayu"),
+            (EditorTheme::Flexoki, "flexoki"),
+            (EditorTheme::Catppuccin, "catppuccin"),
+            (EditorTheme::Gruvbox, "gruvbox"),
+        ] {
+            let parsed: OwnerConfig =
+                serde_json::from_str(&format!(r#"{{"display":{{"editor_theme":"{name}"}}}}"#)).unwrap();
+            assert_eq!(parsed.display.editor_theme, theme);
+        }
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"ui_font_size":0}}"#).is_err());
         assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"code_font_size":100}}"#).is_err());
+        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"editor_theme":"one_dark"}}"#).is_err());
     }
 
     #[test]
