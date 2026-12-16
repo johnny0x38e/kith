@@ -104,7 +104,7 @@ pub struct Endpoint {
 
 impl Default for Endpoint {
     fn default() -> Self {
-        Self { base_url: "http://127.0.0.1:7433".into(), token: None }
+        Self { base_url: "http://127.0.0.1:9495".into(), token: None }
     }
 }
 

@@ -56,7 +56,7 @@ check-desktop:
 check-wasm:
     cargo check --target wasm32-unknown-unknown -p kith-protocol -p kith-client -p kith-i18n -p kith-web
 
-# Start the kithd service (127.0.0.1:7433) / 启动 kithd 服务
+# Start the kithd service (127.0.0.1:9495) / 启动 kithd 服务
 kithd *args:
     cargo run -p kithd -- {{ args }}
 

@@ -42,7 +42,7 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         ("/pkg/%2e%2e/secret", StatusCode::NOT_FOUND, None),
         ("/v1/sessions", StatusCode::UNAUTHORIZED, None),
     ] {
-        let req = Request::builder().uri(path).header(header::HOST, "localhost:7433").body(Body::empty()).unwrap();
+        let req = Request::builder().uri(path).header(header::HOST, "localhost:19495").body(Body::empty()).unwrap();
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), expected, "{path}");
         if let Some(mime) = expected_type {
@@ -53,7 +53,7 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     }
     let req = Request::builder()
         .uri("/v1/sessions")
-        .header(header::HOST, "localhost:7433")
+        .header(header::HOST, "localhost:19495")
         .header(header::AUTHORIZATION, "Bearer token")
         .body(Body::empty())
         .unwrap();
@@ -66,7 +66,7 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
     let req = Request::builder()
         .uri("/")
-        .header(header::HOST, "localhost:7433")
+        .header(header::HOST, "localhost:19495")
         .header(header::ORIGIN, "https://evil.example")
         .body(Body::empty())
         .unwrap();

@@ -18,7 +18,7 @@
 - **Desktop（macOS）**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。
 - **Desktop（Windows）**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
 - **Desktop（Linux）**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
-- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。浏览器访问 `http://127.0.0.1:7433`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。浏览器访问 `http://127.0.0.1:9495`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
 
 ## 从源码运行 / Run from source
 
@@ -35,7 +35,7 @@
 ### 启动
 
 ```sh
-# 终端 1：启动 kithd（默认监听 127.0.0.1:7433）
+# 终端 1：启动 kithd（默认监听 127.0.0.1:9495）
 just kithd
 
 # 终端 2：启动桌面端（开 gpui feature，首次编译较慢）
@@ -43,7 +43,7 @@ just desktop
 ```
 
 - 首次启动 `kithd` 会创建数据目录 `~/.kith`（用 `KITH_HOME` 环境变量或 `--home` 改位置）。目录里有什么见 [`docs/data-model.md`](docs/data-model.md) §4。
-- 桌面端连 `http://127.0.0.1:7433`（`KITH_URL` 可改）。如果没有先启动 `kithd`，它会尝试自动启动本机的 `kithd`（找同目录的 `kithd` 或 `PATH` 里的，或用 `KITHD_BIN` 指定；`KITH_NO_AUTOSTART=1` 关闭自动启动）。从源码运行时，先自己 `just kithd` 最省事。
+- 桌面端连 `http://127.0.0.1:9495`（`KITH_URL` 可改）。如果没有先启动 `kithd`，它会尝试自动启动本机的 `kithd`（找同目录的 `kithd` 或 `PATH` 里的，或用 `KITHD_BIN` 指定；`KITH_NO_AUTOSTART=1` 关闭自动启动）。从源码运行时，先自己 `just kithd` 最省事。
 - 预发布阶段不提供旧数据库的迁移；数据库的表结构和当前 `kithd` 不一致时，`kithd` 会拒绝启动并给出提示。
 
 ### 从另一台电脑连接
@@ -53,7 +53,7 @@ just desktop
 如果 A 机已经按[远程部署](docs/web.md#远程部署)启用 HTTPS，填写证书对应的服务器地址。如果 A 机使用默认监听地址，在 B 机打开 SSH 隧道并保持连接。将下面的用户名和地址换成 A 机的实际值。
 
 ```sh
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17433:127.0.0.1:7433 user@192.168.1.167
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17433:127.0.0.1:9495 user@192.168.1.167
 ```
 
 使用隧道时，远程服务地址填 `http://127.0.0.1:17433`。输入设备令牌，点击「测试连接」，成功后点击「保存并连接」。侧栏的「添加项目」可以浏览 A 机目录，命令也在 A 机上运行。切回本机时选择「本机服务」，再点「保存并连接」。切换会关闭当前窗口里的会话标签并清空未发送的草稿。
@@ -87,7 +87,7 @@ just web-build
 just kithd --web-dir crates/kith-web/www
 ```
 
-浏览器打开 `http://127.0.0.1:7433/`，用 `~/.kith/token` 里的令牌登录。构建细节、远程访问（TLS、口令、设备令牌）见 [`docs/web.md`](docs/web.md)。
+浏览器打开 `http://127.0.0.1:9495/`，用 `~/.kith/token` 里的令牌登录。构建细节、远程访问（TLS、口令、设备令牌）见 [`docs/web.md`](docs/web.md)。
 
 ## 开发
 

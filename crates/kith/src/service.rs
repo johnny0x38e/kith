@@ -375,7 +375,7 @@ mod tests {
         ServiceSpec {
             kithd_bin: PathBuf::from("/opt/Kith App/bin/kithd"),
             home: PathBuf::from("/Users/johnny/.kith"),
-            listen_addr: "127.0.0.1:7433".into(),
+            listen_addr: "127.0.0.1:9495".into(),
             log_path: PathBuf::from("/Users/johnny/.kith/kithd.log"),
         }
     }
@@ -390,7 +390,7 @@ mod tests {
         assert!(plist.contains("<string>/Users/a&amp;b/.kith</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("<key>SuccessfulExit</key>"));
-        assert!(plist.contains("<string>127.0.0.1:7433</string>"));
+        assert!(plist.contains("<string>127.0.0.1:9495</string>"));
     }
 
     #[cfg(target_os = "linux")]
@@ -399,7 +399,7 @@ mod tests {
         let unit = render_systemd_unit(&sample_spec());
         assert!(unit.contains("[Unit]"));
         assert!(unit.contains(
-            "ExecStart=\"/opt/Kith App/bin/kithd\" --home \"/Users/johnny/.kith\" --listen \"127.0.0.1:7433\""
+            "ExecStart=\"/opt/Kith App/bin/kithd\" --home \"/Users/johnny/.kith\" --listen \"127.0.0.1:9495\""
         ));
         assert!(unit.contains("Restart=on-failure"));
         assert!(unit.contains("WantedBy=default.target"));
@@ -410,7 +410,7 @@ mod tests {
         let spec = ServiceSpec {
             kithd_bin: PathBuf::from(r"C:\Program Files\Kith\kithd.exe"),
             home: PathBuf::from(r"C:\Users\Johnny\.kith"),
-            listen_addr: "127.0.0.1:7433".into(),
+            listen_addr: "127.0.0.1:9495".into(),
             log_path: PathBuf::from(r"C:\Users\Johnny\.kith\kithd.log"),
         };
         let xml = render_windows_task_xml(&spec);

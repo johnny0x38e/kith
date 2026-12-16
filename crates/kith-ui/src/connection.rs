@@ -31,11 +31,11 @@ mod tests {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
         for invalid in
-            ["http://192.168.1.4:7433", "https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"]
+            ["http://192.168.1.4:19495", "https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"]
         {
             assert!(HttpSseTransport::server_origin(invalid).is_none());
         }
-        for valid in [&remote.url[..], "https://kith.example.com:7433", "http://[::1]:17433"] {
+        for valid in [&remote.url[..], "https://kith.example.com:9495", "http://[::1]:17433"] {
             assert_eq!(HttpSseTransport::server_origin(valid).as_deref(), Some(valid));
         }
     }
@@ -147,7 +147,7 @@ impl ConnectionForm {
             remote: server.remote,
             url: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("https://kith.example.com:7433")
+                    .placeholder("https://kith.example.com:9495")
                     .default_value(server.url.clone())
             }),
             token: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("kith_dev_…")),

@@ -35,7 +35,7 @@ fn request(
     bearer: Option<&str>,
 ) -> Request<Body> {
     let request_ref_needs_json = method == Method::POST && path == "/v1/sessions";
-    let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:7433");
+    let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:19495");
     if let Some(origin) = origin {
         request = request.header(header::ORIGIN, origin);
     }
@@ -56,7 +56,7 @@ fn request(
 #[tokio::test]
 async fn cookie_session_is_independent_origin_checked_and_revocable() {
     let (app, _dir) = app(&[]).await;
-    let origin = "http://127.0.0.1:7433";
+    let origin = "http://127.0.0.1:19495";
     let denied = app
         .clone()
         .oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some("wrong")))
@@ -121,7 +121,7 @@ async fn cors_preflight_only_accepts_explicit_origins_and_valid_host() {
         let req = Request::builder()
             .method(Method::OPTIONS)
             .uri("/v1/sessions")
-            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::HOST, "127.0.0.1:19495")
             .header(header::ORIGIN, origin)
             .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
             .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type")
@@ -147,7 +147,7 @@ async fn cors_preflight_only_accepts_explicit_origins_and_valid_host() {
 #[tokio::test]
 async fn revoking_cookie_closes_its_active_event_stream() {
     let (app, _dir) = app(&[]).await;
-    let origin = "http://127.0.0.1:7433";
+    let origin = "http://127.0.0.1:19495";
     let response = app
         .clone()
         .oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some("local-token")))
@@ -174,7 +174,7 @@ async fn revoking_cookie_closes_its_active_event_stream() {
 #[tokio::test]
 async fn explicit_origin_can_use_cookie_and_logout_only_revokes_one_session() {
     let (app, _dir) = app(&["http://localhost:3000"]).await;
-    let origin = "http://127.0.0.1:7433";
+    let origin = "http://127.0.0.1:19495";
     let mut cookies = Vec::new();
     for _ in 0..2 {
         let response = app
@@ -206,7 +206,7 @@ async fn explicit_origin_can_use_cookie_and_logout_only_revokes_one_session() {
 async fn https_session_cookie_is_secure() {
     let (app, _dir) = app(&[]).await;
     let response = app
-        .oneshot(request(Method::POST, "/v1/auth/session", Some("https://127.0.0.1:7433"), None, Some("local-token")))
+        .oneshot(request(Method::POST, "/v1/auth/session", Some("https://127.0.0.1:19495"), None, Some("local-token")))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -223,7 +223,7 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
     let auth =
         AuthConfig::with_store("local-token", store.clone()).with_rate_limit(3, std::time::Duration::from_secs(60));
     let app = api_router_with_auth(AppState::new(manager), auth);
-    let origin = "http://127.0.0.1:7433";
+    let origin = "http://127.0.0.1:19495";
 
     // Initially only token login is enabled.
     let resp = app.clone().oneshot(request(Method::GET, "/v1/auth/methods", Some(origin), None, None)).await.unwrap();
@@ -237,7 +237,7 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
     let unauth = Request::builder()
         .method(Method::PUT)
         .uri("/v1/auth/password")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"password":"correct-horse-battery"}"#))
         .unwrap();
@@ -246,7 +246,7 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
     let short = Request::builder()
         .method(Method::PUT)
         .uri("/v1/auth/password")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::AUTHORIZATION, "Bearer local-token")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"password":"short"}"#))
@@ -256,7 +256,7 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
     let set_pw = Request::builder()
         .method(Method::PUT)
         .uri("/v1/auth/password")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::AUTHORIZATION, "Bearer local-token")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"password":"correct-horse-battery"}"#))
@@ -284,7 +284,7 @@ async fn owner_password_login_coexists_with_token_and_rate_limits_failures() {
         Request::builder()
             .method(Method::POST)
             .uri("/v1/auth/session")
-            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::HOST, "127.0.0.1:19495")
             .header(header::ORIGIN, origin)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::json!({ "password": pw }).to_string()))
@@ -340,13 +340,13 @@ async fn device_token_lifecycle_issue_use_for_api_and_cookie_then_revoke() {
     let mut auth = AuthConfig::with_store("local-token", store.clone());
     auth.set_tls_enabled(true);
     let app = api_router_with_auth(AppState::new(manager), auth);
-    let origin = "http://127.0.0.1:7433";
+    let origin = "http://127.0.0.1:19495";
 
     // Issue a named device token.
     let issue_req = Request::builder()
         .method(Method::POST)
         .uri("/v1/auth/devices")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::AUTHORIZATION, "Bearer local-token")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"label":"MacBook Air","expires_in_days":30}"#))

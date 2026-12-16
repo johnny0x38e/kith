@@ -33,7 +33,7 @@ impl From<CliMode> for PermissionMode {
 #[command(name = "kith", version, about = "Kith command line")]
 struct Cli {
     /// kithd base URL.
-    #[arg(long, global = true, env = "KITH_URL", default_value = "http://127.0.0.1:7433")]
+    #[arg(long, global = true, env = "KITH_URL", default_value = "http://127.0.0.1:9495")]
     url: String,
     /// Bearer token (defaults to reading `$KITH_HOME/token`).
     #[arg(long, global = true, env = "KITH_TOKEN")]

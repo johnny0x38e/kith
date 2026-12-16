@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const DEFAULT_URL: &str = "http://127.0.0.1:7433";
+const DEFAULT_URL: &str = "http://127.0.0.1:9495";
 const LOG_FILE_NAME: &str = "kithd.log";
 
 #[derive(Debug, Clone)]
@@ -316,11 +316,11 @@ mod tests {
 
     #[test]
     fn loopback_detection_accepts_local_and_rejects_remote() {
-        assert_eq!(parse_loopback_addr("http://127.0.0.1:7433"), Some("127.0.0.1:7433".into()));
+        assert_eq!(parse_loopback_addr("http://127.0.0.1:9495"), Some("127.0.0.1:9495".into()));
         assert_eq!(parse_loopback_addr("http://localhost:8080/"), Some("localhost:8080".into()));
-        assert_eq!(parse_loopback_addr("http://[::1]:7433"), Some("[::1]:7433".into()));
-        assert_eq!(parse_loopback_addr("https://127.0.0.1:7433"), None);
-        assert_eq!(parse_loopback_addr("http://192.168.1.50:7433"), None);
+        assert_eq!(parse_loopback_addr("http://[::1]:19495"), Some("[::1]:19495".into()));
+        assert_eq!(parse_loopback_addr("https://127.0.0.1:9495"), None);
+        assert_eq!(parse_loopback_addr("http://192.168.1.50:19495"), None);
         assert_eq!(parse_loopback_addr("https://kith.example.com"), None);
     }
 
@@ -358,7 +358,7 @@ mod tests {
 
         let disabled = BootstrapConfig {
             home: tmp.clone(),
-            base_url: "http://127.0.0.1:7433".into(),
+            base_url: "http://127.0.0.1:9495".into(),
             kithd_bin: None,
             startup_timeout: Duration::from_secs(1),
             autostart_enabled: false,

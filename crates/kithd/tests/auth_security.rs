@@ -65,7 +65,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let req = Request::builder()
         .method(Method::GET)
         .uri("/healthz")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .body(Body::empty())
         .unwrap();
     let (status, _, _) = env.call(req).await;
@@ -75,7 +75,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from("{}"))
         .unwrap();
@@ -88,7 +88,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer deadbeef")
         .body(Body::from("{}"))
@@ -100,7 +100,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::from("{}"))
@@ -114,7 +114,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/v1/sessions/{}/messages", created.id))
-        .header(header::HOST, "localhost:7433")
+        .header(header::HOST, "localhost:19495")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::from(serde_json::to_vec(&json!({ "text": "hello" })).unwrap()))
@@ -128,7 +128,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
 async fn host_header_blocks_dns_rebinding_and_allows_loopback_variants() {
     let env = AuthTestEnv::new(vec![]).await;
 
-    for good_host in ["127.0.0.1:7433", "localhost:7433", "[::1]:7433", "localhost"] {
+    for good_host in ["127.0.0.1:19495", "localhost:19495", "[::1]:19495", "localhost"] {
         let req = Request::builder()
             .method(Method::GET)
             .uri("/v1/version")
@@ -139,7 +139,7 @@ async fn host_header_blocks_dns_rebinding_and_allows_loopback_variants() {
         assert_eq!(status, StatusCode::OK, "expected loopback host {good_host} to be allowed");
     }
 
-    for bad_host in ["evil.example", "evil.example:7433", "127.0.0.1.evil.com:7433", "192.168.1.5:7433"] {
+    for bad_host in ["evil.example", "evil.example:19495", "127.0.0.1.evil.com:19495", "192.168.1.5:19495"] {
         let req = Request::builder()
             .method(Method::GET)
             .uri("/v1/version")
@@ -156,11 +156,11 @@ async fn host_header_blocks_dns_rebinding_and_allows_loopback_variants() {
 async fn origin_header_blocks_cross_origin_browser_requests() {
     let env = AuthTestEnv::new(vec![]).await;
 
-    for good_origin in ["http://127.0.0.1:7433", "http://localhost:3000", "https://[::1]:8443"] {
+    for good_origin in ["http://127.0.0.1:19495", "http://localhost:3000", "https://[::1]:8443"] {
         let req = Request::builder()
             .method(Method::GET)
             .uri("/v1/version")
-            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::HOST, "127.0.0.1:19495")
             .header(header::ORIGIN, good_origin)
             .body(Body::empty())
             .unwrap();
@@ -172,7 +172,7 @@ async fn origin_header_blocks_cross_origin_browser_requests() {
         let req = Request::builder()
             .method(Method::GET)
             .uri("/v1/version")
-            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::HOST, "127.0.0.1:19495")
             .header(header::ORIGIN, bad_origin)
             .body(Body::empty())
             .unwrap();
@@ -190,7 +190,7 @@ async fn content_type_rejects_non_json_mutations_and_allows_bodyless_interrupt()
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::from("{}"))
@@ -204,7 +204,7 @@ async fn content_type_rejects_non_json_mutations_and_allows_bodyless_interrupt()
         let req = Request::builder()
             .method(Method::POST)
             .uri(format!("/v1/sessions/{}/messages", created.id))
-            .header(header::HOST, "127.0.0.1:7433")
+            .header(header::HOST, "127.0.0.1:19495")
             .header(header::CONTENT_TYPE, ct)
             .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
             .body(Body::from("text=hi"))
@@ -218,7 +218,7 @@ async fn content_type_rejects_non_json_mutations_and_allows_bodyless_interrupt()
     let req = Request::builder()
         .method(Method::POST)
         .uri("/v1/sessions")
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_LENGTH, "2")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::from("{}"))
@@ -230,7 +230,7 @@ async fn content_type_rejects_non_json_mutations_and_allows_bodyless_interrupt()
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/v1/sessions/{}/interrupt", created.id))
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::empty())
         .unwrap();
@@ -241,7 +241,7 @@ async fn content_type_rejects_non_json_mutations_and_allows_bodyless_interrupt()
     let req = Request::builder()
         .method(Method::POST)
         .uri(format!("/v1/sessions/{}/interrupt", created.id))
-        .header(header::HOST, "127.0.0.1:7433")
+        .header(header::HOST, "127.0.0.1:19495")
         .header(header::CONTENT_TYPE, "text/plain")
         .header(header::AUTHORIZATION, format!("Bearer {}", env.token))
         .body(Body::empty())

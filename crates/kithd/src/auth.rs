@@ -166,7 +166,7 @@ pub struct TlsConfigPaths {
 }
 
 /// Default loopback listen address for `kithd`.
-pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:7433";
+pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:9495";
 
 /// Token file name under `$KITH_HOME` (default `~/.kith/token`).
 pub const TOKEN_FILE_NAME: &str = "token";
@@ -995,9 +995,9 @@ mod tests {
 
     #[test]
     fn listen_config_allows_loopback_and_rejects_remote_by_default() {
-        let v4_lo = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7433);
-        let v6_lo = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 7433);
-        let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7433);
+        let v4_lo = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 19495);
+        let v6_lo = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 19495);
+        let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 19495);
         let tls = Some(TlsConfigPaths { cert_path: PathBuf::from("cert.pem"), key_path: PathBuf::from("key.pem") });
 
         assert!(ListenConfig::loopback(v4_lo).validate().is_ok());

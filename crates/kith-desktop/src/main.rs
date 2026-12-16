@@ -9,7 +9,7 @@ fn main() {
     if !spike {
         kith_ui::configure_desktop(|| {
             let mut cfg = bootstrap::BootstrapConfig::from_env();
-            cfg.base_url = "http://127.0.0.1:7433".into();
+            cfg.base_url = "http://127.0.0.1:9495".into();
             if let bootstrap::BootstrapOutcome::Failed(reason) = bootstrap::ensure_daemon_running(&cfg) {
                 eprintln!("kith-desktop: could not auto-start kithd ({reason})");
             }

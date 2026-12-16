@@ -11,6 +11,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Changed the default `kithd` port from `7433` to `9495`. The default listen address, the CLI and desktop default URL, and the `KITH_URL` fallback all follow the new port; override with `--listen` or `KITH_URL` as before.
+
+### 简体中文
+
+- `kithd` 默认端口由 `7433` 改为 `9495`：默认监听地址、CLI 与桌面端默认地址以及 `KITH_URL` 回退值都改用新端口，仍可用 `--listen` 或 `KITH_URL` 覆盖。
+
 ## [v0.1.0-alpha.5] - 2026-12-16
 
 ### English

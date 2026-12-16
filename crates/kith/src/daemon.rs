@@ -98,12 +98,12 @@ pub fn find_kithd_binary(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from(bin_name)
 }
 
-/// Extract `host:port` from a base URL such as `http://127.0.0.1:7433` for `KITHD_LISTEN`.
+/// Extract `host:port` from a base URL such as `http://127.0.0.1:9495` for `KITHD_LISTEN`.
 pub fn listen_addr_from_url(url: &str) -> String {
     let trimmed = url.trim().trim_end_matches('/');
     let without_scheme =
         trimmed.strip_prefix("http://").or_else(|| trimmed.strip_prefix("https://")).unwrap_or(trimmed);
-    without_scheme.split('/').next().unwrap_or("127.0.0.1:7433").to_string()
+    without_scheme.split('/').next().unwrap_or("127.0.0.1:9495").to_string()
 }
 
 /// Probe `kithd` health and inspect the PID file under `home`.
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn extracts_listen_addr_from_url() {
-        assert_eq!(listen_addr_from_url("http://127.0.0.1:7433"), "127.0.0.1:7433");
+        assert_eq!(listen_addr_from_url("http://127.0.0.1:9495"), "127.0.0.1:9495");
         assert_eq!(listen_addr_from_url("http://127.0.0.1:9000/"), "127.0.0.1:9000");
         assert_eq!(listen_addr_from_url("https://localhost:8443/api"), "localhost:8443");
     }
