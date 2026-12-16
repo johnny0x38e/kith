@@ -13,21 +13,21 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 
 这是 crate 地图的唯一一份；其他文档只链接到这里。
 
-| crate             | 作用                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型、owner 配置、locale、沙箱偏好。**必须保持 wasm 可编**                     |
-| `kith-sandbox`    | OS 沙箱策略和状态。macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token。不进 wasm。本 crate 允许 `unsafe`，工作区其余 crate 仍禁止        |
-| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / shell / web_fetch / todo / ask_user 等                                        |
-| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                        |
-| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / DeepSeek / Anthropic / 聚合 provider / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
-| `kith-store`      | SQLite 迁移、单用户仓库层、数据目录布局                                                                                                                  |
-| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编                                                                                |
-| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                    |
-| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图；`gpui` feature 默认关闭，打开后连 kithd                                                                                    |
-| `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                                             |
-| `kith`            | CLI，子命令见 [`docs/reference.md`](docs/reference.md) §3                                                                                                |
-| `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                                     |
-| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                                   |
+| crate             | 作用                                                                                                                                                                        |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kith-protocol`   | 线上数据类型：ID、`Message`、`AgentEvent`、`ClientCommand`、权限类型、记忆类型、owner 配置、locale、沙箱偏好。**必须保持 wasm 可编**                                        |
+| `kith-sandbox`    | OS 沙箱策略和状态。macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token。不进 wasm。本 crate 允许 `unsafe`，工作区其余 crate 仍禁止                           |
+| `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / shell / web_fetch / todo / ask_user 等                                                           |
+| `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                                           |
+| `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / OpenAI Responses / DeepSeek / Anthropic / 聚合 provider / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
+| `kith-store`      | SQLite 迁移、单用户仓库层、数据目录布局                                                                                                                                     |
+| `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编                                                                                                   |
+| `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                                       |
+| `kith-ui`         | 桌面和浏览器共用的 GPUI 视图；`gpui` feature 默认关闭，打开后连 kithd                                                                                                       |
+| `kithd`           | 守护进程（axum，HTTP + SSE）：会话管理、事件流与断线续传、审批、插件宿主、token 与 Cookie 鉴权、Web 静态托管                                                                |
+| `kith`            | CLI，子命令见 [`docs/reference.md`](docs/reference.md) §3                                                                                                                   |
+| `kith-web`        | GPUI WASM 浏览器入口，复用 `kith-ui`                                                                                                                                        |
+| `kith-desktop`    | 桌面窗口入口。视图在 `kith-ui`；真 UI 在 `gpui` feature 后面，默认关闭                                                                                                      |
 
 依赖方向以各 crate 的 `Cargo.toml` 为准，依赖图见 [`docs/architecture.md`](docs/architecture.md) §3；`kith-protocol` 在最底层。新增 crate 前先看那一节。
 
@@ -75,9 +75,9 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 | `docs/data-model.md`    | 数据与配置的事实来源：表结构说明、`config.toml` 键、目录布局、记忆与凭据、数据相关的决定记录                                                                     |
 | `docs/reference.md`     | 清单类事实：HTTP 路由、`kithd` 参数、`kith` 子命令、环境变量                                                                                                     |
 | `docs/web.md`           | Web 客户端的构建、托管、远程部署和鉴权操作                                                                                                                       |
-| `docs/plan/ROADMAP.md`  | §0 产品目标、§2 已决定事项（唯一的决定日志）、里程碑范围与完成标准、真正未决的事项                                                                               |
-| `docs/plan/TASKS.md`    | 活动任务（todo / blocked / canceled）和统计表；已完成任务的原文在 `docs/plan/archive/TASKS-done.md`                                                              |
-| `docs/plan/PROGRESS.md` | 顶部「当前状态」（在哪里、下一步），下面是 2026-12-09 以后的日志，最新在最上面。**接手先读它**；更早的日志在 `docs/plan/archive/`                                |
+| `docs/plan/ROADMAP.md`  | §0 产品目标、§2 已决定事项（唯一的决定日志）、里程碑范围与完成标准、真正未决的事项；已完成里程碑的详细说明在 `docs/plan/archive/`                                |
+| `docs/plan/TASKS.md`    | 未完成任务（todo / doing / blocked / canceled）和统计表，不留 done 行；已完成任务的原文在 `docs/plan/archive/TASKS-done.md`                                      |
+| `docs/plan/PROGRESS.md` | 顶部「当前状态」（在哪里、下一步），下面是最近两天的日志，最新在最上面。**接手先读它**；更早的日志按日期段原文归档在 `docs/plan/archive/`                        |
 | `docs/research/*.md`    | 调研快照和理由，每篇文首有「状态 / 结论去向」一行。`agent-loop.md` 管 L1–L11 的理由，`os-sandbox.md` 管沙箱的平台实现细节                                        |
 
 ## 5. 怎么接手一项工作
@@ -102,5 +102,5 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 
 1. **文档跟着代码走**：改代码的 PR 在同一个 PR 里更新受影响的文档：crate 地图和 CLI 在 `AGENTS.md` / `docs/reference.md`，表结构和配置键在 `docs/data-model.md`，组件现状在 `docs/architecture.md` §20，`README.md`，以及 `CHANGELOG.md` 的 `## [Unreleased]`（英文和简体中文都写，alpha 与 beta 同样记录；首个正式发布版发出时这份文件从该版本重新开始，预发布条目删除）。
 2. **一个事实只写一处**：每个事实只写在 §4 文档地图里负责它的那个文件，其他文件用链接指向它，不重述。
-3. **做完要收尾**：任务做完时，在同一个 PR 里更新 `docs/plan/TASKS.md`（状态改成 `done`、写提交号、更新统计，已完成的行按需挪进 `docs/plan/archive/TASKS-done.md`）和 `docs/architecture.md` §20，并删掉文档里「进行中」「未做」之类的措辞；已经决定的问题从待定事项里移走，决定写进 `ROADMAP.md` §2，数据相关的写进 `docs/data-model.md` 的决定记录。`docs/plan/PROGRESS.md` 顶部的「当前状态」保持在 10 行以内，并在最新日期下加一条日志。
+3. **做完要收尾**：任务做完时，在同一个 PR 里更新 `docs/plan/TASKS.md`（状态改成 `done`、写提交号、更新统计，已完成的行原文挪进 `docs/plan/archive/TASKS-done.md`，TASKS 不留 done 行）和 `docs/architecture.md` §20，并删掉文档里「进行中」「未做」之类的措辞；已经决定的问题从待定事项里移走，决定写进 `ROADMAP.md` §2，数据相关的写进 `docs/data-model.md` 的决定记录。`docs/plan/PROGRESS.md` 顶部的「当前状态」保持在 10 行以内，并在最新日期下加一条日志；正文只留最近两天的日志，更早的整段原文挪进 `docs/plan/archive/PROGRESS-<起止日期>.md`。
 4. **PR 说明里写一行文档更新**：PR 描述里用一行写明更新了哪些文档，或者说明为什么不需要更新。

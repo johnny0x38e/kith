@@ -184,8 +184,8 @@ components:
         row-gap: 3px
         row-radius: "{rounded.row}"
     conversation:
-        standard-width: 744px
-        standard-content-width: 696px
+        standard-width: 816px
+        standard-content-width: 768px
         full-width-padding-x: 24px
         full-width-padding-x-narrow: 16px
         narrow-breakpoint: 768px
@@ -217,7 +217,7 @@ components:
 
 # Kith 界面设计规范
 
-状态：已定稿。基准：OpenCode Desktop（Rune，仓库 anomalyco/opencode，提交 f708f26），补充规则来自 Paseo（提交 816ba5d）的 `docs/design.md`。Kith 现状按 `main` 提交 7ae4917 的 `crates/kith-ui` 记录。
+状态：已定稿。基准：OpenCode Desktop（Rune，仓库 anomalyco/opencode，提交 f708f26），补充规则来自 Paseo（提交 816ba5d）的 `docs/design.md`。K-185–K-195 已按本文实现；当前尺寸和颜色以 `crates/kith-ui/assets/theme/kith.json` 和 `crates/kith-ui/src/theme/tokens.rs` 为准。本文早先按 `main` 提交 7ae4917 记录的「Kith 现状」快照已删除，可在 git 历史中查看。
 
 来源路径约定：
 
@@ -237,11 +237,9 @@ Kith 的客户端分桌面端（macOS / Windows / Linux）和 Web（GPUI WASM）
 - 中性灰为主，蓝色只作强调色；表面靠 `layer-01` 到 `layer-04` 分层，边框用半透明黑或白。
 - 界面文字以 13px 为主，正文 14px；层级主要靠字重和颜色区分。
 - 控件紧凑：侧栏行、工具调用行、输入框工具栏按钮都是 28px 高。
-- 会话内容默认居中，列宽 744px（含两侧 24px 内边距，正文宽 696px）；可切换为全宽。
+- 会话内容默认居中，正文宽 768px，两侧各留 24px 内边距（K-204 由 696px 加宽）；可切换为全宽。
 
 Paseo 只补 OpenCode 没有写成规则的部分（见「Components」末尾）。不采用 Paseo 的颜色、圆角或字体。
-
-实现顺序建议：先做主题 JSON 和 token 模块（见「Kith 主题 JSON 与 token 模块计划」），再按「屏幕布局」逐屏调整，最后对照「映射表」补自绘组件。
 
 ## Colors
 
@@ -352,11 +350,9 @@ OpenCode：
 - 首页项目列宽 256（`OC:apps/desktop/src/shell/view/home.rs` 的 `PROJECTS_W`）。
 - 列表本身用间距和悬停底色区分，不给每行加边框。
 
-Kith 现状：`crates/kith-ui/src/sidebar.rs` 用 gpui-kit 的 `Sidebar` / `SidebarMenu`，项目可折叠，下面列会话，折叠项目上显示运行中和待审批数量；宽度 272（220–360，`crates/kith-ui/src/app.rs`）。底部有写死的 `Avatar::new().name("Johnny")` 和「Johnny」字样加连接状态。
-
 目标：
 
-- 在「新建会话」上方放高 32 的胶囊形等宽分段控件。浅色侧栏底色为 `#edeceb`，选中项使用主背景色和轻阴影。
+- 侧栏顶部在应用图标旁用下拉菜单切换工作区（2026-12-16 由「新建会话」上方的分段控件改为下拉，K-191）。浅色侧栏底色为 `#edeceb`。
 - 默认宽改为 240，范围 220–360 保留（最小不小于 OpenCode 的 136）。
 - 保留「项目 → 会话」两级结构；项目行和会话行都高 28，会话行缩进按 OpenCode 的 32 / +14。项目名称用次要文字颜色，与下方的会话标题区分；项目行右侧的「新建会话」和「更多」菜单在鼠标悬停项目行时显示，「项目设置」等操作收进「更多」。
 - 去掉写死的头像和名字。底部只保留：连接状态（状态点 + 文字）和设置入口；服务器切换见后文。
@@ -373,12 +369,10 @@ OpenCode：
 - 回复：无气泡，直接排正文，用 body 样式。
 - 工具调用：一行触发条，高 28，标题用 text-muted，运行中标题有微光动画，展开箭头在右端且只在悬停时出现，圆角 4（`OC:crates/session-view/src/tools/mod.rs`）。展开内容左缩进 12，带 1pt 竖线（`style.rs` 的嵌套规则）。edit / write / patch 显示为文件卡片，圆角 8（`OC:crates/session-view/src/tools/files.rs`）。
 
-Kith 现状：`crates/kith-ui/src/chat.rs` 会话列 `max_w(768)`、`px_6 py_6 gap_6`；用户消息是右对齐的 `Message` + `Bubble`（Secondary）；回复是纯 `TextView` Markdown；edit / write 在会话中显示为带边框的内联卡片，审批和提问也是内联卡片；其他工具调用只出现在右侧面板的「工具」标签。
-
 目标：
 
 - 会话列宽分两档，做成用户设置「对话宽度」，默认「标准」：
-    - 标准：列宽 744（含两侧 24 内边距，正文 696），居中，与 OpenCode 默认一致。
+    - 标准：正文宽 768，两侧各留 24 内边距，居中（K-204 由 OpenCode 默认的正文 696 加宽）。
     - 全宽：会话列占满中间区域的可用宽度，两侧各留 24 内边距（即 OpenCode `sides()` 的合计 48 的一半，`OC:crates/opencode-ui/src/style.rs`）；窄窗口（小于 768）时两侧各留 16（合计 32 的一半，同文件）。输入框与会话列同宽，仍比正文两侧各宽 12（`DOCK_SIDE`）。
     - OpenCode 的 Focused 488 / Wide 1000 两档 Kith 不采用。
 - 行间距按 16 / 20 / 32 三档，不再统一用 `gap_6`。
@@ -396,8 +390,6 @@ OpenCode：
 - 底部工具栏按钮是 ghost 样式：高 28，左内边距 11，有箭头时右内边距 7、否则 11，间距 4，圆角 6，悬停 overlay-hover，按下 overlay-pressed（`composer/mod.rs` 的 `ghost_with`）。
 - 模型按钮：提供方名用 text-faint，斜杠分隔，模型名用 text-muted，后面是箭头；点击打开对话框而不是菜单（`OC:crates/session-view/src/pickers/view.rs` 的 `model_trigger`）。
 - 推理强度按钮：显示当前档位；为「Default」时只在鼠标悬停输入框、键盘焦点在该按钮上或列表打开时显示文字，其余时候保留占位不改变布局（同文件 `effort_trigger`）；只在模型支持推理强度时出现。点击打开贴着按钮的菜单。
-
-Kith 现状：输入框带边框、`radius_lg`、`shadow_sm`。K-177 之后，`model_controls` 把一排推理强度按钮放在输入框顶部，展开的模型列表（`max_h 210`）在其上方；底部一排是附件「+」、`model · Provider` ghost 按钮和发送。
 
 目标：
 
@@ -422,7 +414,7 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 现状：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签为通用、连接（仅桌面端）、模型、用量、权限、插件、记忆、项目、设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
+Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签为通用、服务器连接（仅桌面端）、模型、用量、权限、插件、记忆、项目、远程设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 
@@ -436,12 +428,10 @@ Kith 现状：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settin
 
 OpenCode：服务器列表行用 6pt 健康状态点，绿色为正常，红色为不可达，faint 为未知；需要认证时显示锁图标，连接中显示加载圈（`OC:apps/desktop/src/workspace/servers/indicator.rs`）。
 
-Kith 现状：桌面端在设置 → 连接里用「本地 / 远程」两个按钮切换，并填写远程地址和令牌（`crates/kith-ui/src/connection.rs` 的 `connection_panel`）；侧栏底部显示连接状态。Web 端连接的是打开它的那个 kithd。
-
 目标：
 
 - 侧栏底部的连接状态改为左对齐的 6pt 状态点 + 服务器名（本地或远程地址）。
-- 桌面端点击它打开菜单，列出「本地」和当前保存的一个远程服务器，底部有「管理连接…」跳到设置 → 连接。暂时只保存一个远程服务器，与现状一致。
+- 桌面端点击它打开菜单，列出「本地」和当前保存的一个远程服务器，底部有「管理连接…」跳到设置 → 服务器连接。暂时只保存一个远程服务器。
 - Web 端只显示状态，不提供切换。
 
 ## Elevation & Depth
@@ -511,7 +501,7 @@ gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在�
 - 状态变化（悬停、加载、出现徽标）不能改变布局尺寸；需要显示的控件提前占位（OpenCode 的推理强度「Default」、Paseo）。
 - 不使用装饰性元素：没有信息量的头像、名字、大阴影。
 
-## Kith 主题 JSON 与 token 模块计划
+## Kith 主题 JSON 与 token 模块（K-185 已实现）
 
 gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的 `colors` 下，键如 `background`、`sidebar.background`、`muted.foreground`（`KIT:crates/component/src/theme/default-theme.json`）。
 
@@ -577,8 +567,8 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 
 ## 待定事项
 
-以下是来源里没有找到确定值的地方。已实现的值写在「Kith 主题 JSON 与 token 模块计划」里，标为「实现时暂定」。
+以下是来源里没有找到确定值的地方。已实现的值写在「Kith 主题 JSON 与 token 模块」里，标为「实现时暂定」。
 
-- OpenCode 右侧面板的宽度；Kith 沿用现状 340（280–560）。
+- OpenCode 右侧面板的宽度；Kith 用 340（280–560）。
 - gpui-kit 主题 JSON 里少数颜色键（table / tab / chart / switch 等）的参考值；K-185 按语义色推导，见上一节。
 - GPUI 不支持字距，`-0.04px` 暂不实现。
