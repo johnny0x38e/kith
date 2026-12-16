@@ -23,6 +23,10 @@
 
 ## 2026-12-16
 
+### 输入框聚焦描边收敛
+
+- 输入框聚焦保留 `theme.ring` 描边（与四套 accent palette 协调），但去掉 `composer_shadows` 里额外 2.5 px spread 的外圈光晕，避免出现双层轮廓；描边 alpha 由深色 0.72 / 浅色 0.55 收敛到深色 0.62 / 浅色 0.48，其余柔和阴影不变，和全局细边框与低对比层次一致。
+
 ### 记住上次窗口位置与尺寸
 
 - 新增仅桌面端使用的 `window_state` 模块：`AppView::init_view` 通过 `Context::observe_window_bounds` 监听窗口变化，250 ms 去抖后把位置、尺寸和模式（`windowed` / `maximized` / `fullscreen`）原子写入 `<KITH_HOME>/desktop-window.json`（`kith_home()`，与 `desktop-server.json` 同目录）。

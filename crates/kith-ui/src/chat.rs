@@ -860,9 +860,9 @@ impl AppView {
             .children(self.effort_trigger(&model, cx))
             .child(self.send_or_stop(cx));
         let dark = theme.is_dark();
-        let composer_shadows = composer_shadows(dark, focused, theme.ring);
+        let composer_shadows = composer_shadows(dark, focused);
         let composer_border = if focused {
-            theme.ring.opacity(if dark { 0.72 } else { 0.55 })
+            theme.ring.opacity(if dark { 0.62 } else { 0.48 })
         } else if dark {
             theme.border
         } else {
@@ -1090,9 +1090,9 @@ impl RenderOnce for EffortSliderPopover {
     }
 }
 
-fn composer_shadows(dark: bool, focused: bool, ring: Hsla) -> Vec<BoxShadow> {
+fn composer_shadows(dark: bool, focused: bool) -> Vec<BoxShadow> {
     if dark {
-        let mut shadows = vec![
+        let shadows = vec![
             BoxShadow {
                 color: hsla(0., 0., 0., if focused { 0.42 } else { 0.30 }),
                 offset: point(px(0.), px(6.)),
@@ -1108,18 +1108,9 @@ fn composer_shadows(dark: bool, focused: bool, ring: Hsla) -> Vec<BoxShadow> {
                 inset: false,
             },
         ];
-        if focused {
-            shadows.push(BoxShadow {
-                color: ring.alpha(0.20),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.5),
-                inset: false,
-            });
-        }
         shadows
     } else {
-        let mut shadows = vec![
+        let shadows = vec![
             BoxShadow {
                 color: hsla(0., 0., 0., if focused { 0.055 } else { 0.04 }),
                 offset: point(px(0.), px(1.)),
@@ -1142,15 +1133,6 @@ fn composer_shadows(dark: bool, focused: bool, ring: Hsla) -> Vec<BoxShadow> {
                 inset: false,
             },
         ];
-        if focused {
-            shadows.push(BoxShadow {
-                color: ring.alpha(0.18),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.5),
-                inset: false,
-            });
-        }
         shadows
     }
 }
