@@ -412,6 +412,15 @@ mod tests {
         assert_eq!(light.font_size, Some(16.));
         assert_eq!(light.radius, Some(10));
         assert_eq!(light.radius_lg, Some(12));
+        for theme in [&light, &dark] {
+            let highlight = theme.highlight.as_ref().expect("highlight style");
+            assert!(
+                highlight.editor_gutter_background.is_none()
+                    || highlight.editor_gutter_background == highlight.editor_background,
+                "{} gutter background must match the editor background",
+                theme.name
+            );
+        }
     }
 
     #[gpui::test]

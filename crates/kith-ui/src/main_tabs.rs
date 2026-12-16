@@ -235,11 +235,34 @@ impl AppView {
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
                     return unavailable(cx);
                 };
-                div()
+                v_flex()
                     .size_full()
                     .min_h_0()
-                    .p(px(tokens::SPACE_2))
-                    .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full())
+                    .min_w_0()
+                    .px(px(tokens::SPACE_4))
+                    .pt(px(tokens::SPACE_3))
+                    .pb(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        div()
+                            .id("file-preview-path")
+                            .test_support()
+                            .flex_none()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.muted_foreground)
+                            .child(rel_path.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(Editor::new(&state).text_size(tokens::code_size(&theme)).readonly(true).h_full()),
+                    )
                     .into_any_element()
             }
         }

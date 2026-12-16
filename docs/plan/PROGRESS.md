@@ -31,6 +31,8 @@
 - 右侧面板顶部标签改为纯图标按钮（带 tooltip 和 accessibility label）；顺序改为 Artifacts、文件、变更、任务、终端，Artifacts 与文件互换；中文界面 `drawer-tab-artifacts = Artifacts` 不翻译。同步更新架构文档、CHANGELOG 和测试。
 - 左右边栏开关图标统一为 `PanelLeft` / `PanelRight`（不再按展开状态切换 Close/Open 变体），原本用于半屏预览的 `PanelRight` 换成 `Columns2` 双栏图标。
 - 输入框权限模式触发器移除常态胶囊背景（`bg(kit.layer_02)`），统一为与模型/思考触发器一致的 ghost 样式。
+- 移除 `kith.json` 中独立的 `editor.gutter.background`（浅色 `#fafafa` / 深色 `#080808`），让编辑器 gutter 回退到 `editor.background` 与编辑区域一致；主题测试断言 gutter 与编辑区背景相同。
+- 文件预览在编辑器上方增加相对路径行（`file-preview-path`，`rel_path` 从文件树根目录开始），左右留 16、顶部留 12、与编辑器间距 8，保持呼吸感。
 - 下一步不变：K-150（图片附件）和 K-154（长任务完成通知）。
 
 ### 对话流滚动：向上翻看时不再被拉回底部
