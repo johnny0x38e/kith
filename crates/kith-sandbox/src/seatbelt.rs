@@ -44,7 +44,10 @@ pub fn profile(policy: &HelperPolicy) -> String {
 }
 
 fn sbpl_string(path: &Path) -> String {
-    path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+    let rendered = path.display().to_string();
+    // SBPL paths are POSIX; a Windows host only generates profiles in tests.
+    let rendered = if cfg!(windows) { rendered.replace('\\', "/") } else { rendered };
+    rendered.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(target_os = "macos")]
