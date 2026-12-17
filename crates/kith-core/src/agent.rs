@@ -28,7 +28,7 @@ use futures::stream::FuturesUnordered;
 use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Hook, HookDecision, HookEvent};
 use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
-use kith_protocol::command::QueuedKind;
+use kith_protocol::command::{QueuedKind, QueuedMessage};
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage, UserQuestion};
 use kith_protocol::ids::{CheckpointId, EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::memory::{MemoryItem, MemoryScope};
@@ -370,12 +370,22 @@ impl Agent {
         });
     }
 
-    /// Run one user turn to completion. Cancel-safe at step boundaries, while streaming, and during
-    /// retry backoff.
+    /// Run one text-only user turn to completion. Cancel-safe at step boundaries, while streaming,
+    /// and during retry backoff.
     pub async fn run_turn(
         &self,
         session: &mut SessionState,
         user_text: String,
+        cancel: CancellationToken,
+    ) -> Result<StopReason, AgentError> {
+        self.run_turn_message(session, Message::user_text(user_text), cancel).await
+    }
+
+    /// Run one user turn whose message may also carry images.
+    pub async fn run_turn_message(
+        &self,
+        session: &mut SessionState,
+        prompt: Message,
         cancel: CancellationToken,
     ) -> Result<StopReason, AgentError> {
         session.turn += 1;
@@ -390,6 +400,10 @@ impl Agent {
         let turn_start = tokio::time::Instant::now();
         self.sink.emit(AgentEvent::TurnStarted { turn: session.turn });
 
+        let mut user_text = prompt.text();
+        if user_text.is_empty() {
+            user_text = "[image]".into();
+        }
         let (prompt_block, prompt_contexts) =
             self.run_hooks(&HookEvent::UserPromptSubmit { session: session.id.clone(), text: user_text.clone() }).await;
         if let Some(reason) = prompt_block {
@@ -400,8 +414,8 @@ impl Agent {
             return Ok(StopReason::Denied);
         }
 
-        let prompt_for_cp = user_text.clone();
-        self.commit(session, Message::user_text(user_text)).await?;
+        let prompt_for_cp = user_text;
+        self.commit(session, prompt).await?;
         if session.depth == 0 {
             session.active_checkpoint = self.checkpoints.as_ref().map(|_| {
                 let id = CheckpointId::new(session.fresh_id("cp"));
@@ -611,13 +625,12 @@ impl Agent {
         loop {
             let steers = queue.drain_steer(&session.id).await.map_err(AgentError::Store)?;
             let next_prompt = if !steers.is_empty() {
-                steers.join("\n\n")
-            } else if let Some(follow_up) = queue.pop_follow_up(&session.id).await.map_err(AgentError::Store)? {
-                follow_up
+                QueuedMessage::merge(steers)
             } else {
-                break;
+                queue.pop_follow_up(&session.id).await.map_err(AgentError::Store)?.map(QueuedMessage::into_message)
             };
-            let reason = self.run_turn(session, next_prompt, next_cancel()).await?;
+            let Some(next_prompt) = next_prompt else { break };
+            let reason = self.run_turn_message(session, next_prompt, next_cancel()).await?;
             reasons.push(reason);
             if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
                 break;
@@ -700,8 +713,8 @@ impl Agent {
         };
         let steers = queue.drain_steer(&session.id).await.map_err(AgentError::Store)?;
         let count = steers.len();
-        for text in steers {
-            self.commit(session, Message::user_text(text)).await?;
+        for message in steers {
+            self.commit(session, message.into_message()).await?;
         }
         Ok(count)
     }

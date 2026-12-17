@@ -4569,10 +4569,12 @@ dependencies = [
 name = "kith-ui"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "gloo-timers",
  "gpui-kit",
  "ignore",
+ "js-sys",
  "kith-client",
  "kith-i18n",
  "kith-protocol",
@@ -4587,6 +4589,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "tokio",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "x11rb",

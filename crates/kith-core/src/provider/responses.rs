@@ -49,6 +49,13 @@ pub fn body_for(provider_id: &str, req: &ChatRequest) -> Value {
                     "call_id": tool_use_id,
                     "output": content
                 })),
+                ContentBlock::Image { media_type, data, .. } => input.push(json!({
+                    "role": message.role,
+                    "content": [{
+                        "type": "input_image",
+                        "image_url": format!("data:{media_type};base64,{data}"),
+                    }]
+                })),
             }
         }
     }
@@ -257,6 +264,34 @@ mod tests {
         none_req.thinking = ThinkingMode::Effort(ReasoningEffort::None);
         let b_none = body(&none_req);
         assert_eq!(b_none["reasoning"], json!({"effort": "none"}));
+    }
+
+    #[test]
+    fn encodes_image_inputs_as_data_urls() {
+        use kith_protocol::message::ImageAttachment;
+
+        let req = ChatRequest {
+            model: "gpt-5.2".into(),
+            system: String::new(),
+            messages: vec![Message::user_input(
+                "look",
+                vec![ImageAttachment { media_type: "image/png".into(), data: "AAAA".into(), name: None }],
+            )],
+            tools: Vec::new(),
+            max_tokens: 20,
+            temperature: None,
+            thinking: ThinkingMode::ProviderDefault,
+            end_user: None,
+        };
+        let b = body(&req);
+        assert_eq!(b["input"][0], json!({"role": "user", "content": "look"}));
+        assert_eq!(
+            b["input"][1],
+            json!({
+                "role": "user",
+                "content": [{ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }]
+            })
+        );
     }
 
     #[test]

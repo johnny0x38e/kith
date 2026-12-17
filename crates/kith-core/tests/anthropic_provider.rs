@@ -95,6 +95,34 @@ async fn maps_max_tokens_truncated_stream_and_mid_stream_errors() {
 }
 
 #[test]
+fn encodes_attached_images_as_base64_sources() {
+    use kith_protocol::message::ImageAttachment;
+
+    let req = ChatRequest {
+        model: "claude-sonnet-4-5".into(),
+        system: String::new(),
+        messages: vec![Message::user_input(
+            "look",
+            vec![ImageAttachment { media_type: "image/png".into(), data: "AAAA".into(), name: None }],
+        )],
+        tools: Vec::new(),
+        max_tokens: 100,
+        temperature: None,
+        thinking: ThinkingMode::ProviderDefault,
+        end_user: None,
+    };
+    let body = request::build_body(&req, "anthropic");
+    let blocks = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["type"], "text");
+    assert_eq!(blocks[0]["text"], "look");
+    assert_eq!(
+        blocks[1],
+        json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } })
+    );
+}
+
+#[test]
 fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
     let same_origin = Some(ThinkingOrigin::new("anthropic", "claude-sonnet-4-5"));
     let other_model = Some(ThinkingOrigin::new("anthropic", "claude-opus-4-5"));

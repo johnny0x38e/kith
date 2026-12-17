@@ -199,6 +199,33 @@ fn from_values_requires_a_key_and_never_prints_it() {
 
 // ---- request construction ---------------------------------------------------------------------
 
+#[test]
+fn encodes_image_parts_in_user_messages() {
+    use kith_protocol::message::ImageAttachment;
+
+    let image = ImageAttachment { media_type: "image/png".into(), data: "AAAA".into(), name: None };
+    let body = request::build_body(
+        &ds_cfg(),
+        &ChatRequest {
+            model: deepseek::MODEL_FLASH.into(),
+            system: String::new(),
+            messages: vec![Message::user_input("look", vec![image])],
+            tools: Vec::new(),
+            max_tokens: 100,
+            temperature: None,
+            thinking: ThinkingMode::Off,
+            end_user: None,
+        },
+    );
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "type": "text", "text": "look" },
+            { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
+        ])
+    );
+}
+
 fn tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
         name: name.into(),

@@ -120,6 +120,43 @@ async fn create_session_send_message_202_and_get_snapshot() {
 }
 
 #[tokio::test]
+async fn image_message_larger_than_the_default_body_limit_is_accepted() {
+    use base64::Engine as _;
+
+    let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("saw the image")]));
+    let env = RouteTestEnv::new(Arc::clone(&provider) as Arc<dyn Provider>);
+    let app = env.app();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // 3 MiB of raw bytes encode to a 4 MiB base64 string, above axum's 2 MiB default limit.
+    let data = base64::engine::general_purpose::STANDARD.encode(vec![b'A'; 3 * 1024 * 1024]);
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/messages", created.id),
+        Some(json!({
+            "text": "what is this",
+            "images": [{"media_type": "image/png", "data": data, "name": "shot.png"}],
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let accepted: SendMessageResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(accepted.status, SendDisposition::Started);
+
+    env.sessions.wait_idle(&created.id).await;
+    let reqs = provider.requests();
+    assert!(reqs[0].messages.last().unwrap().content.iter().any(|b| matches!(
+        b,
+        ContentBlock::Image { media_type, .. } if media_type == "image/png"
+    )));
+}
+
+#[tokio::test]
 async fn owner_config_is_authenticated_and_reads_current_file() {
     let temp = tempfile::tempdir().unwrap();
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
@@ -2041,4 +2078,50 @@ async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
         let (status, _) = send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": bad})), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn image_messages_are_validated_and_persisted() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![FakeOutcome::text("seen")])));
+    let app = env.app();
+    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let session: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let path = format!("/v1/sessions/{}/messages", session.id);
+
+    let image = json!({"media_type": "image/png", "data": "iVBORw0KGgo=", "name": "shot.png"});
+    let (status, _) = send_json(&app, Method::POST, &path, Some(json!({"text": "", "images": []})), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &path,
+        Some(json!({"text": "", "images": [{"media_type": "image/svg+xml", "data": "AAAA"}]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &path,
+        Some(json!({"text": "", "images": [{"media_type": "image/png", "data": "not base64!"}]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        send_json(&app, Method::POST, &path, Some(json!({"text": "", "images": vec![image.clone(); 5]})), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send_json(&app, Method::POST, &path, Some(json!({"text": "", "images": [image]})), None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    env.sessions.wait_idle(&session.id).await;
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", session.id), None, None).await;
+    let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    let user = snap.messages.iter().find(|message| message.role == kith_protocol::message::Role::User).unwrap();
+    assert!(matches!(
+        &user.content[0],
+        ContentBlock::Image { media_type, data, name }
+            if media_type == "image/png" && data == "iVBORw0KGgo=" && name.as_deref() == Some("shot.png")
+    ));
 }

@@ -161,6 +161,12 @@ fn encode_messages(messages: &[Message], target_origin: &ThinkingOrigin) -> Vec<
                     }
                     blocks.push(Value::Object(obj));
                 }
+                ContentBlock::Image { media_type, data, .. } => {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": media_type, "data": data},
+                    }));
+                }
             }
         }
         if blocks.is_empty() {

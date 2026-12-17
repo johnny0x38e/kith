@@ -32,7 +32,7 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
-    Send(SessionId, String, BusyMode),
+    Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
         id: SessionId,
@@ -486,8 +486,8 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::Send(id, text, mode) => {
-            if let Err(err) = client.send_with_mode(&id, text, mode).await {
+        UiCmd::Send(id, text, images, mode) => {
+            if let Err(err) = client.send_with_mode_and_images(&id, text, images, mode).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             } else {
                 out.send(UiUpdate::Link(String::new()));

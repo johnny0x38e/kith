@@ -51,6 +51,9 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
             ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
             ContentBlock::ToolUse { name, input, .. } => name.len() + input.to_string().len(),
             ContentBlock::ToolResult { content, .. } => content.len(),
+            // Image token cost depends on dimensions, not payload size; use a conservative fixed
+            // estimate so one screenshot does not look like a whole context window.
+            ContentBlock::Image { .. } => 4_000,
         })
         .sum();
     (chars as u64).div_ceil(4)
@@ -203,6 +206,7 @@ pub fn format_transcript(messages: &[Message]) -> String {
                     parts.push(format!("[{label}: {content}]"));
                 }
                 ContentBlock::Thinking { .. } => {}
+                ContentBlock::Image { .. } => parts.push("[image]".into()),
             }
         }
         if !parts.is_empty() {

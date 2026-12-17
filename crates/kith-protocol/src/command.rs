@@ -2,6 +2,7 @@
 //! exists so a WebSocket transport / in-process transport can carry the same payloads.
 
 use crate::ids::{PermissionRequestId, SessionId};
+use crate::message::{ImageAttachment, Message};
 use crate::permission::{PermissionMode, PermissionReply};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,30 @@ pub struct QueuedMessage {
     pub id: i64,
     pub kind: QueuedKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+}
+
+impl QueuedMessage {
+    pub fn into_message(self) -> Message {
+        Message::user_input(self.text, self.images)
+    }
+
+    /// Fold several queued messages into one user message, joining non-empty text and images.
+    pub fn merge(messages: Vec<Self>) -> Option<Message> {
+        if messages.is_empty() {
+            return None;
+        }
+        let mut text = Vec::new();
+        let mut images = Vec::new();
+        for message in messages {
+            if !message.text.is_empty() {
+                text.push(message.text);
+            }
+            images.extend(message.images);
+        }
+        Some(Message::user_input(text.join("\n\n"), images))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

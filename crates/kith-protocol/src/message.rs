@@ -54,6 +54,33 @@ pub enum ContentBlock {
         content: String,
         is_error: bool,
     },
+    /// Image input attached to a user message. `data` is base64 (no data URL prefix).
+    Image {
+        media_type: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+/// Per-image and per-message image limits shared by the clients and `kithd`.
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_IMAGES_PER_MESSAGE: usize = 4;
+
+/// One image selected in a client before it becomes a [`ContentBlock::Image`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub media_type: String,
+    /// Base64 bytes without the `data:` prefix.
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ImageAttachment {
+    pub fn content_block(self) -> ContentBlock {
+        ContentBlock::Image { media_type: self.media_type, data: self.data, name: self.name }
+    }
 }
 
 impl ContentBlock {
@@ -73,6 +100,17 @@ impl Message {
         Self { role: Role::User, content: vec![ContentBlock::Text { text: text.into() }] }
     }
 
+    /// A user message with optional text and images. An empty text block is omitted.
+    pub fn user_input(text: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
+        let text = text.into();
+        let mut content = Vec::with_capacity(images.len() + 1);
+        if !text.is_empty() {
+            content.push(ContentBlock::Text { text });
+        }
+        content.extend(images.into_iter().map(ImageAttachment::content_block));
+        Self { role: Role::User, content }
+    }
+
     pub fn assistant(content: Vec<ContentBlock>) -> Self {
         Self { role: Role::Assistant, content }
     }
@@ -87,6 +125,10 @@ impl Message {
             })
             .collect::<Vec<_>>()
             .join("")
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.content.iter().any(|block| matches!(block, ContentBlock::Image { .. }))
     }
 
     pub fn tool_uses(&self) -> impl Iterator<Item = (&ToolCallId, &str, &serde_json::Value)> {
@@ -118,5 +160,20 @@ mod tests {
         let json = serde_json::to_string(&full).unwrap();
         let back: ContentBlock = serde_json::from_str(&json).unwrap();
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn image_attachment_roundtrip_and_message_has_images() {
+        let image =
+            ImageAttachment { media_type: "image/png".into(), data: "AAAA".into(), name: Some("shot.png".into()) };
+        let message = Message::user_input("look", vec![image]);
+        assert!(message.has_images());
+        assert_eq!(message.text(), "look");
+        let encoded = serde_json::to_string(&message).unwrap();
+        assert_eq!(serde_json::from_str::<Message>(&encoded).unwrap(), message);
+        let wire = serde_json::to_value(&message.content[1]).unwrap();
+        assert_eq!(wire["type"], "image");
+        assert_eq!(wire["media_type"], "image/png");
+        assert_eq!(wire["name"], "shot.png");
     }
 }

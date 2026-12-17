@@ -207,8 +207,11 @@ impl Transcript {
                         Role::User => "user",
                         Role::Assistant => "assistant",
                     };
-                    let preview: String =
+                    let mut preview: String =
                         message.text().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                    if preview.is_empty() && message.has_images() {
+                        preview = "[image]".into();
+                    }
                     self.entries.push(EntrySummary { id: entry.clone(), kind: kind.to_owned(), preview });
                 }
             }

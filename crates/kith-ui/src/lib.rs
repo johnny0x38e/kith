@@ -12,6 +12,8 @@ mod app_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod attachments;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chrome;

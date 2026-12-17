@@ -10,7 +10,7 @@ use crate::session::{
     CompactOutcome, CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot,
     SubscriptionError,
 };
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -24,6 +24,7 @@ use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
 };
+use kith_protocol::message::{ImageAttachment, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule, RuleInput};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -85,10 +86,18 @@ pub struct CreateSessionResponse {
     pub created_at: i64,
 }
 
+/// Request body limit for `POST /v1/sessions/{id}/messages`.
+///
+/// Base64 inflates each image by 4/3; leave room for the maximum number of images plus one MiB
+/// for text and JSON framing.
+const MAX_MESSAGE_BODY_BYTES: usize = MAX_IMAGES_PER_MESSAGE * MAX_IMAGE_BYTES.div_ceil(3) * 4 + 1024 * 1024;
+
 /// Request body for `POST /v1/sessions/{id}/messages`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub text: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
     pub busy_mode: Option<kith_protocol::command::BusyMode>,
 }
 
@@ -409,7 +418,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
-        .route("/v1/sessions/{id}/messages", post(send_message))
+        .route("/v1/sessions/{id}/messages", post(send_message).layer(DefaultBodyLimit::max(MAX_MESSAGE_BODY_BYTES)))
         .route("/v1/sessions/{id}/queue", get(list_queued))
         .route("/v1/sessions/{id}/queue/{row}", patch(update_queued))
         .route("/v1/sessions/{id}/events", get(session_events))
@@ -934,15 +943,40 @@ async fn send_message(
     Path(id): Path<String>,
     Json(req): Json<SendMessageRequest>,
 ) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
-    if req.text.trim().is_empty() {
-        return Err(ApiError::BadRequest("message text must not be empty".into()));
+    if req.text.trim().is_empty() && req.images.is_empty() {
+        return Err(ApiError::BadRequest("message text or images must not be empty".into()));
     }
+    validate_images(&req.images)?;
     let session_id = SessionId::new(id);
     let status = state
         .sessions
-        .send_with_mode(&session_id, req.text, req.busy_mode.unwrap_or(kith_protocol::command::BusyMode::FollowUp))
+        .send_with_mode_and_images(
+            &session_id,
+            req.text,
+            req.images,
+            req.busy_mode.unwrap_or(kith_protocol::command::BusyMode::FollowUp),
+        )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
+}
+
+fn validate_images(images: &[ImageAttachment]) -> Result<(), ApiError> {
+    use base64::Engine as _;
+    if images.len() > MAX_IMAGES_PER_MESSAGE {
+        return Err(ApiError::BadRequest("too many images".into()));
+    }
+    for image in images {
+        if !matches!(image.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+            return Err(ApiError::BadRequest("unsupported image type".into()));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&image.data)
+            .map_err(|_| ApiError::BadRequest("invalid image data".into()))?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(ApiError::BadRequest("image is too large".into()));
+        }
+    }
+    Ok(())
 }
 
 async fn list_queued(

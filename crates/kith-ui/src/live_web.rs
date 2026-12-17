@@ -24,7 +24,7 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
-    Send(SessionId, String, BusyMode),
+    Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
         id: SessionId,
@@ -456,8 +456,8 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::Send(id, text, mode) => {
-            if let Err(err) = client.send_with_mode(&id, text, mode).await {
+        UiCmd::Send(id, text, images, mode) => {
+            if let Err(err) = client.send_with_mode_and_images(&id, text, images, mode).await {
                 report_error(out, err);
             } else {
                 out.send(UiUpdate::Link(String::new()));

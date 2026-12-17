@@ -214,11 +214,22 @@ pub use kith_protocol::command::QueuedMessage;
 /// Persistent per-session input queues for `steer` (drain all) and `follow_up` (one per turn) (L4).
 #[async_trait]
 pub trait MessageQueue: Send + Sync {
-    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String>;
+    async fn enqueue_with_images(
+        &self,
+        session: &SessionId,
+        kind: QueuedKind,
+        text: String,
+        images: Vec<kith_protocol::message::ImageAttachment>,
+    ) -> Result<i64, String>;
+
+    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String> {
+        self.enqueue_with_images(session, kind, text, Vec::new()).await
+    }
+
     /// Atomically pop all queued `steer` messages in FIFO order.
-    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>, String>;
+    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String>;
     /// Atomically pop the oldest queued `follow_up` message.
-    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>, String>;
+    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<QueuedMessage>, String>;
     /// Inspect pending messages without consuming them.
     async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String>;
 }
@@ -237,15 +248,21 @@ struct MemoryQueueInner {
 
 #[async_trait]
 impl MessageQueue for MemoryMessageQueue {
-    async fn enqueue(&self, session: &SessionId, kind: QueuedKind, text: String) -> Result<i64, String> {
+    async fn enqueue_with_images(
+        &self,
+        session: &SessionId,
+        kind: QueuedKind,
+        text: String,
+        images: Vec<kith_protocol::message::ImageAttachment>,
+    ) -> Result<i64, String> {
         let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
         g.next_id += 1;
         let id = g.next_id;
-        g.by_session.entry(session.clone()).or_default().push_back(QueuedMessage { id, kind, text });
+        g.by_session.entry(session.clone()).or_default().push_back(QueuedMessage { id, kind, text, images });
         Ok(id)
     }
 
-    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>, String> {
+    async fn drain_steer(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, String> {
         let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
         let Some(q) = g.by_session.get_mut(session) else {
             return Ok(Vec::new());
@@ -254,7 +271,7 @@ impl MessageQueue for MemoryMessageQueue {
         let mut keep = VecDeque::with_capacity(q.len());
         while let Some(item) = q.pop_front() {
             if item.kind == QueuedKind::Steer {
-                out.push(item.text);
+                out.push(item);
             } else {
                 keep.push_back(item);
             }
@@ -263,13 +280,13 @@ impl MessageQueue for MemoryMessageQueue {
         Ok(out)
     }
 
-    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>, String> {
+    async fn pop_follow_up(&self, session: &SessionId) -> Result<Option<QueuedMessage>, String> {
         let mut g = self.inner.lock().map_err(|_| "queue lock poisoned".to_string())?;
         let Some(q) = g.by_session.get_mut(session) else {
             return Ok(None);
         };
         if let Some(pos) = q.iter().position(|m| m.kind == QueuedKind::FollowUp) {
-            return Ok(q.remove(pos).map(|m| m.text));
+            return Ok(q.remove(pos));
         }
         Ok(None)
     }

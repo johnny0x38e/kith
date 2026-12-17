@@ -61,6 +61,7 @@ CREATE TABLE session_queue (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   kind       TEXT NOT NULL CHECK (kind IN ('steer','follow_up')),
   text       TEXT NOT NULL,
+  images     TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL
 );
 CREATE INDEX session_queue_lookup ON session_queue(session_id, kind, id);

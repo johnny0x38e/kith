@@ -23,6 +23,7 @@ use kith_protocol::owner::PreviewLayout;
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 use std::rc::Rc;
+use std::sync::Arc;
 
 impl AppView {
     fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -378,7 +379,7 @@ impl AppView {
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let rows: Vec<(Role, String, String, Vec<ToolCallId>)> = self
+        let rows: Vec<(Role, String, String, Vec<ToolCallId>, Vec<usize>)> = self
             .transcript
             .messages
             .iter()
@@ -400,7 +401,13 @@ impl AppView {
                     })
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                (message.role, thought, message.text(), calls)
+                let images = message
+                    .content
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
+                    .collect();
+                (message.role, thought, message.text(), calls, images)
             })
             .collect();
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
@@ -423,23 +430,21 @@ impl AppView {
         }
 
         let mut history = Vec::new();
-        for (index, (role, thought, text, calls)) in rows.into_iter().enumerate() {
+        for (index, (role, thought, text, calls, images)) in rows.into_iter().enumerate() {
             if !thought.trim().is_empty() {
                 let secs = self.thinking_secs.get(&index).copied();
                 column = column.child(
                     div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(index, thought, false, secs, cx)),
                 );
             }
-            if !text.is_empty() {
+            if !text.is_empty() || !images.is_empty() {
                 column = match role {
                     Role::User => {
-                        let bubble = div().w_full().py(px(tokens::RHYTHM_S)).child(
-                            div()
-                                .id(("history-message", index))
-                                .test_support()
-                                .w_full()
-                                .child(user_message(&text, &theme, &kit)),
-                        );
+                        let content = self.user_message(index, &text, &images, &theme, &kit);
+                        let bubble = div()
+                            .w_full()
+                            .py(px(tokens::RHYTHM_S))
+                            .child(div().id(("history-message", index)).test_support().w_full().child(content));
                         let row = self.history.anchor(history.len(), self.chat_scroll.clone(), bubble);
                         history.push(index);
                         column.child(row)
@@ -862,7 +867,9 @@ impl AppView {
                             .tooltip(t("queue-save"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let text = input.read(cx).value().trim().to_string();
-                                if !text.is_empty() {
+                                let has_images =
+                                    this.queued.iter().any(|message| message.id == id && !message.images.is_empty());
+                                if !text.is_empty() || has_images {
                                     this.queue_action(id, QueueAction::Edit { text }, cx);
                                 }
                             })),
@@ -879,8 +886,13 @@ impl AppView {
                             })),
                     );
             } else {
+                let text = if msg.text.is_empty() && !msg.images.is_empty() {
+                    t("queue-image").to_string()
+                } else {
+                    msg.text.clone()
+                };
                 row = row
-                    .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(msg.text.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(text))
                     .child(Button::new(("queue-edit", key)).small().ghost().label(t("queue-edit")).on_click(
                         cx.listener(move |this, _, window, cx| {
                             let Some(message) = this.queued.iter().find(|m| m.id == id) else { return };
@@ -935,8 +947,16 @@ impl AppView {
         let side = tokens::CONVERSATION_PAD_X;
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let focused = self.composer.focus_handle(cx).is_focused(window);
+        let images_supported = self.current_model_supports_images();
+        let paste_view = cx.weak_entity();
         let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
-            Textarea::new(&self.composer).bordered(false).appearance(false).max_h(px(tokens::COMPOSER_MAX_HEIGHT)),
+            Textarea::new(&self.composer)
+                .bordered(false)
+                .appearance(false)
+                .max_h(px(tokens::COMPOSER_MAX_HEIGHT))
+                .on_paste(move |item, _, cx| {
+                    paste_view.update(cx, |this, cx| this.paste_images(item, cx)).unwrap_or(false)
+                }),
         );
         let toolbar = h_flex()
             .w_full()
@@ -951,7 +971,8 @@ impl AppView {
                     .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                     .rounded(px(tokens::RADIUS_PILL))
                     .icon(IconName::Plus)
-                    .tooltip(t("chat-attach")),
+                    .tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
             )
             .children(self.permission_trigger(cx))
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
@@ -972,6 +993,7 @@ impl AppView {
             .test_support()
             .w_full()
             .gap(px(tokens::SPACE_1))
+            .children(self.render_attachment_strip(&theme, &kit, cx))
             .child(editor)
             .child(toolbar)
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
@@ -1005,6 +1027,124 @@ impl AppView {
             frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
         }
         frame
+    }
+
+    fn render_attachment_strip(
+        &mut self,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.attachments.is_empty() && self.attachment_error.is_none() {
+            return None;
+        }
+        let mut row = h_flex().w_full().min_w_0().flex_wrap().items_center().gap(px(tokens::SPACE_2));
+        {
+            let attachments = &self.attachments;
+            let cache = &mut self.image_cache;
+            for (index, image) in attachments.iter().enumerate() {
+                let source = super::attachments::cached_source(cache, image);
+                row = row.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(image_preview(
+                            source,
+                            tokens::ATTACHMENT_THUMB_SIZE,
+                            Some(tokens::ATTACHMENT_THUMB_SIZE),
+                            theme,
+                            kit,
+                        ))
+                        .child(
+                            Button::new(("remove-attachment", index))
+                                .ghost()
+                                .h(px(18.))
+                                .w(px(18.))
+                                .rounded(px(tokens::RADIUS_PILL))
+                                .icon(IconName::Close)
+                                .tooltip(t("chat-image-remove"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.)),
+                        ),
+                );
+            }
+        }
+        let mut strip = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).child(row);
+        if let Some(error) = &self.attachment_error {
+            strip = strip.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
+        }
+        Some(strip.into_any_element())
+    }
+
+    fn user_message(
+        &mut self,
+        index: usize,
+        text: &str,
+        image_blocks: &[usize],
+        theme: &Theme,
+        kit: &KithTokens,
+    ) -> AnyElement {
+        let mut content = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_2));
+        {
+            let message = &self.transcript.messages[index];
+            let cache = &mut self.image_cache;
+            for block_index in image_blocks {
+                if let Some(ContentBlock::Image { media_type, data, .. }) = message.content.get(*block_index) {
+                    let source = super::attachments::cached_source_parts(cache, media_type, data);
+                    content = content.child(image_preview(source, tokens::USER_IMAGE_MAX_WIDTH, None, theme, kit));
+                }
+            }
+        }
+        if !text.is_empty() {
+            content = content.child(div().child(text.to_string()));
+        }
+        h_flex()
+            .w_full()
+            .justify_end()
+            .child(
+                div()
+                    .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
+                    .px(px(tokens::USER_BUBBLE_PAD_X))
+                    .py(px(tokens::USER_BUBBLE_PAD_Y))
+                    .rounded(px(tokens::USER_BUBBLE_RADIUS))
+                    .text_bubble()
+                    .text_color(theme.foreground)
+                    .bg(kit.layer_02)
+                    .child(content),
+            )
+            .into_any_element()
+    }
+}
+
+fn image_preview(
+    source: Option<Arc<gpui_kit::Image>>,
+    width: f32,
+    height: Option<f32>,
+    theme: &Theme,
+    kit: &KithTokens,
+) -> AnyElement {
+    match source {
+        Some(source) => {
+            let mut image = img(source).w(px(width));
+            if let Some(height) = height {
+                image = image.h(px(height)).object_fit(ObjectFit::Cover);
+            }
+            image.rounded(px(tokens::RADIUS_LG)).into_any_element()
+        }
+        None => div()
+            .w(px(width))
+            .when_some(height, |placeholder, height| placeholder.h(px(height)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(tokens::RADIUS_LG))
+            .bg(kit.layer_02)
+            .text_caption()
+            .text_color(theme.muted_foreground)
+            .child(t("chat-image-broken"))
+            .into_any_element(),
     }
 }
 
@@ -1257,20 +1397,6 @@ fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> Text
     TextView::markdown(SharedString::from(id), text).text_body().text_color(theme.foreground).style(reply_style(kit))
 }
 
-fn user_message(text: &str, theme: &Theme, kit: &KithTokens) -> impl IntoElement {
-    h_flex().w_full().justify_end().child(
-        div()
-            .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
-            .px(px(tokens::USER_BUBBLE_PAD_X))
-            .py(px(tokens::USER_BUBBLE_PAD_Y))
-            .rounded(px(tokens::USER_BUBBLE_RADIUS))
-            .text_bubble()
-            .text_color(theme.foreground)
-            .bg(kit.layer_02)
-            .child(text.to_string()),
-    )
-}
-
 fn welcome_key(mode: kith_client::WorkMode) -> &'static str {
     match mode {
         kith_client::WorkMode::Coding => "workspace-welcome-coding",
@@ -1366,21 +1492,26 @@ mod tests {
                 view.current = Some(id.clone());
                 view.run_status = crate::run_status::RunStatus::from_status("running");
                 view.send_text("same".into(), cx);
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::Steer))));
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::Steer))));
                 view.owner_config.busy_mode = BusyMode::FollowUp;
                 view.send_text("same".into(), cx);
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::FollowUp))));
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::FollowUp))));
                 view.owner_config.busy_mode = BusyMode::SendNow;
                 view.send_text("urgent".into(), cx);
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::SendNow))));
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::SendNow))));
                 view.composer.update(cx, |state, cx| state.set_value("draft", window, cx));
                 view.apply_update(
                     0,
                     UiUpdate::Queue(
                         id.clone(),
                         vec![
-                            QueuedMessage { id: 4, text: "same".into(), kind: QueuedKind::Steer },
-                            QueuedMessage { id: 5, text: "same".into(), kind: QueuedKind::FollowUp },
+                            QueuedMessage { id: 4, text: "same".into(), kind: QueuedKind::Steer, images: Vec::new() },
+                            QueuedMessage {
+                                id: 5,
+                                text: "same".into(),
+                                kind: QueuedKind::FollowUp,
+                                images: Vec::new(),
+                            },
                         ],
                     ),
                     window,
@@ -1679,6 +1810,313 @@ mod tests {
             let saved = std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|cmd| matches!(cmd, UiCmd::SaveConfig { dismiss: false, .. }));
             assert!(saved);
+        });
+    }
+
+    #[gpui::test]
+    fn image_attachment_is_sent_with_an_empty_composer(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
+        use kith_protocol::reasoning::{Capabilities, Capability, Source};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session_id = SessionId::new("s-image");
+        let project_id = ProjectId::new("p-image");
+        let summary = SessionSummary {
+            id: session_id.clone(),
+            project_id: project_id.clone(),
+            title: Some("Image".into()),
+            archived_at: None,
+            cwd: None,
+            model: Some("deepseek/vision".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: session_id.clone(),
+            project_id,
+            title: Some("Image".into()),
+            cwd: None,
+            model: Some("deepseek/vision".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pixel.png");
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+            0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9,
+            0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&path, PNG).unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.providers = ProviderSettings {
+                    default: Some("deepseek/vision".into()),
+                    providers: vec![ProviderOption {
+                        plan_account: None,
+                        id: "deepseek".into(),
+                        kind: "deepseek".into(),
+                        base_url: "https://api.deepseek.com/v1".into(),
+                        api_key_env: "DEEPSEEK_API_KEY".into(),
+                        models: vec![ProviderModelInfo {
+                            display_name: Some("Vision".into()),
+                            id: "vision".into(),
+                            protocol: Some("chat".into()),
+                            context_window: 128_000,
+                            max_output: 8192,
+                            capabilities: Capabilities {
+                                images: Capability::Supported { source: Source::Catalog, value: true },
+                                ..Default::default()
+                            },
+                            custom: false,
+                            default_context_window: 128_000,
+                            default_max_output: 8192,
+                            detected_capabilities: Default::default(),
+                        }],
+                        has_key: true,
+                        selected: true,
+                        current_model: "vision".into(),
+                        custom: false,
+                        editable: false,
+                        require_api_key: true,
+                        has_stored_key: true,
+                        key_from_env: false,
+                        supports_discovery: false,
+                    }],
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("attach", cx);
+        });
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                assert_eq!(view.attachments.len(), 1);
+                assert!(view.attachment_error.is_none());
+                view.send_message(window, cx);
+                assert!(view.attachments.is_empty());
+            });
+        });
+        match commands.try_recv().unwrap() {
+            UiCmd::Send(id, text, images, _) => {
+                assert_eq!(id, session_id);
+                assert!(text.is_empty());
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].media_type, "image/png");
+            }
+            other => panic!("expected Send, got {other:?}"),
+        }
+
+        // A model without the image capability blocks the picker and shows a notice.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.sessions[0].model = Some("deepseek/missing".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("attach", cx);
+        });
+        assert!(!cx.did_prompt_for_paths());
+        cx.update(|_, cx| {
+            assert!(
+                app.read(cx)
+                    .attachment_error
+                    .as_deref()
+                    .is_some_and(|message| message == crate::i18n::t("chat-images-unsupported").as_ref())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_a_clipboard_image_attaches_it_to_the_composer(cx: &mut TestAppContext) {
+        use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
+        use kith_protocol::reasoning::{Capabilities, Capability, Source};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let session_id = SessionId::new("s-paste");
+        let project_id = ProjectId::new("p-paste");
+        let summary = SessionSummary {
+            id: session_id.clone(),
+            project_id: project_id.clone(),
+            title: Some("Paste".into()),
+            archived_at: None,
+            cwd: None,
+            model: Some("deepseek/vision".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: session_id,
+            project_id,
+            title: Some("Paste".into()),
+            cwd: None,
+            model: Some("deepseek/vision".into()),
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.providers = ProviderSettings {
+                    default: Some("deepseek/vision".into()),
+                    providers: vec![ProviderOption {
+                        plan_account: None,
+                        id: "deepseek".into(),
+                        kind: "deepseek".into(),
+                        base_url: "https://api.deepseek.com/v1".into(),
+                        api_key_env: "DEEPSEEK_API_KEY".into(),
+                        models: vec![ProviderModelInfo {
+                            display_name: Some("Vision".into()),
+                            id: "vision".into(),
+                            protocol: Some("chat".into()),
+                            context_window: 128_000,
+                            max_output: 8192,
+                            capabilities: Capabilities {
+                                images: Capability::Supported { source: Source::Catalog, value: true },
+                                ..Default::default()
+                            },
+                            custom: false,
+                            default_context_window: 128_000,
+                            default_max_output: 8192,
+                            detected_capabilities: Default::default(),
+                        }],
+                        has_key: true,
+                        selected: true,
+                        current_model: "vision".into(),
+                        custom: false,
+                        editable: false,
+                        require_api_key: true,
+                        has_stored_key: true,
+                        key_from_env: false,
+                        supports_discovery: false,
+                    }],
+                };
+                view.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+            0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9,
+            0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, PNG.to_vec());
+
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+            window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                assert_eq!(view.attachments.len(), 1);
+                assert_eq!(view.attachments[0].media_type, "image/png");
+                assert!(view.attachment_error.is_none());
+                assert!(view.composer.read(cx).value().is_empty());
+            });
+        });
+
+        // Plain text pastes still go into the composer.
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("hello".into()));
+            window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                assert_eq!(view.composer.read(cx).value(), "hello");
+                assert_eq!(view.attachments.len(), 1);
+                view.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            });
+        });
+
+        // A model without image support shows the notice and keeps the paste out of the composer.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.sessions[0].model = Some("deepseek/missing".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+            window.dispatch_action(Box::new(gpui::base::input::Paste), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |view, cx| {
+                assert_eq!(view.attachments.len(), 1);
+                assert!(view.composer.read(cx).value().is_empty());
+                assert!(
+                    view.attachment_error
+                        .as_deref()
+                        .is_some_and(|message| message == crate::i18n::t("chat-images-unsupported").as_ref())
+                );
+            });
         });
     }
 }

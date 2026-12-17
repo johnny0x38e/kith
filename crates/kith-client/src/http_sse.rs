@@ -16,6 +16,7 @@ use kith_protocol::context::SessionContext;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::message::ImageAttachment;
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
@@ -541,6 +542,24 @@ impl HttpSseTransport {
     ) -> Result<SendResult, ClientError> {
         let path = format!("/v1/sessions/{session}/messages");
         let body = json!({"text":text,"busy_mode":mode});
+        let resp = self
+            .with_auth(self.client.post(self.url(&path)))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn send_with_mode_and_images(
+        &self,
+        session: &SessionId,
+        text: String,
+        images: Vec<ImageAttachment>,
+        mode: BusyMode,
+    ) -> Result<SendResult, ClientError> {
+        let path = format!("/v1/sessions/{session}/messages");
+        let body = json!({"text":text,"images":images,"busy_mode":mode});
         let resp = self
             .with_auth(self.client.post(self.url(&path)))
             .json(&body)

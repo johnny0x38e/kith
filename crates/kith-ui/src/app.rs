@@ -18,6 +18,7 @@ use kith_client::{SessionSummary, WorkMode};
 use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
+use kith_protocol::message::ImageAttachment;
 use kith_protocol::model::Project;
 use kith_protocol::owner::{ColorMode, ConversationWidth, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
@@ -25,6 +26,7 @@ use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(super) struct CachedToolDiff {
@@ -60,6 +62,11 @@ pub struct AppView {
     pub(super) file_tree: FileTree,
     pub(super) file_tree_scroll: UniformListScrollHandle,
     pub(super) composer: Entity<TextareaState>,
+    /// Images picked for the next message, cleared after sending.
+    pub(super) attachments: Vec<ImageAttachment>,
+    pub(super) attachment_error: Option<String>,
+    /// Decoded images for composer previews and transcripts, keyed by content hash.
+    pub(super) image_cache: HashMap<u64, Arc<gpui_kit::Image>>,
     pub(super) chat_scroll: ScrollHandle,
     pub(super) history: super::history::History,
     pub(super) preview_scroll: ScrollHandle,
@@ -211,6 +218,17 @@ impl AppView {
                 }
             }
         });
+        #[cfg(target_family = "wasm")]
+        {
+            let (paste_tx, mut paste_rx) = futures::channel::mpsc::unbounded();
+            cx.spawn(async move |this, cx| {
+                while let Some(result) = paste_rx.next().await {
+                    let _ = this.update(cx, |this, cx| this.receive_pasted_images(result, cx));
+                }
+            })
+            .detach();
+            let _ = super::attachments::install_web_paste_listener(paste_tx);
+        }
 
         Self {
             _updates: updates_task,
@@ -223,6 +241,9 @@ impl AppView {
             file_tree: FileTree::default(),
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
+            attachments: Vec::new(),
+            attachment_error: None,
+            image_cache: HashMap::new(),
             chat_scroll: ScrollHandle::new(),
             history: Default::default(),
             preview_scroll: ScrollHandle::new(),
@@ -326,6 +347,8 @@ impl AppView {
     /// Show the composer placeholder only while the input is focused.
     pub(super) fn sync_composer_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.composer.focus_handle(cx).is_focused(window);
+        #[cfg(target_family = "wasm")]
+        super::attachments::set_web_composer_focused(focused);
         let placeholder: SharedString = if focused { t("chat-placeholder") } else { SharedString::default() };
         self.composer.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         cx.notify();
@@ -550,6 +573,8 @@ impl AppView {
         self.history = Default::default();
         self.queued.clear();
         self.queue_editor = None;
+        self.attachments.clear();
+        self.attachment_error = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.resolved_prompts_open.clear();
         self.stick_bottom = true;
@@ -699,21 +724,32 @@ impl AppView {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        self.send_text(text, cx);
+        if !self.attachments.is_empty() && !self.current_model_supports_images() {
+            self.attachment_error = Some(t("chat-images-unsupported").to_string());
+            cx.notify();
+            return;
+        }
+        let images = std::mem::take(&mut self.attachments);
+        self.attachment_error = None;
+        self.send_text_with_images(text, images, cx);
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
     }
 
     pub(super) fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.send_text_with_images(text, Vec::new(), cx);
+    }
+
+    pub(super) fn send_text_with_images(&mut self, text: String, images: Vec<ImageAttachment>, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else {
             return;
         };
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && images.is_empty() {
             return;
         }
-        if self.cmd_tx.unbounded_send(UiCmd::Send(id, text, self.owner_config.busy_mode)).is_err() {
+        if self.cmd_tx.unbounded_send(UiCmd::Send(id, text, images, self.owner_config.busy_mode)).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
         self.stick_bottom = true;

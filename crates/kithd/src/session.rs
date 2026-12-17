@@ -32,7 +32,7 @@ use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId, ToolCallId,
 };
-use kith_protocol::message::Message;
+use kith_protocol::message::{ImageAttachment, Message};
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_protocol::usage::{UsageReport, UsageSummary};
@@ -1311,9 +1311,22 @@ impl SessionManager {
         text: String,
         mode: BusyMode,
     ) -> Result<SendDisposition, SessionError> {
+        self.send_with_mode_and_images(session_id, text, Vec::new(), mode).await
+    }
+
+    pub async fn send_with_mode_and_images(
+        &self,
+        session_id: &SessionId,
+        text: String,
+        images: Vec<ImageAttachment>,
+        mode: BusyMode,
+    ) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
-        self.maybe_generate_title(&live, &text).await;
+        if !text.trim().is_empty() {
+            self.maybe_generate_title(&live, &text).await;
+        }
         let text = self.expand_user_prompt(&live, text).await;
+        let prompt = UserPrompt { text, images };
 
         let started_now = {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1326,29 +1339,29 @@ impl SessionManager {
             }
         };
         if started_now {
-            spawn_turn_runner(live, Some(text));
+            spawn_turn_runner(live, Some(prompt));
             return Ok(SendDisposition::Started);
         }
 
-        self.enqueue(live, text, mode).await
+        self.enqueue(live, prompt, mode).await
     }
 
     pub async fn steer(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         let text = self.expand_user_prompt(&live, text).await;
-        self.enqueue(live, text, BusyMode::Steer).await
+        self.enqueue(live, UserPrompt { text, images: Vec::new() }, BusyMode::Steer).await
     }
 
     pub async fn send_now(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         let text = self.expand_user_prompt(&live, text).await;
-        self.enqueue(live, text, BusyMode::SendNow).await
+        self.enqueue(live, UserPrompt { text, images: Vec::new() }, BusyMode::SendNow).await
     }
 
     async fn enqueue(
         &self,
         live: Arc<LiveSession>,
-        text: String,
+        prompt: UserPrompt,
         mode: BusyMode,
     ) -> Result<SendDisposition, SessionError> {
         let kind = match mode {
@@ -1359,7 +1372,7 @@ impl SessionManager {
         let control = live.control.clone();
         live.store
             .call(move |s| {
-                s.enqueue_message(&sid, kind, &text, now_ms())?;
+                s.enqueue_message(&sid, kind, &prompt.text, &prompt.images, now_ms())?;
                 if mode == BusyMode::SendNow {
                     cancel_active(&control);
                 }
@@ -2384,6 +2397,7 @@ fn summarize_entry(entry: &Entry) -> EntrySummary {
                         kith_protocol::message::ContentBlock::ToolUse { name, .. } => format!("[tool: {name}]"),
                         kith_protocol::message::ContentBlock::ToolResult { .. } => "[tool result]".into(),
                         kith_protocol::message::ContentBlock::Thinking { .. } => "[thinking]".into(),
+                        kith_protocol::message::ContentBlock::Image { .. } => "[image]".into(),
                         kith_protocol::message::ContentBlock::Text { text } => text.clone(),
                     })
                     .unwrap_or_default()
@@ -2431,19 +2445,31 @@ fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLim
     }
 }
 
+#[derive(Debug, Clone)]
+struct UserPrompt {
+    text: String,
+    images: Vec<ImageAttachment>,
+}
+
+impl UserPrompt {
+    fn into_message(self) -> Message {
+        Message::user_input(self.text, self.images)
+    }
+}
+
 /// Execute an initial prompt (if present) and then drain any queued steer / follow-up turns,
 /// capturing a fresh [`ActivePluginSnapshot`] at the start of each turn so running turns stay
 /// isolated from mid-turn reloads while subsequent turns pick up updated plugins (K-084).
 async fn run_turns_withplugin_snapshots(
     live: &LiveSession,
     state: &mut SessionState,
-    initial_prompt: Option<String>,
+    initial_prompt: Option<UserPrompt>,
     mut next_cancel: impl FnMut() -> CancellationToken,
 ) -> Result<Vec<StopReason>, AgentError> {
     let mut reasons = Vec::new();
     if let Some(prompt) = initial_prompt {
         let turn = live.turn_agent(state, true).await;
-        let first = turn.agent.run_turn(state, prompt, next_cancel()).await?;
+        let first = turn.agent.run_turn_message(state, prompt.into_message(), next_cancel()).await?;
         drop(turn);
         reasons.push(first);
         if !matches!(first, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2454,14 +2480,13 @@ async fn run_turns_withplugin_snapshots(
     loop {
         let steers = live.store.drain_steer(&state.id).await.map_err(AgentError::Store)?;
         let next_prompt = if !steers.is_empty() {
-            steers.join("\n\n")
-        } else if let Some(follow_up) = live.store.pop_follow_up(&state.id).await.map_err(AgentError::Store)? {
-            follow_up
+            QueuedMessage::merge(steers)
         } else {
-            break;
+            live.store.pop_follow_up(&state.id).await.map_err(AgentError::Store)?.map(QueuedMessage::into_message)
         };
+        let Some(next_prompt) = next_prompt else { break };
         let turn = live.turn_agent(state, true).await;
-        let reason = turn.agent.run_turn(state, next_prompt, next_cancel()).await?;
+        let reason = turn.agent.run_turn_message(state, next_prompt, next_cancel()).await?;
         drop(turn);
         reasons.push(reason);
         if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2471,7 +2496,7 @@ async fn run_turns_withplugin_snapshots(
     Ok(reasons)
 }
 
-fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<String>) {
+fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserPrompt>) {
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
         loop {

@@ -34,7 +34,9 @@ fn preview(messages: &[Message], draft: &str) -> String {
     let mut reply = String::new();
     for message in messages {
         if message.role == Role::User {
-            if message.content.iter().any(|b| matches!(b, ContentBlock::Text { text } if !text.is_empty())) {
+            if message.content.iter().any(|b| matches!(b, ContentBlock::Text { text } if !text.is_empty()))
+                || message.has_images()
+            {
                 return reply;
             }
             continue;

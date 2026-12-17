@@ -122,18 +122,32 @@ fn convert_message(m: &Message, replay_origin: Option<(&str, &str)>, out: &mut V
     match m.role {
         Role::User => {
             // Tool results become `role: tool` messages that must directly follow the assistant
-            // message that issued the calls, so they go first; any user text follows.
+            // message that issued the calls, so they go first; user text and images follow.
             let mut text = String::new();
+            let mut images = Vec::new();
             for b in &m.content {
                 match b {
                     ContentBlock::ToolResult { tool_use_id, content, .. } => {
                         out.push(json!({"role": "tool", "tool_call_id": tool_use_id.as_str(), "content": content}));
                     }
                     ContentBlock::Text { text: t } => text.push_str(t),
+                    ContentBlock::Image { media_type, data, .. } => {
+                        images.push(json!({
+                            "type": "image_url",
+                            "image_url": {"url": format!("data:{media_type};base64,{data}")},
+                        }));
+                    }
                     _ => {}
                 }
             }
-            if !text.is_empty() {
+            if !images.is_empty() {
+                let mut content = Vec::with_capacity(images.len() + 1);
+                if !text.is_empty() {
+                    content.push(json!({"type": "text", "text": text}));
+                }
+                content.extend(images);
+                out.push(json!({"role": "user", "content": content}));
+            } else if !text.is_empty() {
                 out.push(json!({"role": "user", "content": text}));
             }
         }
@@ -157,7 +171,7 @@ fn convert_message(m: &Message, replay_origin: Option<(&str, &str)>, out: &mut V
                         "type": "function",
                         "function": {"name": encode_tool_name(name), "arguments": arguments_string(input)},
                     })),
-                    ContentBlock::ToolResult { .. } => {}
+                    ContentBlock::ToolResult { .. } | ContentBlock::Image { .. } => {}
                 }
             }
             let mut msg = Map::new();

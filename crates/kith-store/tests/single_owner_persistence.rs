@@ -49,8 +49,8 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
         let event =
             EventEnvelope { session_id: session.clone(), seq: 1, ts: 12, event: AgentEvent::TurnStarted { turn: 1 } };
         assert!(store.record_event(&event).unwrap());
-        store.enqueue_message(&session, QueuedKind::Steer, "steer", 13).unwrap();
-        store.enqueue_message(&session, QueuedKind::FollowUp, "follow", 14).unwrap();
+        store.enqueue_message(&session, QueuedKind::Steer, "steer", &[], 13).unwrap();
+        store.enqueue_message(&session, QueuedKind::FollowUp, "follow", &[], 14).unwrap();
         store.set_session_status(&session, SessionStatus::Running, 15).unwrap();
     }
     let store = Store::open(&path).unwrap();
@@ -60,8 +60,11 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
     assert_eq!(meta.status, SessionStatus::Running);
     assert_eq!(store.load_branch(&session, &EntryId::new("entry-1")).unwrap()[0].text(), "hello");
     assert_eq!(store.list_events_after(&session, 0).unwrap()[0].event, AgentEvent::TurnStarted { turn: 1 });
-    assert_eq!(store.drain_steer(&session).unwrap(), ["steer"]);
-    assert_eq!(store.pop_follow_up(&session).unwrap().as_deref(), Some("follow"));
+    assert_eq!(
+        store.drain_steer(&session).unwrap().iter().map(|message| message.text.as_str()).collect::<Vec<_>>(),
+        ["steer"]
+    );
+    assert_eq!(store.pop_follow_up(&session).unwrap().map(|message| message.text), Some("follow".to_string()));
     assert_eq!(store.reconcile_interrupted_sessions(16).unwrap(), 1);
     assert_eq!(
         OwnerSessionRepository::new(&store.conn).get(&session).unwrap().unwrap().status,

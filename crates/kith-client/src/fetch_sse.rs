@@ -11,6 +11,7 @@ use kith_protocol::command::{BusyMode, ClientCommand, QueueAction, QueuedMessage
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::message::ImageAttachment;
 use kith_protocol::model::Project;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -293,6 +294,18 @@ impl FetchSse {
     ) -> Result<SendResult, ClientError> {
         let path = format!("/v1/sessions/{session}/messages");
         let body = json!({"text":text,"busy_mode":mode});
+        self.json("POST", &path, Some(body)).await
+    }
+
+    pub async fn send_with_mode_and_images(
+        &self,
+        session: &SessionId,
+        text: String,
+        images: Vec<ImageAttachment>,
+        mode: BusyMode,
+    ) -> Result<SendResult, ClientError> {
+        let path = format!("/v1/sessions/{session}/messages");
+        let body = json!({"text":text,"images":images,"busy_mode":mode});
         self.json("POST", &path, Some(body)).await
     }
 

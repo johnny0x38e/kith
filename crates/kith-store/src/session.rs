@@ -5,7 +5,7 @@ use kith_core::session::{Entry, EntryKind, QueuedMessage, rebuild_branch};
 use kith_protocol::command::QueuedKind;
 use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, SessionId};
-use kith_protocol::message::Message;
+use kith_protocol::message::{ImageAttachment, Message};
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::work_mode::WorkMode;
 use rusqlite::{OptionalExtension, params};
@@ -64,11 +64,6 @@ struct WorkModeChangePayload {
 
 fn json_enum<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
-}
-
-fn from_json_enum<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
-    serde_json::from_value(serde_json::Value::String(s.to_string()))
-        .map_err(|e| StoreError::Invalid(format!("bad stored enum {s:?}: {e}")))
 }
 
 fn encode_entry_kind(kind: &EntryKind) -> Result<(&'static str, String)> {
@@ -420,57 +415,63 @@ impl Store {
     // ---- persistent steer / follow-up queues (L4) -----------------------------------------------
 
     /// Enqueue a `steer` or `follow_up` message for `session`. Survives daemon restarts.
-    pub fn enqueue_message(&self, session: &SessionId, kind: QueuedKind, text: &str, now: i64) -> Result<i64> {
+    pub fn enqueue_message(
+        &self,
+        session: &SessionId,
+        kind: QueuedKind,
+        text: &str,
+        images: &[ImageAttachment],
+        now: i64,
+    ) -> Result<i64> {
         let exists: bool =
             self.conn
                 .query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)", [session.as_str()], |r| r.get(0))?;
         if !exists {
             return Err(StoreError::NotFound("session"));
         }
+        let images = serde_json::to_string(images).map_err(|err| StoreError::Invalid(err.to_string()))?;
         self.conn.execute(
-            "INSERT INTO session_queue(session_id, kind, text, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![session.as_str(), json_enum(&kind), text, now],
+            "INSERT INTO session_queue(session_id, kind, text, images, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session.as_str(), json_enum(&kind), text, images, now],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
     /// Atomically pop all queued `steer` messages for `session` in FIFO order (L4: `all`).
-    pub fn drain_steer(&self, session: &SessionId) -> Result<Vec<String>> {
+    pub fn drain_steer(&self, session: &SessionId) -> Result<Vec<QueuedMessage>> {
         let tx = self.conn.unchecked_transaction()?;
-        let mut texts = Vec::new();
+        let mut messages = Vec::new();
         {
-            let mut st =
-                tx.prepare("SELECT text FROM session_queue WHERE session_id = ?1 AND kind = 'steer' ORDER BY id ASC")?;
-            let rows = st.query_map([session.as_str()], |r| r.get::<_, String>(0))?;
+            let mut st = tx.prepare(
+                "SELECT id, kind, text, images FROM session_queue WHERE session_id = ?1 AND kind = 'steer' ORDER BY id ASC",
+            )?;
+            let rows = st.query_map([session.as_str()], queued_row)?;
             for row in rows {
-                texts.push(row?);
+                messages.push(row?);
             }
         }
-        if !texts.is_empty() {
+        if !messages.is_empty() {
             tx.execute("DELETE FROM session_queue WHERE session_id = ?1 AND kind = 'steer'", [session.as_str()])?;
         }
         tx.commit()?;
-        Ok(texts)
+        Ok(messages)
     }
 
     /// Atomically pop the oldest queued `follow_up` message for `session` (L4: `one-at-a-time`).
-    pub fn pop_follow_up(&self, session: &SessionId) -> Result<Option<String>> {
+    pub fn pop_follow_up(&self, session: &SessionId) -> Result<Option<QueuedMessage>> {
         let tx = self.conn.unchecked_transaction()?;
-        let row: Option<(i64, String)> = tx
+        let row = tx
             .query_row(
-                "SELECT id, text FROM session_queue WHERE session_id = ?1 AND kind = 'follow_up' ORDER BY id ASC LIMIT 1",
+                "SELECT id, kind, text, images FROM session_queue WHERE session_id = ?1 AND kind = 'follow_up' ORDER BY id ASC LIMIT 1",
                 [session.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                queued_row,
             )
             .optional()?;
-        let out = if let Some((id, text)) = row {
-            tx.execute("DELETE FROM session_queue WHERE id = ?1", [id])?;
-            Some(text)
-        } else {
-            None
-        };
+        if let Some(message) = &row {
+            tx.execute("DELETE FROM session_queue WHERE id = ?1", [message.id])?;
+        }
         tx.commit()?;
-        Ok(out)
+        Ok(row)
     }
 
     pub fn update_queued(
@@ -506,16 +507,27 @@ impl Store {
 
     /// List all pending queued messages for `session` without consuming them.
     pub fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>> {
-        let mut st =
-            self.conn.prepare("SELECT id, kind, text FROM session_queue WHERE session_id = ?1 ORDER BY id ASC")?;
-        let rows = st.query_map([session.as_str()], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-        })?;
+        let mut st = self
+            .conn
+            .prepare("SELECT id, kind, text, images FROM session_queue WHERE session_id = ?1 ORDER BY id ASC")?;
+        let rows = st.query_map([session.as_str()], queued_row)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, kind, text) = row?;
-            out.push(QueuedMessage { id, kind: from_json_enum(&kind)?, text });
+            out.push(row?);
         }
         Ok(out)
     }
+}
+
+fn queued_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedMessage> {
+    let kind = row.get::<_, String>(1)?;
+    let images: String = row.get(3)?;
+    Ok(QueuedMessage {
+        id: row.get(0)?,
+        kind: serde_json::from_value(serde_json::Value::String(kind))
+            .map_err(|err| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(err)))?,
+        text: row.get(2)?,
+        images: serde_json::from_str(&images)
+            .map_err(|err| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err)))?,
+    })
 }
