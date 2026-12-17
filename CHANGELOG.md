@@ -22,6 +22,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - The third permission mode is now Beast (`beast`). It skips approvals and disables the OS command sandbox for that session, regardless of project settings. Explicit deny rules and protected file write checks still apply. The previous `never_ask` value is no longer accepted. Auto is the default and sandbox networking defaults to enabled.
 - Add, edit and delete permission rules in Settings → Permissions. Rules created here are always global, default to Deny, and the form lays out action and resource pattern in two columns with multiple rows. Changes apply to the next permission check in open sessions. Approval cards show Allow once, Always allow (session), Always allow (project), and Deny as flat actions.
 - Attach images (PNG, JPEG, GIF or WebP; up to 4 per message, 10 MB each) with the composer "+" button or by pasting an image into the focused composer. Pending images show thumbnails and can be removed before sending; sent images appear in the conversation and are passed to vision-capable models. Models that do not support images or whose capability is unknown show a prompt instead of opening the picker or attaching a pasted image.
+- When the desktop window is not in front, Kith sends a system notification when a turn finishes or needs approval. Turn notifications show the session title and outcome; approval notifications include the request summary. Turn off Completion notifications in Settings → General (on by default). On macOS notifications require running from the app bundle.
 - Question and approval buttons show shortcuts as plain text. Numbered options keep their badges.
 - Permission and sandbox settings now save automatically without closing Settings. Hover over the info icon beside the default permission mode for details. Change the current session’s mode in the composer.
 - On macOS, switching back to System releases the forced light or dark appearance. Renamed the combined diff marker option to “Color and +/-”.
@@ -38,6 +39,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 第三档权限模式改为 Beast（`beast`）。本会话跳过审批并关闭命令沙箱，项目覆盖不生效。显式拒绝规则和受保护路径写入检查仍生效。旧值 `never_ask` 不再支持。默认权限模式为自动（`auto`），沙箱网络默认允许。
 - 「设置 → 权限」可新增、编辑、删除规则，并显示允许、询问或拒绝。新增的规则固定为全局，默认选拒绝，动作和匹配内容双列布局并支持添加多行，已打开的会话在下次权限判断时使用新规则。审批卡片直接平铺允许一次、总是允许（仅会话）、总是允许（本项目）和拒绝。
 - 输入框的「+」按钮可添加图片（PNG、JPEG、GIF、WebP；每条消息最多 4 张，每张不超过 10 MB），也可以在聚焦的输入框中直接粘贴图片。发送前显示缩略图并可移除，发送后显示在对话中并传给支持图片的模型。模型不支持图片或能力未知时给出提示，不打开选择框也不添加粘贴的图片。
+- 桌面窗口不在前台时，回合结束或需要审批会发送系统通知。回合通知显示会话标题和结束状态，审批通知附带请求摘要。「设置 → 通用」可关闭「完成通知」，默认开启。macOS 需要从应用包运行才能显示系统通知。
 - 提问和审批卡片的操作按钮用纯文字显示快捷键，选项序号保留方框。
 - 默认权限和沙箱设置自动保存，设置窗口保持打开。将鼠标移到默认权限旁的提示图标可查看三种模式的说明。当前会话的权限在输入框旁切换。
 - 修复 macOS 手动选择深色或浅色后无法恢复跟随系统的问题。差异标记选项改为「颜色和+/-」。

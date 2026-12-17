@@ -302,6 +302,15 @@ impl AppView {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
     }
 
+    #[cfg(feature = "gpui")]
+    pub(super) fn session_status(&self, id: &SessionId) -> Option<&str> {
+        self.sessions
+            .iter()
+            .chain(self.inactive.sessions.iter())
+            .find(|session| &session.id == id)
+            .map(|session| session.status.as_str())
+    }
+
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
         if self.owner_config.app_icon != config.app_icon {
             super::app_icon::apply(config.app_icon, window);
@@ -1070,6 +1079,8 @@ impl AppView {
                         std::mem::swap(&mut self.projects, &mut self.inactive.projects);
                     }
                 }
+                #[cfg(feature = "gpui")]
+                self.notify_status_changes(&rows, window, cx);
                 (self.sessions, self.inactive.sessions) = rows.into_iter().partition(|s| s.work_mode == self.workspace);
                 if let Some(id) = &self.current
                     && self.inactive.sessions.iter().any(|s| &s.id == id)
@@ -1174,6 +1185,8 @@ impl AppView {
                 }
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
+                #[cfg(feature = "gpui")]
+                self.notify_event(&env, window, cx);
             }
         }
         self.sync_approval(window, cx);

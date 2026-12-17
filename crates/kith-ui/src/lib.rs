@@ -41,6 +41,8 @@ mod main_tabs;
 mod model_picker;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod model_settings;
+#[cfg(feature = "gpui")]
+mod notifications;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
@@ -149,6 +151,7 @@ mod gpui_app {
     pub fn run() {
         gpui_kit::application().with_assets(super::KithAssets).run(move |cx| {
             gpui_kit::init(cx);
+            super::notifications::init(cx);
             super::theme::init(cx);
             cx.bind_keys([
                 KeyBinding::new(super::palette::SHORTCUT, super::palette::OpenPalette, None),

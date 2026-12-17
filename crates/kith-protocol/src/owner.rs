@@ -234,7 +234,7 @@ fn code_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
 }
 
 /// Settings read when creating a session. The file is the source of truth.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
@@ -250,6 +250,9 @@ pub struct OwnerConfig {
     pub conversation_width: ConversationWidth,
     #[serde(default)]
     pub busy_mode: crate::command::BusyMode,
+    /// Desktop system notifications when a turn finishes or needs approval. Default on.
+    #[serde(default = "notifications_default", skip_serializing_if = "notifications_is_default")]
+    pub notifications: bool,
     #[serde(default, skip_serializing_if = "DisplayPrefs::is_default")]
     pub display: DisplayPrefs,
     #[serde(default)]
@@ -267,6 +270,37 @@ pub struct OwnerConfig {
     /// OS sandbox for shell commands. Missing files and missing keys enable it.
     #[serde(default)]
     pub sandbox: SandboxPrefs,
+}
+
+fn notifications_default() -> bool {
+    true
+}
+
+fn notifications_is_default(enabled: &bool) -> bool {
+    *enabled
+}
+
+impl Default for OwnerConfig {
+    fn default() -> Self {
+        Self {
+            locale: None,
+            color_mode: ColorMode::default(),
+            accent_color: AccentColor::default(),
+            app_icon: AppIcon::default(),
+            thinking_display: ThinkingDisplay::default(),
+            conversation_width: ConversationWidth::default(),
+            busy_mode: crate::command::BusyMode::default(),
+            notifications: notifications_default(),
+            display: DisplayPrefs::default(),
+            persona: Persona::default(),
+            model: ModelPrefs::default(),
+            limits: RunLimits::default(),
+            memory: MemoryPrefs::default(),
+            permissions: OwnerPermissions::default(),
+            web_fetch: WebFetchPrefs::default(),
+            sandbox: SandboxPrefs::default(),
+        }
+    }
 }
 
 /// How wide the conversation column draws. `Standard` is the 744 pt centered column.
@@ -534,9 +568,21 @@ mod tests {
     }
 
     #[test]
+    fn notifications_default_to_on_and_round_trip() {
+        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.notifications);
+        assert!(serde_json::to_value(&config).unwrap().get("notifications").is_none());
+        let off: OwnerConfig = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert!(!off.notifications);
+        assert_eq!(serde_json::to_value(&off).unwrap()["notifications"], false);
+        assert_eq!(serde_json::from_value::<OwnerConfig>(serde_json::to_value(&off).unwrap()).unwrap(), off);
+    }
+
+    #[test]
     fn missing_settings_default_to_review_and_auto_mode() {
         let config: OwnerConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config, OwnerConfig::default());
+        assert!(config.notifications);
         assert!(config.memory.global);
         assert_eq!(config.color_mode, ColorMode::System);
         let layers = config.memory.layers(true, None);

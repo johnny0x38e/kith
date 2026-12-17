@@ -737,6 +737,27 @@ impl AppView {
             )
         })
         .collect();
+        let general_rows = vec![settings_row(
+            theme,
+            t("settings-busy-mode"),
+            Some(t("settings-busy-mode-hint")),
+            settings_segmented_control("setting-busy-mode", kit, modes),
+        )];
+        #[cfg(feature = "gpui")]
+        let general_rows = {
+            let mut rows = general_rows;
+            rows.push(settings_row(
+                theme,
+                t("settings-notifications"),
+                Some(t("settings-notifications-hint")),
+                settings_switch("setting-notifications", self.owner_config.notifications, cx, |this, value, _, cx| {
+                    this.owner_config.notifications = value;
+                    this.save_owner_config(false, cx);
+                    cx.notify();
+                }),
+            ));
+            rows
+        };
         let cards = vec![
             settings_card(
                 theme,
@@ -806,17 +827,7 @@ impl AppView {
                     ),
                 ],
             ),
-            settings_card(
-                theme,
-                kit,
-                t("settings-tab-general"),
-                vec![settings_row(
-                    theme,
-                    t("settings-busy-mode"),
-                    Some(t("settings-busy-mode-hint")),
-                    settings_segmented_control("setting-busy-mode", kit, modes),
-                )],
-            ),
+            settings_card(theme, kit, t("settings-tab-general"), general_rows),
         ];
         #[cfg(target_family = "wasm")]
         let cards = {
