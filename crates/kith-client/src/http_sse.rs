@@ -370,6 +370,20 @@ impl HttpSseTransport {
         Ok(body.rules)
     }
 
+    pub async fn save_rule(
+        &self,
+        id: Option<&RuleId>,
+        input: &kith_protocol::permission::RuleInput,
+    ) -> Result<PermissionRule, ClientError> {
+        let request = match id {
+            Some(id) => self.client.put(self.url(&format!("/v1/rules/{id}"))),
+            None => self.client.post(self.url("/v1/rules")),
+        };
+        let resp =
+            self.with_auth(request).json(input).send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
     pub async fn delete_rule(&self, id: &RuleId) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.delete(self.url(&format!("/v1/rules/{id}"))))

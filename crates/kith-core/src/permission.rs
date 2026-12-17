@@ -2,7 +2,7 @@
 //!
 //! Evaluation order (docs §7.2):
 //!  1. any matching **deny** rule (any layer)            -> Deny
-//!  2. NeverAsk: protected-path writes -> Deny; everything else -> Allow
+//!  2. Beast: protected-path writes -> Deny; everything else -> Allow
 //!  3. last matching allow/ask rule (layer order: global < project < session) -> that effect
 //!  4. mode default by risk tier (and OS sandbox state)   -> Allow | Ask | Classify
 
@@ -130,6 +130,11 @@ impl PermissionEngine {
         Self::new(mode, self.rules.clone())
     }
 
+    pub(crate) fn replace_rules(&mut self, rules: Vec<Rule>) {
+        self.rules = rules;
+        self.sort_layers();
+    }
+
     pub fn add_rule(&mut self, rule: Rule) {
         self.rules.push(rule);
         self.sort_layers();
@@ -138,13 +143,21 @@ impl PermissionEngine {
     /// Evaluate one request. `sandbox_active` must reflect whether the OS sandbox actually
     /// enforces the shell write boundary (`SandboxRuntime::enforces`), not just the preference.
     pub fn evaluate(&self, req: &PermissionRequest, sandbox_active: bool) -> Verdict {
+        self.evaluate_in_mode(req, sandbox_active, self.mode())
+    }
+
+    pub(crate) fn evaluate_in_mode(
+        &self,
+        req: &PermissionRequest,
+        sandbox_active: bool,
+        mode: PermissionMode,
+    ) -> Verdict {
         if let Some(r) = self.rules.iter().find(|r| r.effect == Effect::Deny && r.matches(req)) {
             return Verdict::Deny(format!("denied by {:?}-level rule `{} {}`", r.scope, r.action, r.resource));
         }
-        let mode = self.mode();
-        if mode == PermissionMode::NeverAsk {
+        if mode == PermissionMode::Beast {
             if req.protected {
-                return Verdict::Deny("protected path is not writable in never_ask mode".into());
+                return Verdict::Deny("protected path is not writable in beast mode".into());
             }
             return Verdict::Allow(ResolvedBy::Mode);
         }
@@ -164,7 +177,7 @@ impl PermissionEngine {
             }
             (PermissionMode::Auto, Risk::Exec) => Verdict::Classify,
             (PermissionMode::Auto, Risk::Critical) => Verdict::Ask,
-            (PermissionMode::NeverAsk, _) => unreachable!("NeverAsk handled above"),
+            (PermissionMode::Beast, _) => unreachable!("Beast handled above"),
         }
     }
 }
@@ -237,7 +250,13 @@ mod tests {
                 Rule::new(Effect::Allow, RuleScope::Session, "shell.exec", "*"),
             ],
         );
-        assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
+        for mode in [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Beast] {
+            e.set_mode(mode);
+            for isolated in [true, false] {
+                assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), isolated), Verdict::Deny(_)));
+            }
+        }
+        e.set_mode(PermissionMode::Auto);
         assert_eq!(e.evaluate(&req("shell.exec", "ls", Risk::Exec), false), Verdict::Allow(ResolvedBy::Rule));
     }
 
@@ -271,23 +290,23 @@ mod tests {
         assert_eq!(m(PermissionMode::Auto).evaluate(&net, true), Verdict::Classify);
         assert_eq!(m(PermissionMode::Auto).evaluate(&c, true), Verdict::Ask);
 
-        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
-        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&x, false), Verdict::Allow(ResolvedBy::Mode));
-        assert_eq!(m(PermissionMode::NeverAsk).evaluate(&c, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Beast).evaluate(&w, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Beast).evaluate(&x, false), Verdict::Allow(ResolvedBy::Mode));
+        assert_eq!(m(PermissionMode::Beast).evaluate(&c, false), Verdict::Allow(ResolvedBy::Mode));
 
         let mut protected = w.clone();
         protected.protected = true;
-        assert!(matches!(m(PermissionMode::NeverAsk).evaluate(&protected, false), Verdict::Deny(_)));
+        assert!(matches!(m(PermissionMode::Beast).evaluate(&protected, false), Verdict::Deny(_)));
         assert!(matches!(
-            m(PermissionMode::NeverAsk).evaluate(&protected, false),
+            m(PermissionMode::Beast).evaluate(&protected, false),
             Verdict::Deny(reason) if reason.contains("protected path")
         ));
     }
 
     #[test]
-    fn never_ask_still_honors_deny_rules() {
+    fn beast_still_honors_deny_rules() {
         let e = PermissionEngine::new(
-            PermissionMode::NeverAsk,
+            PermissionMode::Beast,
             vec![Rule::new(Effect::Deny, RuleScope::Session, "shell.exec", "rm *")],
         );
         assert!(matches!(e.evaluate(&req("shell.exec", "rm x", Risk::Exec), false), Verdict::Deny(_)));
@@ -306,14 +325,14 @@ mod tests {
         assert_eq!(parent.evaluate(&write, false), Verdict::Allow(ResolvedBy::Mode));
 
         let child = parent.child(PermissionMode::Ask);
-        parent.set_mode(PermissionMode::NeverAsk);
-        assert_eq!(parent.mode(), PermissionMode::NeverAsk);
+        parent.set_mode(PermissionMode::Beast);
+        assert_eq!(parent.mode(), PermissionMode::Beast);
         assert_eq!(child.mode(), PermissionMode::Ask);
         assert_eq!(child.evaluate(&write, false), Verdict::Ask);
 
         let cloned = parent.clone();
         parent.set_mode(PermissionMode::Ask);
-        assert_eq!(cloned.mode(), PermissionMode::NeverAsk);
+        assert_eq!(cloned.mode(), PermissionMode::Beast);
         assert_eq!(parent.mode(), PermissionMode::Ask);
     }
 }

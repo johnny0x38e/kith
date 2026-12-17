@@ -76,6 +76,34 @@ impl StoreHandle {
 
 #[async_trait]
 impl SessionStore for StoreHandle {
+    async fn permission_rules(
+        &self,
+        project: &ProjectId,
+        parent: &SessionId,
+        session: &SessionId,
+    ) -> Result<Option<Vec<kith_core::permission::Rule>>, String> {
+        let (project, parent, session) = (project.clone(), parent.clone(), session.clone());
+        self.call(move |store| {
+            let repo = crate::permission_repo::PermissionRuleRepository::new(&store.conn);
+            let mut rules = repo.list_for_session(&project, &parent)?;
+            if session != parent {
+                rules.extend(
+                    repo.list_for_session(&project, &session)?
+                        .into_iter()
+                        .filter(|rule| rule.scope == kith_protocol::permission::RuleScope::Session),
+                );
+            }
+            Ok(Some(
+                rules
+                    .into_iter()
+                    .map(|r| kith_core::permission::Rule::new(r.effect, r.scope, &r.action, &r.resource))
+                    .collect(),
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String> {
         let session = session.clone();
         let now = now_ms();

@@ -1319,7 +1319,7 @@ impl Agent {
                     }
                 }
                 ConcurrentItem::Tool(item) => {
-                    let item = *item;
+                    let mut item = *item;
                     let item_id = ItemId::new(session.fresh_id("item"));
                     self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
                     if denied_stop {
@@ -1373,8 +1373,7 @@ impl Agent {
                         (item.assessment, false)
                     };
 
-                    let protected = assessment.action == "fs.write"
-                        && kith_tools::is_protected_path(std::path::Path::new(&assessment.resource));
+                    let protected = assessment.protected_write(&item.ctx);
                     let req = PermissionRequest {
                         id: PermissionRequestId::new(session.fresh_id("perm")),
                         session_id: session.id.clone(),
@@ -1420,7 +1419,7 @@ impl Agent {
                             )
                             .await?;
                         }
-                        match self.authorize(session, req, cancel).await {
+                        match self.authorize(session, req, cancel, &mut item.ctx.sandbox).await {
                             Ok(by) => {
                                 let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
                                 let cp_pending =
@@ -1472,7 +1471,7 @@ impl Agent {
                         continue;
                     }
 
-                    match self.authorize(session, req, cancel).await {
+                    match self.authorize(session, req, cancel, &mut item.ctx.sandbox).await {
                         Ok(by) => {
                             let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
                             prepared.push(PreparedConcurrent::Tool(Box::new(PreparedToolCall {
@@ -1758,8 +1757,7 @@ impl Agent {
             Ok(a) => a,
             Err(e) => return (format!("invalid tool call: {e}"), true, false),
         };
-        let protected = assessment.action == "fs.write"
-            && kith_tools::is_protected_path(std::path::Path::new(&assessment.resource));
+        let protected = assessment.protected_write(&ctx);
         let req = PermissionRequest {
             id: PermissionRequestId::new(session.fresh_id("perm")),
             session_id: session.id.clone(),
@@ -1778,7 +1776,7 @@ impl Agent {
             self.audit_denied(record, ResolvedBy::Rule, &msg);
             return (msg, true, false);
         }
-        let by = match self.authorize(session, req, cancel).await {
+        let by = match self.authorize(session, req, cancel, &mut ctx.sandbox).await {
             Ok(by) => by,
             Err(denied) => {
                 let msg = format!("permission denied: {}", denied.message);
@@ -1888,14 +1886,36 @@ impl Agent {
         }
     }
 
+    async fn refresh_rules(&self, session: &mut SessionState) -> Result<(), AuthDenied> {
+        if let (Some(store), Some(project)) = (&self.store, &session.project_id) {
+            let owner = session.parent.as_ref().unwrap_or(&session.id);
+            if let Some(rules) =
+                store.permission_rules(project, owner, &session.id).await.map_err(|message| AuthDenied {
+                    message: format!("cannot load permission rules: {message}"),
+                    by: ResolvedBy::Rule,
+                    stop_turn: false,
+                })?
+            {
+                session.permissions.replace_rules(rules);
+            }
+        }
+        Ok(())
+    }
+
     async fn authorize(
         &self,
         session: &mut SessionState,
         req: PermissionRequest,
         cancel: &CancellationToken,
+        sandbox: &mut kith_tools::SandboxRuntime,
     ) -> Result<ResolvedBy, AuthDenied> {
-        let sandbox_active = self.sandbox_runtime().enforces();
-        match session.permissions.evaluate(&req, sandbox_active) {
+        self.refresh_rules(session).await?;
+        // Use one mode snapshot for both authorization and the invocation's sandbox.
+        let mode = session.permissions.mode();
+        if mode == kith_protocol::permission::PermissionMode::Beast {
+            sandbox.enabled = false;
+        }
+        match session.permissions.evaluate_in_mode(&req, sandbox.enforces(), mode) {
             Verdict::Allow(by) => Ok(by),
             Verdict::Deny(reason) => Err(AuthDenied { message: reason, by: ResolvedBy::Rule, stop_turn: false }),
             Verdict::Ask => self.ask_human(session, req, cancel).await,
@@ -1913,6 +1933,10 @@ impl Agent {
                         verdict = auto.review(&req, &transcript) => verdict,
                     } {
                         ClassifierVerdict::Allow => {
+                            self.refresh_rules(session).await?;
+                            if let Verdict::Deny(message) = session.permissions.evaluate(&req, sandbox.enforces()) {
+                                return Err(AuthDenied { message, by: ResolvedBy::Rule, stop_turn: false });
+                            }
                             session.classifier_rejections = 0;
                             self.sink.emit(AgentEvent::PermissionResolved {
                                 request_id: req.id,
@@ -1960,6 +1984,16 @@ impl Agent {
         let reply = tokio::select! {
             _ = cancel.cancelled() => PermissionReply::Deny { reason: Some("interrupted".into()) },
             r = self.approver.ask(req.clone()) => r,
+        };
+        let reply = if matches!(reply, PermissionReply::Deny { .. }) {
+            reply
+        } else {
+            self.refresh_rules(session).await?;
+            if let Verdict::Deny(reason) = session.permissions.evaluate(&req, false) {
+                PermissionReply::Deny { reason: Some(reason) }
+            } else {
+                reply
+            }
         };
         let recorded = reply.clone();
         let (allowed, result) = match reply {
@@ -2384,6 +2418,35 @@ mod tests {
     use kith_protocol::permission::PermissionMode;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn beast_only_disables_the_current_invocation_sandbox() {
+        let (agent, _) = agent(vec![]);
+        agent.sandbox.lock().unwrap().enabled = true;
+        let mut session =
+            SessionState::new("beast", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Beast, vec![]));
+        let request = PermissionRequest {
+            id: PermissionRequestId::new("r"),
+            session_id: session.id.clone(),
+            tool_call_id: ToolCallId::new("c"),
+            tool: "shell".into(),
+            action: "shell.exec".into(),
+            resource: "echo hello".into(),
+            risk: Risk::ReadOnly,
+            protected: false,
+            summary: String::new(),
+            subagent: None,
+        };
+        for mode in [PermissionMode::Beast, PermissionMode::Auto, PermissionMode::Ask] {
+            session.permissions.set_mode(mode);
+            let mut runtime = agent.sandbox_runtime();
+            assert!(
+                agent.authorize(&mut session, request.clone(), &CancellationToken::new(), &mut runtime).await.is_ok()
+            );
+            assert_eq!(runtime.enabled, mode != PermissionMode::Beast);
+            assert!(agent.sandbox_runtime().enabled);
+        }
+    }
+
     fn tool_call(id: &str, name: &str, input: Value) -> Vec<ProviderEvent> {
         vec![
             ProviderEvent::ToolCall { id: id.into(), name: name.into(), input },
@@ -2449,16 +2512,31 @@ mod tests {
         let ordinary = request(Risk::Exec);
         let critical = request(Risk::Critical);
         let cancel = CancellationToken::new();
-        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_err());
-        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_err());
-        assert!(agent.authorize(&mut session, ordinary.clone(), &cancel).await.is_ok());
+        assert!(
+            agent
+                .authorize(&mut session, ordinary.clone(), &cancel, &mut kith_tools::SandboxRuntime::off())
+                .await
+                .is_err()
+        );
+        assert!(
+            agent
+                .authorize(&mut session, ordinary.clone(), &cancel, &mut kith_tools::SandboxRuntime::off())
+                .await
+                .is_err()
+        );
+        assert!(
+            agent
+                .authorize(&mut session, ordinary.clone(), &cancel, &mut kith_tools::SandboxRuntime::off())
+                .await
+                .is_ok()
+        );
         assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
         assert_eq!(human.0.load(Ordering::SeqCst), 1);
-        assert!(agent.authorize(&mut session, critical, &cancel).await.is_ok());
+        assert!(agent.authorize(&mut session, critical, &cancel, &mut kith_tools::SandboxRuntime::off()).await.is_ok());
         assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
         assert_eq!(human.0.load(Ordering::SeqCst), 2);
         session.messages.push(Message::user_text(format!("{}summary", crate::compaction::SUMMARY_PREFIX)));
-        assert!(agent.authorize(&mut session, ordinary, &cancel).await.is_ok());
+        assert!(agent.authorize(&mut session, ordinary, &cancel, &mut kith_tools::SandboxRuntime::off()).await.is_ok());
         assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
         assert_eq!(human.0.load(Ordering::SeqCst), 3);
     }

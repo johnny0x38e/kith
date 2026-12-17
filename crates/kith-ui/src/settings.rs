@@ -1,3 +1,5 @@
+mod rules;
+
 use super::app::AppView;
 use super::chat::{PERMISSION_MODES, mode_desc_key, mode_key, permission_mode_menu};
 use super::i18n::{t, t_args};
@@ -12,7 +14,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::owner::{
@@ -40,6 +42,7 @@ pub(super) struct SettingsPage {
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     pub(super) project_tab: ProjectDetailTab,
     pub(super) models: super::model_settings::ModelSettingsState,
+    pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
     pub(super) error: Option<String>,
@@ -157,6 +160,7 @@ impl AppView {
             models,
             device_label,
             device_result: None,
+            rule_editor: None,
             error: None,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
@@ -852,6 +856,7 @@ impl AppView {
                     cx.notify();
                 });
             });
+        let beast = self.owner_config.permissions.mode == PermissionMode::Beast;
         let networks = vec![
             choice(
                 t("settings-sandbox-network-restricted"),
@@ -872,50 +877,34 @@ impl AppView {
                 }),
             ),
         ];
+        let sandbox = if beast {
+            Switch::new("setting-sandbox").checked(false).disabled(true).into_any_element()
+        } else {
+            settings_switch("setting-sandbox", self.owner_config.sandbox.enabled, cx, |this, value, _, cx| {
+                this.owner_config.sandbox.enabled = value;
+                this.save_owner_config(false, cx);
+                cx.notify();
+            })
+        };
+        let sandbox_row = |row: AnyElement| {
+            if beast { div().w_full().opacity(0.55).child(row).into_any_element() } else { row }
+        };
         let permission_rows = vec![
             settings_mode_row(theme, self.owner_config.permissions.mode, default_select),
-            settings_row(
+            sandbox_row(settings_row(
                 theme,
                 t("settings-sandbox"),
-                Some(t("settings-sandbox-hint")),
-                settings_switch("setting-sandbox", self.owner_config.sandbox.enabled, cx, |this, value, _, cx| {
-                    this.owner_config.sandbox.enabled = value;
-                    this.save_owner_config(false, cx);
-                    cx.notify();
-                }),
-            ),
-            settings_row(
+                Some(if beast { t("mode-beast-sandbox-off") } else { t("settings-sandbox-hint") }),
+                sandbox,
+            )),
+            sandbox_row(settings_row(
                 theme,
                 t("settings-sandbox-network"),
                 None,
-                settings_segmented_control("setting-sandbox-network", kit, networks),
-            ),
+                segmented_control("setting-sandbox-network", kit, networks, beast),
+            )),
         ];
-        let mut cards = vec![settings_card(theme, kit, t("settings-tab-permissions"), permission_rows)];
-        let mut rule_rows = Vec::new();
-        if self.rules.is_empty() {
-            rule_rows.push(settings_empty_row(theme, t("settings-rules-empty")));
-        }
-        for (index, rule) in self.rules.iter().enumerate() {
-            let id = rule.id.clone();
-            rule_rows.push(settings_row(
-                theme,
-                SharedString::from(format!("{} · {} · {}", t(scope_key(rule.scope)), rule.action, rule.resource)),
-                None,
-                pill(Button::new(("delete-rule", index)))
-                    .ghost()
-                    .label(t("settings-rule-delete"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
-                            this.link = t("settings-link-closed").to_string();
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-            ));
-        }
-        cards.push(settings_card(theme, kit, t("settings-rules"), rule_rows));
-        cards
+        vec![settings_card(theme, kit, t("settings-tab-permissions"), permission_rows), self.rules_card(theme, kit, cx)]
     }
 
     fn pending_memory_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1656,12 +1645,22 @@ pub(super) fn settings_segmented_control(
     kit: &KithTokens,
     choices: Vec<SettingsChoice>,
 ) -> AnyElement {
+    segmented_control(id, kit, choices, false)
+}
+
+fn segmented_control(
+    id: impl Into<SharedString>,
+    kit: &KithTokens,
+    choices: Vec<SettingsChoice>,
+    disabled: bool,
+) -> AnyElement {
     let base: SharedString = id.into();
     let mut strip = h_flex().id(base.clone()).test_support().p(px(2.)).rounded_full().bg(kit.layer_02).gap(px(2.));
     for (index, (label, selected, handler)) in choices.into_iter().enumerate() {
         let item_id: ElementId = SharedString::from(format!("{base}-{index}")).into();
         strip = strip.child(
             pill(Button::new(item_id))
+                .disabled(disabled)
                 .ghost()
                 .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
                 .toggled(selected)
@@ -2038,6 +2037,18 @@ mod tests {
             });
             window.render_frame(cx);
             let mut expected = app.read(cx).owner_config.clone();
+            app.update(cx, |view, cx| {
+                view.owner_config.permissions.mode = super::PermissionMode::Beast;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("setting-sandbox-network-1", cx);
+            assert_eq!(app.read(cx).owner_config.sandbox, expected.sandbox);
+            app.update(cx, |view, cx| {
+                view.owner_config.permissions.mode = super::PermissionMode::Auto;
+                cx.notify();
+            });
+            window.render_frame(cx);
             expected.sandbox.network = SandboxNetwork::Enabled;
             window.click("setting-sandbox-network-1", cx);
             let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {

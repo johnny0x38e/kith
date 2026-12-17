@@ -8,18 +8,23 @@
 **在哪里**
 
 - 方向（2026-12-09 定，不再改变）和里程碑见 [ROADMAP](ROADMAP.md)，任务数和状态见 [TASKS](TASKS.md) 的统计表，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M0–M3.5 已完成（M3 剩 K-061、K-070），M4 进行中。
-- 最新预发布版是 [v0.1.0-alpha.6](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.6)。之后 `main` 上的改动（K-201–K-205，权限模式第三档改名 `never_ask`，默认模式改为 `auto`）记在 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
+- 最新预发布版是 [v0.1.0-alpha.6](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.6)。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
 
 **下一步**（顺序见 [TASKS 的执行顺序](TASKS.md#任务统计与执行顺序)）
 
 1. K-150（图片附件）和 K-154（长任务完成通知），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录试用结果。K-163、K-164 推迟。
-2. 2026-12-17 定下但排期未定：K-206、K-209–K-213、K-061 终端列表、K-179 后台 shell（与 K-213 一起），决定见 [ROADMAP §2.12](ROADMAP.md)。沙箱后续 K-180、K-181。
+2. 2026-12-17 定下但排期未定：K-210–K-213、K-061 终端列表、K-179 后台 shell（与 K-213 一起），决定见 [ROADMAP §2.12](ROADMAP.md)。沙箱后续 K-180、K-181。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
 
 ---
 
 ## 2026-12-17
+
+### Beast 与权限规则（K-206、K-209）
+
+- 第三档改为 Beast，会话内关闭命令沙箱。设置页可维护三种效果的规则，已有会话下次授权时读取更改。详见 [architecture §7.2](../architecture.md#72-权限模式与审批)。
+- K-207、K-208、K-214 已在本地提交 `9e6f76b`，未推送。
 
 ### 对话消息导航（K-214）
 

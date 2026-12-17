@@ -35,8 +35,8 @@ pub enum PermissionMode {
     /// actually enforces writes; other R2 actions go to the classifier; R3 always asks.
     #[default]
     Auto,
-    /// Never prompt: allow everything except explicit deny rules and protected-path writes.
-    NeverAsk,
+    /// No prompts or command isolation. Deny rules and protected writes still take precedence.
+    Beast,
 }
 
 /// What a tool wants to do, normalised so rules can match it.
@@ -51,7 +51,7 @@ pub struct PermissionRequest {
     /// Resource the action targets: path, command line, URL, ...
     pub resource: String,
     pub risk: Risk,
-    /// Write targets a protected path (`.git`, `~/.ssh`, `KITH_HOME`, shell rc files). NeverAsk still denies these.
+    /// Write targets a protected path (`.git`, `~/.ssh`, `KITH_HOME`, shell rc files). Beast still denies these.
     #[serde(default)]
     pub protected: bool,
     /// Human-readable one-liner for the prompt.
@@ -80,6 +80,16 @@ pub enum RuleScope {
     Session,
     Project,
     Global,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleInput {
+    pub scope: RuleScope,
+    pub owner_id: Option<String>,
+    pub effect: Effect,
+    pub action: String,
+    pub resource: String,
 }
 
 /// A permission rule stored in the database.

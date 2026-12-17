@@ -76,12 +76,12 @@ impl SubagentSpec {
     }
 }
 
-/// Strictness order: Ask < Auto < NeverAsk. A child may move *down* this list only.
+/// Strictness order: Ask < Auto < Beast. A child may move *down* this list only.
 fn strictness(m: PermissionMode) -> u8 {
     match m {
         PermissionMode::Ask => 0,
         PermissionMode::Auto => 1,
-        PermissionMode::NeverAsk => 2,
+        PermissionMode::Beast => 2,
     }
 }
 
@@ -138,8 +138,8 @@ mod tests {
     #[test]
     fn child_never_looser() {
         assert_eq!(tighten(PermissionMode::Ask, Some(PermissionMode::Auto)), PermissionMode::Ask);
-        assert_eq!(tighten(PermissionMode::NeverAsk, Some(PermissionMode::Ask)), PermissionMode::Ask);
-        assert_eq!(tighten(PermissionMode::Auto, Some(PermissionMode::NeverAsk)), PermissionMode::Auto);
+        assert_eq!(tighten(PermissionMode::Beast, Some(PermissionMode::Ask)), PermissionMode::Ask);
+        assert_eq!(tighten(PermissionMode::Auto, Some(PermissionMode::Beast)), PermissionMode::Auto);
         assert_eq!(tighten(PermissionMode::Auto, None), PermissionMode::Auto);
     }
 }

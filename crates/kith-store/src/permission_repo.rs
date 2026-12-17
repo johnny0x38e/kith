@@ -57,6 +57,64 @@ impl<'a> PermissionRuleRepository<'a> {
         })
     }
 
+    pub fn save_user_rule(
+        &self,
+        id: &RuleId,
+        input: kith_protocol::permission::RuleInput,
+        editing: bool,
+        now: i64,
+    ) -> Result<PermissionRule, StoreError> {
+        let action = input.action.trim();
+        let resource = input.resource.trim();
+        if action.is_empty() || resource.is_empty() {
+            return Err(StoreError::Invalid("rule action and resource are required".into()));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let owner = input.owner_id.as_deref();
+        match (input.scope, owner) {
+            (RuleScope::Global, None) => {}
+            (RuleScope::Project, Some(pid)) => {
+                crate::project_repo::ProjectRepository::new(&tx)
+                    .get(&ProjectId::new(pid))?
+                    .ok_or(StoreError::NotFound("project"))?;
+            }
+            (RuleScope::Session, Some(sid)) => {
+                crate::owner_session_repo::OwnerSessionRepository::new(&tx)
+                    .get(&SessionId::new(sid))?
+                    .ok_or(StoreError::NotFound("session"))?;
+            }
+            _ => return Err(StoreError::Invalid("rule scope and owner do not match".into())),
+        }
+        let repo = PermissionRuleRepository::new(&tx);
+        let created_at = if editing {
+            let old = repo.get(id)?.ok_or(StoreError::NotFound("rule"))?;
+            repo.delete(id)?;
+            old.created_at
+        } else {
+            now
+        };
+        let duplicate: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM permission_rules WHERE scope = ?1 AND owner_id IS ?2 AND effect = ?3 AND action = ?4 AND resource = ?5)",
+            params![scope_name(input.scope), owner, effect_name(input.effect), action, resource],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(StoreError::Conflict("permission rule already exists".into()));
+        }
+        let saved = repo.insert(NewPermissionRule {
+            id,
+            scope: input.scope,
+            owner_id: owner,
+            effect: input.effect,
+            action,
+            resource,
+            origin: "user",
+            created_at,
+        })?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     pub fn get(&self, id: &RuleId) -> Result<Option<PermissionRule>, StoreError> {
         self.conn.query_row(SELECT_RULE, [id.as_str()], row_to_rule).optional().map_err(Into::into)
     }

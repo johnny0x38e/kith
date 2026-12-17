@@ -70,10 +70,10 @@ mod tests {
             ),
             (ClientCommand::Interrupt { session_id: session_id.clone() }, "POST", "/v1/sessions/s1/interrupt", None),
             (
-                ClientCommand::SetMode { session_id: session_id.clone(), mode: PermissionMode::NeverAsk },
+                ClientCommand::SetMode { session_id: session_id.clone(), mode: PermissionMode::Beast },
                 "PUT",
                 "/v1/sessions/s1/mode",
-                Some(json!({"mode":"never_ask"})),
+                Some(json!({"mode":"beast"})),
             ),
             (ClientCommand::Compact { session_id: session_id.clone() }, "POST", "/v1/sessions/s1/compact", None),
             (

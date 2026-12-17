@@ -494,7 +494,7 @@ fn parse_permission_mode(raw: &str) -> Option<PermissionMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ask" | "manual" | "request-approval" | "request_approval" => Some(PermissionMode::Ask),
         "auto" => Some(PermissionMode::Auto),
-        "never_ask" | "never-ask" => Some(PermissionMode::NeverAsk),
+        "beast" => Some(PermissionMode::Beast),
         _ => None,
     }
 }

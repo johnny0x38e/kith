@@ -784,6 +784,22 @@ impl AppView {
                 }
             }
             UiUpdate::Rules(rules) => self.rules = rules,
+            UiUpdate::RuleSaved(result) => {
+                if let Some(page) = &mut self.settings {
+                    match result {
+                        Ok(()) => {
+                            page.rule_editor = None;
+                            page.error = None;
+                        }
+                        Err(message) => {
+                            if let Some(editor) = &mut page.rule_editor {
+                                editor.saving = false;
+                            }
+                            page.error = Some(message);
+                        }
+                    }
+                }
+            }
             UiUpdate::Devices(devices) => {
                 if let Some(page) = &mut self.settings
                     && let Some(Ok(issued)) = &page.device_result

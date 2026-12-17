@@ -217,6 +217,18 @@ impl FetchSse {
         Ok(body.rules)
     }
 
+    pub async fn save_rule(
+        &self,
+        id: Option<&RuleId>,
+        input: &kith_protocol::permission::RuleInput,
+    ) -> Result<PermissionRule, ClientError> {
+        let (method, path) = match id {
+            Some(id) => ("PUT", format!("/v1/rules/{id}")),
+            None => ("POST", "/v1/rules".to_owned()),
+        };
+        self.json(method, &path, Some(json!(input))).await
+    }
+
     pub async fn delete_rule(&self, id: &RuleId) -> Result<(), ClientError> {
         self.request("DELETE", &format!("/v1/rules/{id}"), None, None, None).await?;
         Ok(())

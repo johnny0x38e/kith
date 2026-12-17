@@ -934,7 +934,7 @@ impl SessionManager {
         &self.inner.plugins
     }
 
-    fn next_rule_id() -> Result<RuleId, SessionError> {
+    pub(crate) fn next_rule_id() -> Result<RuleId, SessionError> {
         let mut random = [0u8; 12];
         getrandom::fill(&mut random)
             .map_err(|err| StoreError::Io(std::io::Error::other(format!("OS RNG failed: {err}"))))?;

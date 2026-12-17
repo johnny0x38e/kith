@@ -43,11 +43,20 @@ fn ends_with_element_id(before: &str) -> bool {
 
 fn source_files() -> Vec<PathBuf> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&src)
-        .unwrap_or_else(|err| panic!("read {}: {err}", src.display()))
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .collect();
+    let mut pending = vec![src];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap_or_else(|err| panic!("read {}: {err}", dir.display())) {
+            let entry = entry.unwrap_or_else(|err| panic!("read {}: {err}", dir.display()));
+            let path = entry.path();
+            let kind = entry.file_type().unwrap_or_else(|err| panic!("stat {}: {err}", path.display()));
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
     files.sort();
     files
 }
@@ -288,7 +297,8 @@ fn scan_finds_literal_and_helper_keys() {
     let found: BTreeSet<String> = scan(&namespaces).keys.into_iter().map(|(key, _)| key).collect();
     for key in [
         "chat-send",
-        "mode-never-ask",
+        "mode-beast",
+        "settings-rule-deny",
         "memory-scope-global",
         "approval-risk-r3",
         "drawer-tab-changes",

@@ -100,6 +100,7 @@ pub(super) enum UiCmd {
         config: Box<OwnerConfig>,
         dismiss: bool,
     },
+    SaveRule(Option<RuleId>, kith_protocol::permission::RuleInput),
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
@@ -166,6 +167,7 @@ pub(super) enum UiUpdate {
     ScopedMemories(Vec<MemoryRecord>),
     Version(Result<String, String>),
     Rules(Vec<PermissionRule>),
+    RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
@@ -531,6 +533,18 @@ async fn apply_cmd(
             out.epoch = epoch;
             *current = Some(id);
             CmdEffect::Reopen
+        }
+        UiCmd::SaveRule(id, input) => {
+            match client.save_rule(id.as_ref(), &input).await {
+                Ok(_) => {
+                    out.send(UiUpdate::RuleSaved(Ok(())));
+                    if let Err(err) = publish_rules(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::RuleSaved(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
         }
         UiCmd::DeleteRule(id) => {
             match client.delete_rule(&id).await {

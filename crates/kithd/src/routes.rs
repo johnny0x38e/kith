@@ -25,7 +25,7 @@ use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
 };
 use kith_protocol::model::Project;
-use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
+use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule, RuleInput};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_protocol::usage::UsageReport;
 use kith_protocol::work_mode::WorkMode;
@@ -390,8 +390,8 @@ fn api_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
         .route("/v1/config", get(owner_config).put(save_owner_config))
-        .route("/v1/rules", get(list_rules))
-        .route("/v1/rules/{id}", delete(delete_rule))
+        .route("/v1/rules", get(list_rules).post(create_rule))
+        .route("/v1/rules/{id}", delete(delete_rule).put(update_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
         .route("/v1/providers/{id}", delete(delete_provider))
         .route("/v1/providers/test", post(test_provider))
@@ -781,6 +781,43 @@ async fn list_rules(State(state): State<AppState>) -> Result<Json<ListRulesRespo
         .call(|store| kith_store::permission_repo::PermissionRuleRepository::new(&store.conn).list_all())
         .await?;
     Ok(Json(ListRulesResponse { rules }))
+}
+
+async fn create_rule(
+    State(state): State<AppState>,
+    Json(input): Json<RuleInput>,
+) -> Result<(StatusCode, Json<PermissionRule>), ApiError> {
+    let id = crate::session::SessionManager::next_rule_id()?;
+    Ok((StatusCode::CREATED, save_rule(state, id, input, false).await?))
+}
+
+async fn update_rule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<RuleInput>,
+) -> Result<Json<PermissionRule>, ApiError> {
+    save_rule(state, RuleId::new(id), input, true).await
+}
+
+async fn save_rule(
+    state: AppState,
+    id: RuleId,
+    input: RuleInput,
+    editing: bool,
+) -> Result<Json<PermissionRule>, ApiError> {
+    let rule = state
+        .sessions
+        .store()
+        .call(move |store| {
+            kith_store::permission_repo::PermissionRuleRepository::new(&store.conn).save_user_rule(
+                &id,
+                input,
+                editing,
+                kith_core::audit::now_ms(),
+            )
+        })
+        .await?;
+    Ok(Json(rule))
 }
 
 async fn delete_rule(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {

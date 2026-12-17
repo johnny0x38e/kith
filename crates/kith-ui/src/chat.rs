@@ -631,18 +631,9 @@ impl AppView {
             .and_then(|project| project.sandbox);
         let sandbox_enabled = self.owner_config.sandbox.effective(project_override);
         let mut tooltip = t(mode_desc_key(current)).to_string();
-        if !sandbox_enabled {
-            match current {
-                PermissionMode::Ask => {}
-                PermissionMode::Auto => {
-                    tooltip.push(' ');
-                    tooltip.push_str(&t("mode-auto-sandbox-off"));
-                }
-                PermissionMode::NeverAsk => {
-                    tooltip.push(' ');
-                    tooltip.push_str(&t("mode-never-ask-sandbox-off"));
-                }
-            }
+        if !sandbox_enabled && current == PermissionMode::Auto {
+            tooltip.push(' ');
+            tooltip.push_str(&t("mode-auto-sandbox-off"));
         }
         let view = cx.entity().downgrade();
         Some(
@@ -992,6 +983,16 @@ impl AppView {
             .test_support()
             .w_full()
             .gap(px(tokens::SPACE_1))
+            .when(self.current_session().is_some_and(|s| s.permission_mode == PermissionMode::Beast), |frame| {
+                frame.child(
+                    div()
+                        .id("beast-warning")
+                        .test_support()
+                        .text_ui_small()
+                        .text_color(theme.warning_foreground)
+                        .child(t("mode-beast-sandbox-off")),
+                )
+            })
             .child(editor)
             .child(toolbar)
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
@@ -1306,14 +1307,14 @@ pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
 }
 
 pub(super) const PERMISSION_MODES: [PermissionMode; 3] =
-    [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::NeverAsk];
+    [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Beast];
 
 pub(super) fn mode_icon(mode: PermissionMode) -> Icon {
     use gpui_kit::assets::IconName;
     Icon::new(match mode {
         PermissionMode::Ask => IconName::ShieldQuestionMark,
         PermissionMode::Auto => IconName::ShieldCheck,
-        PermissionMode::NeverAsk => IconName::Zap,
+        PermissionMode::Beast => IconName::Zap,
     })
     .size(px(tokens::ICON_SIZE_SMALL))
 }
@@ -1322,7 +1323,7 @@ pub(super) fn mode_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Ask => "mode-ask",
         PermissionMode::Auto => "mode-auto",
-        PermissionMode::NeverAsk => "mode-never-ask",
+        PermissionMode::Beast => "mode-beast",
     }
 }
 
@@ -1330,7 +1331,7 @@ pub(super) fn mode_desc_key(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Ask => "mode-ask-desc",
         PermissionMode::Auto => "mode-auto-desc",
-        PermissionMode::NeverAsk => "mode-never-ask-desc",
+        PermissionMode::Beast => "mode-beast-desc",
     }
 }
 

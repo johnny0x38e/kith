@@ -35,6 +35,40 @@ pub struct ActionAssessment {
     pub summary: String,
 }
 
+impl ActionAssessment {
+    pub fn protected_write(&self, ctx: &ToolContext) -> bool {
+        let protected = |target: &str| {
+            let path = if let Some(relative) = target.strip_prefix("~/")
+                && let Some(home) = home_dir()
+            {
+                canonicalize_nearest(&home.join(relative))
+            } else {
+                resolve_canonical(ctx, target)
+            };
+            is_protected_path(&path) || ctx.sandbox.kith_home.as_ref().is_some_and(|home| path.starts_with(home))
+        };
+        match self.action.as_str() {
+            "fs.write" => protected(&self.resource),
+            "shell.exec" => {
+                // Only static targets are knowable before starting an unsandboxed process.
+                let analysis = crate::builtin::analyze_command(&self.resource);
+                analysis.write_redirects.iter().any(|r| !r.is_dynamic && protected(&r.target))
+                    || analysis.subcommands.iter().any(|cmd| {
+                        let program = cmd.program.as_deref().and_then(|s| s.rsplit('/').next());
+                        match program {
+                            Some(
+                                "tee" | "touch" | "mkdir" | "rm" | "mv" | "rmdir" | "chmod" | "chown" | "truncate",
+                            ) => cmd.args.iter().any(|arg| !arg.starts_with('-') && protected(arg)),
+                            Some("cp" | "install" | "ln") => cmd.args.last().is_some_and(|arg| protected(arg)),
+                            _ => false,
+                        }
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Tracks files read (or newly created) during a session to enforce read-before-write safety.
 #[derive(Clone, Default)]
 pub struct ReadTracker {
@@ -398,6 +432,19 @@ mod path_tests {
         assert_eq!(escaped, outside.canonicalize().unwrap().join("new.txt"));
         assert_eq!(fs_risk(&ctx, &escaped, false), Risk::Exec);
         assert_eq!(fs_risk(&ctx, &escaped, true), Risk::Exec);
+    }
+
+    #[test]
+    fn protected_shell_outputs_are_not_confused_with_reads() {
+        use crate::builtin::ShellTool;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(dir.path());
+        let protected =
+            |cmd: &str| ShellTool.assess(&serde_json::json!({"command":cmd}), &ctx).unwrap().protected_write(&ctx);
+        assert!(protected("echo x > .git/config"));
+        assert!(protected("touch .git/hooks/pre-commit"));
+        assert!(!protected("cat .git/config"));
+        assert!(!protected("echo x > ordinary.txt"));
     }
 
     #[test]

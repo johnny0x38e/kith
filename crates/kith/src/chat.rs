@@ -54,7 +54,7 @@ pub fn parse_mode_name(raw: &str) -> Option<PermissionMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "ask" | "manual" => Some(PermissionMode::Ask),
         "auto" => Some(PermissionMode::Auto),
-        "never_ask" => Some(PermissionMode::NeverAsk),
+        "beast" => Some(PermissionMode::Beast),
         _ => None,
     }
 }
@@ -64,7 +64,7 @@ pub fn mode_label(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Ask => "ask",
         PermissionMode::Auto => "auto",
-        PermissionMode::NeverAsk => "never_ask",
+        PermissionMode::Beast => "beast",
     }
 }
 
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(parse_slash_command("/agents"), Some(SlashCommand::Agents));
         assert_eq!(parse_slash_command("/commands"), Some(SlashCommand::Commands));
         assert_eq!(parse_slash_command("/mode"), Some(SlashCommand::ShowMode));
-        assert_eq!(parse_slash_command("/mode never_ask"), Some(SlashCommand::SetMode(Ok(PermissionMode::NeverAsk))));
+        assert_eq!(parse_slash_command("/mode beast"), Some(SlashCommand::SetMode(Ok(PermissionMode::Beast))));
         assert_eq!(parse_slash_command("/mode ask"), Some(SlashCommand::SetMode(Ok(PermissionMode::Ask))));
         assert_eq!(parse_slash_command("/mode nope"), Some(SlashCommand::SetMode(Err("nope".into()))));
         assert_eq!(parse_slash_command("/work-mode"), Some(SlashCommand::ShowWorkMode));

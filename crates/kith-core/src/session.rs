@@ -180,6 +180,16 @@ pub struct ChildSessionMeta<'a> {
 
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    /// Stores without a rule repository leave in-memory rules untouched.
+    async fn permission_rules(
+        &self,
+        _project: &ProjectId,
+        _parent: &SessionId,
+        _session: &SessionId,
+    ) -> Result<Option<Vec<crate::permission::Rule>>, String> {
+        Ok(None)
+    }
+
     async fn append(&self, session: &SessionId, entry: Entry) -> Result<(), String>;
     /// Walk from `leaf` to the root and rebuild the active-branch message list (honouring compactions).
     async fn load_branch(&self, session: &SessionId, leaf: &EntryId) -> Result<Vec<Message>, String>;

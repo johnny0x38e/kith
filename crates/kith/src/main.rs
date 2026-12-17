@@ -12,8 +12,8 @@ use std::process::ExitCode;
 enum CliMode {
     Ask,
     Auto,
-    #[value(name = "never_ask")]
-    NeverAsk,
+    #[value(name = "beast")]
+    Beast,
 }
 
 impl From<CliMode> for PermissionMode {
@@ -21,7 +21,7 @@ impl From<CliMode> for PermissionMode {
         match m {
             CliMode::Ask => PermissionMode::Ask,
             CliMode::Auto => PermissionMode::Auto,
-            CliMode::NeverAsk => PermissionMode::NeverAsk,
+            CliMode::Beast => PermissionMode::Beast,
         }
     }
 }

@@ -19,7 +19,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Restored the split preview icon, added a copy button for newly issued device tokens, shortened the device name placeholder and made permission tooltips more compact.
 - The sidebar switcher uses a dot-matrix wordmark for Kith Coding and an italic serif wordmark for Kith Office. Its menu opens below the button to avoid the macOS window controls.
 - The standard conversation and composer now have a maximum content width of 700 px. Both width modes keep 36 px of padding on each side. History ticks hide when the conversation pane is narrower than 640 px. The centered status and jump-to-latest indicator has more space above it. It blocks clicks on messages underneath and hides redundant tooltips.
-- Renamed the YOLO permission mode to Never ask (`never_ask`) across the UI, CLI, config, and API, changed the default permission mode to Auto (`auto`), and set sandbox network access to enabled by default.
+- The third permission mode is now Beast (`beast`). It skips approvals and disables the OS command sandbox for that session, regardless of project settings. Explicit deny rules and protected file write checks still apply. The previous `never_ask` value is no longer accepted. Auto is the default and sandbox networking defaults to enabled.
+- Add, edit and delete permission rules in Settings → Permissions. New rules default to Deny. Changes apply to the next permission check in open sessions.
 - Question and approval buttons show shortcuts as plain text. Numbered options keep their badges.
 - Permission and sandbox settings now save automatically without closing Settings. Hover over the info icon beside the default permission mode for details. Change the current session’s mode in the composer.
 - On macOS, switching back to System releases the forced light or dark appearance. Renamed the combined diff marker option to “Color and +/-”.
@@ -33,7 +34,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 补上半屏预览图标。新签发的设备令牌可一键复制，输入框提示简化为「设备名称」。权限提示改用小号辅助文字，去掉空行并增加上下留白。
 - 侧栏工作区按钮和菜单分别用点阵字标显示 Kith Coding、用衬线斜体显示 Kith Office。菜单从按钮下方展开，避开 macOS 窗口控制按钮。
 - 标准模式的正文和输入框净宽上限为 700px，标准和全宽模式左右各留 36px。对话区窄于 640px 时隐藏历史导航。运行状态、待处理数量和「回到最新」共用输入框上方的居中浮层。浮层上方增加留白，点击不会穿透到下方条目，已有文字时隐藏重复提示。
-- 将 YOLO 权限模式统一改名为「从不询问」（`Never ask` / `never_ask`），覆盖界面、CLI、配置与接口；默认权限模式改为自动（`auto`），沙盒网络默认允许（`enabled`）。
+- 第三档权限模式改为 Beast（`beast`）。本会话跳过审批并关闭命令沙箱，项目覆盖不生效。显式拒绝规则和受保护路径写入检查仍生效。旧值 `never_ask` 不再支持。默认权限模式为自动（`auto`），沙箱网络默认允许。
+- 「设置 → 权限」可新增、编辑、删除规则，并显示允许、询问或拒绝。新增默认选拒绝，已打开的会话在下次权限判断时使用新规则。
 - 提问和审批卡片的操作按钮用纯文字显示快捷键，选项序号保留方框。
 - 默认权限和沙箱设置自动保存，设置窗口保持打开。将鼠标移到默认权限旁的提示图标可查看三种模式的说明。当前会话的权限在输入框旁切换。
 - 修复 macOS 手动选择深色或浅色后无法恢复跟随系统的问题。差异标记选项改为「颜色和+/-」。

@@ -857,13 +857,13 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
         &app,
         Method::PUT,
         &format!("/v1/sessions/{}/mode", created.id),
-        Some(json!({ "mode": "never_ask" })),
+        Some(json!({ "mode": "beast" })),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let switched: SetModeResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(switched.permission_mode, PermissionMode::NeverAsk);
+    assert_eq!(switched.permission_mode, PermissionMode::Beast);
 
     let (status, _) = send_json(
         &app,
@@ -880,7 +880,7 @@ async fn switching_permission_mode_changes_the_next_tool_decision() {
     let (status, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", created.id), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(body).unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(snap.permission_mode, PermissionMode::NeverAsk);
+    assert_eq!(snap.permission_mode, PermissionMode::Beast);
     assert!(snap.pending_permissions.is_empty());
     let results = tool_results(&snap.messages);
     assert_eq!(results.len(), 2);
@@ -1022,6 +1022,55 @@ async fn ask_user_question_can_be_answered_or_interrupted_via_http() {
     let (_, snap_body) = send_json(&app, Method::GET, &format!("/v1/sessions/{sid}"), None, None).await;
     let snap: SessionSnapshot = serde_json::from_value(snap_body).unwrap();
     assert!(snap.pending_questions.is_empty());
+}
+
+#[tokio::test]
+async fn rules_can_be_created_edited_and_deleted_on_a_live_beast_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("result");
+    let write = |id| FakeOutcome::tool(id, "write", json!({"path": file, "content":"ok"}));
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![
+        write("one"),
+        FakeOutcome::text("denied"),
+        write("two"),
+        FakeOutcome::text("denied again"),
+        write("three"),
+        FakeOutcome::text("done"),
+    ])));
+    let app = env.app();
+    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"beast"})), None).await;
+    let session: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let mut rule = json!({"scope":"global","effect":"deny","action":"fs.write","resource":"*"});
+    assert_eq!(
+        send_json(&app, Method::POST, "/v1/rules", Some(rule.clone()), Some(false)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, saved) = send_json(&app, Method::POST, "/v1/rules", Some(rule.clone()), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!("/v1/rules/{}", saved["id"].as_str().unwrap());
+    assert_eq!(send_json(&app, Method::POST, "/v1/rules", Some(rule.clone()), None).await.0, StatusCode::CONFLICT);
+    env.sessions.send_message(&session.id, "write".into()).await.unwrap();
+    env.sessions.wait_idle(&session.id).await;
+    assert!(!file.exists());
+    rule["scope"] = json!("session");
+    assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await.0, StatusCode::BAD_REQUEST);
+    rule["owner_id"] = json!("missing");
+    assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await.0, StatusCode::NOT_FOUND);
+    rule["owner_id"] = json!(session.id);
+    assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), Some(false)).await.0, StatusCode::UNAUTHORIZED);
+    let (status, updated) = send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["id"], saved["id"]);
+    assert_eq!(updated["created_at"], saved["created_at"]);
+    assert_eq!(updated["owner_id"], json!(session.id));
+    env.sessions.send_message(&session.id, "write again".into()).await.unwrap();
+    env.sessions.wait_idle(&session.id).await;
+    assert!(!file.exists());
+    assert_eq!(send_json(&app, Method::DELETE, &path, None, None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send_json(&app, Method::PUT, &path, Some(rule), None).await.0, StatusCode::NOT_FOUND);
+    env.sessions.send_message(&session.id, "try again".into()).await.unwrap();
+    env.sessions.wait_idle(&session.id).await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "ok");
 }
 
 #[tokio::test]
