@@ -1,8 +1,8 @@
 use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::pill;
-use super::shortcuts::{action_label, keycap, shortcut_key};
-use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use super::shortcuts::{action_label, shortcut_key};
+use crate::theme::{KithTextStyle as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
@@ -13,9 +13,6 @@ use gpui_kit::*;
 use kith_protocol::ids::SessionId;
 use kith_protocol::owner::DiffChangeStyle;
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
-
-/// Scope preselected when the owner picks "Always allow" (K-167): the rule applies to this project.
-const DEFAULT_RULE_SCOPE: RuleScope = RuleScope::Project;
 
 #[derive(Clone)]
 pub(super) struct ApprovalDiff {
@@ -32,8 +29,6 @@ pub(super) struct ApprovalForm {
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
     focus_handle: FocusHandle,
-    rule_scope: RuleScope,
-    confirming_rule: bool,
     submitting: bool,
     diff_changes: DiffChangeStyle,
     error: Option<String>,
@@ -52,19 +47,8 @@ impl ApprovalForm {
     ) -> Self {
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
         let focus_handle = cx.focus_handle();
-        let form = Self {
-            request,
-            session,
-            diff,
-            tx,
-            reason,
-            focus_handle,
-            rule_scope: DEFAULT_RULE_SCOPE,
-            confirming_rule: false,
-            submitting: false,
-            diff_changes,
-            error: None,
-        };
+        let form =
+            Self { request, session, diff, tx, reason, focus_handle, submitting: false, diff_changes, error: None };
         if take_focus {
             form.focus(window, cx);
         }
@@ -92,11 +76,8 @@ impl ApprovalForm {
         self.submit(PermissionReply::Deny { reason: (!reason.is_empty()).then_some(reason) }, cx);
     }
 
-    fn confirm_rule(&mut self, cx: &mut Context<Self>) {
-        self.submit(
-            PermissionReply::AllowAlways { rule_scope: self.rule_scope, pattern: self.request.resource.clone() },
-            cx,
-        );
+    fn allow_always(&mut self, rule_scope: RuleScope, cx: &mut Context<Self>) {
+        self.submit(PermissionReply::AllowAlways { rule_scope, pattern: self.request.resource.clone() }, cx);
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,43 +85,24 @@ impl ApprovalForm {
             return;
         }
         let Some(key) = shortcut_key(event) else { return };
-        if self.confirming_rule {
-            match key.as_str() {
-                "1" => self.rule_scope = RuleScope::Session,
-                "2" => self.rule_scope = RuleScope::Project,
-                "3" => self.rule_scope = RuleScope::Global,
-                "escape" => {
-                    self.confirming_rule = false;
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                "enter" if self.focus_handle.is_focused(window) => {
-                    self.confirm_rule(cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => return,
+        match key.as_str() {
+            "1" | "y" => {
+                self.submit(PermissionReply::AllowOnce, cx);
+                cx.stop_propagation();
             }
-            cx.notify();
-            cx.stop_propagation();
-        } else {
-            match key.as_str() {
-                "1" | "y" => {
-                    self.submit(PermissionReply::AllowOnce, cx);
-                    cx.stop_propagation();
-                }
-                "2" | "a" => {
-                    self.confirming_rule = true;
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-                "3" | "d" => {
-                    self.deny(cx);
-                    cx.stop_propagation();
-                }
-                _ => {}
+            "2" | "s" => {
+                self.allow_always(RuleScope::Session, cx);
+                cx.stop_propagation();
             }
+            "3" | "a" => {
+                self.allow_always(RuleScope::Project, cx);
+                cx.stop_propagation();
+            }
+            "4" | "d" => {
+                self.deny(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
         }
     }
 
@@ -154,7 +116,7 @@ impl ApprovalForm {
 impl Render for ApprovalForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let kit = theme.kit();
+
         let req = &self.request;
         let risk = match req.risk {
             Risk::ReadOnly => "approval-risk-r0",
@@ -251,83 +213,27 @@ impl Render for ApprovalForm {
             let button = if primary { button.primary() } else { button };
             button.child(action_label(label, keys))
         };
-        if self.confirming_rule {
-            let current_scope = self.rule_scope;
-            let scopes = [
-                (0usize, "1", "approval-scope-session", RuleScope::Session),
-                (1, "2", "approval-scope-project", RuleScope::Project),
-                (2, "3", "approval-scope-global", RuleScope::Global),
-            ];
-            let mut scope_row =
-                h_flex().p(px(2.)).rounded(px(tokens::RADIUS_LG)).bg(kit.layer_02).gap(px(2.)).flex_wrap();
-            for (index, key, label, value) in scopes {
-                let selected = current_scope == value;
-                scope_row = scope_row.child(
-                    pill(Button::new(("approval-scope", index)))
-                        .ghost()
-                        .when(selected, |button| button.bg(kit.composer_fill).shadow_xs())
-                        .toggled(selected)
-                        .disabled(submitting)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_1))
-                                .child(keycap(key, theme.muted_foreground, kit.layer_01, kit.border_muted))
-                                .child(t(label)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.rule_scope = value;
-                            cx.notify();
-                        })),
-                );
-            }
-            body = body
-                .child(scope_row)
+        body = body.child(Textarea::new(&self.reason)).child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
                 .child(
-                    div()
-                        .id("approval-rule")
-                        .max_h(px(tokens::APPROVAL_RULE_MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .child(format!("{} · {}", req.action, req.resource)),
+                    action("once", t("permission-allow-once"), "1 / Y", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(PermissionReply::AllowOnce, cx))),
                 )
-                .when(req.resource.contains('*'), |el| el.child(t("approval-wildcard")))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .child(action("back", t("approval-back"), "Esc", false).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.confirming_rule = false;
-                                this.focus_handle.focus(window, cx);
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            action("confirm-rule", t("permission-allow-always"), "Enter", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm_rule(cx))),
-                        ),
-                );
-        } else {
-            body = body.child(Textarea::new(&self.reason)).child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        action("once", t("permission-allow-once"), "1 / Y", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(PermissionReply::AllowOnce, cx))),
-                    )
-                    .child(action("always", t("permission-allow-always"), "2 / A", false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.confirming_rule = true;
-                            this.focus_handle.focus(window, cx);
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        action("deny", t("permission-deny"), "3 / D", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.deny(cx))),
-                    ),
-            );
-        }
+                    action("allow-session", t("permission-allow-session"), "2 / S", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Session, cx))),
+                )
+                .child(
+                    action("allow-project", t("permission-allow-project"), "3 / A", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Project, cx))),
+                )
+                .child(
+                    action("deny", t("permission-deny"), "4 / D", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.deny(cx))),
+                ),
+        );
         body.when_some(self.error.as_ref(), |el, err| {
             el.child(div().text_ui().text_color(theme.danger_foreground).child(err.clone()))
         })
@@ -336,7 +242,6 @@ impl Render for ApprovalForm {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::DEFAULT_RULE_SCOPE;
     use crate::app::AppView;
     use crate::live::{UiCmd, UiUpdate};
     use futures::channel::mpsc::unbounded;
@@ -384,13 +289,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn always_allow_defaults_to_the_project_scope() {
-        assert_eq!(DEFAULT_RULE_SCOPE, RuleScope::Project);
-    }
-
     #[gpui::test]
-    fn keyboard_shortcuts_resolve_approvals_select_scopes_and_preserve_reason_text(cx: &mut TestAppContext) {
+    fn keyboard_shortcuts_resolve_approvals_at_each_scope_and_preserve_reason_text(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
 
         let (cmd_tx, mut cmd_rx) = unbounded();
@@ -412,7 +312,7 @@ mod tests {
             snap
         };
 
-        // y and 1 allow once, a enters the scope step, 3 + Enter selects Global and confirms.
+        // y and 1 allow once.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("ry")))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -446,64 +346,37 @@ mod tests {
             other => panic!("expected Resolve, got {other:?}"),
         }
 
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("ra")))).unwrap();
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.render_frame(cx);
-            window.press("a", cx);
-            window.render_frame(cx);
-            window.press("3", cx);
-            window.render_frame(cx);
-            window.press("enter", cx);
-        });
-        cx.run_until_parked();
-        match cmd_rx.try_recv().unwrap() {
-            UiCmd::Resolve { id, reply, .. } => {
-                assert_eq!(id, PermissionRequestId::new("ra"));
-                assert_eq!(
-                    reply,
-                    PermissionReply::AllowAlways { rule_scope: RuleScope::Global, pattern: "cargo test".into() }
-                );
-            }
-            other => panic!("expected Resolve, got {other:?}"),
-        }
-
-        // 2 enters the scope step, Escape returns, and d denies without a reason.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("re")))).unwrap();
+        // 2 allows always for this session and 3 allows always for this project, both without a confirmation step.
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rs")))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
             window.press("2", cx);
-            window.render_frame(cx);
-            window.press("escape", cx);
-            window.render_frame(cx);
-            window.press("d", cx);
         });
         cx.run_until_parked();
         match cmd_rx.try_recv().unwrap() {
             UiCmd::Resolve { id, reply, .. } => {
-                assert_eq!(id, PermissionRequestId::new("re"));
-                assert_eq!(reply, PermissionReply::Deny { reason: None });
+                assert_eq!(id, PermissionRequestId::new("rs"));
+                assert_eq!(
+                    reply,
+                    PermissionReply::AllowAlways { rule_scope: RuleScope::Session, pattern: "cargo test".into() }
+                );
             }
             other => panic!("expected Resolve, got {other:?}"),
         }
 
-        // Clicking Always allow moves focus to the scope step so Enter still confirms.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rm")))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rp")))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            window.click("always", cx);
-            window.render_frame(cx);
-            window.press("enter", cx);
+            window.press("3", cx);
         });
         cx.run_until_parked();
         match cmd_rx.try_recv().unwrap() {
             UiCmd::Resolve { id, reply, .. } => {
-                assert_eq!(id, PermissionRequestId::new("rm"));
+                assert_eq!(id, PermissionRequestId::new("rp"));
                 assert_eq!(
                     reply,
                     PermissionReply::AllowAlways { rule_scope: RuleScope::Project, pattern: "cargo test".into() }
@@ -512,7 +385,7 @@ mod tests {
             other => panic!("expected Resolve, got {other:?}"),
         }
 
-        // The focused reason field keeps its keys; 3 still denies with the typed reason.
+        // The focused reason field keeps its keys; 4 denies with the typed reason.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rr")))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -529,7 +402,7 @@ mod tests {
             assert!(cmd_rx.try_recv().is_err());
             focus.focus(window, cx);
             window.render_frame(cx);
-            window.press("3", cx);
+            window.press("4", cx);
         });
         cx.run_until_parked();
         match cmd_rx.try_recv().unwrap() {
@@ -542,7 +415,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn confirming_always_allow_without_changing_scope_persists_a_project_rule(cx: &mut TestAppContext) {
+    fn clicking_always_allow_project_persists_a_project_rule(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
 
         let (cmd_tx, mut cmd_rx) = unbounded();
@@ -558,9 +431,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            window.click("always", cx);
-            window.render_frame(cx);
-            window.click("confirm-rule", cx);
+            window.click("allow-project", cx);
             window.render_frame(cx);
         });
         cx.run_until_parked();

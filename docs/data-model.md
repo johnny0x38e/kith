@@ -109,7 +109,8 @@ Owner（唯一的用户，不建 users 表，不分角色）
 规则分层 **global < project < session**。
 
 - `permission_rules.scope` 取 `global`、`project`、`session`；`owner_id` 对应项目 ID 或会话 ID（global 为空）。
-- 「总是允许」由客户端选择 scope（本会话 / 本项目 / 全局）和 pattern，kithd 写入对应层；桌面、Web 和 CLI 默认选本项目（2026-12-11 决定，K-167）。
+- 「设置 → 权限」新建的规则固定写入全局层（`scope = 'global'`、`owner_id` 为空）；表单可以一次填写多行「动作 + 匹配内容」，每行保存为一条规则，共用同一效果。编辑已有规则保留其原作用域。
+- 「总是允许」由客户端选择 scope 和 pattern，kithd 写入对应层；桌面和 Web 的审批卡片直接平铺「总是允许（仅会话）」和「总是允许（本项目）」两个操作（2026-12-11 决定，K-167；2026-12-17 去掉全局并改为平铺），CLI 默认本项目、仍可选全局。
 - deny 绝对优先、同层后写者优先的评估顺序见 architecture §7.2。
 - kithd 在权限判断前读取适用的规则。编辑保留 `id` 和 `created_at`，按目标作用域内最新写入的顺序匹配。相同作用域、对象、效果、动作和资源的重复提交会被拒绝。接口见 [reference](reference.md)。
 

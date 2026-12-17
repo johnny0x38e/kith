@@ -93,7 +93,7 @@ pub(super) enum UiCmd {
         config: Box<OwnerConfig>,
         dismiss: bool,
     },
-    SaveRule(Option<RuleId>, kith_protocol::permission::RuleInput),
+    SaveRules(Option<RuleId>, Vec<kith_protocol::permission::RuleInput>),
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
@@ -513,15 +513,26 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             *current = Some(id);
             CmdEffect::Reopen
         }
-        UiCmd::SaveRule(id, input) => {
-            match client.save_rule(id.as_ref(), &input).await {
-                Ok(_) => {
+        UiCmd::SaveRules(id, inputs) => {
+            let mut edited = id.as_ref();
+            let mut result = Ok(());
+            for input in &inputs {
+                if let Err(err) = client.save_rule(edited.take(), input).await {
+                    result = Err(err);
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => {
                     out.send(UiUpdate::RuleSaved(Ok(())));
                     if let Err(err) = publish_rules(client, out).await {
                         report_error(out, err);
                     }
                 }
-                Err(err) => out.send(UiUpdate::RuleSaved(Err(super::i18n::localize_client_error(&err)))),
+                Err(err) => {
+                    let _ = publish_rules(client, out).await;
+                    out.send(UiUpdate::RuleSaved(Err(super::i18n::localize_client_error(&err))));
+                }
             }
             CmdEffect::Stay
         }

@@ -625,16 +625,6 @@ impl AppView {
         let session_id = session.id.clone();
         let current = session.permission_mode;
         let theme = cx.theme().clone();
-        let project_override = self
-            .current_session()
-            .and_then(|session| self.projects.iter().find(|project| project.id == session.project_id))
-            .and_then(|project| project.sandbox);
-        let sandbox_enabled = self.owner_config.sandbox.effective(project_override);
-        let mut tooltip = t(mode_desc_key(current)).to_string();
-        if !sandbox_enabled && current == PermissionMode::Auto {
-            tooltip.push(' ');
-            tooltip.push_str(&t("mode-auto-sandbox-off"));
-        }
         let view = cx.entity().downgrade();
         Some(
             Button::new("composer-mode")
@@ -643,7 +633,6 @@ impl AppView {
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .rounded(px(tokens::RADIUS_PILL))
-                .tooltip(tooltip)
                 .child(
                     h_flex()
                         .items_center()
@@ -983,16 +972,6 @@ impl AppView {
             .test_support()
             .w_full()
             .gap(px(tokens::SPACE_1))
-            .when(self.current_session().is_some_and(|s| s.permission_mode == PermissionMode::Beast), |frame| {
-                frame.child(
-                    div()
-                        .id("beast-warning")
-                        .test_support()
-                        .text_ui_small()
-                        .text_color(theme.warning_foreground)
-                        .child(t("mode-beast-sandbox-off")),
-                )
-            })
             .child(editor)
             .child(toolbar)
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
