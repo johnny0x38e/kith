@@ -195,6 +195,16 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn delete_project(&self, project: &ProjectId) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/projects/{project}"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/config")))

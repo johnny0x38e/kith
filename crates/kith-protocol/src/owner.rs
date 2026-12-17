@@ -178,6 +178,18 @@ pub enum PreviewLayout {
     Split,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    Split,
+}
+
+fn diff_layout_is_unified(layout: &DiffLayout) -> bool {
+    *layout == DiffLayout::Unified
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplayPrefs {
@@ -186,6 +198,10 @@ pub struct DisplayPrefs {
     #[serde(deserialize_with = "code_size")]
     pub code_font_size: u8,
     pub preview_layout: PreviewLayout,
+    #[serde(skip_serializing_if = "diff_layout_is_unified")]
+    pub diff_layout: DiffLayout,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diff_soft_wrap: bool,
     #[serde(default, skip_serializing_if = "diff_changes_is_both")]
     pub diff_changes: DiffChangeStyle,
     #[serde(default, skip_serializing_if = "editor_theme_is_kith")]
@@ -202,6 +218,8 @@ impl Default for DisplayPrefs {
             ui_font_size: 14,
             code_font_size: 13,
             preview_layout: PreviewLayout::Full,
+            diff_layout: DiffLayout::Unified,
+            diff_soft_wrap: false,
             diff_changes: DiffChangeStyle::Both,
             editor_theme: EditorTheme::Kith,
         }
@@ -483,15 +501,20 @@ mod tests {
         assert_eq!(defaults.display.ui_font_size, 14);
         assert_eq!(defaults.display.code_font_size, 13);
         assert_eq!(defaults.display.preview_layout, PreviewLayout::Full);
+        assert_eq!(defaults.display.diff_layout, DiffLayout::Unified);
+        assert!(!defaults.display.diff_soft_wrap);
         assert_eq!(defaults.display.diff_changes, DiffChangeStyle::Both);
         assert_eq!(defaults.display.editor_theme, EditorTheme::Kith);
         assert!(!serde_json::to_string(&defaults).unwrap().contains("editor_theme"));
         let config: OwnerConfig = serde_json::from_str(
-            r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs","editor_theme":"ayu"}}"#,
+            r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs",
+                "diff_layout":"split","diff_soft_wrap":true,"editor_theme":"ayu"}}"#,
         )
         .unwrap();
         assert_eq!(config.display.code_font_size, 13);
         assert_eq!(config.display.preview_layout, PreviewLayout::Split);
+        assert_eq!(config.display.diff_layout, DiffLayout::Split);
+        assert!(config.display.diff_soft_wrap);
         assert_eq!(config.display.diff_changes, DiffChangeStyle::Signs);
         assert_eq!(config.display.editor_theme, EditorTheme::Ayu);
         assert_eq!(config.display.ui_font_size, 18);

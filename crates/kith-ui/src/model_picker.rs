@@ -226,6 +226,7 @@ impl RenderOnce for ModelPickerPopover {
         let slot_for_content = slot.clone();
 
         Popover::new(popover_id)
+            .rounded(px(tokens::POPOVER_RADIUS))
             .anchor(self.anchor)
             .p_0()
             .w(px(tokens::MODEL_PICKER_WIDTH))

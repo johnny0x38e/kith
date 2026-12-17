@@ -4,10 +4,10 @@ use super::live::UiCmd;
 use super::model_picker::ModelPickerPopover;
 use super::provider_icon::provider_icon;
 use super::settings::{
-    choice, pill, provider_name, settings_card, settings_card_with_header, settings_choice_button, settings_empty_row,
-    settings_row, settings_switch,
+    action_button, choice, dropdown_trigger, provider_name, segment_bar, segment_button, settings_card,
+    settings_card_with_header, settings_choice_button, settings_empty_row, settings_row, settings_switch,
 };
-use crate::theme::{KithTextStyle as _, KithTokens, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -332,16 +332,8 @@ impl AppView {
         let groups = self.model_picker_groups(current, for_classifier);
         let current_provider = current.and_then(|spec| spec.split_once('/').map(|(provider, _)| provider));
         let view = cx.weak_entity();
-        let trigger = Button::new(id)
-            .outline()
-            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-            .pl(px(tokens::SPACE_3))
-            .pr(px(tokens::SPACE_2))
-            .gap(px(tokens::SPACE_1_5))
-            .rounded(px(tokens::RADIUS_PILL))
-            .when_some(current_provider, |btn, pid| btn.child(provider_icon(pid, 14.)))
-            .child(div().text_ui_small().child(label))
-            .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)));
+        let trigger = dropdown_trigger(id, label, &cx.kit())
+            .when_some(current_provider, |btn, pid| btn.icon(provider_icon(pid, tokens::ICON_SIZE_SMALL)));
         ModelPickerPopover::new(id, Anchor::TopRight, trigger, groups, move |chosen, _, cx| {
             let spec = chosen.map(|(provider, model)| format!("{provider}/{model}"));
             let _ = view.update(cx, |view, cx| {
@@ -405,7 +397,7 @@ impl AppView {
                 div()
                     .px(px(tokens::SPACE_2))
                     .py(px(1.))
-                    .rounded_full()
+                    .rounded(px(tokens::BADGE_RADIUS))
                     .bg(kit.layer_02)
                     .text_caption()
                     .text_color(theme.muted_foreground)
@@ -488,7 +480,7 @@ impl AppView {
             );
         }
 
-        let add_btn = pill(Button::new("add-custom-provider"))
+        let add_btn = action_button(Button::new("add-custom-provider"))
             .ghost()
             .icon(IconName::Plus)
             .label(t("settings-provider-add"))
@@ -518,7 +510,7 @@ impl AppView {
             .items_center()
             .gap(px(tokens::SPACE_2))
             .child(
-                pill(Button::new("models-back-overview"))
+                action_button(Button::new("models-back-overview"))
                     .ghost()
                     .icon(IconName::ChevronLeft)
                     .label(t("settings-tab-model"))
@@ -560,7 +552,7 @@ impl AppView {
                 theme,
                 t("settings-provider-kind"),
                 None,
-                settings_choice_button("new-provider-kind", kind_label(&state.new_kind), kinds),
+                settings_choice_button("new-provider-kind", kind_label(&state.new_kind), kinds, kit),
             ),
             settings_row(
                 theme,
@@ -602,16 +594,19 @@ impl AppView {
                 .justify_end()
                 .gap(px(tokens::SPACE_2))
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .child(pill(Button::new("cancel-add-provider")).ghost().label(t("session-checkpoint-cancel")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.models.return_to_overview();
-                        }
-                        cx.notify();
-                    }),
-                ))
                 .child(
-                    pill(Button::new("submit-add-provider"))
+                    action_button(Button::new("cancel-add-provider"))
+                        .ghost()
+                        .label(t("session-checkpoint-cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.models.return_to_overview();
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    action_button(Button::new("submit-add-provider"))
                         .primary()
                         .label(t("settings-provider-create"))
                         .on_click(cx.listener(|this, _, _, cx| this.create_custom_provider(cx))),
@@ -695,7 +690,7 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_2))
                     .child(
-                        pill(Button::new("models-back-overview"))
+                        action_button(Button::new("models-back-overview"))
                             .ghost()
                             .icon(IconName::ChevronLeft)
                             .label(t("settings-tab-model"))
@@ -741,39 +736,25 @@ impl AppView {
 
         if option.id == "openai" {
             let plan_active = state.openai_auth == OpenAiAuthTab::Plan;
-            let auth_toggle = h_flex()
-                .p(px(2.))
-                .rounded_full()
-                .bg(kit.layer_02)
-                .gap(px(2.))
-                .child(
-                    pill(Button::new("openai-auth-plan"))
-                        .ghost()
-                        .when(plan_active, |btn| btn.bg(kit.composer_fill).shadow_xs())
-                        .toggled(plan_active)
-                        .label(t("settings-openai-auth-plan"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.models.openai_auth = OpenAiAuthTab::Plan;
-                                page.models.clear_status();
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    pill(Button::new("openai-auth-key"))
-                        .ghost()
-                        .when(!plan_active, |btn| btn.bg(kit.composer_fill).shadow_xs())
-                        .toggled(!plan_active)
-                        .label(t("settings-api-key"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.models.openai_auth = OpenAiAuthTab::ApiKey;
-                                page.models.clear_status();
-                            }
-                            cx.notify();
-                        })),
-                )
+            let auth_toggle = segment_bar(kit)
+                .child(segment_button("openai-auth-plan", t("settings-openai-auth-plan"), plan_active, kit).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.openai_auth = OpenAiAuthTab::Plan;
+                            page.models.clear_status();
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(segment_button("openai-auth-key", t("settings-api-key"), !plan_active, kit).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.models.openai_auth = OpenAiAuthTab::ApiKey;
+                            page.models.clear_status();
+                        }
+                        cx.notify();
+                    }),
+                ))
                 .into_any_element();
             rows.push(settings_row(theme, t("settings-provider-auth-mode"), None, auth_toggle));
         }
@@ -795,17 +776,19 @@ impl AppView {
                 let login = account.is_none();
                 let label = if login { t("plan-login") } else { t("plan-logout") };
                 let mut actions = h_flex().gap(px(tokens::SPACE_2)).child(
-                    pill(Button::new("chatgpt")).primary().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.models.set_status(t("plan-wait").to_string(), false);
-                        }
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
-                        cx.notify();
-                    })),
+                    action_button(Button::new("chatgpt")).primary().label(label).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(page) = &mut this.settings {
+                                page.models.set_status(t("plan-wait").to_string(), false);
+                            }
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(login));
+                            cx.notify();
+                        },
+                    )),
                 );
                 if account.is_some() {
                     actions = actions.child(
-                        pill(Button::new("settings-plan-usage"))
+                        action_button(Button::new("settings-plan-usage"))
                             .icon(IconName::ExternalLink)
                             .label(t("plan-usage"))
                             .on_click(|_, _, _| {
@@ -830,7 +813,7 @@ impl AppView {
                         .w_full()
                         .justify_end()
                         .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .child(pill(Button::new("chatgpt")).label(t("plan-logout")).on_click(cx.listener(
+                        .child(action_button(Button::new("chatgpt")).label(t("plan-logout")).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if let Some(page) = &mut this.settings {
                                     page.models.set_status(t("plan-wait").to_string(), false);
@@ -873,7 +856,7 @@ impl AppView {
                         theme,
                         t("settings-provider-kind"),
                         None,
-                        settings_choice_button("edit-provider-kind", kind_label(&state.edit_kind), kinds),
+                        settings_choice_button("edit-provider-kind", kind_label(&state.edit_kind), kinds, kit),
                     ));
                     rows.push(settings_row(
                         theme,
@@ -942,7 +925,7 @@ impl AppView {
                         let del_id = pid.clone();
                         left_actions = left_actions
                             .child(
-                                pill(Button::new("confirm-delete-provider"))
+                                action_button(Button::new("confirm-delete-provider"))
                                     .danger()
                                     .label(t("settings-provider-delete-confirm"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -955,7 +938,7 @@ impl AppView {
                                     })),
                             )
                             .child(
-                                pill(Button::new("cancel-delete-provider"))
+                                action_button(Button::new("cancel-delete-provider"))
                                     .ghost()
                                     .label(t("session-checkpoint-cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -967,14 +950,15 @@ impl AppView {
                             );
                     } else {
                         left_actions = left_actions.child(
-                            pill(Button::new("delete-provider")).ghost().label(t("settings-provider-delete")).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            action_button(Button::new("delete-provider"))
+                                .ghost()
+                                .label(t("settings-provider-delete"))
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(page) = &mut this.settings {
                                         page.models.confirm_delete = true;
                                     }
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         );
                     }
                 }
@@ -983,7 +967,7 @@ impl AppView {
                 if show_key && option.has_stored_key {
                     let clear_id = pid.clone();
                     right_actions = right_actions.child(
-                        pill(Button::new("clear-provider-key"))
+                        action_button(Button::new("clear-provider-key"))
                             .ghost()
                             .label(t("settings-provider-clear-key"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1006,12 +990,12 @@ impl AppView {
                 let save_id = pid.clone();
                 right_actions = right_actions
                     .child(
-                        pill(Button::new("test-provider"))
+                        action_button(Button::new("test-provider"))
                             .label(t("settings-provider-test"))
                             .on_click(cx.listener(move |this, _, _, cx| this.test_provider_detail(&test_id, cx))),
                     )
                     .child(
-                        pill(Button::new("save-provider"))
+                        action_button(Button::new("save-provider"))
                             .primary()
                             .label(t("settings-provider-save"))
                             .on_click(cx.listener(move |this, _, _, cx| this.save_provider_detail(&save_id, cx))),
@@ -1143,7 +1127,7 @@ impl AppView {
         if option.supports_discovery {
             let pid = provider.clone();
             header_actions = header_actions.child(
-                pill(Button::new("refresh-provider-models"))
+                action_button(Button::new("refresh-provider-models"))
                     .ghost()
                     .icon(IconName::RefreshCw)
                     .label(t("settings-model-refresh"))
@@ -1155,7 +1139,7 @@ impl AppView {
         }
         if option.plan_account.is_none() {
             header_actions = header_actions.child(
-                pill(Button::new("toggle-add-model"))
+                action_button(Button::new("toggle-add-model"))
                     .ghost()
                     .icon(IconName::Plus)
                     .label(t("settings-model-add"))
@@ -1180,7 +1164,7 @@ impl AppView {
                     .py(px(tokens::SPACE_3))
                     .child(div().flex_1().min_w_0().child(Input::new(&state.new_model_id)))
                     .child(
-                        pill(Button::new("confirm-add-model"))
+                        action_button(Button::new("confirm-add-model"))
                             .primary()
                             .label(t("settings-model-add-confirm"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1204,14 +1188,15 @@ impl AppView {
                             })),
                     )
                     .child(
-                        pill(Button::new("cancel-add-model")).ghost().label(t("session-checkpoint-cancel")).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        action_button(Button::new("cancel-add-model"))
+                            .ghost()
+                            .label(t("session-checkpoint-cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(page) = &mut this.settings {
                                     page.models.adding_model = false;
                                 }
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .into_any_element(),
             );
@@ -1226,38 +1211,34 @@ impl AppView {
                     .py(px(tokens::SPACE_3))
                     .child(div().flex_1().min_w_0().child(Input::new(&state.search)))
                     .child(
-                        h_flex()
-                            .p(px(2.))
-                            .rounded_full()
-                            .bg(kit.layer_02)
-                            .gap(px(2.))
+                        segment_bar(kit)
                             .child(
-                                pill(Button::new("filter-models-all"))
-                                    .ghost()
-                                    .when(state.filter == ModelFilter::All, |btn| btn.bg(kit.composer_fill).shadow_xs())
-                                    .toggled(state.filter == ModelFilter::All)
-                                    .label(t("model-filter-all"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(page) = &mut this.settings {
-                                            page.models.filter = ModelFilter::All;
-                                        }
-                                        cx.notify();
-                                    })),
+                                segment_button(
+                                    "filter-models-all",
+                                    t("model-filter-all"),
+                                    state.filter == ModelFilter::All,
+                                    kit,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(page) = &mut this.settings {
+                                        page.models.filter = ModelFilter::All;
+                                    }
+                                    cx.notify();
+                                })),
                             )
                             .child(
-                                pill(Button::new("filter-models-enabled"))
-                                    .ghost()
-                                    .when(state.filter == ModelFilter::Enabled, |btn| {
-                                        btn.bg(kit.composer_fill).shadow_xs()
-                                    })
-                                    .toggled(state.filter == ModelFilter::Enabled)
-                                    .label(t("model-enabled"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(page) = &mut this.settings {
-                                            page.models.filter = ModelFilter::Enabled;
-                                        }
-                                        cx.notify();
-                                    })),
+                                segment_button(
+                                    "filter-models-enabled",
+                                    t("model-enabled"),
+                                    state.filter == ModelFilter::Enabled,
+                                    kit,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(page) = &mut this.settings {
+                                        page.models.filter = ModelFilter::Enabled;
+                                    }
+                                    cx.notify();
+                                })),
                             ),
                     )
                     .into_any_element(),
@@ -1292,7 +1273,7 @@ impl AppView {
                     .flex_none()
                     .px(px(tokens::SPACE_2))
                     .py(px(1.))
-                    .rounded_full()
+                    .rounded(px(tokens::BADGE_RADIUS))
                     .bg(kit.layer_02)
                     .text_caption()
                     .text_color(theme.muted_foreground)
@@ -1305,7 +1286,7 @@ impl AppView {
                     div()
                         .px(px(tokens::SPACE_1_5))
                         .py(px(1.))
-                        .rounded(px(tokens::RADIUS_SM))
+                        .rounded(px(tokens::BADGE_RADIUS))
                         .bg(kit.layer_02)
                         .text_caption()
                         .text_color(kit.text_faint)
@@ -1507,8 +1488,8 @@ impl AppView {
             .w_full()
             .mb(px(tokens::SPACE_3))
             .p(px(tokens::SPACE_3))
-            .rounded(px(tokens::RADIUS_XL))
-            .bg(kit.layer_02)
+            .rounded(px(tokens::CARD_RADIUS))
+            .bg(kit.layer_01)
             .border_1()
             .border_color(kit.border_muted)
             .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5));
@@ -1582,7 +1563,7 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-protocol")))
-                    .child(settings_choice_button("editor-model-protocol", proto_label, proto_choices)),
+                    .child(settings_choice_button("editor-model-protocol", proto_label, proto_choices, kit)),
             );
         }
 
@@ -1615,6 +1596,7 @@ impl AppView {
                     "editor-reasoning-kind",
                     reasoning_choice_label(editor.reasoning_kind, &detected.reasoning),
                     reasoning_choices,
+                    kit,
                 )),
         );
 
@@ -1684,7 +1666,7 @@ impl AppView {
                         .child(
                             div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-default")),
                         )
-                        .child(settings_choice_button("editor-effort-default", default_label, default_choices)),
+                        .child(settings_choice_button("editor-effort-default", default_label, default_choices, kit)),
                 );
         }
 
@@ -1726,6 +1708,7 @@ impl AppView {
                         "editor-cap-tools",
                         flag_choice_label(editor.tools, &detected.tools),
                         tools_choices,
+                        kit,
                     )),
             )
             .child(
@@ -1738,6 +1721,7 @@ impl AppView {
                         "editor-cap-images",
                         flag_choice_label(editor.images, &detected.images),
                         images_choices,
+                        kit,
                     )),
             )
             .child(
@@ -1750,6 +1734,7 @@ impl AppView {
                         "editor-cap-fast",
                         flag_choice_label(editor.fast, &detected.fast),
                         fast_choices,
+                        kit,
                     )),
             );
 
@@ -1759,7 +1744,7 @@ impl AppView {
 
         // 4. Footer actions.
         let mut left = h_flex().gap(px(tokens::SPACE_2)).child(
-            pill(Button::new("reset-model-overrides"))
+            action_button(Button::new("reset-model-overrides"))
                 .ghost()
                 .label(t("model-reset-defaults"))
                 .on_click(cx.listener(|this, _, _, cx| this.reset_editing_model(cx))),
@@ -1768,7 +1753,7 @@ impl AppView {
             let pid = option.id.clone();
             let mid = item.id.clone();
             left = left.child(
-                pill(Button::new("remove-custom-model")).ghost().label(t("settings-model-remove")).on_click(
+                action_button(Button::new("remove-custom-model")).ghost().label(t("settings-model-remove")).on_click(
                     cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings {
                             page.models.editing_model = None;
@@ -1799,7 +1784,7 @@ impl AppView {
                     h_flex()
                         .gap(px(tokens::SPACE_2))
                         .child(
-                            pill(Button::new("cancel-model-edit"))
+                            action_button(Button::new("cancel-model-edit"))
                                 .ghost()
                                 .label(t("session-checkpoint-cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1810,7 +1795,7 @@ impl AppView {
                                 })),
                         )
                         .child(
-                            pill(Button::new("apply-model"))
+                            action_button(Button::new("apply-model"))
                                 .primary()
                                 .label(t("model-apply"))
                                 .on_click(cx.listener(|this, _, _, cx| this.apply_editing_model(cx))),

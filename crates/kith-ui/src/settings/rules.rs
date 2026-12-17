@@ -196,7 +196,7 @@ impl AppView {
             .child(list)
             .child(
                 h_flex().child(
-                    pill(Button::new("rule-add-row"))
+                    action_button(Button::new("rule-add-row"))
                         .ghost()
                         .icon(IconName::Plus)
                         .label(t("settings-rule-add-row"))
@@ -220,7 +220,7 @@ impl AppView {
                     .gap(px(tokens::SPACE_2))
                     .py(px(tokens::SPACE_2))
                     .child(
-                        pill(Button::new("rule-cancel"))
+                        action_button(Button::new("rule-cancel"))
                             .disabled(editor.saving)
                             .label(t("settings-rule-cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -232,7 +232,7 @@ impl AppView {
                             })),
                     )
                     .child(
-                        pill(Button::new("rule-save"))
+                        action_button(Button::new("rule-save"))
                             .disabled(editor.saving)
                             .primary()
                             .label(t("settings-rule-save"))
@@ -245,7 +245,7 @@ impl AppView {
     pub(super) fn rules_card(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.settings.as_ref().and_then(|page| page.rule_editor.as_ref());
         let add = editing.is_none().then(|| {
-            pill(Button::new("rule-add"))
+            action_button(Button::new("rule-add"))
                 .label(t("settings-rule-add"))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, window, cx)))
                 .into_any_element()
@@ -274,7 +274,7 @@ impl AppView {
             let controls = h_flex()
                 .gap(px(tokens::SPACE_1))
                 .child(
-                    pill(Button::new(("edit-rule", index)))
+                    action_button(Button::new(("edit-rule", index)))
                         .ghost()
                         .disabled(editing.is_some())
                         .label(t("settings-rule-edit"))
@@ -285,7 +285,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    pill(Button::new(("delete-rule", index)))
+                    action_button(Button::new(("delete-rule", index)))
                         .ghost()
                         .disabled(editing.is_some())
                         .label(t("settings-rule-delete"))

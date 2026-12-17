@@ -154,7 +154,7 @@ rounded:
     sm: 4px
     md: 6px
     lg: 8px
-    xl: 10px
+    xl: 12px
     card: 12px
     modal: 16px
     bubble: 16px
@@ -182,7 +182,7 @@ components:
         row-height: 30px
         row-two-line-height: 45px
         row-gap: 3px
-        row-radius: "{rounded.row}"
+        row-radius: "{rounded.lg}"
     conversation:
         standard-width: 772px
         standard-content-width: 700px
@@ -193,25 +193,25 @@ components:
         user-bubble-max: 570.5px
     tool-row:
         height: 28px
-        radius: 4px
-        file-card-radius: "{rounded.lg}"
+        radius: "{rounded.md}"
+        file-card-radius: "{rounded.card}"
     composer:
         radius: "{rounded.composer}"
         max-height: 180px
         dock-side: 12px
         trigger-height: 28px
-        trigger-radius: "{rounded.row}"
+        trigger-radius: "{rounded.lg}"
     settings:
         rail-width: 256px
         rail-width-narrow: 240px
         page-max-width: 728px
         card-width: 720px
-        card-radius: "{rounded.lg}"
+        card-radius: "{rounded.card}"
         card-padding-x: 20px
         modal-width: 1000px
         modal-max-height: 680px
         modal-margin: 32px
-        modal-radius: 14px
+        modal-radius: "{rounded.modal}"
     server-indicator:
         dot-size: 6px
 ---
@@ -374,12 +374,12 @@ OpenCode：
 
 - 会话列宽分两档，做成用户设置「对话宽度」，默认「标准」：
     - 标准模式下正文和输入框居中，净宽上限 700px，含左右内边距的列宽上限 772px。
-    - 全宽模式取消宽度上限。两种模式左右各留 36px，窄窗口和半屏预览也保留此间距。
+    - 全宽模式取消宽度上限。两种模式左右各留 36px，窄窗口和并排视图也保留此间距。
     - 对话区宽度达到 640px、且有至少两条用户消息时显示历史导航。短线距对话区左边缘 8px，默认长 7px，当前位置长 14px，悬停时最长 22px。导航显隐不改变正文宽度。
     - OpenCode 的 Focused 488 / Wide 1000 两档 Kith 不采用。
 - 行间距按 16 / 20 / 32 三档，不再统一用 `gap_6`。
 - 用户气泡按 OpenCode 的底色、内边距、圆角和最大宽。
-- 所有工具调用都回到会话流里，以 28 高的触发行为一行；edit / write 保持文件卡片样式，圆角 8。
+- 所有工具调用都回到会话流里，以 28 高的触发行为一行；edit / write 保持文件卡片样式，圆角 12。
 - 思考过程：折叠为一行触发条，与工具行同样的高度和颜色；是否默认展开沿用设置里的 thinking_display。
 - 审批、提问卡片留在会话流中出现的位置，使用 layer-01 卡片 + border-muted 描边。
 
@@ -399,11 +399,11 @@ OpenCode：
 - 单行时，输入区放在附件按钮和模型按钮之间。多行或空间不足时，输入区独占一行，工具栏放在下方。
 - 模型按钮打开可搜索的对话框或弹层，按提供方分组；推理强度按钮打开菜单。
 - 「回到最新」与运行状态共用输入框上方的居中浮层。浮层在按钮上方留白 12px，下方留白 8px，不改变输入框位置。会话正文末尾留 60px。
-- 输入框圆角 18，填充用 composer_fill，描边 border-base，聚焦时 border-focus，保留轻阴影。
+- 输入框圆角 20，填充用 composer_fill，描边 border-base，聚焦时 border-focus，保留轻阴影。
 
 ### 主标签栏与右侧面板
 
-完整预览时，会话名称、预览标签和布局按钮共用中间的一行。半屏预览时，对话栏和预览栏各自拥有顶部工具栏，分隔线延伸到顶部。选中项用中性灰底、圆角 8 和中等字重区分，未选中项使用次要文字色。标签高 30，预览标签最大宽 184，超长名称省略。悬停时显示关闭按钮，滚轮可横向浏览。文件树上方的目录名加粗，路径使用次要文字颜色，目录信息与文件列表之间留出间距。
+独立视图时，会话名称、预览标签和布局按钮共用中间的一行。并排视图时，对话栏和预览栏各自拥有顶部工具栏，分隔线延伸到顶部。选中项用中性灰底、圆角 8 和中等字重区分，未选中项使用次要文字色。标签高 30，预览标签最大宽 184，超长名称省略。悬停时显示关闭按钮，滚轮可横向浏览。文件树上方的目录名加粗，路径使用次要文字颜色，目录信息与文件列表之间留出间距。
 
 右侧直接从标签栏开始，不单列面板标题和关闭按钮。标签内容与开关见 [客户端实现](architecture.md#14-客户端与-gpui-kit)。
 
@@ -417,12 +417,13 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签为通用、服务器连接（仅桌面端）、模型、用量、权限、插件、记忆、项目、远程设备、关于。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题带图标和较大字重，以留白与菜单项区分，不加横向分隔线。导航列表与右侧内容区在滚动时显示滚动条。
+Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签分组见 [设置页](architecture.md#143-桌面和-web-的界面k-170k-205)。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题只显示文字，与组名左对齐。导航列表顶部留 16px。导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 
 - 改为「左侧导航 + 右侧分组卡片」：左侧列出上述标签，右侧每个小节一张卡片，每行左侧标题 + 说明，右侧控件。
-- 选项类设置用开关、下拉或单选，不再用一排按钮表示当前选中项。
+- 设置导航的组名用 12px 半粗体和次要文字色，组间留 16px。菜单项左侧放 14px Lucide 图标，文字用 13px，行高 30px。选中项使用 8px 圆角背景。
+- 同一层级、用途相近的控件统一高度、字号和圆角。设置里的下拉框和分段控件高 28px，默认字号 13px，外圆角 8px，使用主题的 `layer_02` 底色，不加描边。下拉框和每个分段的左右内边距各 10px。下拉框保留向下箭头。分段控件内缩 2px，选中项用 6px 圆角、提亮的底色和轻微阴影。开关保留原尺寸和形状。
 - 应用图标用两张缩略图单选。选中项显示主题色边框，悬停时显示图标名称。
 - 两款图标都用白底和连续圆角，白色腹部用黑线勾勒，喉部保留朱红色。幼燕用墨黑色的折翼。只编辑 `assets/icons/flying.svg` 和 `assets/icons/perched.svg`。Mac 图标在 1024 × 1024 画布上四边各留 100 像素透明边距，构建时自动添加。
 - 卡片和行的尺寸按上面的 OpenCode 数值。
@@ -449,17 +450,21 @@ gpui-kit 的阴影是布尔开关（`shadow`），无法直接表达 0.5px 描�
 
 ## Shapes
 
-来源：`theme.json` 的 `numbers`（radius-panel 10、radius-row 6），`OCW:tailwind/index.css`（radius-xs 2、sm 4、md 6、lg 8、xl 10）。
+Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](../crates/kith-ui/src/theme/tokens.rs) 中的常量，控件在悬停、按下和选中时保持相同轮廓。
 
-| token                 | 值  | 用途                       |
-| --------------------- | --- | -------------------------- |
-| xs                    | 2   | 小标记                     |
-| sm                    | 4   | 工具调用触发行             |
-| md / row              | 6   | 列表行、ghost 按钮、菜单项 |
-| lg                    | 8   | 设置卡片、文件卡片         |
-| xl / panel / composer | 10  | 面板、输入框、用户气泡     |
+| 圆角   | 常量                                                             | 用途                                               |
+| ------ | ---------------------------------------------------------------- | -------------------------------------------------- |
+| 4px    | `BADGE_RADIUS`                                                   | 状态标签、快捷键                                   |
+| 6px    | `LIST_ITEM_RADIUS`                                               | 文件树、变更列表、工具调用行                       |
+| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航 |
+| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`             | 卡片、代码块、模型搜索和推理强度浮层               |
+| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS` | 设置弹窗、多行输入区、用户消息气泡                 |
+| 20px   | `COMPOSER_RADIUS`                                                | 主会话输入框                                       |
+| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                               | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮 |
 
-gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在使用处单独设置。
+紧密嵌套时，内层圆角取外层圆角减去内缩距离。分段控件外圆角为 8px，内缩 2px，选中项圆角为 6px。
+
+GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和右键菜单的外框与菜单项均使用 8px，紧凑菜单项使用 4px。
 
 ## Components
 
@@ -484,13 +489,13 @@ gpui-kit 0.13.0 默认 radius 6、radius.lg 8，与上表接近；10 需要在�
 | 侧栏底部状态          | 连接状态 + 设置入口                            | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
 | 服务器指示            | 服务器切换（桌面端）                           | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 只有本地和一个远程，两项                                               |     |
 | 会话头部              | 会话名称与预览标签（`chrome.rs`）              | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
-| 用户气泡              | 用户消息（`chat.rs`）                          | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 10、最大宽 570.5                                   |
+| 用户气泡              | 用户消息（`chat.rs`）                          | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 16、最大宽 570.5                                   |
 | 回复正文              | 回复 Markdown                                  | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
 | 思考折叠行            | 思考过程                                       | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
 | 工具触发行            | 工具调用（会话流内）                           | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
-| edit / write 文件卡片 | 内联 diff 卡片                                 | `diff::Diff`                                                      | 卡片圆角 8、头部样式                                                   |
+| edit / write 文件卡片 | 内联 diff 卡片                                 | `diff::Diff`                                                      | 卡片圆角 12                                                            |
 | 审批 / 提问卡片       | 内联审批、提问（`approval.rs`、`question.rs`） | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
-| 输入框                | 输入框（`chat.rs`）                            | `input::{Input, Textarea}`                                        | 圆角 10、composer_fill                                                 |
+| 输入框                | 输入框（`chat.rs`）                            | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
 | 模型按钮 + 对话框     | 模型选择                                       | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
 | 推理强度按钮 + 菜单   | 推理强度选择                                   | `Button`（ghost）+ `menu::PopupMenu`                              | 「Default」隐藏文字但占位                                              |
 | 右侧面板              | 会话面板（`drawer.rs`）                        | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
@@ -536,7 +541,7 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 | overlay                               | overlay-scrim                                |
 | selection.background                  | text-accent 30%                              |
 
-其余键（table、tab、chart 等）：TBD，按同一原则从语义色推导。`font.size` 设为 13，`radius` 6，`radius.lg` 8。
+其余键（table、tab、chart 等）：TBD，按同一原则从语义色推导。`radius` 和 `radius.lg` 分别对应[圆角规范](#shapes)中的控件和卡片。
 
 实现时暂定（K-185，写在 `kith.json` 里）：
 
@@ -554,7 +559,7 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 2. 新建 `crates/kith-ui/src/theme/tokens.rs`：gpui-kit 主题没有的值（layer-02 到 layer-04、text-faint、border-muted / strong、overlay-pressed、尺寸、间距、字号样式）放在这里。颜色由 `KithTokens::new(&Theme)` 按明暗模式返回，尺寸和字号是常量；界面代码通过 `KithTheme::kit()` 和 `KithTextStyle` 取值。
 3. 加一个测试：解析 `kith.json`，确认浅色和深色主题都能加载，并抽查上表中的几个颜色等于本文的值。
 4. 字体：内置 Inter 可变字体和 JetBrains Mono，放在 `crates/kith-ui/assets/fonts/`，桌面端和 Web 端启动时注册；主题 JSON 的 `font.family` 设为 `Inter`，`mono_font.family` 设为 `JetBrains Mono`，中文回退按「Typography」一节的系统字体。
-5. 对话宽度：新增用户设置，取值 `standard` / `full`，默认 `standard`；设置项放在设置 → 通用的外观部分。配置键名和存储位置按 `docs/data-model.md` 的约定确定。
+5. 对话宽度：新增用户设置，取值 `standard` / `full`，默认 `standard`；设置项放在设置 → 通用 → 对话。配置键名和存储位置按 `docs/data-model.md` 的约定确定。
 
 ## 归属说明
 

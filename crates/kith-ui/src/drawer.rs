@@ -7,7 +7,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::files::GitChange;
@@ -114,6 +115,40 @@ fn artifact_path<'a>(raw: &'a str, root: Option<&std::path::Path>) -> Option<&'a
     relative.to_str()
 }
 
+/// Shared single-line subheader bar rendered below the drawer icon strip on every tab.
+fn drawer_subheader(
+    container: Stateful<Div>,
+    left: impl IntoElement,
+    right: Option<AnyElement>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    container
+        .test_support()
+        .flex_none()
+        .w_full()
+        .h(px(tokens::DRAWER_SUBHEADER_HEIGHT))
+        .min_w_0()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .px(px(tokens::SPACE_3))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(left)
+        .children(right)
+}
+
+fn drawer_title_left(title: impl Into<SharedString>, count: Option<usize>, theme: &Theme) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(tokens::SPACE_1_5))
+        .child(div().min_w_0().truncate().text_ui_small().font_weight(FontWeight::MEDIUM).child(title.into()))
+        .when_some(count.filter(|&n| n > 0), |row, n| {
+            row.child(div().flex_none().text_caption().text_color(theme.muted_foreground).child(n.to_string()))
+        })
+}
+
 impl AppView {
     pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -126,95 +161,64 @@ impl AppView {
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
-            div()
-                .id(("drawer-scroll", tab))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(tokens::SPACE_3))
-                .pb(px(tokens::SPACE_4))
-                .child(self.session_panel(tab, cx))
-                .into_any_element()
+            self.session_panel(tab, cx).into_any_element()
         };
-        v_flex()
-            .size_full()
-            .min_w_0()
-            .bg(theme.background)
-            .child(self.drawer_bar(window, cx))
-            .child(div().h(px(tokens::SPACE_2)).flex_none())
-            .child(content)
+        v_flex().size_full().min_w_0().bg(theme.background).child(self.drawer_bar(window, cx)).child(content)
     }
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (summary, rows) = partition_git_changes(changes);
-        if rows.is_empty() {
-            return h_flex()
-                .w_full()
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_2))
-                .items_center()
-                .justify_between()
-                .child(div().text_ui().text_color(theme.muted_foreground).child(t("drawer-git-clean")))
-                .child(
-                    Button::new("git-changes-refresh")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::RefreshCw)
-                        .tooltip(t("drawer-git-refresh"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_git();
-                            cx.notify();
-                        })),
-                )
-                .into_any_element();
-        }
-        let row_count = rows.len();
-        let summary_bar = h_flex()
-            .id("git-changes-summary")
-            .test_support()
-            .flex_none()
-            .w_full()
+        let stats = h_flex()
+            .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_3))
-            .pb(px(tokens::SPACE_1_5))
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .flex_none()
                     .text_ui_small()
                     .text_color(if summary.added > 0 { theme.success_foreground } else { theme.muted_foreground })
-                    .child(t_args("drawer-git-stat-added", &[("count", summary.added.to_string())])),
+                    .child(t_args("drawer-git-stat-added", &[("count", summary.added.into())])),
             )
             .child(
                 div()
                     .flex_none()
                     .text_ui_small()
                     .text_color(if summary.modified > 0 { theme.warning_foreground } else { theme.muted_foreground })
-                    .child(t_args("drawer-git-stat-modified", &[("count", summary.modified.to_string())])),
+                    .child(t_args("drawer-git-stat-modified", &[("count", summary.modified.into())])),
             )
             .child(
                 div()
                     .flex_none()
                     .text_ui_small()
                     .text_color(if summary.deleted > 0 { theme.danger_foreground } else { theme.muted_foreground })
-                    .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.to_string())])),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("git-changes-refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(t("drawer-git-refresh"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_git();
-                        cx.notify();
-                    })),
+                    .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.into())])),
             );
+        let refresh = Button::new("git-changes-refresh")
+            .ghost()
+            .xsmall()
+            .icon(IconName::RefreshCw)
+            .tooltip(t("drawer-git-refresh"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_git();
+                cx.notify();
+            }))
+            .into_any_element();
+        let summary_bar = drawer_subheader(h_flex().id("git-changes-summary"), stats, Some(refresh), &theme);
+        if rows.is_empty() {
+            let empty = div()
+                .flex_1()
+                .min_h_0()
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_3))
+                .text_ui()
+                .text_color(theme.muted_foreground)
+                .child(t("drawer-git-clean"));
+            return v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(empty).into_any_element();
+        }
+        let row_count = rows.len();
 
         let list = uniform_list(
             "git-changes",
@@ -236,7 +240,7 @@ impl AppView {
                                     .id(("git-group", usize::from(*staged)))
                                     .test_support()
                                     .w_full()
-                                    .h(px(tokens::GIT_ROW_HEIGHT))
+                                    .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
                                     .items_center()
                                     .gap(px(tokens::SPACE_1_5))
                                     .px(px(tokens::SPACE_1_5))
@@ -274,11 +278,11 @@ impl AppView {
                                 .test_support()
                                 .w_full()
                                 .min_w_0()
-                                .h(px(tokens::GIT_ROW_HEIGHT))
+                                .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
                                 .items_center()
                                 .gap(px(tokens::SPACE_1_5))
                                 .px(px(tokens::SPACE_1_5))
-                                .rounded(px(tokens::RADIUS_SM))
+                                .rounded(px(tokens::LIST_ITEM_RADIUS))
                                 .cursor_pointer()
                                 .when(selected, |row| row.bg(theme.sidebar_accent))
                                 .hover(|style| style.bg(theme.sidebar_accent))
@@ -326,7 +330,8 @@ impl AppView {
         .flex_1()
         .min_h_0()
         .px(px(tokens::SPACE_2))
-        .pt(px(tokens::SPACE_1));
+        .pt(px(tokens::SPACE_1))
+        .pb(px(tokens::SPACE_3));
 
         v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(list).into_any_element()
     }
@@ -401,7 +406,7 @@ impl AppView {
                         .gap_2()
                         .items_center()
                         .p_2()
-                        .rounded(px(tokens::RADIUS_MD))
+                        .rounded(px(tokens::LIST_ITEM_RADIUS))
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.sidebar_accent))
                         .child(div().size(px(6.)).rounded_full().bg(color))
@@ -427,7 +432,7 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .p_2()
-                    .rounded(px(tokens::RADIUS_MD))
+                    .rounded(px(tokens::LIST_ITEM_RADIUS))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.sidebar_accent));
                 let path = if tab == ARTIFACTS {
@@ -475,30 +480,61 @@ impl AppView {
                 );
             }
         }
-        if rows.is_empty() {
+        let (header, title_key, count) = match tab {
+            CHANGES => (h_flex().id("drawer-changes-header"), "drawer-tab-changes", Some(rows.len())),
+            TASKS => (h_flex().id("drawer-tasks-header"), "drawer-tab-tasks", Some(rows.len())),
+            TERMINAL => (h_flex().id("drawer-terminal-header"), "drawer-tab-terminal", None),
+            _ => (h_flex().id("drawer-artifacts-header"), "drawer-tab-artifacts", Some(rows.len())),
+        };
+        let header = drawer_subheader(header, drawer_title_left(t(title_key), count, &theme), None, &theme);
+        let body = if rows.is_empty() {
             let key = match tab {
                 CHANGES => "drawer-changes-empty",
                 TASKS => "drawer-tasks-empty",
-
                 _ => "drawer-artifacts-empty",
             };
-            rows.push(div().p_2().text_ui().text_color(theme.muted_foreground).child(t(key)).into_any_element());
-        }
-        v_flex().w_full().gap_1().children(rows)
+            div()
+                .id(("drawer-scroll", tab))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_3))
+                .text_ui()
+                .text_color(theme.muted_foreground)
+                .child(t(key))
+        } else {
+            div()
+                .id(("drawer-scroll", tab))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_1))
+                .pb(px(tokens::SPACE_3))
+                .child(v_flex().w_full().gap_1().children(rows))
+        };
+        v_flex().flex_1().min_h_0().w_full().child(header).child(body)
     }
 
     fn drawer_files(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(root_label) = self.file_tree.root_label() else {
-            return div()
+            let header = drawer_subheader(
+                h_flex().id("drawer-files-header"),
+                drawer_title_left(t("drawer-tab-files"), None, &theme),
+                None,
+                &theme,
+            );
+            let body = div()
                 .flex_1()
                 .min_h_0()
-                .px(px(tokens::SPACE_4))
-                .pb(px(tokens::SPACE_4))
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_3))
                 .text_ui()
                 .text_color(theme.muted_foreground)
-                .child(t("files-no-cwd"))
-                .into_any_element();
+                .child(t("files-no-cwd"));
+            return v_flex().flex_1().min_h_0().w_full().child(header).child(body).into_any_element();
         };
         let root_path = self.file_tree.root().map(|p| p.display().to_string()).unwrap_or_default();
         let error = self.file_tree.error().map(str::to_owned);
@@ -509,7 +545,8 @@ impl AppView {
             div()
                 .flex_1()
                 .min_h_0()
-                .px(px(tokens::SPACE_1))
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_3))
                 .text_ui()
                 .text_color(theme.muted_foreground)
                 .child(t("files-empty"))
@@ -555,8 +592,9 @@ impl AppView {
                                     let remote = this.file_tree.remote;
                                     let menu_view = cx.entity().downgrade();
                                     let item = ListItem::new(("file-tree-row", index))
-                                        .h(px(tokens::FILE_TREE_ROW_HEIGHT))
-                                        .rounded(px(tokens::RADIUS_MD))
+                                        .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
+                                        .py_0()
+                                        .rounded(px(tokens::LIST_ITEM_RADIUS))
                                         .pl(px(
                                             tokens::FILE_TREE_INDENT + row.depth as f32 * tokens::FILE_TREE_INDENT_STEP
                                         ))
@@ -588,8 +626,8 @@ impl AppView {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_ui()
-                                                        .when(is_dir, |item| item.text_ui_medium())
+                                                        .text_ui_small()
+                                                        .when(is_dir, |item| item.font_weight(FontWeight::MEDIUM))
                                                         .child(row.name),
                                                 ),
                                         );
@@ -610,73 +648,84 @@ impl AppView {
                         }),
                     )
                     .track_scroll(&self.file_tree_scroll)
-                    .size_full(),
+                    .size_full()
+                    .px(px(tokens::SPACE_2))
+                    .pt(px(tokens::SPACE_1))
+                    .pb(px(tokens::SPACE_3)),
                 )
                 .vertical_scrollbar(&self.file_tree_scroll)
                 .into_any_element()
         };
 
+        let show_inline_path = !root_path.is_empty() && root_path != root_label;
+        let tooltip_path = root_path.clone();
+        let header_left = h_flex()
+            .id("drawer-files-path")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_1_5))
+            .when(!tooltip_path.is_empty(), |el| {
+                el.tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+            })
+            .child(Icon::new(IconName::FolderOpen).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(tokens::DRAWER_ROOT_LABEL_MAX_WIDTH))
+                    .truncate()
+                    .text_ui_small()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(root_label),
+            )
+            .when(show_inline_path, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_caption()
+                        .text_color(theme.muted_foreground)
+                        .child(root_path),
+                )
+            });
+        let refresh = Button::new("files-refresh")
+            .ghost()
+            .xsmall()
+            .icon(IconName::RefreshCw)
+            .tooltip(t("files-refresh"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_file_tree();
+                #[cfg(feature = "gpui")]
+                if this.file_tree.remote {
+                    this.refresh_preview();
+                }
+                cx.notify();
+            }))
+            .into_any_element();
+        let header = drawer_subheader(h_flex().id("drawer-files-header"), header_left, Some(refresh), &theme);
+
         v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(tokens::SPACE_3))
-            .pb(px(tokens::SPACE_3))
-            .gap(px(tokens::SPACE_1_5))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .pb(px(tokens::SPACE_3))
-                    .pt(px(tokens::SPACE_1))
-                    .px(px(tokens::SPACE_1))
-                    .items_center()
-                    .gap(px(tokens::SPACE_1))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .items_center()
-                                    .child(
-                                        Icon::new(IconName::FolderOpen)
-                                            .size(px(16.))
-                                            .text_color(theme.muted_foreground),
-                                    )
-                                    .child(div().flex_1().truncate().text_ui_medium().child(root_label)),
-                            )
-                            .child(
-                                div().truncate().text_ui_small().text_color(theme.muted_foreground).child(root_path),
-                            ),
-                    )
-                    .child(
-                        Button::new("files-refresh")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t("files-refresh"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.file_tree.refresh();
-                                #[cfg(feature = "gpui")]
-                                if this.file_tree.remote {
-                                    this.load_tree("");
-                                    this.refresh_preview();
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(header)
             .when_some(error, |el, msg| {
-                el.child(div().px(px(tokens::SPACE_1)).text_ui_small().text_color(theme.danger_foreground).child(msg))
+                el.child(
+                    div()
+                        .px(px(tokens::SPACE_3))
+                        .pt(px(tokens::SPACE_2))
+                        .text_ui_small()
+                        .text_color(theme.danger_foreground)
+                        .child(msg),
+                )
             })
             .when(truncated, |el| {
                 el.child(
                     div()
-                        .px(px(tokens::SPACE_1))
+                        .px(px(tokens::SPACE_3))
+                        .pt(px(tokens::SPACE_2))
                         .text_ui_small()
                         .text_color(theme.muted_foreground)
                         .child(t("files-truncated")),
@@ -892,7 +941,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("git-changes-summary").is_some());
             assert!(window.try_find(("git-group", 0usize)).is_some());
-            assert!(window.try_find(("git-file",0usize)).is_some());
+            assert_eq!(window.find(("git-file", 0usize)).bounds().size.height, gpui::px(26.));
             assert!(window.try_find(("panel-file",1usize)).is_none());
             window.click(("git-file",0usize),cx);
             assert!(matches!(
@@ -923,8 +972,16 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("tab-diff-unified").is_some());
             assert!(window.try_find("tab-diff-split").is_some());
+            assert!(!app.read(cx).diff_soft_wrap);
+            window.click("tab-diff-wrap", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).diff_soft_wrap);
             window.click("tab-diff-split", cx);
             assert_eq!(app.read(cx).diff_mode, gpui_kit::component::diff::DiffMode::Split);
+            window.render_frame(cx);
+            assert!(app.read(cx).diff_soft_wrap);
+            window.click("tab-diff-wrap", cx);
+            assert!(!app.read(cx).diff_soft_wrap);
             app.update(cx, |view,cx| {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), None),window,cx);
             });
@@ -1044,6 +1101,9 @@ mod tests {
 
         // Top level: index 0 is `src/` (dir), index 1 is `README.md` (file).
         cx.update(|window, cx| {
+            for index in [0usize, 1] {
+                assert_eq!(window.find(("file-tree-row", index)).bounds().size.height, gpui::px(26.));
+            }
             window.click(("file-tree-row", 0usize), cx);
             window.render_frame(cx);
         });
@@ -1389,6 +1449,175 @@ mod tests {
             assert!(matches!(view.current_tabs().and_then(|t| t.active_tab()), Some(TabKind::Diff { tool, .. }) if *tool == call));
             let cached = view.tool_diffs.get(&call).unwrap();
             assert_eq!((cached.additions, cached.deletions), (1, 1));
+        });
+    }
+
+    #[gpui::test]
+    fn drawer_tabs_share_subheader_geometry_and_refresh_button_position(cx: &mut TestAppContext) {
+        use kith_protocol::files::{GitChange, GitStatus};
+        cx.update(gpui_kit::init);
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("README.md"), "hello").unwrap();
+
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s1");
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            let dirty = GitStatus {
+                branch: "main".into(),
+                changes: vec![GitChange { path: "README.md".into(), status: ".M".into() }],
+            };
+            app.update(cx, |view, cx| {
+                view.drawer_open = true;
+                view.drawer_tab = super::CHANGES;
+                view.apply_update(0, UiUpdate::GitStatus(sid.clone(), Some(dirty)), window, cx);
+            });
+            window.render_frame(cx);
+            let expected_header = window.find("git-changes-summary").bounds();
+            let changes_refresh = window.find("git-changes-refresh").bounds();
+            assert_eq!(expected_header.size.height, gpui::px(crate::theme::tokens::DRAWER_SUBHEADER_HEIGHT));
+
+            // Clean git state keeps the exact same subheader geometry and refresh button position.
+            let clean = GitStatus { branch: "main".into(), changes: vec![] };
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::GitStatus(sid.clone(), Some(clean)), window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("git-changes-summary").bounds(), expected_header);
+            assert_eq!(window.find("git-changes-refresh").bounds(), changes_refresh);
+
+            // Files tab matches both the subheader geometry and the refresh button placement.
+            app.update(cx, |view, cx| {
+                view.drawer_tab = super::DRAWER_TAB_FILES;
+                view.sync_file_tree_from_session();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let files_header = window.find("drawer-files-header").bounds();
+            assert_eq!(files_header, expected_header);
+            assert_eq!(window.find("files-refresh").bounds(), changes_refresh);
+            assert!(files_header.contains(&window.find("drawer-files-path").bounds().center()));
+
+            // Non-git Changes, Tasks, Terminal, and Artifacts all share the same subheader bounds.
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::GitStatus(sid, None), window, cx);
+            });
+            for (tab, header_id) in [
+                (super::CHANGES, "drawer-changes-header"),
+                (super::TASKS, "drawer-tasks-header"),
+                (super::TERMINAL, "drawer-terminal-header"),
+                (super::ARTIFACTS, "drawer-artifacts-header"),
+            ] {
+                app.update(cx, |view, cx| {
+                    view.drawer_tab = tab;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert_eq!(window.find(header_id).bounds(), expected_header, "tab {tab} subheader mismatch");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn file_tree_auto_refreshes_on_write_turn_finished_and_tab_switch(cx: &mut TestAppContext) {
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDone, ItemStart, StopReason};
+        use kith_protocol::ids::{ItemId, ToolCallId};
+        use serde_json::json;
+
+        cx.update(gpui_kit::init);
+        let workspace = tempfile::tempdir().unwrap();
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s1");
+        tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", workspace.path())]))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_files(cx));
+            window.render_frame(cx);
+            assert!(app.read(cx).file_tree.rows().is_empty());
+        });
+
+        // A completed write tool refreshes the file tree automatically.
+        let call = ToolCallId::new("call-write");
+        fs::write(workspace.path().join("notes.md"), "draft").unwrap();
+        for (seq, event) in [
+            (
+                1,
+                AgentEvent::ItemStarted {
+                    item_id: ItemId::new("item-1"),
+                    item: ItemStart::ToolCall {
+                        tool_call_id: call.clone(),
+                        name: "write".into(),
+                        input: json!({"path": "notes.md", "content": "draft"}),
+                    },
+                },
+            ),
+            (
+                2,
+                AgentEvent::ItemCompleted {
+                    item_id: ItemId::new("item-1"),
+                    item: ItemDone::ToolCall { tool_call_id: call, is_error: false, summary: "wrote notes.md".into() },
+                },
+            ),
+        ] {
+            tx.unbounded_send((0, UiUpdate::Event(EventEnvelope { session_id: sid.clone(), seq, ts: 0, event })))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let names: Vec<_> = app.read(cx).file_tree.rows().iter().map(|r| r.name.clone()).collect();
+            assert_eq!(names, vec!["notes.md"]);
+        });
+
+        // TurnFinished picks up files created by other tools (such as plugins).
+        fs::write(workspace.path().join("report.md"), "report").unwrap();
+        tx.unbounded_send((
+            0,
+            UiUpdate::Event(EventEnvelope {
+                session_id: sid,
+                seq: 3,
+                ts: 0,
+                event: AgentEvent::TurnFinished { reason: StopReason::EndTurn },
+            }),
+        ))
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let names: Vec<_> = app.read(cx).file_tree.rows().iter().map(|r| r.name.clone()).collect();
+            assert_eq!(names, vec!["notes.md", "report.md"]);
+        });
+
+        // Switching back to the Files tab refreshes external changes even when cwd is unchanged.
+        cx.update(|window, cx| {
+            window.click(("drawer-tab", super::CHANGES), cx);
+            window.render_frame(cx);
+        });
+        fs::write(workspace.path().join("slides.md"), "slides").unwrap();
+        cx.update(|window, cx| {
+            window.click(("drawer-tab", super::DRAWER_TAB_FILES), cx);
+            window.render_frame(cx);
+            let names: Vec<_> = app.read(cx).file_tree.rows().iter().map(|r| r.name.clone()).collect();
+            assert_eq!(names, vec!["notes.md", "report.md", "slides.md"]);
         });
     }
 }

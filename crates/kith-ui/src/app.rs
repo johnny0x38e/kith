@@ -12,7 +12,7 @@ use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{ActiveTheme as _, ThemeMode, v_flex};
+use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _, v_flex};
 use gpui_kit::*;
 use kith_client::{SessionSummary, WorkMode};
 use kith_protocol::auth::DeviceTokenSummary;
@@ -20,13 +20,20 @@ use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::message::ImageAttachment;
 use kith_protocol::model::Project;
-use kith_protocol::owner::{ColorMode, ConversationWidth, OwnerConfig};
+use kith_protocol::owner::{ColorMode, ConversationWidth, DiffLayout, DisplayPrefs, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+fn diff_mode(layout: DiffLayout) -> DiffMode {
+    match layout {
+        DiffLayout::Unified => DiffMode::Unified,
+        DiffLayout::Split => DiffMode::Split,
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct CachedToolDiff {
@@ -128,6 +135,7 @@ pub struct AppView {
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) diff_mode: DiffMode,
+    pub(super) diff_soft_wrap: bool,
     git_pending: bool,
     run_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
@@ -139,7 +147,6 @@ pub struct AppView {
     epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
     pub(super) settings_focus: FocusHandle,
-    pub(super) session_actions: Option<super::session_actions::SessionActionsPage>,
     pub(super) cmd_tx: UnboundedSender<UiCmd>,
     _subscriptions: Vec<Subscription>,
 }
@@ -302,6 +309,7 @@ impl AppView {
             git_status: None,
             git_diffs: HashMap::new(),
             diff_mode: DiffMode::Unified,
+            diff_soft_wrap: false,
             git_pending: false,
             run_ticker: None,
             thinking_open: HashSet::new(),
@@ -309,7 +317,6 @@ impl AppView {
             thinking_secs: HashMap::new(),
             settings: None,
             settings_focus,
-            session_actions: None,
             epoch: 0,
             cmd_tx,
             _subscriptions: subscriptions,
@@ -329,10 +336,50 @@ impl AppView {
             .map(|session| session.status.as_str())
     }
 
+    pub(super) fn apply_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.owner_config.display, display);
+        if previous.preview_layout != display.preview_layout {
+            for tabs in self.tabs.values_mut() {
+                tabs.layout = None;
+            }
+        }
+        let mode_changed = previous.diff_layout != display.diff_layout;
+        let wrap_changed = previous.diff_soft_wrap != display.diff_soft_wrap;
+        let mode = diff_mode(display.diff_layout);
+        if mode_changed {
+            self.diff_mode = mode;
+            let git = self.git_diffs.values().filter_map(|entry| match entry {
+                CachedGitDiff::Ready(diff) => Some(diff),
+                _ => None,
+            });
+            for diff in self.tool_diffs.values().chain(git) {
+                diff.state.update(cx, |state, cx| state.set_mode(mode, cx));
+            }
+        }
+        if wrap_changed {
+            self.diff_soft_wrap = display.diff_soft_wrap;
+        }
+        if let Some(form) = &self.approval
+            && (mode_changed || wrap_changed || previous.diff_changes != display.diff_changes)
+        {
+            form.update(cx, |form, cx| {
+                if mode_changed && let Some(diff) = &form.diff {
+                    diff.state.update(cx, |state, cx| state.set_mode(mode, cx));
+                }
+                if wrap_changed {
+                    form.diff_soft_wrap = display.diff_soft_wrap;
+                }
+                form.diff_changes = display.diff_changes;
+                cx.notify();
+            });
+        }
+    }
+
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
         if self.owner_config.app_icon != config.app_icon {
             super::app_icon::apply(config.app_icon, window);
         }
+        self.apply_display_prefs(config.display, cx);
         self.owner_config = config;
         self.conversation_width = self.owner_config.conversation_width;
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
@@ -426,7 +473,6 @@ impl AppView {
         self.composer.update(cx, |state, cx| state.set_value(&draft, window, cx));
         self.drawer_scroll.scroll_to_item(self.drawer_tab);
         self.settings = None;
-        self.session_actions = None;
         self.approval = None;
         self.question = None;
         self.plugins.clear();
@@ -477,6 +523,9 @@ impl AppView {
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
         self.drawer_open = !self.drawer_open;
+        if self.drawer_open && self.drawer_tab == super::drawer::DRAWER_TAB_FILES {
+            self.sync_and_refresh_file_tree();
+        }
         self.drawer_scroll.scroll_to_item(self.drawer_tab);
         self.reveal_tab();
         cx.notify();
@@ -498,13 +547,43 @@ impl AppView {
         self.drawer_open = true;
         self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
         self.drawer_scroll.scroll_to_item(self.drawer_tab);
-        self.sync_file_tree_from_session();
+        self.sync_and_refresh_file_tree();
         cx.notify();
     }
 
     pub(super) fn sync_file_tree_from_session(&mut self) {
         let cwd = self.current_session().and_then(|session| session.cwd.clone());
         self.set_file_tree_cwd(cwd.as_deref());
+    }
+
+    /// Sync the file tree root to the active session and re-read it when the path is unchanged.
+    pub(super) fn sync_and_refresh_file_tree(&mut self) {
+        let cwd = self.current_session().and_then(|session| session.cwd.clone());
+        let prev = self.file_tree.root().map(PathBuf::from);
+        self.set_file_tree_cwd(cwd.as_deref());
+        if self.file_tree.root().is_some() && self.file_tree.root() == prev.as_deref() {
+            self.refresh_file_tree();
+        }
+    }
+
+    pub(super) fn refresh_file_tree(&mut self) {
+        if self.file_tree.root().is_none() {
+            return;
+        }
+        self.file_tree.refresh();
+        #[cfg(feature = "gpui")]
+        if self.file_tree.remote {
+            self.load_tree("");
+        }
+    }
+
+    fn refresh_file_tree_after_activity(&mut self) {
+        if self.file_tree.root().is_none() {
+            return;
+        }
+        if !self.file_tree.remote || (self.drawer_open && self.drawer_tab == super::drawer::DRAWER_TAB_FILES) {
+            self.refresh_file_tree();
+        }
     }
 
     fn set_file_tree_cwd(&mut self, cwd: Option<&str>) {
@@ -551,7 +630,6 @@ impl AppView {
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
-        self.session_actions = None;
         cx.notify();
         if self.current.as_ref() == Some(&id) {
             return;
@@ -574,7 +652,6 @@ impl AppView {
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
-        self.session_actions = None;
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
@@ -639,7 +716,12 @@ impl AppView {
         let tool_diff =
             diff::build_tool_diff(&request.tool, &line.input, cwd, line.before.as_deref(), !self.file_tree.remote)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
-        let state = cx.new(|cx| DiffState::new(files, cx));
+        let mode = diff_mode(self.owner_config.display.diff_layout);
+        let state = cx.new(|cx| {
+            let mut state = DiffState::new(files, cx);
+            state.set_mode(mode, cx);
+            state
+        });
         Some(ApprovalDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions })
     }
 
@@ -665,8 +747,8 @@ impl AppView {
                 self.load_preview(path, Some(request.tool_call_id.clone()));
             }
             let approval_diff = self.build_approval_diff(&request, cx);
-            let diff_changes = self.owner_config.display.diff_changes;
-            let take_focus = self.settings.is_none() && self.session_actions.is_none();
+            let display = self.owner_config.display;
+            let take_focus = self.settings.is_none() && !window.has_active_dialog(cx);
             self.approval = Some(cx.new(|cx| {
                 ApprovalForm::new(
                     ApprovalFormParams {
@@ -674,7 +756,7 @@ impl AppView {
                         session,
                         has_project: self.has_project,
                         diff: approval_diff,
-                        diff_changes,
+                        display,
                         tx: self.cmd_tx.clone(),
                         take_focus,
                     },
@@ -703,7 +785,7 @@ impl AppView {
         if let (Some(question), Some(session)) =
             (self.transcript.pending_questions.first().cloned(), self.current.clone())
         {
-            let take_focus = self.settings.is_none() && self.session_actions.is_none();
+            let take_focus = self.settings.is_none() && !window.has_active_dialog(cx);
             self.question =
                 Some(cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), take_focus, window, cx)));
         }
@@ -754,7 +836,7 @@ impl AppView {
 
     /// Move keyboard focus to the active inline card, if one is visible.
     pub(super) fn focus_active_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() || self.session_actions.is_some() {
+        if self.settings.is_some() || window.has_active_dialog(cx) {
             return;
         }
         if let Some(form) = self.approval.clone() {
@@ -1033,56 +1115,44 @@ impl AppView {
                     }
                 }
             },
-            UiUpdate::SessionAction(result) => match result {
-                Ok(()) => self.session_actions = None,
-                Err(message) => {
-                    if let Some(page) = &mut self.session_actions {
-                        page.error = Some(message);
-                    }
-                }
-            },
             UiUpdate::SessionDeleted(id) => {
                 self.tabs.remove(&id);
+                self.sessions.retain(|s| s.id != id);
+                self.inactive.sessions.retain(|s| s.id != id);
                 if self.current.as_ref() == Some(&id) {
                     self.current = None;
-                    self.session_actions = None;
                     self.reset_transcript(cx);
                     self.file_tree.set_root(None);
-                    if let Some(next) = self.sessions.iter().find(|s| s.id != id) {
+                    if let Some(next) = self.sessions.first() {
                         self.open_session(next.id.clone(), cx);
                     }
                 }
             }
-            UiUpdate::Checkpoints(checkpoints) => {
-                if let Some(page) = &mut self.session_actions {
-                    page.checkpoints = checkpoints;
+            UiUpdate::ProjectDeleted(id) => {
+                self.projects.retain(|project| project.id != id);
+                self.collapsed_projects.remove(&id);
+                if let Some(page) = &mut self.settings
+                    && page.project_id.as_ref() == Some(&id)
+                {
+                    page.project_id = None;
+                    page.project_tab = super::settings::ProjectDetailTab::General;
+                }
+                self.sessions.retain(|s| s.project_id.as_ref() != Some(&id));
+                self.inactive.sessions.retain(|s| s.project_id.as_ref() != Some(&id));
+                self.tabs.retain(|sid, _| {
+                    self.sessions.iter().any(|s| &s.id == sid) || self.inactive.sessions.iter().any(|s| &s.id == sid)
+                });
+                if let Some(cur) = &self.current
+                    && !self.sessions.iter().any(|s| &s.id == cur)
+                {
+                    self.current = None;
+                    self.reset_transcript(cx);
+                    self.file_tree.set_root(None);
+                    if let Some(next) = self.sessions.first() {
+                        self.open_session(next.id.clone(), cx);
+                    }
                 }
             }
-            UiUpdate::CheckpointRestore(result) => match result {
-                Ok(res) => {
-                    if let Some(page) = &mut self.session_actions {
-                        page.error = None;
-                        if res.applied {
-                            page.restore_preview = None;
-                            page.restore_status = Some(
-                                super::i18n::t_args(
-                                    "session-checkpoint-restored",
-                                    &[("turn", kith_i18n::FluentValue::from(u64::from(res.turn)))],
-                                )
-                                .to_string(),
-                            );
-                        } else {
-                            page.restore_status = None;
-                            page.restore_preview = Some(res);
-                        }
-                    }
-                }
-                Err(message) => {
-                    if let Some(page) = &mut self.session_actions {
-                        page.error = Some(message);
-                    }
-                }
-            },
             UiUpdate::Extensions(extensions) => {
                 if self.current.is_some() {
                     self.extensions = extensions;
@@ -1237,6 +1307,18 @@ impl AppView {
                 self.run_status.apply(&env.event);
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnFinished { .. }) {
                     self.refresh_git();
+                    self.refresh_file_tree_after_activity();
+                }
+                if let kith_protocol::event::AgentEvent::ItemCompleted {
+                    item: kith_protocol::event::ItemDone::ToolCall { tool_call_id, is_error: false, .. },
+                    ..
+                } = &env.event
+                    && self
+                        .transcript
+                        .tool_by_id(tool_call_id)
+                        .is_some_and(|line| matches!(line.name.as_str(), "write" | "edit" | "shell"))
+                {
+                    self.refresh_file_tree_after_activity();
                 }
                 if let kith_protocol::event::AgentEvent::ItemCompleted {
                     item: kith_protocol::event::ItemDone::Message { message, .. },
@@ -1290,13 +1372,10 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let drawer_open = self.drawer_open;
-        let split_preview = self.session_actions.is_none() && self.split_preview();
+        let split_preview = self.split_preview();
         let navigation = self.navigation_bar(window, cx);
         let toolbar = (!split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
-        let center = match &self.session_actions {
-            Some(page) => self.render_session_actions(page, cx),
-            None => self.render_main(window, cx).into_any_element(),
-        };
+        let center = self.render_main(window, cx).into_any_element();
         let mut root = v_flex()
             .id("app-root")
             .relative()
@@ -1367,7 +1446,6 @@ fn web_ime_anchor() -> Deferred {
 
 #[cfg(target_family = "wasm")]
 fn sync_web_ime_position(window: &mut Window, cx: &mut App) {
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::input::{AnyInputState, PrepaintCaretGeometry};
     use std::cell::Cell;
     use wasm_bindgen::JsCast as _;

@@ -1,7 +1,7 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, kith_home};
-use super::settings::{choice, pill, settings_card, settings_row, settings_segmented_control};
+use super::settings::{action_button, choice, settings_card, settings_row, settings_segmented_control};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -314,12 +314,12 @@ impl AppView {
                 .gap(px(tokens::SPACE_2))
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
                 .child(
-                    pill(Button::new("test-server"))
+                    action_button(Button::new("test-server"))
                         .label(t("settings-provider-test"))
                         .on_click(cx.listener(|this, _, window, cx| this.check_server(false, window, cx))),
                 )
                 .child(
-                    pill(Button::new("save-server"))
+                    action_button(Button::new("save-server"))
                         .primary()
                         .label(t("server-save"))
                         .on_click(cx.listener(|this, _, window, cx| this.check_server(true, window, cx))),

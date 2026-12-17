@@ -493,8 +493,10 @@ mod tests {
         assert_eq!(dark.colors.button_danger.as_deref(), Some("#f17471"));
         assert_eq!(dark.colors.button_danger_foreground.as_deref(), Some("#161617"));
         assert_eq!(light.font_size, Some(16.));
-        assert_eq!(light.radius, Some(10));
-        assert_eq!(light.radius_lg, Some(12));
+        for theme in [&light, &dark] {
+            assert_eq!(theme.radius, Some(tokens::CONTROL_RADIUS as usize));
+            assert_eq!(theme.radius_lg, Some(tokens::CARD_RADIUS as usize));
+        }
         for theme in [&light, &dark] {
             let highlight = theme.highlight.as_ref().expect("highlight style");
             assert!(
@@ -530,8 +532,12 @@ mod tests {
             assert_eq!(Theme::global(cx).theme_name().as_ref(), LIGHT_THEME_NAME);
             assert_eq!(Theme::global(cx).background, try_parse_color("#f8f7f5").unwrap());
             assert_eq!(Theme::global(cx).foreground, try_parse_color("#171615").unwrap());
+            assert_eq!(Theme::global(cx).success, try_parse_color("#137538").unwrap());
+            assert_eq!(Theme::global(cx).danger, try_parse_color("#b82d35").unwrap());
             Theme::change(ThemeMode::Dark, None, cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), DARK_THEME_NAME);
+            assert_eq!(Theme::global(cx).success, try_parse_color("#6bd586").unwrap());
+            assert_eq!(Theme::global(cx).danger, try_parse_color("#f17471").unwrap());
         });
     }
 

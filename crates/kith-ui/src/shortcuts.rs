@@ -57,7 +57,7 @@ pub(super) fn keycap(
         .h(px(tokens::KEYCAP_SIZE))
         .min_w(px(tokens::KEYCAP_SIZE))
         .px(px(tokens::SPACE_1))
-        .rounded(px(tokens::RADIUS_SM))
+        .rounded(px(tokens::BADGE_RADIUS))
         .border_1()
         .border_color(border)
         .bg(background)

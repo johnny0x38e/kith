@@ -98,6 +98,11 @@ impl FetchSse {
         self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await
     }
 
+    pub async fn delete_project(&self, project: &ProjectId) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/projects/{project}"), None, None, None).await?;
+        Ok(())
+    }
+
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         self.json("GET", "/v1/config", None).await
     }

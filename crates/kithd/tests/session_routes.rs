@@ -171,7 +171,10 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     assert_eq!(body["locale"], "zh-CN");
     let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let display = json!({"ui_font_size":16,"code_font_size":14,"preview_layout":"split"});
+    let display = json!({
+        "ui_font_size":16, "code_font_size":14, "preview_layout":"split",
+        "diff_layout":"split", "diff_soft_wrap":true
+    });
     let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"display":display,"app_icon":"perched"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -2178,4 +2181,78 @@ async fn image_messages_are_validated_and_persisted() {
         ContentBlock::Image { media_type, data, name }
             if media_type == "image/png" && data == "iVBORw0KGgo=" && name.as_deref() == Some("shot.png")
     ));
+}
+
+#[tokio::test]
+async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
+    use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
+    use kith_store::owner_memory_repo::OwnerMemoryRepository;
+
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let keep_file = env.work.join("keep.txt");
+    std::fs::write(&keep_file, "do not delete").unwrap();
+
+    // Create one project-bound session and one unassigned session.
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd": env.work})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let project_session: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let project_id = project_session.project_id.clone().unwrap();
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let unassigned_session: CreateSessionResponse = serde_json::from_value(body).unwrap();
+
+    // Add a project permission rule and a project memory.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/rules",
+        Some(json!({"scope": "project", "owner_id": project_id, "effect": "allow", "action": "fs.write", "resource": "**"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let pid_for_mem = project_id.clone();
+    env.sessions
+        .store()
+        .call(move |store| {
+            OwnerMemoryRepository::new(&store.conn).insert(&MemoryRecord {
+                id: "mem-proj-del".into(),
+                scope: MemoryScope::Project,
+                project_id: Some(pid_for_mem),
+                content: "project memory".into(),
+                tags: vec![],
+                source: MemorySource::User,
+                status: MemoryStatus::Active,
+                source_session_id: None,
+                source_entry_id: None,
+                source_note: None,
+                confirmed_at: Some(1),
+                created_at: 1,
+                updated_at: 1,
+            })
+        })
+        .await
+        .unwrap();
+
+    // Deleting the project returns 204 and cascades sessions, project rules, and project memories.
+    let path = format!("/v1/projects/{project_id}");
+    let (status, _) = send_json(&app, Method::DELETE, &path, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Deleting again returns 404.
+    let (status, _) = send_json(&app, Method::DELETE, &path, None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Project is gone, its session is gone, unassigned session and disk files remain intact.
+    let (_, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
+    assert!(body["projects"].as_array().unwrap().is_empty());
+    let (status, _) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", project_session.id), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}", unassigned_session.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send_json(&app, Method::GET, "/v1/rules", None, None).await;
+    assert!(body["rules"].as_array().unwrap().is_empty());
+    assert!(keep_file.exists());
 }

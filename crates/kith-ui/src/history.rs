@@ -169,7 +169,7 @@ impl AppView {
                 .left(px(38.))
                 .top(top)
                 .w(px(346.).min((bounds.size.width - px(46.)).max(px(0.))))
-                .rounded(px(12.))
+                .rounded(px(tokens::POPOVER_RADIUS))
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)

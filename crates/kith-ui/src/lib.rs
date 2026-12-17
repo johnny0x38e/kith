@@ -117,7 +117,27 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 #[cfg(feature = "gpui")]
 gpui_kit::assets::icon_assets!(
     KithExtraIcons,
-    [Brain, Columns2, Layers, MessageSquare, ShieldCheck, ShieldQuestionMark, Zap]
+    [
+        Brain,
+        Columns2,
+        Diff,
+        FileDiff,
+        Folder,
+        GitBranch,
+        Layers,
+        Maximize2,
+        MonitorSmartphone,
+        PanelsTopLeft,
+        Puzzle,
+        Rows2,
+        Server,
+        ShieldCheck,
+        ShieldQuestionMark,
+        SlidersHorizontal,
+        SquareSplitHorizontal,
+        TextWrap,
+        Zap
+    ]
 );
 
 #[cfg(feature = "gpui")]
@@ -230,15 +250,33 @@ mod asset_tests {
     use gpui_kit::AssetSource as _;
 
     #[test]
-    fn session_icon_and_default_icons_are_bundled() {
+    fn settings_navigation_icons_are_bundled() {
+        use gpui_kit::assets::IconNamed as _;
+
+        for (tab, _) in super::settings_config::SETTINGS_TABS {
+            let path = tab.icon().path();
+            assert!(super::KithAssets.load(&path).unwrap().is_some(), "missing {path}");
+        }
+    }
+
+    #[test]
+    fn title_bar_and_default_icons_are_bundled() {
         let assets = super::KithAssets;
         assert!(assets.load("icons/brain.svg").unwrap().is_some());
-        for path in ["icons/columns-2.svg", "icons/maximize.svg", "icons/copy.svg", "icons/check.svg"] {
+        for path in ["icons/maximize-2.svg", "icons/square-split-horizontal.svg"] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for path in ["icons/text-wrap.svg", "icons/rows-2.svg", "icons/columns-2.svg"] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for path in ["icons/folder.svg", "icons/git-branch.svg", "icons/diff.svg", "icons/file-diff.svg"] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for path in ["icons/maximize.svg", "icons/copy.svg", "icons/check.svg"] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         assert!(assets.load("icons/layers.svg").unwrap().is_some());
-        assert!(assets.load("icons/message-square.svg").unwrap().is_some());
         assert!(assets.load("icons/settings.svg").unwrap().is_some());
-        assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/message-square.svg"));
+        assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/git-branch.svg"));
     }
 }

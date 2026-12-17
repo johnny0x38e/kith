@@ -1,6 +1,6 @@
 use super::i18n::t;
 use super::live::UiCmd;
-use super::settings::pill;
+use super::settings::action_button;
 use super::shortcuts::{action_label, keycap, shortcut_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
@@ -167,7 +167,7 @@ impl Render for QuestionForm {
                         .w_full()
                         .h(px(tokens::QUESTION_OPTION_HEIGHT))
                         .px(px(tokens::SPACE_3))
-                        .rounded(px(tokens::RADIUS_MD))
+                        .rounded(px(tokens::CONTROL_RADIUS))
                         .border_1()
                         .border_color(kit.border_muted)
                         .bg(kit.layer_02)
@@ -196,13 +196,13 @@ impl Render for QuestionForm {
         }
 
         if free_text {
-            body = body.child(Textarea::new(&self.answer));
+            body = body.child(Textarea::new(&self.answer).rounded(px(tokens::TEXTAREA_RADIUS)));
         }
 
         let mut actions = h_flex().gap_2().flex_wrap();
         if free_text {
             actions = actions.child(
-                pill(Button::new("question-submit"))
+                action_button(Button::new("question-submit"))
                     .primary()
                     .disabled(self.submitting)
                     .child(action_label(t("question-submit"), "Enter"))
@@ -210,7 +210,7 @@ impl Render for QuestionForm {
             );
         }
         actions = actions.child(
-            pill(Button::new("question-cancel"))
+            action_button(Button::new("question-cancel"))
                 .disabled(self.submitting)
                 .child(action_label(t("question-cancel"), "Esc"))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),

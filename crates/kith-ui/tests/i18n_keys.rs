@@ -35,7 +35,13 @@ impl Literal {
 }
 
 fn ends_with_element_id(before: &str) -> bool {
-    let is_id_call = |s: &str| s.ends_with("::new(") || s.ends_with(".id(");
+    let is_id_call = |s: &str| {
+        s.ends_with("::new(")
+            || s.ends_with(".id(")
+            || s.ends_with("segment_button(")
+            || s.ends_with("diff_wrap_button(")
+            || s.ends_with("diff_mode_button(")
+    };
     let trimmed = before.trim_end();
     // `("id", index)`: the call paren is followed by a tuple paren.
     is_id_call(trimmed) || trimmed.strip_suffix('(').is_some_and(|s| is_id_call(s.trim_end()))

@@ -10,6 +10,34 @@ use gpui_kit::*;
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::owner::{DiffChangeStyle, PreviewLayout};
 
+fn diff_button(id: impl Into<ElementId>, icon: gpui_kit::assets::IconName, hint: &str, selected: bool) -> Button {
+    let label = t(hint);
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .w(px(tokens::SPACE_6))
+        .h(px(tokens::SPACE_6))
+        .rounded(px(tokens::RADIUS_PILL))
+        .selected(selected)
+        .toggled(selected)
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+pub(super) fn diff_wrap_button(id: impl Into<ElementId>, enabled: bool) -> Button {
+    diff_button(id, gpui_kit::assets::IconName::TextWrap, "diff-soft-wrap", enabled)
+}
+
+pub(super) fn diff_mode_button(id: impl Into<ElementId>, target: DiffMode, mode: DiffMode) -> Button {
+    let (icon, hint) = if target == DiffMode::Unified {
+        (gpui_kit::assets::IconName::Rows2, "diff-mode-unified")
+    } else {
+        (gpui_kit::assets::IconName::Columns2, "diff-mode-split")
+    };
+    diff_button(id, icon, hint, target == mode)
+}
+
 /// Build a diff view with the user's selected change-marker style.
 pub(super) fn styled_diff(state: &Entity<DiffState>, style: DiffChangeStyle) -> Diff {
     let (indicator, background) = match style {
@@ -49,7 +77,6 @@ impl AppView {
         if let Some(tabs) = self.current_tabs_mut() {
             tabs.visible = false;
         }
-        self.session_actions = None;
         self.settings = None;
         cx.notify();
     }
@@ -61,7 +88,6 @@ impl AppView {
     }
 
     pub(super) fn open_content(&mut self, kind: TabKind, cx: &mut Context<Self>) {
-        self.session_actions = None;
         if let Some(tabs) = self.current_tabs_mut() {
             tabs.open(kind);
         }
@@ -287,7 +313,7 @@ impl AppView {
                     .flex_none()
                     .px(px(tokens::SPACE_1_5))
                     .py(px(1.))
-                    .rounded(px(tokens::RADIUS_SM))
+                    .rounded(px(tokens::BADGE_RADIUS))
                     .bg(kit.layer_01)
                     .text_caption()
                     .text_color(badge_color)
@@ -318,30 +344,24 @@ impl AppView {
                     .text_color(theme.danger_foreground)
                     .child(format!("-{}", diff.deletions)),
             )
-            .child(
-                Button::new("tab-diff-unified")
-                    .ghost()
-                    .xsmall()
-                    .selected(mode == DiffMode::Unified)
-                    .label(t("diff-mode-unified"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.diff_mode = DiffMode::Unified;
-                        unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tab-diff-split")
-                    .ghost()
-                    .xsmall()
-                    .selected(mode == DiffMode::Split)
-                    .label(t("diff-mode-split"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.diff_mode = DiffMode::Split;
-                        split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                        cx.notify();
-                    })),
-            );
+            .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap).on_click(cx.listener(|this, _, _, cx| {
+                this.diff_soft_wrap = !this.diff_soft_wrap;
+                cx.notify();
+            })))
+            .child(diff_mode_button("tab-diff-unified", DiffMode::Unified, mode).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.diff_mode = DiffMode::Unified;
+                    unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                    cx.notify();
+                },
+            )))
+            .child(diff_mode_button("tab-diff-split", DiffMode::Split, mode).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.diff_mode = DiffMode::Split;
+                    split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                    cx.notify();
+                },
+            )));
         v_flex()
             .size_full()
             .min_h_0()
@@ -352,12 +372,14 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .rounded(px(tokens::RADIUS_LG))
+                    .rounded(px(tokens::CODE_BLOCK_RADIUS))
                     .border_1()
                     .border_color(theme.border)
                     .overflow_hidden()
                     .child(
-                        styled_diff(&diff.state, self.owner_config.display.diff_changes).soft_wrap(true).size_full(),
+                        styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                            .soft_wrap(self.diff_soft_wrap)
+                            .size_full(),
                     ),
             )
             .into_any_element()

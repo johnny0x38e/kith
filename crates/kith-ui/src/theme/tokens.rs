@@ -57,7 +57,7 @@ pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
 pub const USER_BUBBLE_PAD_X: f32 = 14.;
 pub const USER_BUBBLE_PAD_Y: f32 = 10.;
-pub const USER_BUBBLE_RADIUS: f32 = 16.;
+pub const USER_BUBBLE_RADIUS: f32 = RADIUS_2XL;
 pub const USER_IMAGE_MAX_WIDTH: f32 = 360.;
 pub const ATTACHMENT_THUMB_SIZE: f32 = 64.;
 pub const RHYTHM_S: f32 = 16.;
@@ -65,7 +65,7 @@ pub const RHYTHM_M: f32 = 20.;
 pub const RHYTHM_L: f32 = 32.;
 
 pub const TOOL_ROW_HEIGHT: f32 = 28.;
-pub const TOOL_ROW_RADIUS: f32 = 4.;
+pub const TOOL_ROW_RADIUS: f32 = LIST_ITEM_RADIUS;
 pub const TOOL_DETAIL_INDENT: f32 = 12.;
 pub const TOOL_DETAIL_MAX_HEIGHT: f32 = 320.;
 pub const THINKING_TICKER_HEIGHT: f32 = 72.;
@@ -83,7 +83,9 @@ pub const KEYCAP_SIZE: f32 = 20.;
 pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
-pub const GIT_ROW_HEIGHT: f32 = 26.;
+pub const DRAWER_SUBHEADER_HEIGHT: f32 = 34.;
+pub const DRAWER_ROOT_LABEL_MAX_WIDTH: f32 = 120.;
+pub const DRAWER_FILE_ROW_HEIGHT: f32 = 26.;
 pub const GIT_STATUS_WIDTH: f32 = 16.;
 
 pub const COMPOSER_RADIUS: f32 = 20.;
@@ -91,7 +93,7 @@ pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
 pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;
 pub const COMPOSER_SEND_SIZE: f32 = 32.;
-pub const COMPOSER_TRIGGER_RADIUS: f32 = 999.;
+pub const COMPOSER_TRIGGER_RADIUS: f32 = CONTROL_RADIUS;
 pub const COMPOSER_TRIGGER_PAD_START: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 8.;
@@ -105,12 +107,16 @@ pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const SETTINGS_MODAL_WIDTH: f32 = 1000.;
 pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.;
 pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
-pub const SETTINGS_MODAL_RADIUS: f32 = 16.;
-pub const SETTINGS_CARD_RADIUS: f32 = 12.;
+pub const DIALOG_RADIUS: f32 = RADIUS_2XL;
+pub const DIALOG_WIDTH: f32 = 480.;
+pub const PALETTE_WIDTH: f32 = 720.;
+pub const SESSION_DETAIL_WIDTH: f32 = 640.;
+pub const SETTINGS_MODAL_RADIUS: f32 = DIALOG_RADIUS;
+pub const SETTINGS_CARD_RADIUS: f32 = CARD_RADIUS;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 /// Vertical padding shared by standard and two-line settings rows.
 pub const SETTINGS_ROW_PAD_Y: f32 = 12.;
-/// Card header height, sized so headers with or without a 30 px pill action match.
+/// Card header height, sized so headers with or without a 30 px action button match.
 pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 46.;
 /// Compact row height for dense lists (model rows, empty states, status banners).
 pub const SETTINGS_ROW_COMPACT_HEIGHT: f32 = 46.;
@@ -119,6 +125,9 @@ pub const SETTINGS_ROW_HEIGHT: f32 = 54.;
 /// Two-line row height (settings with a description, provider rows, project rows).
 pub const SETTINGS_ROW_TALL_HEIGHT: f32 = 64.;
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 30.;
+pub const SETTINGS_CHOICE_HEIGHT: f32 = 28.;
+pub const SETTINGS_CHOICE_PADDING: f32 = 10.;
+pub const SETTINGS_SEGMENT_INSET: f32 = 2.;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
 pub const MODEL_PICKER_WIDTH: f32 = 300.;
@@ -126,7 +135,6 @@ pub const MODEL_PICKER_MAX_HEIGHT: f32 = 320.;
 pub const PERMISSION_MENU_WIDTH: f32 = 180.;
 
 pub const ICON_SIZE_SMALL: f32 = 14.;
-pub const FILE_TREE_ROW_HEIGHT: f32 = 30.;
 pub const FILE_TREE_INDENT: f32 = 6.;
 pub const FILE_TREE_INDENT_STEP: f32 = 14.;
 
@@ -136,8 +144,19 @@ pub const RADIUS_XS: f32 = 2.;
 pub const RADIUS_SM: f32 = 4.;
 pub const RADIUS_MD: f32 = 6.;
 pub const RADIUS_LG: f32 = 8.;
-pub const RADIUS_XL: f32 = 10.;
+pub const RADIUS_XL: f32 = 12.;
+pub const RADIUS_2XL: f32 = 16.;
 pub const RADIUS_PILL: f32 = 999.;
+
+pub const BADGE_RADIUS: f32 = RADIUS_SM;
+pub const LIST_ITEM_RADIUS: f32 = RADIUS_MD;
+pub const CONTROL_RADIUS: f32 = RADIUS_LG;
+pub const TAB_RADIUS: f32 = RADIUS_LG;
+pub const NAV_ITEM_RADIUS: f32 = RADIUS_LG;
+pub const CARD_RADIUS: f32 = RADIUS_XL;
+pub const CODE_BLOCK_RADIUS: f32 = RADIUS_XL;
+pub const POPOVER_RADIUS: f32 = RADIUS_XL;
+pub const TEXTAREA_RADIUS: f32 = RADIUS_2XL;
 
 // MARK: Spacing scale
 

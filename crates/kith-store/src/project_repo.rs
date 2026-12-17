@@ -1,7 +1,10 @@
 //! Project persistence for the single-owner schema.
 
 use crate::{StoreError, layout::safe_segment};
-use kith_protocol::{ids::ProjectId, model::Project};
+use kith_protocol::{
+    ids::{ProjectId, SessionId},
+    model::Project,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const PROJECT_COLUMNS: &str =
@@ -90,6 +93,58 @@ impl<'a> ProjectRepository<'a> {
         let count =
             self.conn.execute("UPDATE projects SET last_used_at = ?1 WHERE id = ?2", params![now, id.as_str()])?;
         Ok(count != 0)
+    }
+
+    /// All session IDs belonging to `id`, including descendant subagent sessions.
+    pub fn session_ids(&self, id: &ProjectId) -> Result<Vec<SessionId>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE target(id) AS (
+                 SELECT id FROM sessions WHERE project_id = ?1
+                 UNION ALL
+                 SELECT s.id FROM sessions s JOIN target t ON s.parent_session_id = t.id
+             )
+             SELECT DISTINCT id FROM target",
+        )?;
+        let ids = stmt
+            .query_map([id.as_str()], |row| Ok(SessionId::new(row.get::<_, String>(0)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids)
+    }
+
+    /// Remove a project, its sessions, and its project/session-scoped rules.
+    ///
+    /// Returns `Ok(None)` when the project does not exist, or `Ok(Some(session_ids))` with every
+    /// deleted session ID so the caller can drop live handles.
+    pub fn delete(&self, id: &ProjectId) -> Result<Option<Vec<SessionId>>, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let exists: Option<i64> =
+            tx.query_row("SELECT 1 FROM projects WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let session_ids: Vec<SessionId> = {
+            let mut stmt = tx.prepare(
+                "WITH RECURSIVE target(id) AS (
+                     SELECT id FROM sessions WHERE project_id = ?1
+                     UNION ALL
+                     SELECT s.id FROM sessions s JOIN target t ON s.parent_session_id = t.id
+                 )
+                 SELECT DISTINCT id FROM target",
+            )?;
+            stmt.query_map([id.as_str()], |row| Ok(SessionId::new(row.get::<_, String>(0)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for session_id in &session_ids {
+            tx.execute(
+                "DELETE FROM permission_rules WHERE scope = 'session' AND owner_id = ?1",
+                [session_id.as_str()],
+            )?;
+        }
+        tx.execute("DELETE FROM permission_rules WHERE scope = 'project' AND owner_id = ?1", [id.as_str()])?;
+        tx.execute("DELETE FROM sessions WHERE project_id = ?1", [id.as_str()])?;
+        tx.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
+        tx.commit()?;
+        Ok(Some(session_ids))
     }
 }
 

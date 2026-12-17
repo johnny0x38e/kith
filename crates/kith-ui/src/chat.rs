@@ -13,7 +13,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
@@ -311,7 +311,7 @@ impl AppView {
         let mut card = v_flex()
             .w_full()
             .min_w_0()
-            .rounded(px(tokens::RADIUS_LG))
+            .rounded(px(tokens::CARD_RADIUS))
             .border_1()
             .border_color(kit.border_muted)
             .bg(kit.layer_01)
@@ -335,32 +335,42 @@ impl AppView {
                                 .justify_end()
                                 .px(px(tokens::SPACE_2))
                                 .child(
-                                    Button::new(("inline-diff-unified", tool_ix))
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(mode == DiffMode::Unified)
-                                        .label(t("diff-mode-unified"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            unified.update(cx, |state, cx| state.set_mode(DiffMode::Unified, cx));
-                                            cx.notify();
-                                        })),
+                                    super::main_tabs::diff_wrap_button(
+                                        ("inline-diff-wrap", tool_ix),
+                                        self.diff_soft_wrap,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
-                                    Button::new(("inline-diff-split", tool_ix))
-                                        .ghost()
-                                        .xsmall()
-                                        .selected(mode == DiffMode::Split)
-                                        .label(t("diff-mode-split"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            split.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
-                                            cx.notify();
-                                        })),
+                                    super::main_tabs::diff_mode_button(
+                                        ("inline-diff-unified", tool_ix),
+                                        DiffMode::Unified,
+                                        mode,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        unified.update(cx, |state, cx| state.set_mode(DiffMode::Unified, cx));
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    super::main_tabs::diff_mode_button(
+                                        ("inline-diff-split", tool_ix),
+                                        DiffMode::Split,
+                                        mode,
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        split.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
+                                        cx.notify();
+                                    })),
                                 ),
                         )
                         .child(
                             div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
                                 super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
-                                    .soft_wrap(true)
+                                    .soft_wrap(self.diff_soft_wrap)
                                     .size_full(),
                             ),
                         );
@@ -591,7 +601,7 @@ impl AppView {
                         .pt(px(tokens::SPACE_3))
                         .px(px(tokens::SPACE_2))
                         .pb(px(tokens::SPACE_2))
-                        .rounded(px(tokens::RADIUS_PILL))
+                        .rounded(px(tokens::POPOVER_RADIUS))
                         .bg(theme.background)
                         .block_mouse_except_scroll()
                         .child(indicator),
@@ -637,7 +647,7 @@ impl AppView {
                 .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
-                .rounded(px(tokens::RADIUS_PILL))
+                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
                 .child(
                     h_flex()
                         .items_center()
@@ -712,7 +722,7 @@ impl AppView {
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-            .rounded(px(tokens::RADIUS_PILL))
+            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
             .tooltip(t("settings-model-picker"))
             .child(label);
         Some(
@@ -755,7 +765,7 @@ impl AppView {
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-            .rounded(px(tokens::RADIUS_PILL))
+            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
             .opacity(if shown { 1. } else { 0. })
             .tooltip(t("model-thinking"))
             .child(
@@ -857,7 +867,12 @@ impl AppView {
             if let Some((_, editor)) = self.queue_editor.as_ref().filter(|(row, _)| *row == id) {
                 let input = editor.clone();
                 row = row
-                    .child(div().flex_1().min_w_0().child(Textarea::new(editor).max_h(px(100.))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Textarea::new(editor).rounded(px(tokens::TEXTAREA_RADIUS)).max_h(px(100.))),
+                    )
                     .child(
                         Button::new(("queue-save", key))
                             .small()
@@ -1245,6 +1260,7 @@ impl RenderOnce for EffortSliderPopover {
         let popover_width = (choices.len() as f32 * 44.).clamp(220., 308.);
 
         Popover::new("effort-popover")
+            .rounded(px(tokens::POPOVER_RADIUS))
             .anchor(Anchor::BottomRight)
             .w(px(popover_width))
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
@@ -1382,7 +1398,12 @@ fn composer_shadows(dark: bool, focused: bool) -> Vec<BoxShadow> {
 fn reply_style(kit: &KithTokens) -> TextViewStyle {
     let scale = kit.ui_scale;
     TextViewStyle::default()
-        .code_block(StyleRefinement::default().text_size(kit.code_size).line_height(kit.code_size * 1.55))
+        .code_block(
+            StyleRefinement::default()
+                .rounded(px(tokens::CODE_BLOCK_RADIUS))
+                .text_size(kit.code_size)
+                .line_height(kit.code_size * 1.55),
+        )
         .heading_font_size(move |level, _| match level {
             1 => px(tokens::HEADING_1_SIZE * scale),
             2 => px(tokens::HEADING_2_SIZE * scale),
@@ -1442,7 +1463,7 @@ pub(super) fn mode_desc_key(mode: PermissionMode) -> &'static str {
 /// Callback invoked when a permission mode item is selected from the dropdown menu.
 pub(super) type PermissionModeSelectHandler = Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>;
 
-/// Standard permission-mode dropdown shared by the composer pill and settings.
+/// Standard permission-mode dropdown shared by the composer and settings.
 pub(super) fn permission_mode_menu(
     mut menu: PopupMenu,
     current: PermissionMode,

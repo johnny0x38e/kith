@@ -1,11 +1,12 @@
 use super::app::AppView;
 use super::i18n::t;
-use super::live::{UiCmd, session_label};
+use super::live::UiCmd;
+use super::session_actions::{DetailRequest, session_label};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Side;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -16,7 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{SessionSummary, WorkMode};
-use kith_protocol::ids::{ProjectId, SessionId};
+use kith_protocol::ids::ProjectId;
 use kith_protocol::model::Project;
 use std::rc::Rc;
 
@@ -238,7 +239,7 @@ impl AppView {
             let header_theme = theme.clone();
             let header = SidebarMenuItem::new(project.name.clone())
                 .id(SharedString::from(format!("project-{}", project.id)))
-                .rounded_full()
+                .rounded(px(tokens::NAV_ITEM_RADIUS))
                 .px(px(tokens::SPACE_3))
                 .icon(
                     Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
@@ -361,7 +362,7 @@ impl AppView {
                 .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                 .justify_start()
                 .px(px(tokens::SPACE_1))
-                .rounded(px(tokens::RADIUS_MD))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .tooltip(if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() })
                 .child(
                     h_flex()
@@ -398,7 +399,7 @@ impl AppView {
                 .w_full()
                 .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
                 .px(px(tokens::SPACE_1_5))
-                .rounded(px(tokens::RADIUS_LG))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .accessibility_label(mode_label)
                 .child(
                     h_flex()
@@ -449,7 +450,7 @@ impl AppView {
             .px(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_2))
             .items_center()
-            .rounded_full()
+            .rounded(px(tokens::NAV_ITEM_RADIUS))
             .cursor_pointer()
             .text_ui_small()
             .font_weight(FontWeight::MEDIUM)
@@ -501,7 +502,7 @@ impl AppView {
         let menu_view = view.clone();
         SidebarMenuItem::new(session_label(session))
             .id(SharedString::from(format!("session-{}", session.id)))
-            .rounded_full()
+            .rounded(px(tokens::NAV_ITEM_RADIUS))
             .pl(px(tokens::SIDEBAR_SESSION_INDENT))
             .pr(px(tokens::SPACE_3))
             .active(active)
@@ -556,6 +557,8 @@ impl AppView {
                 let input = input.clone();
                 let view = view.clone();
                 dialog
+                    .w(px(tokens::DIALOG_WIDTH))
+                    .rounded(px(tokens::DIALOG_RADIUS))
                     .title(t("sidebar-add-project"))
                     .child(
                         v_flex()
@@ -599,9 +602,16 @@ impl AppView {
             let tx = tx.clone();
             let id = id.clone();
             dialog
+                .w(px(tokens::DIALOG_WIDTH))
+                .rounded(px(tokens::DIALOG_RADIUS))
                 .title(t("session-rename"))
                 .child(Input::new(&input))
-                .button_props(DialogButtonProps::default().ok_text(t("session-rename")).show_cancel(true))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t("session-rename"))
+                        .cancel_text(t("session-checkpoint-cancel"))
+                        .show_cancel(true),
+                )
                 .on_ok(move |_, _, cx| {
                     let title = input.read(cx).value().trim().to_string();
                     if title.is_empty() {
@@ -626,13 +636,40 @@ impl AppView {
             let tx = tx.clone();
             let id = id.clone();
             alert
+                .width(px(tokens::DIALOG_WIDTH))
+                .rounded(px(tokens::DIALOG_RADIUS))
                 .title(t("session-delete-title"))
                 .description(format!("{label}\n{}", t("session-delete-hint")))
                 .confirm()
+                .ok_variant(ButtonVariant::Danger)
                 .ok_text(t("session-delete"))
                 .cancel_text(t("session-checkpoint-cancel"))
                 .on_ok(move |_, _, _| {
                     let _ = tx.unbounded_send(UiCmd::DeleteSession(id.clone()));
+                    true
+                })
+        });
+    }
+
+    pub(super) fn confirm_delete_project(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = self.cmd_tx.clone();
+        let name = project.name;
+        let path = project.root_path;
+        let id = project.id;
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let tx = tx.clone();
+            let id = id.clone();
+            alert
+                .width(px(tokens::DIALOG_WIDTH))
+                .rounded(px(tokens::DIALOG_RADIUS))
+                .title(t("project-delete-title"))
+                .description(format!("{name} ({path})\n{}", t("project-delete-hint")))
+                .confirm()
+                .ok_variant(ButtonVariant::Danger)
+                .ok_text(t("project-delete"))
+                .cancel_text(t("session-checkpoint-cancel"))
+                .on_ok(move |_, _, _| {
+                    let _ = tx.unbounded_send(UiCmd::DeleteProject(id.clone()));
                     true
                 })
         });
@@ -674,53 +711,69 @@ fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project) 
         let project = new_project.clone();
         let _ = new_view.update(cx, |this, cx| this.new_session_for_project(Some(project), cx));
     }));
-    project_settings_item(menu, view.clone(), project.id.clone())
+    project_settings_and_remove(menu, view.clone(), project.clone())
 }
 
 fn project_more_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project) -> PopupMenu {
-    project_settings_item(menu, view.clone(), project.id.clone())
+    project_settings_and_remove(menu, view.clone(), project.clone())
 }
 
-fn project_settings_item(menu: PopupMenu, view: WeakEntity<AppView>, project: ProjectId) -> PopupMenu {
+fn project_settings_and_remove(menu: PopupMenu, view: WeakEntity<AppView>, project: Project) -> PopupMenu {
+    let settings_view = view.clone();
+    let settings_id = project.id.clone();
     menu.item(PopupMenuItem::new(t("sidebar-project-settings")).on_click(move |_, window, cx| {
+        let project_id = settings_id.clone();
+        let _ = settings_view
+            .update(cx, |this, cx| this.open_settings_at(SettingsTab::Projects, Some(project_id), window, cx));
+    }))
+    .separator()
+    .item(PopupMenuItem::new(t("project-delete")).danger().on_click(move |_, window, cx| {
         let project = project.clone();
-        let _ = view.update(cx, |this, cx| this.open_settings_at(SettingsTab::Projects, Some(project), window, cx));
+        let _ = view.update(cx, |this, cx| this.confirm_delete_project(project, window, cx));
     }))
 }
 
 fn session_menu(menu: PopupMenu, view: &WeakEntity<AppView>, session: &SessionSummary) -> PopupMenu {
     let rename_view = view.clone();
     let rename_session = session.clone();
-    let archive_view = view.clone();
-    let archive_id: SessionId = session.id.clone();
-    let archived = session.archived_at.is_some();
     let delete_view = view.clone();
     let delete_session = session.clone();
-    let actions_view = view.clone();
-    let actions_session = session.id.clone();
-    menu.item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
-        let session = rename_session.clone();
-        let _ = rename_view.update(cx, |this, cx| this.rename_session_dialog(session, window, cx));
-    }))
-    .item(PopupMenuItem::new(t(if archived { "session-unarchive" } else { "session-archive" })).on_click(
-        move |_, _, cx| {
-            let id = archive_id.clone();
-            let _ = archive_view.update(cx, |this, _| {
-                let _ = this.cmd_tx.unbounded_send(UiCmd::ArchiveSession { id, archived: !archived });
+    let id = session.id.clone();
+    let archived = session.archived_at.is_some();
+    let action = |label, command: UiCmd| {
+        let view = view.clone();
+        PopupMenuItem::new(t(label)).on_click(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if this.cmd_tx.unbounded_send(command.clone()).is_err() {
+                    this.link = t("settings-link-closed").to_string();
+                    cx.notify();
+                }
             });
-        },
-    ))
-    .item(PopupMenuItem::new(t("session-actions")).on_click(move |_, window, cx| {
-        let id = actions_session.clone();
-        let _ = actions_view.update(cx, |this, cx| {
-            this.open_session(id, cx);
-            this.show_session_actions(window, cx);
-        });
+        })
+    };
+    let details = |label, request: DetailRequest| {
+        let view = view.clone();
+        let session = session.clone();
+        PopupMenuItem::new(t(label)).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.show_session_details(&session, request.clone(), window, cx);
+            });
+        })
+    };
+    menu.item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
+        let _ = rename_view.update(cx, |this, cx| this.rename_session_dialog(rename_session.clone(), window, cx));
     }))
+    .item(action("session-compact", UiCmd::CompactSession(id.clone())))
+    .item(action("session-fork", UiCmd::ForkSession { id: id.clone(), from_entry: None }))
+    .item(details("session-fork-from", DetailRequest::Entries))
+    .item(details("session-checkpoints", DetailRequest::Checkpoints))
     .separator()
+    .item(action(
+        if archived { "session-unarchive" } else { "session-archive" },
+        UiCmd::ArchiveSession { id, archived: !archived },
+    ))
     .item(PopupMenuItem::new(t("session-delete")).danger().on_click(move |_, window, cx| {
-        let session = delete_session.clone();
-        let _ = delete_view.update(cx, |this, cx| this.confirm_delete_session(session, window, cx));
+        let _ = delete_view.update(cx, |this, cx| this.confirm_delete_session(delete_session.clone(), window, cx));
     }))
 }
 
@@ -944,5 +997,113 @@ mod tests {
         ));
         cx.update(|_, cx| app.update(cx, |view, cx| view.new_session_for_project(Some(project.clone()), cx)));
         assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
+    }
+
+    #[gpui::test]
+    fn deleting_current_session_removes_it_immediately_and_opens_next(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let make = |id: &str, title: &str| SessionSummary {
+            id: SessionId::new(id),
+            project_id: None,
+            title: Some(title.into()),
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::Sessions(vec![make("s-fork", "test (fork)"), make("s-orig", "test")]),
+                    window,
+                    cx,
+                );
+                assert_eq!(view.current, Some(SessionId::new("s-fork")));
+                view.apply_update(0, UiUpdate::SessionDeleted(SessionId::new("s-fork")), window, cx);
+                assert_eq!(view.current, Some(SessionId::new("s-orig")));
+                assert_eq!(view.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s-orig"]);
+            });
+        });
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCmd::Open { id, .. }) if id == SessionId::new("s-orig")
+        ));
+    }
+
+    #[gpui::test]
+    fn deleting_project_removes_project_its_sessions_and_opens_remaining_session(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let project = Project {
+            id: ProjectId::new("p1"),
+            root_path: "/repo/p1".into(),
+            name: "p1".into(),
+            sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
+            created_at: 0,
+            last_used_at: 0,
+        };
+        let make = |id: &str, pid: Option<&str>| SessionSummary {
+            id: SessionId::new(id),
+            project_id: pid.map(ProjectId::new),
+            title: Some(id.into()),
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::Projects(vec![project.clone()]), window, cx);
+                view.apply_update(
+                    0,
+                    UiUpdate::Sessions(vec![make("s-in-p1", Some("p1")), make("s-free", None)]),
+                    window,
+                    cx,
+                );
+                assert_eq!(view.current, Some(SessionId::new("s-in-p1")));
+                view.open_settings_at(super::SettingsTab::Projects, Some(project.id.clone()), window, cx);
+                assert_eq!(view.settings.as_ref().and_then(|s| s.project_id.clone()), Some(project.id.clone()));
+                view.apply_update(0, UiUpdate::ProjectDeleted(project.id.clone()), window, cx);
+                assert!(view.projects.is_empty());
+                assert!(view.settings.as_ref().and_then(|s| s.project_id.as_ref()).is_none());
+                assert_eq!(view.current, Some(SessionId::new("s-free")));
+                assert_eq!(view.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s-free"]);
+            });
+        });
+        let opened = std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|cmd| matches!(cmd, UiCmd::Open { id, .. } if id == SessionId::new("s-free")));
+        assert!(opened);
     }
 }

@@ -1,6 +1,6 @@
 use super::app::AppView;
 use super::i18n::t;
-use super::live::session_label;
+use super::session_actions::session_label;
 use crate::theme::tokens;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
@@ -45,9 +45,10 @@ impl AppView {
             .iter()
             .map(|session| {
                 let id = session.id.clone();
-                let label = session_label(session);
-                let item =
-                    CommandItem::new().label(format!("{label} · {id}")).checked(self.current.as_ref() == Some(&id));
+                let item = CommandItem::new()
+                    .label(session_label(session))
+                    .keywords([id.as_str().to_owned()])
+                    .checked(self.current.as_ref() == Some(&id));
                 (item, id)
             })
             .unzip();
@@ -114,7 +115,11 @@ impl AppView {
                     });
                 },
             );
-            dialog.title(t("toolbar-search")).child(command)
+            dialog
+                .w(px(tokens::PALETTE_WIDTH))
+                .rounded(px(tokens::DIALOG_RADIUS))
+                .title(t("toolbar-search"))
+                .child(command)
         });
         focus.focus(window, cx);
     }

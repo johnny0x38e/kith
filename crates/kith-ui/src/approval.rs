@@ -1,17 +1,17 @@
 use super::i18n::t;
 use super::live::UiCmd;
-use super::settings::pill;
+use super::settings::action_button;
 use super::shortcuts::{action_label, shortcut_key};
 use crate::theme::{KithTextStyle as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::ids::SessionId;
-use kith_protocol::owner::DiffChangeStyle;
+use kith_protocol::owner::{DiffChangeStyle, DisplayPrefs};
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
 
 #[derive(Clone)]
@@ -31,7 +31,8 @@ pub(super) struct ApprovalForm {
     reason: Entity<TextareaState>,
     focus_handle: FocusHandle,
     submitting: bool,
-    diff_changes: DiffChangeStyle,
+    pub(super) diff_changes: DiffChangeStyle,
+    pub(super) diff_soft_wrap: bool,
     error: Option<String>,
 }
 
@@ -40,14 +41,14 @@ pub(super) struct ApprovalFormParams {
     pub session: SessionId,
     pub has_project: bool,
     pub diff: Option<ApprovalDiff>,
-    pub diff_changes: DiffChangeStyle,
+    pub display: DisplayPrefs,
     pub tx: UnboundedSender<UiCmd>,
     pub take_focus: bool,
 }
 
 impl ApprovalForm {
     pub(super) fn new(params: ApprovalFormParams, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let ApprovalFormParams { request, session, has_project, diff, diff_changes, tx, take_focus } = params;
+        let ApprovalFormParams { request, session, has_project, diff, display, tx, take_focus } = params;
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
         let focus_handle = cx.focus_handle();
         let form = Self {
@@ -59,7 +60,8 @@ impl ApprovalForm {
             reason,
             focus_handle,
             submitting: false,
-            diff_changes,
+            diff_changes: display.diff_changes,
+            diff_soft_wrap: display.diff_soft_wrap,
             error: None,
         };
         if take_focus {
@@ -181,22 +183,22 @@ impl Render for ApprovalForm {
                             )
                             .child(div().flex_1())
                             .child(
-                                Button::new("approval-diff-unified")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(mode == DiffMode::Unified)
-                                    .label(t("diff-mode-unified"))
+                                super::main_tabs::diff_wrap_button("approval-diff-wrap", self.diff_soft_wrap).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                super::main_tabs::diff_mode_button("approval-diff-unified", DiffMode::Unified, mode)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                Button::new("approval-diff-split")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(mode == DiffMode::Split)
-                                    .label(t("diff-mode-split"))
+                                super::main_tabs::diff_mode_button("approval-diff-split", DiffMode::Split, mode)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
                                         cx.notify();
@@ -208,13 +210,13 @@ impl Render for ApprovalForm {
                             .id("approval-diff-view")
                             .w_full()
                             .h(px(tokens::APPROVAL_DIFF_HEIGHT))
-                            .rounded(px(tokens::RADIUS_LG))
+                            .rounded(px(tokens::CODE_BLOCK_RADIUS))
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
                             .child(
                                 super::main_tabs::styled_diff(&diff.state, self.diff_changes)
-                                    .soft_wrap(true)
+                                    .soft_wrap(self.diff_soft_wrap)
                                     .size_full(),
                             ),
                     ),
@@ -222,11 +224,11 @@ impl Render for ApprovalForm {
         }
         let submitting = self.submitting;
         let action = |id: &'static str, label: SharedString, keys: &'static str, primary: bool| {
-            let button = pill(Button::new(id)).disabled(submitting);
+            let button = action_button(Button::new(id)).disabled(submitting);
             let button = if primary { button.primary() } else { button };
             button.child(action_label(label, keys))
         };
-        body = body.child(Textarea::new(&self.reason)).child(
+        body = body.child(Textarea::new(&self.reason).rounded(px(tokens::TEXTAREA_RADIUS))).child(
             h_flex()
                 .gap_2()
                 .flex_wrap()

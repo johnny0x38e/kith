@@ -1552,6 +1552,41 @@ impl SessionManager {
         Ok(())
     }
 
+    pub async fn delete_project(&self, project_id: &ProjectId) -> Result<(), SessionError> {
+        let pid = project_id.clone();
+        let candidate_ids = self.inner.store.call(move |s| ProjectRepository::new(&s.conn).session_ids(&pid)).await?;
+        {
+            let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let any_running = candidate_ids.iter().any(|sid| {
+                map.get(sid)
+                    .is_some_and(|live| live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running)
+            });
+            if any_running {
+                return Err(SessionError::Invalid(
+                    "interrupt running sessions in this project before removing it".into(),
+                ));
+            }
+        }
+        let pid = project_id.clone();
+        let Some(deleted_sessions) =
+            self.inner.store.call(move |s| ProjectRepository::new(&s.conn).delete(&pid)).await?
+        else {
+            return Err(SessionError::NotFound("project"));
+        };
+        {
+            let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for sid in &deleted_sessions {
+                map.remove(sid);
+            }
+        }
+        if let Some(layout) = &self.inner.config.data_layout
+            && let Ok(dir) = layout.project_dir(project_id)
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
     /// Answer a pending permission prompt for `session_id`.
     pub async fn resolve_permission(
         &self,

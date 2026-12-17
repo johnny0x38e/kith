@@ -38,11 +38,7 @@ impl TabKind {
             Self::Todo(id) => return id.clone(),
             Self::Terminal => return String::new(),
         };
-        let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path);
-        match self {
-            Self::Diff { .. } | Self::GitDiff { .. } => format!("Δ {name}"),
-            _ => name.to_owned(),
-        }
+        path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path).to_owned()
     }
 }
 
@@ -157,7 +153,8 @@ mod tests {
     #[test]
     fn titles_and_languages_come_from_the_file_name() {
         assert_eq!(file("crates/kith/src/main.rs").title(), "main.rs");
-        assert_eq!(TabKind::Diff { tool: ToolCallId::new("t"), path: "lib.rs".into() }.title(), "Δ lib.rs");
+        assert_eq!(TabKind::Diff { tool: ToolCallId::new("t"), path: "lib.rs".into() }.title(), "lib.rs");
+        assert_eq!(TabKind::GitDiff { rel_path: "theme/kith.json".into(), staged: false }.title(), "kith.json");
         assert_eq!(preview_language("a/B.RS"), "rust");
         assert_eq!(preview_language("Makefile"), "text");
     }

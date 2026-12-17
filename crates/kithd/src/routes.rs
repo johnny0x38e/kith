@@ -410,7 +410,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/memory/{id}", patch(update_memory))
         .route("/v1/projects", get(list_projects).post(add_project))
         .route("/v1/browse", post(browse))
-        .route("/v1/projects/{id}", patch(update_project))
+        .route("/v1/projects/{id}", patch(update_project).delete(delete_project))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -563,6 +563,11 @@ async fn update_project(
         project = Some(state.sessions.set_project_use_global_memory(&project_id, setting.override_value()).await?);
     }
     project.ok_or_else(|| ApiError::BadRequest("nothing to update".into())).map(Json)
+}
+
+async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.sessions.delete_project(&ProjectId::new(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {

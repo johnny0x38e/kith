@@ -18,7 +18,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::owner::{
-    AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DisplayPrefs, EditorTheme, PreviewLayout, SandboxNetwork,
+    AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DiffLayout, DisplayPrefs, EditorTheme, PreviewLayout,
+    SandboxNetwork,
 };
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
@@ -149,7 +150,6 @@ impl AppView {
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
-        self.session_actions = None;
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
@@ -270,13 +270,6 @@ impl AppView {
         let kit = theme.kit();
         let narrow = Self::settings_modal_size(window).0 < tokens::SETTINGS_NARROW_BREAKPOINT;
         let title = tab_label(page.tab);
-        let tab_choices: Vec<SettingsChoice> = SETTINGS_TABS
-            .iter()
-            .copied()
-            .map(|(tab, key)| {
-                choice(t(key), page.tab == tab, cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)))
-            })
-            .collect();
         let cards = self.settings_cards(page, &theme, &kit, cx);
         let mut content = v_flex()
             .id("settings-content")
@@ -298,6 +291,14 @@ impl AppView {
             content = content.child(div().text_ui_small().text_color(theme.muted_foreground).child(self.link.clone()));
         }
         if narrow {
+            let tab_choices = SETTINGS_TABS
+                .iter()
+                .copied()
+                .map(|(tab, key)| {
+                    let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
+                    (tab.group_heading(), choice(t(key), page.tab == tab, handler))
+                })
+                .collect();
             v_flex()
                 .size_full()
                 .min_h_0()
@@ -324,10 +325,11 @@ impl AppView {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().flex_1().min_w_0().child(settings_choice_button(
+                        .child(div().flex_1().min_w_0().child(grouped_choice_button(
                             "nav-tab-menu",
                             title.clone(),
                             tab_choices,
+                            &kit,
                         )))
                         .child(
                             Button::new("settings-close-narrow")
@@ -366,14 +368,8 @@ impl AppView {
                             h_flex()
                                 .h(px(tokens::TITLE_BAR_HEIGHT))
                                 .flex_none()
-                                .px(px(tokens::SPACE_4))
-                                .gap(px(tokens::SPACE_2))
+                                .px(px(tokens::SPACE_5))
                                 .items_center()
-                                .child(
-                                    Icon::new(IconName::Settings)
-                                        .size(px(tokens::ICON_SIZE_SMALL))
-                                        .text_color(theme.muted_foreground),
-                                )
                                 .child(div().text_heading_3().child(t("sidebar-settings"))),
                         )
                         .child(
@@ -383,29 +379,14 @@ impl AppView {
                                 .overflow_y_scrollbar()
                                 .id("settings-nav")
                                 .px(px(tokens::SPACE_2))
-                                .py(px(tokens::SPACE_1))
-                                .gap(px(tokens::SPACE_1))
-                                .children(SETTINGS_TABS.iter().copied().map(|(tab, key)| {
-                                    let active = page.tab == tab;
-                                    h_flex()
-                                        .id(("settings-nav", tab as usize))
-                                        .test_support()
-                                        .h(px(tokens::SIDEBAR_ROW_HEIGHT + 2.))
-                                        .w_full()
-                                        .items_center()
-                                        .rounded_full()
-                                        .px(px(tokens::SPACE_3))
-                                        .cursor_pointer()
-                                        .when(active, |row| row.text_ui_medium().bg(theme.sidebar_accent))
-                                        .when(!active, |row| {
-                                            row.text_ui().text_color(theme.muted_foreground).hover(|this| {
-                                                this.bg(theme.sidebar_accent.opacity(0.65)).text_color(theme.foreground)
-                                            })
-                                        })
-                                        .child(t(key))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)))
-                                        .into_any_element()
-                                })),
+                                .pt(px(tokens::SPACE_4))
+                                .pb(px(tokens::SPACE_1))
+                                .gap(px(tokens::SPACE_0_5))
+                                .children(
+                                    SETTINGS_TABS.iter().copied().map(|(tab, key)| {
+                                        self.settings_nav_item(tab, key, page.tab == tab, &theme, cx)
+                                    }),
+                                ),
                         ),
                 )
                 .child(
@@ -443,6 +424,54 @@ impl AppView {
         }
     }
 
+    fn settings_nav_item(
+        &self,
+        tab: SettingsTab,
+        key: &str,
+        active: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = h_flex()
+            .id(("settings-nav", tab as usize))
+            .test_support()
+            .flex_none()
+            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .rounded(px(tokens::NAV_ITEM_RADIUS))
+            .px(px(tokens::SPACE_3))
+            .cursor_pointer()
+            .text_ui_small()
+            .text_color(theme.foreground)
+            .when(active, |row| row.font_weight(FontWeight::SEMIBOLD).bg(theme.sidebar_accent))
+            .when(!active, |row| row.hover(|style| style.bg(theme.sidebar_accent.opacity(0.65))))
+            .child(Icon::new(tab.icon()).size(px(tokens::ICON_SIZE_SMALL)).text_color(if active {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            }))
+            .child(t(key))
+            .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)));
+        let Some(group) = tab.group_heading() else { return item.into_any_element() };
+        v_flex()
+            .flex_none()
+            .w_full()
+            .gap(px(tokens::SPACE_1))
+            .when(tab != SettingsTab::General, |group| group.pt(px(tokens::SPACE_4)))
+            .child(
+                div()
+                    .px(px(tokens::SPACE_3))
+                    .text_caption()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(t(group)),
+            )
+            .child(item)
+            .into_any_element()
+    }
+
     fn settings_cards(
         &self,
         page: &SettingsPage,
@@ -451,7 +480,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match page.tab {
-            SettingsTab::General => self.general_cards(page, theme, kit, cx),
+            SettingsTab::General => self.general_cards(theme, kit, cx),
+            SettingsTab::Appearance => self.appearance_cards(theme, kit, cx),
+            SettingsTab::Preview => self.preview_cards(theme, kit, cx),
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
             SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
@@ -503,7 +534,7 @@ impl AppView {
             .gap_3()
             .items_center()
             .child(if code { div().text_code(cx.theme()).child("Aa 01") } else { div().text_ui().child("Aa 01") })
-            .child(settings_choice_button(id, format!("{current} px"), choices))
+            .child(settings_choice_button(id, format!("{current} px"), choices, &cx.theme().kit()))
             .into_any_element()
     }
 
@@ -547,7 +578,7 @@ impl AppView {
                     .ghost()
                     .size(px(54.))
                     .p_0()
-                    .rounded(px(13.))
+                    .rounded(px(tokens::CARD_RADIUS))
                     .border_2()
                     .border_color(if selected { theme.primary } else { theme.border })
                     .toggled(selected)
@@ -567,13 +598,7 @@ impl AppView {
         choices.into_any_element()
     }
 
-    fn general_cards(
-        &self,
-        page: &SettingsPage,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn general_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use kith_protocol::command::BusyMode;
         let modes =
             [(BusyMode::Steer, "queue-steer"), (BusyMode::FollowUp, "queue-follow"), (BusyMode::SendNow, "queue-now")]
@@ -608,54 +633,6 @@ impl AppView {
                 cx.listener(|this, _, window, cx| this.change_language(Some("zh-CN"), window, cx)),
             ),
         ];
-        let color = self.owner_config.color_mode;
-        let colors = vec![
-            choice(
-                t("settings-color-system"),
-                color == kith_protocol::owner::ColorMode::System,
-                cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::System, window, cx)
-                }),
-            ),
-            choice(
-                t("settings-color-light"),
-                color == kith_protocol::owner::ColorMode::Light,
-                cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::Light, window, cx)
-                }),
-            ),
-            choice(
-                t("settings-color-dark"),
-                color == kith_protocol::owner::ColorMode::Dark,
-                cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::Dark, window, cx)
-                }),
-            ),
-        ];
-        let layout = self.owner_config.display.preview_layout;
-        let layout_label = |value| {
-            t(match value {
-                PreviewLayout::Full => "preview-full",
-                PreviewLayout::Split => "preview-split",
-            })
-        };
-        let layouts = [PreviewLayout::Full, PreviewLayout::Split]
-            .into_iter()
-            .map(|value| {
-                choice(
-                    layout_label(value),
-                    layout == value,
-                    cx.listener(move |this, _, _, cx| {
-                        this.owner_config.display.preview_layout = value;
-                        for tabs in this.tabs.values_mut() {
-                            tabs.layout = None;
-                        }
-                        this.save_owner_config(false, cx);
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
         let width = self.owner_config.conversation_width;
         let widths = vec![
             choice(
@@ -704,46 +681,11 @@ impl AppView {
                 }),
             ),
         ];
-        let editor_theme = self.owner_config.display.editor_theme;
-        let editor_label = editor_theme_label(editor_theme);
-        let editor_themes = EditorTheme::ALL
-            .into_iter()
-            .map(|value| {
-                choice(
-                    editor_theme_label(value),
-                    editor_theme == value,
-                    cx.listener(move |this, _, window, cx| {
-                        if this.owner_config.display.editor_theme != value {
-                            this.set_editor_theme(value, window, cx);
-                        }
-                    }),
-                )
-            })
-            .collect();
-        let diff_changes = self.owner_config.display.diff_changes;
-        let diff_styles = [
-            (DiffChangeStyle::Both, "settings-diff-both"),
-            (DiffChangeStyle::Color, "settings-diff-color"),
-            (DiffChangeStyle::Signs, "settings-diff-signs"),
-        ]
-        .into_iter()
-        .map(|(style, label)| {
-            choice(
-                t(label),
-                diff_changes == style,
-                cx.listener(move |this, _, _, cx| {
-                    this.owner_config.display.diff_changes = style;
-                    this.save_owner_config(false, cx);
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
         let general_rows = vec![settings_row(
             theme,
-            t("settings-busy-mode"),
-            Some(t("settings-busy-mode-hint")),
-            settings_segmented_control("setting-busy-mode", kit, modes),
+            t("settings-language"),
+            None,
+            settings_segmented_control("setting-language", kit, languages),
         )];
         #[cfg(feature = "gpui")]
         let general_rows = {
@@ -761,17 +703,107 @@ impl AppView {
             rows
         };
         let cards = vec![
+            settings_card(theme, kit, t("settings-tab-general"), general_rows),
             settings_card(
                 theme,
                 kit,
-                t("settings-appearance"),
+                t("settings-conversation"),
                 vec![
                     settings_row(
                         theme,
-                        t("settings-language"),
-                        None,
-                        settings_segmented_control("setting-language", kit, languages),
+                        t("settings-conversation-width"),
+                        Some(t("settings-conversation-width-hint")),
+                        settings_segmented_control("setting-width", kit, widths),
                     ),
+                    settings_row(
+                        theme,
+                        t("settings-thinking"),
+                        None,
+                        settings_choice_button("setting-thinking", thinking_label, thinkings, kit),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-busy-mode"),
+                        Some(t("settings-busy-mode-hint")),
+                        settings_segmented_control("setting-busy-mode", kit, modes),
+                    ),
+                ],
+            ),
+        ];
+        #[cfg(target_family = "wasm")]
+        let cards = {
+            let mut cards = cards;
+            cards.push(settings_card(
+                theme,
+                kit,
+                t("settings-account"),
+                vec![settings_row(
+                    theme,
+                    t("settings-logout"),
+                    None,
+                    action_button(Button::new("logout"))
+                        .label(t("settings-logout"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
+                                this.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                )],
+            ));
+            cards
+        };
+        cards
+    }
+
+    fn appearance_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let color = self.owner_config.color_mode;
+        let colors = vec![
+            choice(
+                t("settings-color-system"),
+                color == kith_protocol::owner::ColorMode::System,
+                cx.listener(|this, _, window, cx| {
+                    this.set_color_mode(kith_protocol::owner::ColorMode::System, window, cx)
+                }),
+            ),
+            choice(
+                t("settings-color-light"),
+                color == kith_protocol::owner::ColorMode::Light,
+                cx.listener(|this, _, window, cx| {
+                    this.set_color_mode(kith_protocol::owner::ColorMode::Light, window, cx)
+                }),
+            ),
+            choice(
+                t("settings-color-dark"),
+                color == kith_protocol::owner::ColorMode::Dark,
+                cx.listener(|this, _, window, cx| {
+                    this.set_color_mode(kith_protocol::owner::ColorMode::Dark, window, cx)
+                }),
+            ),
+        ];
+        let editor_theme = self.owner_config.display.editor_theme;
+        let editor_label = editor_theme_label(editor_theme);
+        let editor_themes = EditorTheme::ALL
+            .into_iter()
+            .map(|value| {
+                choice(
+                    editor_theme_label(value),
+                    editor_theme == value,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.owner_config.display.editor_theme != value {
+                            this.set_editor_theme(value, window, cx);
+                        }
+                    }),
+                )
+            })
+            .collect();
+        vec![
+            settings_card(
+                theme,
+                kit,
+                t("settings-theme"),
+                vec![
                     settings_row(
                         theme,
                         t("settings-color"),
@@ -784,13 +816,14 @@ impl AppView {
                         Some(t("settings-accent-color-hint")),
                         self.accent_picker(theme, cx),
                     ),
-                    settings_row(
-                        theme,
-                        t("settings-editor-theme"),
-                        Some(t("settings-editor-theme-hint")),
-                        settings_choice_button("setting-editor-theme", editor_label, editor_themes),
-                    ),
                     settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
+                ],
+            ),
+            settings_card(
+                theme,
+                kit,
+                t("settings-fonts-code"),
+                vec![
                     settings_row(
                         theme,
                         t("settings-ui-size"),
@@ -805,21 +838,95 @@ impl AppView {
                     ),
                     settings_row(
                         theme,
-                        t("settings-preview-layout"),
-                        Some(t("settings-preview-hint")),
-                        settings_segmented_control("setting-preview", kit, layouts),
+                        t("settings-editor-theme"),
+                        Some(t("settings-editor-theme-hint")),
+                        settings_choice_button("setting-editor-theme", editor_label, editor_themes, kit),
                     ),
+                ],
+            ),
+        ]
+    }
+
+    fn save_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
+        self.apply_display_prefs(display, cx);
+        self.save_owner_config(false, cx);
+        cx.notify();
+    }
+
+    fn preview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let display = self.owner_config.display;
+        let layouts = [(PreviewLayout::Full, "preview-full"), (PreviewLayout::Split, "preview-split")]
+            .into_iter()
+            .map(|(preview_layout, label)| {
+                choice(
+                    t(label),
+                    display.preview_layout == preview_layout,
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_display_prefs(DisplayPrefs { preview_layout, ..this.owner_config.display }, cx);
+                    }),
+                )
+            })
+            .collect();
+        let diff_layouts = [(DiffLayout::Unified, "diff-mode-unified"), (DiffLayout::Split, "diff-mode-split")]
+            .into_iter()
+            .map(|(diff_layout, label)| {
+                choice(
+                    t(label),
+                    display.diff_layout == diff_layout,
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_display_prefs(DisplayPrefs { diff_layout, ..this.owner_config.display }, cx);
+                    }),
+                )
+            })
+            .collect();
+        let diff_styles = [
+            (DiffChangeStyle::Both, "settings-diff-both"),
+            (DiffChangeStyle::Color, "settings-diff-color"),
+            (DiffChangeStyle::Signs, "settings-diff-signs"),
+        ]
+        .into_iter()
+        .map(|(style, label)| {
+            choice(
+                t(label),
+                display.diff_changes == style,
+                cx.listener(move |this, _, _, cx| {
+                    let prefs = DisplayPrefs { diff_changes: style, ..this.owner_config.display };
+                    this.save_display_prefs(prefs, cx);
+                }),
+            )
+        })
+        .collect();
+        vec![
+            settings_card(
+                theme,
+                kit,
+                t("settings-layout"),
+                vec![settings_row(
+                    theme,
+                    t("settings-preview-layout"),
+                    Some(t("settings-preview-hint")),
+                    settings_segmented_control("setting-preview", kit, layouts),
+                )],
+            ),
+            settings_card(
+                theme,
+                kit,
+                t("settings-code-diff"),
+                vec![
                     settings_row(
                         theme,
-                        t("settings-conversation-width"),
-                        Some(t("settings-conversation-width-hint")),
-                        settings_segmented_control("setting-width", kit, widths),
-                    ),
-                    settings_row(
-                        theme,
-                        t("settings-thinking"),
+                        t("settings-diff-layout"),
                         None,
-                        settings_choice_button("setting-thinking", thinking_label, thinkings),
+                        settings_segmented_control("setting-diff-layout", kit, diff_layouts),
+                    ),
+                    settings_row(
+                        theme,
+                        t("diff-soft-wrap"),
+                        Some(t("settings-diff-wrap-hint")),
+                        settings_switch("setting-diff-wrap", display.diff_soft_wrap, cx, |this, value, _, cx| {
+                            let prefs = DisplayPrefs { diff_soft_wrap: value, ..this.owner_config.display };
+                            this.save_display_prefs(prefs, cx);
+                        }),
                     ),
                     settings_row(
                         theme,
@@ -829,34 +936,7 @@ impl AppView {
                     ),
                 ],
             ),
-            settings_card(theme, kit, t("settings-tab-general"), general_rows),
-        ];
-        #[cfg(target_family = "wasm")]
-        let cards = {
-            let mut cards = cards;
-            cards.push(settings_card(
-                theme,
-                kit,
-                t("settings-tab-general"),
-                vec![settings_row(
-                    theme,
-                    t("settings-logout"),
-                    None,
-                    pill(Button::new("logout"))
-                        .label(t("settings-logout"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                                cx.notify();
-                            }
-                        }))
-                        .into_any_element(),
-                )],
-            ));
-            cards
-        };
-        let _ = page;
-        cards
+        ]
     }
 
     fn permission_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -956,25 +1036,30 @@ impl AppView {
                 card = card.child(Input::new(&self.memory_edit)).child(
                     h_flex()
                         .gap(px(tokens::SPACE_1))
-                        .child(pill(Button::new(("memory-save", index))).primary().label(t("memory-save")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let content = this.memory_edit.read(cx).value().trim().to_owned();
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
-                                    .is_err()
-                                {
-                                    this.memory_error = Some(t("settings-link-closed").to_string());
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .child(pill(Button::new(("memory-cancel", index))).label(t("memory-cancel")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.editing_memory = None;
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            action_button(Button::new(("memory-save", index)))
+                                .primary()
+                                .label(t("memory-save"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let content = this.memory_edit.read(cx).value().trim().to_owned();
+                                    if this
+                                        .cmd_tx
+                                        .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
+                                        .is_err()
+                                    {
+                                        this.memory_error = Some(t("settings-link-closed").to_string());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            action_button(Button::new(("memory-cancel", index))).label(t("memory-cancel")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.editing_memory = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 );
             } else {
                 let confirm_id = id.clone();
@@ -985,32 +1070,35 @@ impl AppView {
                     h_flex()
                         .gap(px(tokens::SPACE_1))
                         .child(
-                            pill(Button::new(("memory-confirm", index))).primary().label(t("memory-confirm")).on_click(
-                                cx.listener(move |this, _, _, cx| {
+                            action_button(Button::new(("memory-confirm", index)))
+                                .primary()
+                                .label(t("memory-confirm"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
                                         this.memory_error = Some(t("settings-link-closed").to_string());
                                     }
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
-                        .child(pill(Button::new(("memory-edit", index))).label(t("memory-edit")).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        .child(action_button(Button::new(("memory-edit", index))).label(t("memory-edit")).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.editing_memory = Some(edit_id.clone());
                                 this.memory_edit.update(cx, |state, cx| {
                                     state.set_value(edit_content.clone(), window, cx);
                                 });
                                 cx.notify();
-                            },
-                        )))
-                        .child(pill(Button::new(("memory-reject", index))).label(t("memory-reject")).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
-                                    this.memory_error = Some(t("settings-link-closed").to_string());
-                                }
-                                cx.notify();
                             }),
-                        )),
+                        ))
+                        .child(
+                            action_button(Button::new(("memory-reject", index))).label(t("memory-reject")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
+                                        this.memory_error = Some(t("settings-link-closed").to_string());
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 );
             }
             rows.push(card.into_any_element());
@@ -1051,7 +1139,7 @@ impl AppView {
                 theme,
                 SharedString::from(item.content.clone()),
                 None,
-                pill(Button::new(("memory-delete", index)))
+                action_button(Button::new(("memory-delete", index)))
                     .ghost()
                     .label(t("settings-memory-delete"))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1085,7 +1173,7 @@ impl AppView {
                 .items_center()
                 .child(Input::new(&page.device_label).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
                 .child(
-                    pill(Button::new("create-device"))
+                    action_button(Button::new("create-device"))
                         .primary()
                         .label(t("settings-device-create"))
                         .on_click(cx.listener(|this, _, _, cx| this.create_device_token(cx))),
@@ -1141,7 +1229,7 @@ impl AppView {
                 if revoked {
                     div().into_any_element()
                 } else {
-                    pill(Button::new(("revoke-device", index)))
+                    action_button(Button::new(("revoke-device", index)))
                         .ghost()
                         .label(t("settings-device-revoke"))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1425,22 +1513,17 @@ impl AppView {
             (ProjectDetailTab::Plugins, tab_label(t("settings-tab-plugins"), plugin_count)),
             (ProjectDetailTab::Skills, tab_label(t("settings-skills"), skill_count)),
         ];
-        let mut tab_strip = h_flex().p(px(2.)).rounded_full().bg(kit.layer_02).gap(px(2.));
+        let mut tab_strip = segment_bar(kit);
         for (tab, label) in detail_tabs {
             let selected = active_tab == tab;
-            tab_strip = tab_strip.child(
-                pill(Button::new(("project-tab", tab as usize)))
-                    .ghost()
-                    .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
-                    .toggled(selected)
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings {
-                            page.project_tab = tab;
-                        }
-                        cx.notify();
-                    })),
-            );
+            tab_strip = tab_strip.child(segment_button(("project-tab", tab as usize), label, selected, kit).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(page) = &mut this.settings {
+                        page.project_tab = tab;
+                    }
+                    cx.notify();
+                }),
+            ));
         }
 
         let header = v_flex()
@@ -1458,7 +1541,7 @@ impl AppView {
                                 .items_center()
                                 .gap(px(tokens::SPACE_2))
                                 .child(
-                                    pill(Button::new("projects-back-overview"))
+                                    action_button(Button::new("projects-back-overview"))
                                         .ghost()
                                         .icon(IconName::ChevronLeft)
                                         .label(t("settings-tab-projects"))
@@ -1566,6 +1649,21 @@ impl AppView {
                         None,
                         settings_segmented_control("setting-project-use-global", kit, use_choices),
                     ),
+                    settings_row(
+                        theme,
+                        t("project-delete"),
+                        Some(t("project-delete-hint")),
+                        action_button(Button::new("setting-project-delete"))
+                            .danger()
+                            .label(t("project-delete"))
+                            .on_click(cx.listener({
+                                let project = project.clone();
+                                move |this, _, window, cx| {
+                                    this.confirm_delete_project(project.clone(), window, cx);
+                                }
+                            }))
+                            .into_any_element(),
+                    ),
                 ];
                 cards.push(settings_card(theme, kit, t("settings-tab-general"), rows));
             }
@@ -1622,12 +1720,50 @@ pub(super) fn choice(
     (label.into(), selected, Rc::new(handler))
 }
 
-pub(super) fn pill(button: Button) -> Button {
+pub(super) fn action_button(button: Button) -> Button {
     button
         .small()
         .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
         .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
-        .rounded(px(tokens::RADIUS_PILL))
+        .rounded(px(tokens::CONTROL_RADIUS))
+}
+
+fn choice_trigger(id: impl Into<ElementId>, label: SharedString) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .px(px(tokens::SETTINGS_CHOICE_PADDING))
+        .accessibility_label(label.clone())
+        .child(div().min_w_0().text_ui_small().truncate().child(label))
+}
+
+pub(super) fn dropdown_trigger(id: impl Into<ElementId>, label: SharedString, kit: &KithTokens) -> Button {
+    choice_trigger(id, label)
+        .h(px(tokens::SETTINGS_CHOICE_HEIGHT))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .bg(kit.layer_02)
+        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
+}
+
+pub(super) fn segment_bar(kit: &KithTokens) -> Div {
+    h_flex()
+        .p(px(tokens::SETTINGS_SEGMENT_INSET))
+        .gap(px(tokens::SPACE_0_5))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .bg(kit.layer_02)
+}
+
+pub(super) fn segment_button(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    selected: bool,
+    kit: &KithTokens,
+) -> Button {
+    choice_trigger(id, label)
+        .h(px(tokens::SETTINGS_CHOICE_HEIGHT - 2. * tokens::SETTINGS_SEGMENT_INSET))
+        .rounded(px(tokens::CONTROL_RADIUS - tokens::SETTINGS_SEGMENT_INSET))
+        .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
+        .toggled(selected)
 }
 
 pub(super) fn settings_segmented_control(
@@ -1645,16 +1781,12 @@ fn segmented_control(
     disabled: bool,
 ) -> AnyElement {
     let base: SharedString = id.into();
-    let mut strip = h_flex().id(base.clone()).test_support().p(px(2.)).rounded_full().bg(kit.layer_02).gap(px(2.));
+    let mut strip = segment_bar(kit).id(base.clone()).test_support();
     for (index, (label, selected, handler)) in choices.into_iter().enumerate() {
         let item_id: ElementId = SharedString::from(format!("{base}-{index}")).into();
         strip = strip.child(
-            pill(Button::new(item_id))
+            segment_button(item_id, label, selected, kit)
                 .disabled(disabled)
-                .ghost()
-                .when(selected, |btn| btn.bg(kit.composer_fill).shadow_xs())
-                .toggled(selected)
-                .label(label)
                 .on_click(move |event, window, cx| handler(event, window, cx)),
         );
     }
@@ -1665,19 +1797,24 @@ pub(super) fn settings_choice_button(
     id: impl Into<ElementId>,
     current: impl Into<SharedString>,
     choices: Vec<SettingsChoice>,
+    kit: &KithTokens,
 ) -> AnyElement {
-    Button::new(id)
-        .outline()
-        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-        .pl(px(tokens::SPACE_3))
-        .pr(px(tokens::SPACE_2))
-        .gap(px(tokens::SPACE_1_5))
-        .rounded(px(tokens::RADIUS_PILL))
-        .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui_small().child(current.into()))
-        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
+    grouped_choice_button(id, current, choices.into_iter().map(|item| (None, item)).collect(), kit)
+}
+
+fn grouped_choice_button(
+    id: impl Into<ElementId>,
+    current: impl Into<SharedString>,
+    choices: Vec<(Option<&'static str>, SettingsChoice)>,
+    kit: &KithTokens,
+) -> AnyElement {
+    dropdown_trigger(id, current.into(), kit)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let mut menu = menu;
-            for (label, selected, handler) in &choices {
+            for (heading, (label, selected, handler)) in &choices {
+                if let Some(key) = heading {
+                    menu = menu.label(t(key));
+                }
                 let label = label.clone();
                 let selected = *selected;
                 let handler = handler.clone();
@@ -1713,16 +1850,8 @@ fn settings_mode_row(
                 .build(window, cx)
             }),
     );
-    let control = Button::new("setting-default-mode")
-        .outline()
+    let control = dropdown_trigger("setting-default-mode", t(mode_key(current)), &theme.kit())
         .icon(super::chat::mode_icon(current))
-        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-        .pl(px(tokens::SPACE_3))
-        .pr(px(tokens::SPACE_2))
-        .gap(px(tokens::SPACE_1_5))
-        .rounded(px(tokens::RADIUS_PILL))
-        .child(h_flex().items_center().gap(px(tokens::SPACE_1)).text_ui_small().child(t(mode_key(current))))
-        .child(Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             permission_mode_menu(menu, current, Rc::clone(&on_select))
         })
@@ -1980,7 +2109,7 @@ mod tests {
         let app = app.unwrap();
         cx.update(|window, cx| {
             window.activate_window();
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
             let dark = ThemeMode::from(window.appearance()).is_dark();
             window.click(if dark { "setting-color-1" } else { "setting-color-2" }, cx);
@@ -2066,7 +2195,7 @@ mod tests {
         let app = app.expect("app view");
         cx.update(|window, cx| {
             window.activate_window();
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
             assert_eq!(app.read(cx).owner_config.accent_color, AccentColor::Ink);
             for (accent, light_primary) in [
@@ -2107,7 +2236,7 @@ mod tests {
         let app = app.expect("app view");
         cx.update(|window, cx| {
             window.activate_window();
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
             assert_eq!(app.read(cx).owner_config.app_icon, AppIcon::Flying);
             for icon in [AppIcon::Perched, AppIcon::Flying] {
@@ -2144,7 +2273,7 @@ mod tests {
         let app = app.expect("app view");
         cx.update(|window, cx| {
             window.activate_window();
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
             assert_eq!(app.read(cx).owner_config.display.editor_theme, EditorTheme::Kith);
             let dark = Theme::global(cx).is_dark();
@@ -2169,6 +2298,55 @@ mod tests {
                 });
                 assert_eq!(saved, Some(theme));
             }
+        });
+    }
+
+    #[gpui::test]
+    fn preview_preferences_save_and_update_the_current_window(cx: &mut TestAppContext) {
+        use super::{DiffLayout, PreviewLayout, UiCmd};
+        use gpui_kit::component::diff::DiffMode;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+            for id in ["setting-language", "setting-width", "setting-thinking", "setting-busy-mode"] {
+                assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
+            }
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Preview, None, window, cx));
+            window.render_frame(cx);
+            for id in ["setting-preview", "setting-diff-layout", "setting-diff-changes"] {
+                assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
+            }
+            window.click("setting-preview-1", cx);
+            window.render_frame(cx);
+            window.click("setting-diff-layout-1", cx);
+            window.render_frame(cx);
+            window.click("setting-diff-wrap", cx);
+            window.render_frame(cx);
+            let view = app.read(cx);
+            assert_eq!(view.preview_layout(), PreviewLayout::Split);
+            assert_eq!(view.diff_mode, DiffMode::Split);
+            assert!(view.diff_soft_wrap);
+            assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| {
+                matches!(cmd, UiCmd::SaveConfig { config, dismiss: false }
+                    if config.display.preview_layout == PreviewLayout::Split
+                        && config.display.diff_layout == DiffLayout::Split
+                        && config.display.diff_soft_wrap)
+            }));
         });
     }
 
@@ -2205,6 +2383,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.expect("app view");
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(396.)));
         cx.update(|window, cx| {
             window.activate_window();
             app.update(cx, |view, cx| view.show_settings(window, cx));
@@ -2227,6 +2406,10 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find("settings-title").bounds().top(), title_top);
             assert!(window.find("settings-content").bounds().top() < before);
+        });
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+        cx.update(|window, cx| {
+            window.render_frame(cx);
             window.click(("settings-nav", SettingsTab::Model as usize), cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Model));

@@ -2,13 +2,14 @@
 use super::app::AppView;
 use super::drawer::{DRAWER_TAB_FILES, TERMINAL};
 use super::i18n::t;
-use super::live::session_label;
+use super::session_actions::session_label;
 use super::tabs::TabKind;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableMask;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::owner::PreviewLayout;
@@ -83,7 +84,7 @@ fn tab(container: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div>
         .h(px(tokens::TAB_HEIGHT))
         .items_center()
         .gap_1()
-        .rounded_full()
+        .rounded(px(tokens::TAB_RADIUS))
         .px(px(tokens::SPACE_3))
         .cursor_pointer()
         .text_ui()
@@ -112,7 +113,7 @@ fn content_icon(kind: &TabKind) -> IconName {
     match kind {
         TabKind::Terminal => IconName::SquareTerminal,
         TabKind::Task(_) | TabKind::Todo(_) => IconName::CircleCheck,
-        TabKind::Diff { .. } | TabKind::GitDiff { .. } => IconName::File,
+        TabKind::Diff { .. } | TabKind::GitDiff { .. } => IconName::FileDiff,
         TabKind::Artifact { .. } => IconName::Inbox,
         TabKind::File { rel_path } => match rel_path.rsplit('.').next() {
             Some("md" | "txt" | "rst") => IconName::BookOpen,
@@ -157,57 +158,42 @@ impl AppView {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx)))
     }
 
-    fn session_title_label(&self) -> (String, AnyElement) {
-        let label = self.current_session().map(session_label).unwrap_or_else(|| t("app-name").to_string());
-        let icon = if self.current_session().is_none() {
-            super::app_icon::preview(self.owner_config.app_icon, 18.).into_any_element()
-        } else {
-            Icon::new(gpui_kit::assets::IconName::MessageSquare).size(px(15.)).into_any_element()
+    fn session_title_contents(&self, theme: &Theme, compact: bool) -> Div {
+        let row = h_flex().min_w_0().items_center().gap(px(tokens::SPACE_2));
+        let Some(session) = self.current_session() else {
+            return row.child(super::app_icon::preview(self.owner_config.app_icon, 18.)).child(t("app-name"));
         };
-        (label, icon)
-    }
-
-    fn git_label(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
-        let status = self.git_status.as_ref()?;
-        Some(
+        let project = session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id));
+        let branch = self.git_status.as_ref().map(|status| status.branch.as_str()).filter(|name| !name.is_empty());
+        let context = |icon: IconName, name: &str| {
             h_flex()
-                .flex_none()
+                .min_w_0()
                 .gap_1()
                 .text_ui_small()
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(gpui_kit::assets::IconName::GitBranch).size(px(13.)))
-                .child(div().max_w(px(112.)).truncate().child(status.branch.clone()))
-                .child(
-                    div()
-                        .px_1()
-                        .rounded(px(4.))
-                        .bg(theme.sidebar_accent)
-                        .text_color(theme.foreground)
-                        .child(status.changes.len().to_string()),
-                ),
-        )
+                .child(Icon::new(icon).size(px(13.)))
+                .child(div().min_w_0().max_w(px(112.)).truncate().child(name.to_owned()))
+        };
+        row.children(project.map(|project| context(IconName::Folder, &project.name)))
+            .children(branch.map(|name| context(IconName::GitBranch, name)))
+            .when(project.is_some() || branch.is_some(), |row| {
+                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground))
+            })
+            .child(
+                div().min_w_0().when(compact, |title| title.max_w(px(154.))).truncate().child(session_label(session)),
+            )
     }
 
-    fn session_title_tab(
-        &self,
-        theme: &Theme,
-        has_tabs: bool,
-        visible: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let (label, icon) = self.session_title_label();
+    fn session_title_tab(&self, theme: &Theme, visible: bool, cx: &mut Context<Self>) -> impl IntoElement {
         tab(h_flex().id("session-title"), !visible, theme)
             .test_support()
             .flex_shrink_1()
-            .max_w(px(if has_tabs { 154. } else { 240. } + if self.git_status.is_some() { 160. } else { 0. }))
-            .child(icon)
-            .child(div().min_w_0().truncate().child(label))
-            .children(self.git_label(theme))
+            .min_w_0()
+            .child(self.session_title_contents(theme, true))
             .on_click(cx.listener(|this, _, _, cx| this.show_conversation(cx)))
     }
 
     fn session_title_static(&self, theme: &Theme) -> impl IntoElement {
-        let (label, icon) = self.session_title_label();
         h_flex()
             .id("session-title")
             .test_support()
@@ -215,21 +201,18 @@ impl AppView {
             .min_w_0()
             .h(px(tokens::TAB_HEIGHT))
             .items_center()
-            .gap_1()
             .px(px(tokens::SPACE_2))
             .text_ui_medium()
             .text_color(theme.foreground)
-            .child(icon)
-            .child(div().min_w_0().truncate().child(label))
-            .children(self.git_label(theme))
+            .child(self.session_title_contents(theme, false))
     }
 
     fn layout_toggle(&self, cx: &mut Context<Self>) -> Button {
         let split = self.preview_layout() == PreviewLayout::Split;
         let (icon, hint): (Icon, &'static str) = if split {
-            (Icon::new(IconName::Maximize), "preview-use-full")
+            (Icon::new(IconName::Maximize2), "preview-use-full")
         } else {
-            (Icon::new(gpui_kit::assets::IconName::Columns2), "preview-use-split")
+            (Icon::new(IconName::SquareSplitHorizontal), "preview-use-split")
         };
         tool(Button::new("preview-layout"), icon, hint)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_preview_layout(cx)))
@@ -245,14 +228,13 @@ impl AppView {
             .gap_1()
             .items_center()
             .when(!self.sidebar_open, |row| row.child(self.navigation_controls(cx)));
-        if self.session_actions.is_some() || self.current.is_none() {
-            let label = if self.session_actions.is_some() { "session-actions" } else { "app-name" };
-            row = row.child(div().flex_1().min_w_0().truncate().text_ui_medium().child(t(label)));
+        if self.current.is_none() {
+            row = row.child(div().flex_1().min_w_0().truncate().text_ui_medium().child(t("app-name")));
         } else {
             let visible = self.current_tabs().is_some_and(|tabs| tabs.visible);
             let has_tabs = self.current_tabs().is_some_and(|tabs| !tabs.tabs.is_empty());
             row = if has_tabs {
-                row.child(self.session_title_tab(&theme, has_tabs, visible, cx))
+                row.child(self.session_title_tab(&theme, visible, cx))
                     .child(
                         div()
                             .flex_none()
@@ -352,7 +334,7 @@ impl AppView {
     pub(super) fn drawer_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tabs = [
-            ("drawer-tab-changes", IconName::File),
+            ("drawer-tab-changes", IconName::Diff),
             ("drawer-tab-files", IconName::FolderOpen),
             ("drawer-tab-tasks", IconName::CircleCheck),
             ("drawer-tab-terminal", IconName::SquareTerminal),
@@ -372,7 +354,7 @@ impl AppView {
                         this.drawer_tab = index;
                         this.drawer_scroll.scroll_to_item(index);
                         match index {
-                            DRAWER_TAB_FILES => this.sync_file_tree_from_session(),
+                            DRAWER_TAB_FILES => this.sync_and_refresh_file_tree(),
                             TERMINAL => this.open_content(TabKind::Terminal, cx),
                             _ => {}
                         }

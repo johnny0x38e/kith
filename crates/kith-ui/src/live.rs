@@ -10,13 +10,12 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
-use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::files::{Browse, Contents};
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::OwnerConfig;
@@ -136,17 +135,17 @@ pub(super) enum UiCmd {
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
     AddProject(String),
+    DeleteProject(ProjectId),
     BrowseWorkspace(u64),
     CompactSession(SessionId),
     ForkSession {
         id: SessionId,
         from_entry: Option<EntryId>,
     },
-    RefreshCheckpoints(SessionId),
-    RestoreCheckpoint {
-        session: SessionId,
-        checkpoint: CheckpointId,
-        dry_run: bool,
+    SessionDetails {
+        id: SessionId,
+        request: super::session_actions::DetailRequest,
+        reply: UnboundedSender<Result<super::session_actions::SessionDetails, String>>,
     },
     RefreshMemory,
     ConfirmMemory(String),
@@ -186,10 +185,8 @@ pub(super) enum UiUpdate {
     ProviderSaved(Result<ProviderSettings, String>),
     ProviderDeleted(Result<ProviderSettings, String>),
     ProviderTest(Result<ProviderTestResult, String>),
-    SessionAction(Result<(), String>),
     SessionDeleted(SessionId),
-    Checkpoints(Vec<CheckpointSummary>),
-    CheckpointRestore(Result<RestoreCheckpointResult, String>),
+    ProjectDeleted(ProjectId),
     Extensions(SessionExtensions),
     Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
@@ -207,14 +204,6 @@ impl LinkOut {
     fn send(&self, update: UiUpdate) {
         let _ = self.tx.unbounded_send((self.epoch, update));
     }
-}
-
-pub(super) fn session_label(session: &SessionSummary) -> String {
-    if let Some(title) = session.title.as_ref().filter(|title| !title.trim().is_empty()) {
-        return title.clone();
-    }
-    let short: String = session.id.as_str().chars().take(8).collect();
-    format!("{} {short}", super::i18n::t("session-untitled"))
 }
 
 pub(super) type DaemonLink = (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>);
@@ -649,9 +638,8 @@ async fn apply_cmd(
                     if let Err(err) = publish_sessions(client, out).await {
                         out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                     }
-                    out.send(UiUpdate::SessionAction(Ok(())));
                 }
-                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
@@ -661,19 +649,16 @@ async fn apply_cmd(
                     if let Err(err) = publish_sessions(client, out).await {
                         out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                     }
-                    out.send(UiUpdate::SessionAction(Ok(())));
                 }
-                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::CompactSession(id) => match client.compact_session(&id).await {
-            Ok(_) => {
-                out.send(UiUpdate::SessionAction(Ok(())));
-                CmdEffect::Reopen
-            }
+            Ok(_) if current.as_ref() == Some(&id) => CmdEffect::Reopen,
+            Ok(_) => CmdEffect::Stay,
             Err(err) => {
-                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 CmdEffect::Stay
             }
         },
@@ -684,33 +669,16 @@ async fn apply_cmd(
                 }
                 out.send(UiUpdate::Created(forked.id.clone()));
                 *current = Some(forked.id);
-                out.send(UiUpdate::SessionAction(Ok(())));
                 CmdEffect::Reopen
             }
             Err(err) => {
-                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 CmdEffect::Stay
             }
         },
-        UiCmd::RefreshCheckpoints(id) => {
-            match client.list_checkpoints(&id).await {
-                Ok(checkpoints) => out.send(UiUpdate::Checkpoints(checkpoints)),
-                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
-            }
-            CmdEffect::Stay
-        }
-        UiCmd::RestoreCheckpoint { session, checkpoint, dry_run } => {
-            match client.restore_checkpoint(&session, &checkpoint, dry_run).await {
-                Ok(result) => {
-                    if result.applied
-                        && let Ok(checkpoints) = client.list_checkpoints(&session).await
-                    {
-                        out.send(UiUpdate::Checkpoints(checkpoints));
-                    }
-                    out.send(UiUpdate::CheckpointRestore(Ok(result)));
-                }
-                Err(err) => out.send(UiUpdate::CheckpointRestore(Err(super::i18n::localize_client_error(&err)))),
-            }
+        UiCmd::SessionDetails { id, request, reply } => {
+            let result = request.load(client, &id).await;
+            let _ = reply.unbounded_send(result.map_err(|err| super::i18n::localize_client_error(&err)));
             CmdEffect::Stay
         }
         UiCmd::RefreshMemory => {
@@ -759,29 +727,75 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::DeleteSession(id) if Some(&id) != current.as_ref() => {
-            match client.delete_session(&id).await {
-                Ok(()) => {
-                    out.send(UiUpdate::SessionDeleted(id));
-                    if let Err(err) = publish_sessions(client, out).await {
+        UiCmd::DeleteProject(id) => match client.delete_project(&id).await {
+            Ok(()) | Err(ClientError::NotFound(_)) => {
+                if let Ok(projects) = client.list_projects().await {
+                    out.send(UiUpdate::Projects(projects));
+                }
+                let _ = publish_rules(client, out).await;
+                match client.list_sessions(None, Some(50)).await {
+                    Ok(mut sessions) => {
+                        let active_removed =
+                            current.as_ref().is_some_and(|cur| !sessions.iter().any(|row| &row.id == cur));
+                        let mut message = String::new();
+                        let mut created_id = None;
+                        if active_removed {
+                            if sessions.is_empty() {
+                                match create_session(client, None, Default::default()).await {
+                                    Ok(created) => {
+                                        created_id = Some(created.id.clone());
+                                        sessions.push(summary_from_created(created));
+                                    }
+                                    Err(err) => message = super::i18n::localize_client_error(&err),
+                                }
+                            }
+                            *current = sessions.first().map(|row| row.id.clone());
+                        }
+                        out.send(UiUpdate::Sessions(sessions));
+                        out.send(UiUpdate::Link(message));
+                        if let Some(created) = created_id {
+                            out.send(UiUpdate::Created(created));
+                        }
+                        out.send(UiUpdate::ProjectDeleted(id));
+                        if active_removed { CmdEffect::Reopen } else { CmdEffect::Stay }
+                    }
+                    Err(err) => {
                         out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                        out.send(UiUpdate::ProjectDeleted(id));
+                        CmdEffect::Stay
                     }
                 }
-                Err(err) => out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            Err(err) => {
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                CmdEffect::Stay
+            }
+        },
+        UiCmd::DeleteSession(id) if Some(&id) != current.as_ref() => {
+            match client.delete_session(&id).await {
+                Ok(()) | Err(ClientError::NotFound(_)) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    } else {
+                        out.send(UiUpdate::Link(String::new()));
+                    }
+                    out.send(UiUpdate::SessionDeleted(id));
+                }
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay
         }
         UiCmd::DeleteSession(id) => match client.delete_session(&id).await {
-            Ok(()) => {
+            Ok(()) | Err(ClientError::NotFound(_)) => {
                 let sessions = client.list_sessions(None, Some(50)).await;
                 match sessions {
                     Ok(mut sessions) => {
-                        out.send(UiUpdate::SessionDeleted(id));
                         let mut message = String::new();
+                        let mut created_id = None;
                         if sessions.is_empty() {
                             match create_session(client, None, Default::default()).await {
                                 Ok(created) => {
-                                    out.send(UiUpdate::Created(created.id.clone()));
+                                    created_id = Some(created.id.clone());
                                     sessions.push(summary_from_created(created));
                                 }
                                 Err(err) => message = super::i18n::localize_client_error(&err),
@@ -790,16 +804,20 @@ async fn apply_cmd(
                         *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(message));
+                        if let Some(created) = created_id {
+                            out.send(UiUpdate::Created(created));
+                        }
+                        out.send(UiUpdate::SessionDeleted(id));
                         CmdEffect::Reopen
                     }
                     Err(err) => {
-                        out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                         CmdEffect::Stay
                     }
                 }
             }
             Err(err) => {
-                out.send(UiUpdate::SessionAction(Err(super::i18n::localize_client_error(&err))));
+                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
                 CmdEffect::Stay
             }
         },
@@ -912,32 +930,56 @@ async fn follow(
     let mut after = 0;
     let mut reopen = true;
     while !out.tx.is_closed() {
-        let Some(active) = current.as_ref() else {
+        let Some(active) = current.clone() else {
             let Some(cmd) = cmds.next().await else { return };
             let _ = apply_cmd(client, out, &mut current, cmd).await;
             continue;
         };
         if reopen {
-            after = open_and_publish(client, active, out).await.unwrap_or(after);
+            after = open_and_publish(client, &active, out).await.unwrap_or(after);
             reopen = false;
         }
-        let mut stream = match client.subscribe_events(active, Some(after)).await {
+        let mut stream = match client.subscribe_events(&active, Some(after)).await {
             Ok(stream) => {
                 out.send(UiUpdate::Link(String::new()));
                 stream
             }
+            Err(ClientError::NotFound(_)) => {
+                if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                    let sessions: Vec<_> = sessions.into_iter().filter(|row| row.id != active).collect();
+                    current = sessions.first().map(|row| row.id.clone());
+                    out.send(UiUpdate::Sessions(sessions));
+                    out.send(UiUpdate::Link(String::new()));
+                } else {
+                    current = None;
+                }
+                out.send(UiUpdate::SessionDeleted(active));
+                after = 0;
+                reopen = true;
+                continue;
+            }
             Err(err) => {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Some(seq) = open_and_publish(client, active, out).await {
-                    after = seq;
+                tokio::select! {
+                    cmd = cmds.next() => {
+                        let Some(cmd) = cmd else { return };
+                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
+                            after = 0;
+                            reopen = true;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        if let Some(seq) = open_and_publish(client, &active, out).await {
+                            after = seq;
+                        }
+                    }
                 }
                 continue;
             }
         };
         // Own the SSE stream on a task that is never cancelled mid-item. The select below only
         // polls this channel, which keeps an item if the other branch wins.
-        let subscribed = active.clone();
+        let subscribed = active;
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
         // Background sessions have no event stream here; poll the list so sidebar badges stay current.
         let mut status_tick = tokio::time::interval(STATUS_POLL);
@@ -1101,5 +1143,85 @@ mod tests {
             }
         }
         assert!(projects && error && saved);
+    }
+
+    #[tokio::test]
+    async fn follow_recovers_from_deleted_session_and_delete_ignores_not_found() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let client = HttpSseTransport::new(kith_client::Endpoint { base_url, token: None });
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).await.unwrap();
+                let mut size = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = value.trim().parse().unwrap();
+                    }
+                }
+                let mut data = vec![0; size];
+                reader.read_exact(&mut data).await.unwrap();
+                let mut status = "200 OK";
+                let body = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
+                    ["GET", "/v1/projects", _] => r#"{"projects":[]}"#.into(),
+                    ["GET", "/v1/rules", _] => r#"{"rules":[]}"#.into(),
+                    ["GET", path, _] if path.starts_with("/v1/sessions?") => r#"{"sessions":[]}"#.into(),
+                    ["DELETE", "/v1/sessions/gone", _] => {
+                        status = "404 Not Found";
+                        r#"{"error":{"code":"not_found","message":"session not found"}}"#.into()
+                    }
+                    ["GET", path, _] if path.starts_with("/v1/sessions/gone") => {
+                        status = "404 Not Found";
+                        r#"{"error":{"code":"not_found","message":"session not found"}}"#.into()
+                    }
+                    ["PUT", "/v1/config", _] => String::from_utf8(data).unwrap(),
+                    _ => panic!("unexpected request {request}"),
+                };
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let (tx, mut updates) = futures::channel::mpsc::unbounded();
+        let mut out = LinkOut { tx, epoch: 0 };
+        let gone = SessionId::new("gone");
+        let mut current = Some(SessionId::new("other"));
+        let effect = apply_cmd(&client, &mut out, &mut current, UiCmd::DeleteSession(gone.clone())).await;
+        assert!(matches!(effect, CmdEffect::Stay));
+
+        // If `follow` starts on a session that is already deleted (404), it must recover and still serve commands.
+        let (sender, mut cmds) = futures::channel::mpsc::unbounded();
+        let config = OwnerConfig::default();
+        sender.unbounded_send(UiCmd::SaveConfig { config: Box::new(config.clone()), dismiss: true }).unwrap();
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(5), follow(&client, &mut out, &mut cmds, Some(gone.clone())))
+            .await
+            .unwrap();
+        drop(out);
+        server.abort();
+
+        let mut deleted_count = 0usize;
+        let mut saved = false;
+        let mut last_link = String::new();
+        while let Some((_, update)) = updates.next().await {
+            match update {
+                UiUpdate::SessionDeleted(id) if id == gone => deleted_count += 1,
+                UiUpdate::Link(message) => last_link = message,
+                UiUpdate::ConfigSaved { result: Ok(value), dismiss: true } => saved = value == config,
+                _ => {}
+            }
+        }
+        assert_eq!(deleted_count, 2);
+        assert!(saved);
+        assert!(last_link.is_empty(), "expected recovered link status, got {last_link:?}");
     }
 }
