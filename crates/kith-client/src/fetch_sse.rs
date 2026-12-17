@@ -7,7 +7,7 @@ use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
-use kith_protocol::command::ClientCommand;
+use kith_protocol::command::{BusyMode, ClientCommand, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
@@ -271,6 +271,32 @@ impl FetchSse {
 
     pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
         self.json("GET", &format!("/v1/sessions/{session}"), None).await
+    }
+
+    pub async fn send_with_mode(
+        &self,
+        session: &SessionId,
+        text: String,
+        mode: BusyMode,
+    ) -> Result<SendResult, ClientError> {
+        let path = format!("/v1/sessions/{session}/messages");
+        let body = json!({"text":text,"busy_mode":mode});
+        self.json("POST", &path, Some(body)).await
+    }
+
+    pub async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, ClientError> {
+        let path = format!("/v1/sessions/{session}/queue");
+        self.json("GET", &path, None).await
+    }
+
+    pub async fn update_queued(
+        &self,
+        session: &SessionId,
+        row: i64,
+        action: QueueAction,
+    ) -> Result<Vec<QueuedMessage>, ClientError> {
+        let path = format!("/v1/sessions/{session}/queue/{row}");
+        self.json("PATCH", &path, Some(json!(action))).await
     }
 
     pub async fn send_message(&self, session: &SessionId, text: impl Into<String>) -> Result<SendResult, ClientError> {

@@ -473,6 +473,37 @@ impl Store {
         Ok(out)
     }
 
+    pub fn update_queued(
+        &self,
+        session: &SessionId,
+        id: i64,
+        action: kith_protocol::command::QueueAction,
+    ) -> Result<()> {
+        use kith_protocol::command::QueueAction;
+        let sid = session.as_str();
+        let changed = match action {
+            QueueAction::Withdraw => {
+                self.conn.execute("DELETE FROM session_queue WHERE session_id = ?1 AND id = ?2", params![sid, id])?
+            }
+            QueueAction::Edit { text } => self.conn.execute(
+                "UPDATE session_queue SET text = ?3 WHERE session_id = ?1 AND id = ?2",
+                params![sid, id, text],
+            )?,
+            QueueAction::SetKind { kind } => self.conn.execute(
+                "UPDATE session_queue SET kind = ?3 WHERE session_id = ?1 AND id = ?2",
+                params![sid, id, json_enum(&kind)],
+            )?,
+            QueueAction::SendNow => self.conn.execute(
+                "UPDATE session_queue SET kind = 'steer' WHERE session_id = ?1 AND id = ?2",
+                params![sid, id],
+            )?,
+        };
+        if changed == 0 {
+            return Err(StoreError::NotFound("queued message"));
+        }
+        Ok(())
+    }
+
     /// List all pending queued messages for `session` without consuming them.
     pub fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>> {
         let mut st =

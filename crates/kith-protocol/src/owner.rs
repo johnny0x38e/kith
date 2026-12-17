@@ -248,6 +248,8 @@ pub struct OwnerConfig {
     pub thinking_display: ThinkingDisplay,
     #[serde(default, skip_serializing_if = "conversation_width_is_standard")]
     pub conversation_width: ConversationWidth,
+    #[serde(default)]
+    pub busy_mode: crate::command::BusyMode,
     #[serde(default, skip_serializing_if = "DisplayPrefs::is_default")]
     pub display: DisplayPrefs,
     #[serde(default)]
@@ -515,6 +517,20 @@ mod tests {
         let full: OwnerConfig = serde_json::from_str(r#"{"conversation_width":"full"}"#).unwrap();
         assert_eq!(full.conversation_width, ConversationWidth::Full);
         assert!(serde_json::to_string(&full).unwrap().contains(r#""conversation_width":"full""#));
+    }
+
+    #[test]
+    fn busy_mode_defaults_to_steer_and_round_trips() {
+        use crate::command::BusyMode;
+        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.busy_mode, BusyMode::Steer);
+        for (name, mode) in
+            [("steer", BusyMode::Steer), ("follow_up", BusyMode::FollowUp), ("send_now", BusyMode::SendNow)]
+        {
+            let config: OwnerConfig = serde_json::from_value(serde_json::json!({"busy_mode": name})).unwrap();
+            assert_eq!(config.busy_mode, mode);
+            assert_eq!(serde_json::to_value(config).unwrap()["busy_mode"], name);
+        }
     }
 
     #[test]

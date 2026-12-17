@@ -548,12 +548,133 @@ mod tests {
             let column = window.find("conversation-column").bounds();
             let composer = window.find("composer").bounds();
             assert_eq!(column.left(), composer.left());
-            assert_eq!(column.size.width, px(816.));
+            assert_eq!(column.size.width, px(772.));
             assert_eq!(composer.size.width, column.size.width);
-            assert_eq!(window.find("composer-input-frame").bounds().size.width, px(768.));
+            assert_eq!(window.find("composer-input-frame").bounds().size.width, px(700.));
             app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::owner::ConversationWidth::Full, cx));
             window.render_frame(cx);
-            assert!(window.find("composer").bounds().size.width > column.size.width);
+            let pane = window.find("conversation-pane").bounds();
+            let input = window.find("composer-input-frame").bounds();
+            let message = window.find(("history-message", 0usize)).bounds();
+            assert!(input.size.width > column.size.width);
+            assert_eq!(input.left() - pane.left(), px(36.));
+            assert_eq!(pane.right() - input.right(), px(36.));
+            assert_eq!(message.left(), input.left());
+            assert_eq!(message.right(), input.right());
+        });
+    }
+
+    #[gpui::test]
+    fn history_visibility_tracks_pane_width_without_changing_padding(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        use kith_protocol::message::Message;
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("idle", vec![], vec![]);
+        session.messages = vec![Message::user_text("one"), Message::user_text("two")];
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |view, cx| {
+                view.sidebar_open = false;
+                cx.notify();
+            })
+        });
+        for width in [640., 639., 772.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                let pane = window.find("conversation-pane").bounds();
+                assert_eq!(pane.size.width, px(width));
+                assert_eq!(window.try_find(("history-tick", 0usize)).is_some(), width >= 640.);
+                for row in
+                    [window.find("composer-input-frame").bounds(), window.find(("history-message", 0usize)).bounds()]
+                {
+                    assert_eq!(row.left() - pane.left(), px(36.));
+                    assert_eq!(pane.right() - row.right(), px(36.));
+                }
+            });
+        }
+        for open in [true, false] {
+            cx.update(|_, cx| {
+                app.update(cx, |view, cx| {
+                    view.sidebar_open = open;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("conversation-pane").bounds().size.width < px(640.), open);
+                assert_eq!(window.try_find(("history-tick", 0usize)).is_none(), open);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn history_preview_reserves_a_full_question_line_above_multiline_output(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use kith_protocol::message::{ContentBlock, Message};
+        let (_app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("idle", vec![], vec![]);
+        session.messages = vec![
+            Message::user_text("你再试试看"),
+            Message::assistant(vec![ContentBlock::Text {
+                text: "还是没有权限。\n\n```\n$ example\nerror: unable to create file\nmore output\nmore output\n```"
+                    .into(),
+            }]),
+            Message::user_text("下一条"),
+        ];
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.hover(("history-tick", 0usize), cx);
+            window.render_frame(cx);
+            let question = window.find("history-question").bounds();
+            let answer = window.find("history-answer").bounds();
+            let card = window.find("history-preview").bounds();
+            assert!(question.size.height >= px(20.), "question height: {:?}", question.size.height);
+            assert!(answer.top() >= question.bottom());
+            assert!(answer.size.height <= px(60.));
+            assert!(answer.bottom() <= card.bottom() - px(10.));
+        });
+    }
+
+    #[gpui::test]
+    fn history_ticks_preview_and_jump_to_the_measured_message(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use kith_protocol::message::{ContentBlock, Message};
+        let (app, cx, updates, _commands) = open(cx);
+        let mut session = snapshot("idle", vec![], vec![]);
+        for i in 0..20 {
+            session.messages.push(Message::user_text("same"));
+            session
+                .messages
+                .push(Message::assistant(vec![ContentBlock::Text { text: format!("reply {i}").repeat(i + 1) }]));
+        }
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.simulate_resize(gpui_kit::size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("history-tick", 1usize)).is_none());
+            window.hover(("history-tick", 6usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("history-preview").is_some());
+            window.click(("history-tick", 6usize), cx);
+            window.render_frame(cx);
+            let view = app.read(cx);
+            let top = window.find(("history-message", 6usize)).bounds().top() - view.chat_scroll.bounds().top();
+            assert!((top - px(16.)).abs() <= px(1.), "top: {top:?}");
+            assert!(!view.stick_bottom);
+            assert!(window.try_find("chat-jump-latest").is_some());
+            window.click("chat-jump-latest", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).stick_bottom);
         });
     }
 
@@ -580,7 +701,9 @@ mod tests {
             let jump = jump_el.bounds();
             assert!(jump_el.description().is_some());
             assert!(jump.contains(&window.find("status-line").bounds().center()));
-            assert!(jump.bottom() <= composer.top());
+            let clearance = window.find("chat-indicator-clearance").bounds();
+            assert_eq!(jump.top() - clearance.top(), gpui_kit::px(12.));
+            assert_eq!(composer.top() - jump.bottom(), gpui_kit::px(8.));
             assert_eq!(window.find("composer").bounds(), composer);
             window.click("chat-jump-latest", cx);
             window.render_frame(cx);

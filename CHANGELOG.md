@@ -13,9 +13,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Hover over a tick on the left of a conversation to preview a question and its reply. Click to jump to the question.
+- Messages sent during a turn now steer it by default. Choose Queue or Send now in Settings → General. Edit, withdraw, switch delivery mode or send pending messages immediately above the composer.
+- Fixed duplicate user messages during a turn and after reconnecting.
 - Restored the split preview icon, added a copy button for newly issued device tokens, shortened the device name placeholder and made permission tooltips more compact.
 - The sidebar switcher uses a dot-matrix wordmark for Kith Coding and an italic serif wordmark for Kith Office. Its menu opens below the button to avoid the macOS window controls.
-- Widened the standard conversation and composer to 768 px. Run status, pending requests and the jump-to-latest action now share a centered indicator above the composer, with an opaque hover surface, pointer occlusion over rows beneath it, and no duplicate tooltip when its label is shown.
+- The standard conversation and composer now have a maximum content width of 700 px. Both width modes keep 36 px of padding on each side. History ticks hide when the conversation pane is narrower than 640 px. The centered status and jump-to-latest indicator has more space above it. It blocks clicks on messages underneath and hides redundant tooltips.
 - Renamed the YOLO permission mode to Never ask (`never_ask`) across the UI, CLI, config, and API, changed the default permission mode to Auto (`auto`), and set sandbox network access to enabled by default.
 - Question and approval buttons show shortcuts as plain text. Numbered options keep their badges.
 - Permission and sandbox settings now save automatically without closing Settings. Hover over the info icon beside the default permission mode for details. Change the current session’s mode in the composer.
@@ -24,9 +27,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 悬停在对话左侧的短线上可预览提问和回复，点击可跳转到对应提问。
+- 模型工作时发送的消息默认在下一步引导当前回合，可在「设置 → 通用」改为排队或立即发送。输入框上方的待处理消息可编辑、撤回、切换类型或立即发送。
+- 修复了运行中发消息和断线重连后用户消息重复显示的问题。
 - 补上半屏预览图标。新签发的设备令牌可一键复制，输入框提示简化为「设备名称」。权限提示改用小号辅助文字，去掉空行并增加上下留白。
 - 侧栏工作区按钮和菜单分别用点阵字标显示 Kith Coding、用衬线斜体显示 Kith Office。菜单从按钮下方展开，避开 macOS 窗口控制按钮。
-- 标准模式的正文和输入框最大宽度增至 768 px。运行状态、待处理数量和「回到最新」共用输入框上方的居中浮层，悬停背景改为不透明，阻止鼠标穿透到下方条目，并在已显示文字时隐藏重复提示。
+- 标准模式的正文和输入框净宽上限为 700px，标准和全宽模式左右各留 36px。对话区窄于 640px 时隐藏历史导航。运行状态、待处理数量和「回到最新」共用输入框上方的居中浮层。浮层上方增加留白，点击不会穿透到下方条目，已有文字时隐藏重复提示。
 - 将 YOLO 权限模式统一改名为「从不询问」（`Never ask` / `never_ask`），覆盖界面、CLI、配置与接口；默认权限模式改为自动（`auto`），沙盒网络默认允许（`enabled`）。
 - 提问和审批卡片的操作按钮用纯文字显示快捷键，选项序号保留方框。
 - 默认权限和沙箱设置自动保存，设置窗口保持打开。将鼠标移到默认权限旁的提示图标可查看三种模式的说明。当前会话的权限在输入框旁切换。

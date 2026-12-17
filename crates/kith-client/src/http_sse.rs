@@ -11,7 +11,7 @@ use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
-use kith_protocol::command::ClientCommand;
+use kith_protocol::command::{BusyMode, ClientCommand, QueueAction, QueuedMessage};
 use kith_protocol::context::SessionContext;
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
@@ -517,6 +517,49 @@ impl HttpSseTransport {
             .map_err(|e| ClientError::Transport(e.to_string()))?;
         let resp = Self::check_response(resp).await?;
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn send_with_mode(
+        &self,
+        session: &SessionId,
+        text: String,
+        mode: BusyMode,
+    ) -> Result<SendResult, ClientError> {
+        let path = format!("/v1/sessions/{session}/messages");
+        let body = json!({"text":text,"busy_mode":mode});
+        let resp = self
+            .with_auth(self.client.post(self.url(&path)))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn list_queued(&self, session: &SessionId) -> Result<Vec<QueuedMessage>, ClientError> {
+        let path = format!("/v1/sessions/{session}/queue");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn update_queued(
+        &self,
+        session: &SessionId,
+        row: i64,
+        action: QueueAction,
+    ) -> Result<Vec<QueuedMessage>, ClientError> {
+        let path = format!("/v1/sessions/{session}/queue/{row}");
+        let resp = self
+            .with_auth(self.client.patch(self.url(&path)))
+            .json(&action)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
     pub async fn send_message(&self, session: &SessionId, text: impl Into<String>) -> Result<SendResult, ClientError> {

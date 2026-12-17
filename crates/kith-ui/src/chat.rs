@@ -6,7 +6,7 @@ use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffMode;
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -16,6 +16,7 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_protocol::command::{QueueAction, QueuedKind};
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::owner::PreviewLayout;
@@ -143,7 +144,7 @@ impl AppView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(self.render_conversation(window, cx))
+            .child(self.render_conversation(cx))
             .child(self.render_composer(window, cx))
     }
 
@@ -374,7 +375,7 @@ impl AppView {
         Some(card.into_any_element())
     }
 
-    fn render_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let rows: Vec<(Role, String, String, Vec<ToolCallId>)> = self
@@ -404,11 +405,9 @@ impl AppView {
             .collect();
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
-        let outgoing = self.outgoing.clone();
         let show_draft = !self.transcript.draft.is_empty();
         let notice = self.transcript.notice.clone();
-        let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
-        let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
+        let side = tokens::CONVERSATION_PAD_X;
         let mut column = v_flex()
             .id("conversation-column")
             .test_support()
@@ -423,6 +422,7 @@ impl AppView {
             column = column.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto().px(px(side));
         }
 
+        let mut history = Vec::new();
         for (index, (role, thought, text, calls)) in rows.into_iter().enumerate() {
             if !thought.trim().is_empty() {
                 let secs = self.thinking_secs.get(&index).copied();
@@ -432,8 +432,18 @@ impl AppView {
             }
             if !text.is_empty() {
                 column = match role {
-                    Role::User => column
-                        .child(div().w_full().py(px(tokens::RHYTHM_S)).child(user_message(&text, false, &theme, &kit))),
+                    Role::User => {
+                        let bubble = div().w_full().py(px(tokens::RHYTHM_S)).child(
+                            div()
+                                .id(("history-message", index))
+                                .test_support()
+                                .w_full()
+                                .child(user_message(&text, &theme, &kit)),
+                        );
+                        let row = self.history.anchor(history.len(), self.chat_scroll.clone(), bubble);
+                        history.push(index);
+                        column.child(row)
+                    }
                     Role::Assistant => column.child(div().w_full().min_w_0().child(reply_text(
                         format!("msg-{index}"),
                         text,
@@ -473,10 +483,6 @@ impl AppView {
                 column = column.child(div().w_full().pt(px(tokens::RHYTHM_S)).child(card));
             }
         }
-        for text in outgoing {
-            column =
-                column.child(div().w_full().py(px(tokens::RHYTHM_S)).child(user_message(&text, true, &theme, &kit)));
-        }
         if !self.transcript.thinking.trim().is_empty() {
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
@@ -505,7 +511,7 @@ impl AppView {
         }
 
         if self.transcript.messages.is_empty()
-            && self.outgoing.is_empty()
+            && self.queued.is_empty()
             && !show_draft
             && self.transcript.notice.is_empty()
             && self.transcript.prompts.is_empty()
@@ -552,16 +558,39 @@ impl AppView {
                 .size_full()
                 .overflow_y_scroll()
                 .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
-                    if this.stick_bottom {
-                        this.stick_bottom = false;
-                        cx.notify();
-                    }
+                    this.stick_bottom = false;
+                    cx.notify();
                 }))
                 .child(column),
         );
+        let rail = self.render_history(&history, cx);
+        if history.len() >= 2 {
+            let visible = rail.is_some();
+            // The scroll handle reports the preceding layout until prepaint.
+            root = root.on_children_prepainted(move |bounds, window, cx| {
+                if let Some(pane) = bounds.first()
+                    && (pane.size.width >= px(tokens::HISTORY_MIN_WIDTH)) != visible
+                {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            });
+        }
+        root = root.children(rail);
         if let Some(indicator) = self.render_chat_indicator(scrolled_up, cx) {
             root = root.child(
-                h_flex().absolute().left_0().w_full().justify_center().bottom(px(tokens::SPACE_2)).child(indicator),
+                h_flex().absolute().left_0().w_full().justify_center().bottom_0().child(
+                    div()
+                        .id("chat-indicator-clearance")
+                        .test_support()
+                        .max_w_full()
+                        .pt(px(tokens::SPACE_3))
+                        .px(px(tokens::SPACE_2))
+                        .pb(px(tokens::SPACE_2))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .bg(theme.background)
+                        .block_mouse_except_scroll()
+                        .child(indicator),
+                ),
             );
         }
         root
@@ -773,7 +802,7 @@ impl AppView {
 
     fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.run_status.is_running();
-        if running {
+        if running && self.composer.read(cx).value().trim().is_empty() {
             let id = self.current.clone();
             Button::new("stop")
                 .danger()
@@ -805,11 +834,125 @@ impl AppView {
         }
     }
 
+    fn queue_action(&mut self, row: i64, action: QueueAction, cx: &mut Context<Self>) {
+        let Some(id) = self.current.clone() else { return };
+        if self.cmd_tx.unbounded_send(super::live::UiCmd::Queue(id, row, action)).is_err() {
+            self.link = t("settings-link-closed").to_string();
+        } else if self.queue_editor.as_ref().is_some_and(|(key, _)| *key == row) {
+            self.queue_editor = None;
+        }
+        cx.notify();
+    }
+
+    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.queued.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut rows = v_flex().w_full().min_w_0();
+        for msg in &self.queued {
+            let id = msg.id;
+            let key = id as usize;
+            let (label, hint, target) = match msg.kind {
+                QueuedKind::Steer => ("queue-steer", "queue-to-follow", QueuedKind::FollowUp),
+                QueuedKind::FollowUp => ("queue-follow", "queue-to-steer", QueuedKind::Steer),
+            };
+            let mut row = h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .py(px(3.))
+                .text_ui_small()
+                .child(Button::new(("queue-kind", key)).small().ghost().label(t(label)).tooltip(t(hint)).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.queue_action(id, QueueAction::SetKind { kind: target }, cx);
+                    }),
+                ));
+            if let Some((_, editor)) = self.queue_editor.as_ref().filter(|(row, _)| *row == id) {
+                let input = editor.clone();
+                row = row
+                    .child(div().flex_1().min_w_0().child(Textarea::new(editor).max_h(px(100.))))
+                    .child(
+                        Button::new(("queue-save", key))
+                            .small()
+                            .primary()
+                            .icon(IconName::Check)
+                            .tooltip(t("queue-save"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let text = input.read(cx).value().trim().to_string();
+                                if !text.is_empty() {
+                                    this.queue_action(id, QueueAction::Edit { text }, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(("queue-cancel", key))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip(t("queue-cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.queue_editor = None;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                row = row
+                    .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(msg.text.clone()))
+                    .child(Button::new(("queue-edit", key)).small().ghost().label(t("queue-edit")).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let Some(message) = this.queued.iter().find(|m| m.id == id) else { return };
+                            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
+                            input.update(cx, |state, cx| state.set_value(&message.text, window, cx));
+                            input.focus_handle(cx).focus(window, cx);
+                            this.queue_editor = Some((id, input));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        Button::new(("queue-now", key))
+                            .small()
+                            .ghost()
+                            .icon(IconName::ArrowUp)
+                            .tooltip(t("queue-now-hint"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::SendNow, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(("queue-withdraw", key))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip(t("queue-withdraw"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::Withdraw, cx)),
+                            ),
+                    );
+            }
+            rows = rows.child(row);
+        }
+        Some(
+            div()
+                .id("pending-messages")
+                .w_full()
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .mb(px(tokens::SPACE_1))
+                .px(px(tokens::SPACE_1))
+                .rounded(px(tokens::USER_BUBBLE_RADIUS))
+                .bg(theme.kit().layer_01)
+                .child(rows)
+                .into_any_element(),
+        )
+    }
+
     fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let narrow = self.split_preview() || window.viewport_size().width < px(tokens::CONVERSATION_NARROW_BREAKPOINT);
-        let side = if narrow { tokens::CONVERSATION_PAD_X_NARROW } else { tokens::CONVERSATION_PAD_X };
+        let side = tokens::CONVERSATION_PAD_X;
         let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
@@ -876,6 +1019,7 @@ impl AppView {
                     cx.notify();
                 }
             }))
+            .children(self.render_queue(cx))
             .child(input);
         if !self.conversation_full() {
             frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
@@ -1133,7 +1277,7 @@ fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> Text
     TextView::markdown(SharedString::from(id), text).text_body().text_color(theme.foreground).style(reply_style(kit))
 }
 
-fn user_message(text: &str, sending: bool, theme: &Theme, kit: &KithTokens) -> impl IntoElement {
+fn user_message(text: &str, theme: &Theme, kit: &KithTokens) -> impl IntoElement {
     h_flex().w_full().justify_end().child(
         div()
             .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
@@ -1142,7 +1286,7 @@ fn user_message(text: &str, sending: bool, theme: &Theme, kit: &KithTokens) -> i
             .rounded(px(tokens::USER_BUBBLE_RADIUS))
             .text_bubble()
             .text_color(theme.foreground)
-            .bg(if sending { kit.layer_01 } else { kit.layer_02 })
+            .bg(kit.layer_02)
             .child(text.to_string()),
     )
 }
@@ -1220,6 +1364,72 @@ mod tests {
     use kith_client::{SessionSnapshot, SessionSummary};
     use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
     use kith_protocol::message::{ContentBlock, Message, Role};
+
+    #[gpui::test]
+    fn pending_messages_use_row_ids_and_leave_the_composer_draft_alone(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let id = SessionId::new("queued");
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.current = Some(id.clone());
+                view.run_status = crate::run_status::RunStatus::from_status("running");
+                view.send_text("same".into(), cx);
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::Steer))));
+                view.owner_config.busy_mode = BusyMode::FollowUp;
+                view.send_text("same".into(), cx);
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::FollowUp))));
+                view.owner_config.busy_mode = BusyMode::SendNow;
+                view.send_text("urgent".into(), cx);
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, BusyMode::SendNow))));
+                view.composer.update(cx, |state, cx| state.set_value("draft", window, cx));
+                view.apply_update(
+                    0,
+                    UiUpdate::Queue(
+                        id.clone(),
+                        vec![
+                            QueuedMessage { id: 4, text: "same".into(), kind: QueuedKind::Steer },
+                            QueuedMessage { id: 5, text: "same".into(), kind: QueuedKind::FollowUp },
+                        ],
+                    ),
+                    window,
+                    cx,
+                );
+                assert!(view.transcript.messages.is_empty());
+            });
+            window.render_frame(cx);
+            window.click(("queue-edit", 5usize), cx);
+            window.render_frame(cx);
+            let (_, editor) = app.read(cx).queue_editor.clone().unwrap();
+            editor.update(cx, |input, cx| input.set_value("changed", window, cx));
+            window.render_frame(cx);
+            window.click(("queue-save", 5usize), cx);
+            assert!(
+                matches!(commands.try_recv(), Ok(UiCmd::Queue(_, 5, QueueAction::Edit { text })) if text == "changed")
+            );
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), "draft");
+            window.render_frame(cx);
+            window.click(("queue-kind", 4usize), cx);
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(UiCmd::Queue(_, 4, QueueAction::SetKind { kind: QueuedKind::FollowUp }))
+            ));
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Queue(id, vec![]), window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find(("queue-edit", 5usize)).is_none());
+        });
+    }
 
     #[gpui::test]
     fn every_tool_call_renders_as_a_row_in_the_conversation(cx: &mut TestAppContext) {

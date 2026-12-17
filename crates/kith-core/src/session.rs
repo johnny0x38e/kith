@@ -199,12 +199,7 @@ pub trait SessionStore: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuedMessage {
-    pub id: i64,
-    pub kind: QueuedKind,
-    pub text: String,
-}
+pub use kith_protocol::command::QueuedMessage;
 
 /// Persistent per-session input queues for `steer` (drain all) and `follow_up` (one per turn) (L4).
 #[async_trait]

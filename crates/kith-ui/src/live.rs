@@ -11,6 +11,7 @@ use kith_client::MemoryUpdate;
 use kith_client::{ClientError, CreatedSession, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
+use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::files::{Browse, Contents};
@@ -31,7 +32,8 @@ const STATUS_POLL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
     Browse(Browse, Option<ToolCallId>),
-    Send(SessionId, String),
+    Send(SessionId, String, BusyMode),
+    Queue(SessionId, i64, QueueAction),
     Interrupt {
         id: SessionId,
     },
@@ -179,6 +181,7 @@ pub(super) enum UiUpdate {
     Extensions(SessionExtensions),
     Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
+    Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -262,6 +265,15 @@ async fn publish_memories(client: &HttpSseTransport, session: &SessionId, out: &
     Ok(())
 }
 
+async fn publish_queue(client: &HttpSseTransport, id: &SessionId, out: &LinkOut) {
+    match client.list_queued(id).await {
+        Ok(rows) => out.send(UiUpdate::Queue(id.clone(), rows)),
+        Err(err) => {
+            out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+        }
+    }
+}
+
 async fn publish_extensions(client: &HttpSseTransport, session: &SessionId, out: &LinkOut) {
     if let Ok(ext) = client.list_extensions(session).await {
         out.send(UiUpdate::Extensions(ext));
@@ -338,6 +350,7 @@ async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkO
         Ok(snap) => {
             let seq = snap.last_event_seq;
             out.send(UiUpdate::Snapshot(snap));
+            publish_queue(client, id, out).await;
             publish_extensions(client, id, out).await;
             Some(seq)
         }
@@ -458,11 +471,25 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::Send(id, text) => {
-            if let Err(err) = client.send_message(&id, text).await {
+        UiCmd::Queue(id, row, action) => {
+            match client.update_queued(&id, row, action).await {
+                Ok(rows) => {
+                    out.send(UiUpdate::Queue(id, rows));
+                    out.send(UiUpdate::Link(String::new()));
+                }
+                Err(err) => {
+                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    publish_queue(client, &id, out).await;
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Send(id, text, mode) => {
+            if let Err(err) = client.send_with_mode(&id, text, mode).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             } else {
                 out.send(UiUpdate::Link(String::new()));
+                publish_queue(client, &id, out).await;
             }
             CmdEffect::Stay
         }
@@ -881,6 +908,7 @@ async fn follow(
                     }
                 }
                 _ = status_tick.tick() => {
+                    publish_queue(client, &subscribed, out).await;
                     if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
                         out.send(UiUpdate::Sessions(sessions));
                     }
@@ -890,6 +918,11 @@ async fn follow(
                         Some(Ok(env)) => {
                             if env.seq > 0 {
                                 after = env.seq;
+                            }
+                            if let kith_protocol::event::AgentEvent::ItemCompleted {
+                                item: kith_protocol::event::ItemDone::Message { message, .. }, ..
+                            } = &env.event && message.role == kith_protocol::message::Role::User && !message.text().is_empty() {
+                                publish_queue(client, &subscribed, out).await;
                             }
                             out.send(UiUpdate::Event(env));
                         }

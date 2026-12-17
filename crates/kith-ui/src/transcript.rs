@@ -201,8 +201,8 @@ impl Transcript {
                 }
             }
             AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. } => {
-                self.push_message(message);
                 if !self.entries.iter().any(|existing| &existing.id == entry) {
+                    self.push_message(message);
                     let kind = match message.role {
                         Role::User => "user",
                         Role::Assistant => "assistant",
@@ -325,13 +325,6 @@ impl Transcript {
             self.draft.clear();
             self.thinking.clear();
         }
-    }
-}
-
-/// The view shows a typed line immediately. Drop it when the server echoes that same user text.
-pub(super) fn take_outgoing(outgoing: &mut Vec<String>, message: &Message) {
-    if message.role == Role::User && outgoing.first().is_some_and(|text| text == &message.text()) {
-        outgoing.remove(0);
     }
 }
 
@@ -492,12 +485,18 @@ mod tests {
     }
 
     #[test]
-    fn echoed_user_text_drops_only_the_matching_outgoing_line() {
-        let mut outgoing = vec!["hi".into(), "hi".into()];
-        take_outgoing(&mut outgoing, &Message::user_text("hi"));
-        assert_eq!(outgoing, vec!["hi".to_string()]);
-        take_outgoing(&mut outgoing, &assistant("hi"));
-        assert_eq!(outgoing, vec!["hi".to_string()]);
+    fn repeated_text_with_distinct_entries_is_preserved() {
+        let mut transcript = Transcript::default();
+        for (seq, id) in [(1, "a"), (2, "b"), (3, "a")] {
+            transcript.apply_event(&env(
+                seq,
+                AgentEvent::ItemCompleted {
+                    item_id: ItemId::new(id),
+                    item: ItemDone::Message { entry: EntryId::new(id), message: Message::user_text("same") },
+                },
+            ));
+        }
+        assert_eq!(transcript.messages.len(), 2);
     }
 
     #[test]
@@ -687,6 +686,7 @@ mod tests {
                 item: ItemDone::Message { entry: EntryId::new("e2"), message: assistant("hello back") },
             },
         ));
+        assert_eq!(transcript.messages.len(), 2);
         assert_eq!(transcript.entries.len(), 2);
         assert_eq!(transcript.entries[1].id, EntryId::new("e2"));
         assert_eq!(transcript.entries[1].kind, "assistant");

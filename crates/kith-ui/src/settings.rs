@@ -568,6 +568,22 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        use kith_protocol::command::BusyMode;
+        let modes =
+            [(BusyMode::Steer, "queue-steer"), (BusyMode::FollowUp, "queue-follow"), (BusyMode::SendNow, "queue-now")]
+                .into_iter()
+                .map(|(mode, key)| {
+                    choice(
+                        t(key),
+                        self.owner_config.busy_mode == mode,
+                        cx.listener(move |this, _, _, cx| {
+                            this.owner_config.busy_mode = mode;
+                            this.save_owner_config(false, cx);
+                            cx.notify();
+                        }),
+                    )
+                })
+                .collect();
         let saved_locale = self.owner_config.locale.clone();
         let languages = vec![
             choice(
@@ -717,74 +733,87 @@ impl AppView {
             )
         })
         .collect();
-        let cards = vec![settings_card(
-            theme,
-            kit,
-            t("settings-appearance"),
-            vec![
-                settings_row(
+        let cards = vec![
+            settings_card(
+                theme,
+                kit,
+                t("settings-appearance"),
+                vec![
+                    settings_row(
+                        theme,
+                        t("settings-language"),
+                        None,
+                        settings_segmented_control("setting-language", kit, languages),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-color"),
+                        None,
+                        settings_segmented_control("setting-color", kit, colors),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-accent-color"),
+                        Some(t("settings-accent-color-hint")),
+                        self.accent_picker(theme, cx),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-editor-theme"),
+                        Some(t("settings-editor-theme-hint")),
+                        settings_choice_button("setting-editor-theme", editor_label, editor_themes),
+                    ),
+                    settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
+                    settings_row(
+                        theme,
+                        t("settings-ui-size"),
+                        Some(t("settings-ui-size-hint")),
+                        self.size_control(false, cx),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-code-size"),
+                        Some(t("settings-code-size-hint")),
+                        self.size_control(true, cx),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-preview-layout"),
+                        Some(t("settings-preview-hint")),
+                        settings_segmented_control("setting-preview", kit, layouts),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-conversation-width"),
+                        Some(t("settings-conversation-width-hint")),
+                        settings_segmented_control("setting-width", kit, widths),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-thinking"),
+                        None,
+                        settings_choice_button("setting-thinking", thinking_label, thinkings),
+                    ),
+                    settings_row(
+                        theme,
+                        t("settings-diff-changes"),
+                        Some(t("settings-diff-changes-hint")),
+                        settings_segmented_control("setting-diff-changes", kit, diff_styles),
+                    ),
+                ],
+            ),
+            settings_card(
+                theme,
+                kit,
+                t("settings-tab-general"),
+                vec![settings_row(
                     theme,
-                    t("settings-language"),
-                    None,
-                    settings_segmented_control("setting-language", kit, languages),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-color"),
-                    None,
-                    settings_segmented_control("setting-color", kit, colors),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-accent-color"),
-                    Some(t("settings-accent-color-hint")),
-                    self.accent_picker(theme, cx),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-editor-theme"),
-                    Some(t("settings-editor-theme-hint")),
-                    settings_choice_button("setting-editor-theme", editor_label, editor_themes),
-                ),
-                settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
-                settings_row(
-                    theme,
-                    t("settings-ui-size"),
-                    Some(t("settings-ui-size-hint")),
-                    self.size_control(false, cx),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-code-size"),
-                    Some(t("settings-code-size-hint")),
-                    self.size_control(true, cx),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-preview-layout"),
-                    Some(t("settings-preview-hint")),
-                    settings_segmented_control("setting-preview", kit, layouts),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-conversation-width"),
-                    Some(t("settings-conversation-width-hint")),
-                    settings_segmented_control("setting-width", kit, widths),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-thinking"),
-                    None,
-                    settings_choice_button("setting-thinking", thinking_label, thinkings),
-                ),
-                settings_row(
-                    theme,
-                    t("settings-diff-changes"),
-                    Some(t("settings-diff-changes-hint")),
-                    settings_segmented_control("setting-diff-changes", kit, diff_styles),
-                ),
-            ],
-        )];
+                    t("settings-busy-mode"),
+                    Some(t("settings-busy-mode-hint")),
+                    settings_segmented_control("setting-busy-mode", kit, modes),
+                )],
+            ),
+        ];
         #[cfg(target_family = "wasm")]
         let cards = {
             let mut cards = cards;

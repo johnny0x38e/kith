@@ -25,6 +25,8 @@ mod diff;
 mod drawer;
 mod file_tree;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod history;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod i18n;
 #[cfg(feature = "gpui")]
 mod live;

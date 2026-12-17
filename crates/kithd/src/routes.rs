@@ -89,6 +89,7 @@ pub struct CreateSessionResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub text: String,
+    pub busy_mode: Option<kith_protocol::command::BusyMode>,
 }
 
 /// Response body for `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer` (`202 Accepted`).
@@ -409,6 +410,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/messages", post(send_message))
+        .route("/v1/sessions/{id}/queue", get(list_queued))
+        .route("/v1/sessions/{id}/queue/{row}", patch(update_queued))
         .route("/v1/sessions/{id}/events", get(session_events))
         .route("/v1/sessions/{id}/steer", post(steer_session))
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
@@ -898,8 +901,28 @@ async fn send_message(
         return Err(ApiError::BadRequest("message text must not be empty".into()));
     }
     let session_id = SessionId::new(id);
-    let status = state.sessions.send_message(&session_id, req.text).await?;
+    let status = state
+        .sessions
+        .send_with_mode(&session_id, req.text, req.busy_mode.unwrap_or(kith_protocol::command::BusyMode::FollowUp))
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(SendMessageResponse { session_id, status })))
+}
+
+async fn list_queued(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<kith_protocol::command::QueuedMessage>>, ApiError> {
+    Ok(Json(state.sessions.list_queued(&SessionId::new(id)).await?))
+}
+
+async fn update_queued(
+    State(state): State<AppState>,
+    Path((id, row)): Path<(String, i64)>,
+    Json(action): Json<kith_protocol::command::QueueAction>,
+) -> Result<Json<Vec<kith_protocol::command::QueuedMessage>>, ApiError> {
+    let id = SessionId::new(id);
+    state.sessions.update_queued(&id, row, action).await?;
+    Ok(Json(state.sessions.list_queued(&id).await?))
 }
 
 async fn steer_session(

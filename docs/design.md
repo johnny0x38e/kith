@@ -184,11 +184,12 @@ components:
         row-gap: 3px
         row-radius: "{rounded.row}"
     conversation:
-        standard-width: 816px
-        standard-content-width: 768px
-        full-width-padding-x: 24px
-        full-width-padding-x-narrow: 16px
-        narrow-breakpoint: 768px
+        standard-width: 772px
+        standard-content-width: 700px
+        padding-x: 36px
+        history-min-width: 640px
+        bottom-padding: 60px
+        indicator-padding-top: 12px
         user-bubble-max: 570.5px
     tool-row:
         height: 28px
@@ -237,7 +238,7 @@ Kith 的客户端分桌面端（macOS / Windows / Linux）和 Web（GPUI WASM）
 - 中性灰为主，蓝色只作强调色；表面靠 `layer-01` 到 `layer-04` 分层，边框用半透明黑或白。
 - 界面文字以 13px 为主，正文 14px；层级主要靠字重和颜色区分。
 - 控件紧凑：侧栏行、工具调用行、输入框工具栏按钮都是 28px 高。
-- 会话内容默认居中，正文宽 768px，两侧各留 24px 内边距（K-204 由 696px 加宽）；可切换为全宽。
+- 会话内容默认居中，可切换为全宽。正文与输入框左右对齐。
 
 Paseo 只补 OpenCode 没有写成规则的部分（见「Components」末尾）。不采用 Paseo 的颜色、圆角或字体。
 
@@ -372,8 +373,9 @@ OpenCode：
 目标：
 
 - 会话列宽分两档，做成用户设置「对话宽度」，默认「标准」：
-    - 标准：正文宽 768，两侧各留 24 内边距，居中（K-204 由 OpenCode 默认的正文 696 加宽）。
-    - 全宽：会话列占满中间区域的可用宽度，两侧各留 24 内边距（即 OpenCode `sides()` 的合计 48 的一半，`OC:crates/opencode-ui/src/style.rs`）；窄窗口（小于 768）时两侧各留 16（合计 32 的一半，同文件）。输入框与会话列同宽，仍比正文两侧各宽 12（`DOCK_SIDE`）。
+    - 标准模式下正文和输入框居中，净宽上限 700px，含左右内边距的列宽上限 772px。
+    - 全宽模式取消宽度上限。两种模式左右各留 36px，窄窗口和半屏预览也保留此间距。
+    - 对话区宽度达到 640px、且有至少两条用户消息时显示历史导航。短线距对话区左边缘 8px，默认长 7px，当前位置长 14px，悬停时最长 22px。导航显隐不改变正文宽度。
     - OpenCode 的 Focused 488 / Wide 1000 两档 Kith 不采用。
 - 行间距按 16 / 20 / 32 三档，不再统一用 `gap_6`。
 - 用户气泡按 OpenCode 的底色、内边距、圆角和最大宽。
@@ -396,6 +398,7 @@ OpenCode：
 - 去掉输入框顶部的推理强度按钮行和内联模型列表。
 - 单行时，输入区放在附件按钮和模型按钮之间。多行或空间不足时，输入区独占一行，工具栏放在下方。
 - 模型按钮打开可搜索的对话框或弹层，按提供方分组；推理强度按钮打开菜单。
+- 「回到最新」与运行状态共用输入框上方的居中浮层。浮层在按钮上方留白 12px，下方留白 8px，不改变输入框位置。会话正文末尾留 60px。
 - 输入框圆角 18，填充用 composer_fill，描边 border-base，聚焦时 border-focus，保留轻阴影。
 
 ### 主标签栏与右侧面板

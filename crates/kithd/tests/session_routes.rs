@@ -358,6 +358,58 @@ async fn interrupt_cancels_waiting_approval() {
 }
 
 #[tokio::test]
+async fn manage_pending_messages_by_id_while_waiting_for_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("tc-1", "write", json!({"path": tmp.path().join("file"), "content":"x"})),
+        FakeOutcome::text("urgent reply"),
+        FakeOutcome::text("later reply"),
+    ]));
+    let env = RouteTestEnv::new(provider);
+    let app = env.app();
+    let create = || send_json(&app, Method::POST, "/v1/sessions", Some(json!({"permission_mode":"ask"})), None);
+    let created: CreateSessionResponse = serde_json::from_value(create().await.1).unwrap();
+    let other: CreateSessionResponse = serde_json::from_value(create().await.1).unwrap();
+    let messages = format!("/v1/sessions/{}/messages", created.id);
+    let queue = format!("/v1/sessions/{}/queue", created.id);
+    send_json(&app, Method::POST, &messages, Some(json!({"text":"start", "busy_mode":"steer"})), None).await;
+    wait_for_pending_permission(&app, created.id.as_str(), None).await;
+    for mode in ["steer", "follow_up", "steer"] {
+        let (_, body) =
+            send_json(&app, Method::POST, &messages, Some(json!({"text":"same", "busy_mode":mode})), None).await;
+        assert_eq!(body["status"], "queued");
+    }
+    let (_, rows) = send_json(&app, Method::GET, &queue, None, None).await;
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows[0]["kind"], "steer");
+    assert_eq!(rows[1]["kind"], "follow_up");
+    let first = format!("{queue}/{}", rows[0]["id"]);
+    let second = format!("{queue}/{}", rows[1]["id"]);
+    let third = format!("{queue}/{}", rows[2]["id"]);
+    let foreign = format!("/v1/sessions/{}/queue/{}", other.id, rows[0]["id"]);
+    let withdraw = json!({"action":"withdraw"});
+    assert_eq!(send_json(&app, Method::PATCH, &foreign, Some(withdraw.clone()), None).await.0, StatusCode::NOT_FOUND);
+    let edit = json!({"action":"edit", "text":"  "});
+    assert_eq!(send_json(&app, Method::PATCH, &first, Some(edit), None).await.0, StatusCode::BAD_REQUEST);
+    let edit = json!({"action":"edit", "text":"later"});
+    let (_, rows) = send_json(&app, Method::PATCH, &first, Some(edit), None).await;
+    assert_eq!(rows[0]["text"], "later");
+    let change = json!({"action":"set_kind","kind":"follow_up"});
+    let (_, rows) = send_json(&app, Method::PATCH, &first, Some(change), None).await;
+    assert_eq!(rows[0]["kind"], "follow_up");
+    let (_, rows) = send_json(&app, Method::PATCH, &third, Some(withdraw), None).await;
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    let now = json!({"action":"send_now"});
+    assert_eq!(send_json(&app, Method::PATCH, &third, Some(now.clone()), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send_json(&app, Method::PATCH, &second, Some(now), None).await.0, StatusCode::OK);
+    env.sessions.wait_idle(&created.id).await;
+    assert_eq!(send_json(&app, Method::GET, &queue, None, None).await.1, json!([]));
+    let snap = env.sessions.snapshot(&created.id).await.unwrap();
+    let texts: Vec<_> = snap.messages.iter().map(|m| m.text()).filter(|t| t == "later" || t == "same").collect();
+    assert_eq!(texts, ["same", "later"]);
+}
+
+#[tokio::test]
 async fn steer_and_send_now_via_http() {
     let tmp_out = tempfile::tempdir().unwrap();
     let target = tmp_out.path().join("steered.txt");

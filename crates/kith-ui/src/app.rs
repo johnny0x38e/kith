@@ -4,7 +4,7 @@ use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::question::QuestionForm;
-use super::transcript::{self, Transcript};
+use super::transcript::Transcript;
 use crate::theme::tokens;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
@@ -61,6 +61,7 @@ pub struct AppView {
     pub(super) file_tree_scroll: UniformListScrollHandle,
     pub(super) composer: Entity<TextareaState>,
     pub(super) chat_scroll: ScrollHandle,
+    pub(super) history: super::history::History,
     pub(super) preview_scroll: ScrollHandle,
     pub(super) drawer_scroll: ScrollHandle,
     /// Follow the latest output while the user has not scrolled away.
@@ -100,8 +101,8 @@ pub struct AppView {
     pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
     /// Read-only file previews by absolute path, kept while their tabs may reopen.
     pub(super) file_previews: HashMap<PathBuf, Entity<gpui_kit::component::input::EditorState>>,
-    /// Lines typed locally, removed when kithd echoes the same user text.
-    pub(super) outgoing: Vec<String>,
+    pub(super) queued: Vec<kith_protocol::command::QueuedMessage>,
+    pub(super) queue_editor: Option<(i64, Entity<TextareaState>)>,
     pub(super) live: Entity<TextViewState>,
     /// The approval card that takes input now; other open cards wait their turn (K-173).
     pub(super) approval: Option<Entity<ApprovalForm>>,
@@ -223,6 +224,7 @@ impl AppView {
             file_tree_scroll: UniformListScrollHandle::default(),
             composer,
             chat_scroll: ScrollHandle::new(),
+            history: Default::default(),
             preview_scroll: ScrollHandle::new(),
             drawer_scroll: ScrollHandle::new(),
             stick_bottom: true,
@@ -256,7 +258,8 @@ impl AppView {
             tool_diffs: HashMap::new(),
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
-            outgoing: Vec::new(),
+            queued: Vec::new(),
+            queue_editor: None,
             live,
             approval: None,
             question: None,
@@ -544,7 +547,9 @@ impl AppView {
     fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.transcript = Transcript::default();
         self.tool_diffs.clear();
-        self.outgoing.clear();
+        self.history = Default::default();
+        self.queued.clear();
+        self.queue_editor = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.resolved_prompts_open.clear();
         self.stick_bottom = true;
@@ -708,8 +713,9 @@ impl AppView {
         if text.trim().is_empty() {
             return;
         }
-        self.outgoing.push(text.clone());
-        let _ = self.cmd_tx.unbounded_send(UiCmd::Send(id, text));
+        if self.cmd_tx.unbounded_send(UiCmd::Send(id, text, self.owner_config.busy_mode)).is_err() {
+            self.link = t("settings-link-closed").to_string();
+        }
         self.stick_bottom = true;
         self.scroll_to_bottom = true;
         cx.notify();
@@ -1021,6 +1027,17 @@ impl AppView {
                 }
                 self.sync_file_tree_from_session();
             }
+            UiUpdate::Queue(id, rows) => {
+                if self.current.as_ref() != Some(&id) || self.queued == rows {
+                    return;
+                }
+                if self.queue_editor.as_ref().is_some_and(|(row, _)| !rows.iter().any(|m| m.id == *row)) {
+                    self.queue_editor = None;
+                }
+                self.queued = rows;
+                cx.notify();
+                return;
+            }
             UiUpdate::Snapshot(snap) => {
                 if snap.work_mode != self.workspace || (self.initialized && self.current.as_ref() != Some(&snap.id)) {
                     return;
@@ -1037,7 +1054,9 @@ impl AppView {
                 self.current_usage = snap.usage.clone();
                 self.current_project_usage = snap.project_usage.clone();
                 self.set_file_tree_cwd(snap.cwd.as_deref());
-                self.outgoing.clear();
+                self.history = Default::default();
+                self.queued.clear();
+                self.queue_editor = None;
                 self.tool_diffs.clear();
                 self.transcript.apply_snapshot(&snap);
                 #[cfg(feature = "gpui")]
@@ -1063,13 +1082,6 @@ impl AppView {
                     && let Some(row) = self.sessions.iter_mut().find(|row| row.id == env.session_id)
                 {
                     row.title = Some(title.clone());
-                }
-                if let kith_protocol::event::AgentEvent::ItemCompleted {
-                    item: kith_protocol::event::ItemDone::Message { message, .. },
-                    ..
-                } = &env.event
-                {
-                    transcript::take_outgoing(&mut self.outgoing, message);
                 }
                 self.transcript.apply_event(&env);
                 self.run_status.apply(&env.event);

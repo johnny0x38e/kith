@@ -23,7 +23,7 @@ use kith_plugin_api::manifest::PluginLoad;
 use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
-use kith_protocol::command::QueuedKind;
+use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
 use kith_protocol::context::{
     ContextPlugin, ContextSegment, ContextTokens, ContextTool, SessionContext, approx_tokens,
 };
@@ -276,6 +276,14 @@ struct RunControl {
     running: bool,
     status: SessionStatus,
     active_cancel: Option<CancellationToken>,
+}
+
+// Signal on the store thread before the next queue read can consume the promoted row.
+fn cancel_active(control: &Mutex<RunControl>) {
+    let ctrl = control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(cancel) = &ctrl.active_cancel {
+        cancel.cancel();
+    }
 }
 
 impl RunControl {
@@ -1294,6 +1302,15 @@ impl SessionManager {
     /// Submit a user message. Starts a background turn immediately when the session is idle, or
     /// persists it in the follow-up queue when a turn is already running (L4).
     pub async fn send_message(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
+        self.send_with_mode(session_id, text, BusyMode::FollowUp).await
+    }
+
+    pub async fn send_with_mode(
+        &self,
+        session_id: &SessionId,
+        text: String,
+        mode: BusyMode,
+    ) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         self.maybe_generate_title(&live, &text).await;
         let text = self.expand_user_prompt(&live, text).await;
@@ -1313,83 +1330,96 @@ impl SessionManager {
             return Ok(SendDisposition::Started);
         }
 
-        let sid = session_id.clone();
-        let text_q = text;
-        let now = now_ms();
-        self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::FollowUp, &text_q, now).map(|_| ())).await?;
-
-        // Re-check in case the previous runner finished while we were enqueueing.
-        let started_after_enqueue = {
-            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !ctrl.running {
-                ctrl.running = true;
-                ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
-                true
-            } else {
-                false
-            }
-        };
-        if started_after_enqueue {
-            spawn_turn_runner(live, None);
-            return Ok(SendDisposition::Started);
-        }
-        Ok(SendDisposition::Queued)
+        self.enqueue(live, text, mode).await
     }
 
-    /// Enqueue a `steer` message to be delivered at the next step boundary of a running turn (L4).
-    /// If the session is idle when this arrives, starts a background turn so the message is not
-    /// stranded.
     pub async fn steer(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         let text = self.expand_user_prompt(&live, text).await;
-        let sid = session_id.clone();
-        let now = now_ms();
-        self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
-
-        let started = {
-            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !ctrl.running {
-                ctrl.running = true;
-                ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
-                true
-            } else {
-                false
-            }
-        };
-        if started {
-            spawn_turn_runner(live, None);
-            return Ok(SendDisposition::Started);
-        }
-        Ok(SendDisposition::Queued)
+        self.enqueue(live, text, BusyMode::Steer).await
     }
 
-    /// Interrupt the running turn and deliver `text` ahead of any queued follow-ups ("send now",
-    /// L4). If idle, starts a turn immediately.
     pub async fn send_now(&self, session_id: &SessionId, text: String) -> Result<SendDisposition, SessionError> {
         let live = self.get_or_load(session_id).await?;
         let text = self.expand_user_prompt(&live, text).await;
-        let sid = session_id.clone();
-        let now = now_ms();
-        self.inner.store.call(move |s| s.enqueue_message(&sid, QueuedKind::Steer, &text, now).map(|_| ())).await?;
+        self.enqueue(live, text, BusyMode::SendNow).await
+    }
 
-        let started = {
+    async fn enqueue(
+        &self,
+        live: Arc<LiveSession>,
+        text: String,
+        mode: BusyMode,
+    ) -> Result<SendDisposition, SessionError> {
+        let kind = match mode {
+            BusyMode::Steer | BusyMode::SendNow => QueuedKind::Steer,
+            BusyMode::FollowUp => QueuedKind::FollowUp,
+        };
+        let sid = live.id.clone();
+        let control = live.control.clone();
+        live.store
+            .call(move |s| {
+                s.enqueue_message(&sid, kind, &text, now_ms())?;
+                if mode == BusyMode::SendNow {
+                    cancel_active(&control);
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(Self::resume_queue(live))
+    }
+
+    pub async fn list_queued(&self, id: &SessionId) -> Result<Vec<QueuedMessage>, SessionError> {
+        let sid = id.clone();
+        Ok(self
+            .inner
+            .store
+            .call(move |s| {
+                OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                s.list_queued(&sid)
+            })
+            .await?)
+    }
+
+    pub async fn update_queued(&self, id: &SessionId, row: i64, action: QueueAction) -> Result<(), SessionError> {
+        let live = self.get_or_load(id).await?;
+        let action = match action {
+            QueueAction::Edit { text } if text.trim().is_empty() => {
+                return Err(SessionError::Invalid("message text must not be empty".into()));
+            }
+            QueueAction::Edit { text } => QueueAction::Edit { text: self.expand_user_prompt(&live, text).await },
+            other => other,
+        };
+        let now = action == QueueAction::SendNow;
+        let sid = id.clone();
+        let control = live.control.clone();
+        live.store
+            .call(move |s| {
+                s.update_queued(&sid, row, action)?;
+                if now {
+                    cancel_active(&control);
+                }
+                Ok(())
+            })
+            .await?;
+        if now {
+            Self::resume_queue(live);
+        }
+        Ok(())
+    }
+
+    // The previous runner may have finished while the store was writing the message.
+    fn resume_queue(live: Arc<LiveSession>) -> SendDisposition {
+        {
             let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ctrl.running {
-                if let Some(cancel) = &ctrl.active_cancel {
-                    cancel.cancel();
-                }
-                false
-            } else {
-                ctrl.running = true;
-                ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
-                true
+                return SendDisposition::Queued;
             }
-        };
-        if started {
-            spawn_turn_runner(live, None);
-            return Ok(SendDisposition::Started);
+            ctrl.running = true;
+            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
         }
-        Ok(SendDisposition::Queued)
+        spawn_turn_runner(live, None);
+        SendDisposition::Started
     }
 
     /// Cancel the active turn for `session_id`, including any in-flight permission prompt. Returns

@@ -12,6 +12,7 @@ use kith_client::{
 };
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
+use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{CheckpointId, EntryId, PermissionRequestId, QuestionId, RuleId, SessionId};
@@ -23,7 +24,8 @@ use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProvider
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
-    Send(SessionId, String),
+    Send(SessionId, String, BusyMode),
+    Queue(SessionId, i64, QueueAction),
     Interrupt {
         id: SessionId,
     },
@@ -171,6 +173,7 @@ pub(super) enum UiUpdate {
     Extensions(SessionExtensions),
     Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
+    Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
 }
@@ -237,6 +240,15 @@ fn summary_from_created(created: CreatedSession) -> SessionSummary {
 async fn publish_memories(client: &FetchSse, session: &SessionId, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Memories(client.pending_memories(Some(session)).await?));
     Ok(())
+}
+
+async fn publish_queue(client: &FetchSse, id: &SessionId, out: &LinkOut) {
+    match client.list_queued(id).await {
+        Ok(rows) => out.send(UiUpdate::Queue(id.clone(), rows)),
+        Err(err) => {
+            report_error(out, err);
+        }
+    }
 }
 
 async fn publish_extensions(client: &FetchSse, session: &SessionId, out: &LinkOut) {
@@ -315,6 +327,7 @@ async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> O
         Ok(snap) => {
             let seq = snap.last_event_seq;
             out.send(UiUpdate::Snapshot(snap));
+            publish_queue(client, id, out).await;
             publish_extensions(client, id, out).await;
             Some(seq)
         }
@@ -428,11 +441,25 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::Send(id, text) => {
-            if let Err(err) = client.send_message(&id, text).await {
+        UiCmd::Queue(id, row, action) => {
+            match client.update_queued(&id, row, action).await {
+                Ok(rows) => {
+                    out.send(UiUpdate::Queue(id, rows));
+                    out.send(UiUpdate::Link(String::new()));
+                }
+                Err(err) => {
+                    report_error(out, err);
+                    publish_queue(client, &id, out).await;
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::Send(id, text, mode) => {
+            if let Err(err) = client.send_with_mode(&id, text, mode).await {
                 report_error(out, err);
             } else {
                 out.send(UiUpdate::Link(String::new()));
+                publish_queue(client, &id, out).await;
             }
             CmdEffect::Stay
         }
@@ -864,6 +891,7 @@ async fn follow(
         loop {
             futures::select! {
                 _ = status_tick => {
+                    publish_queue(client, &subscribed, out).await;
                     if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
                         out.send(UiUpdate::Sessions(sessions));
                     }
@@ -877,6 +905,11 @@ async fn follow(
                     match ev {
                         Some(Ok(env)) => {
                             if env.seq > 0 { after = env.seq; }
+                            if let kith_protocol::event::AgentEvent::ItemCompleted {
+                                item: kith_protocol::event::ItemDone::Message { message, .. }, ..
+                            } = &env.event && message.role == kith_protocol::message::Role::User && !message.text().is_empty() {
+                                publish_queue(client, &subscribed, out).await;
+                            }
                             out.send(UiUpdate::Event(env));
                         }
                         Some(Err(ClientError::ResyncRequired { .. })) | None => break,
