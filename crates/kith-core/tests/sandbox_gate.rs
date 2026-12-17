@@ -40,6 +40,7 @@ impl CountingClassifier {
         Self { calls: AtomicUsize::new(0), verdict: ClassifierVerdict::Block("blocked by the test classifier".into()) }
     }
 
+    #[cfg(unix)]
     fn allow() -> Self {
         Self { calls: AtomicUsize::new(0), verdict: ClassifierVerdict::Allow }
     }
