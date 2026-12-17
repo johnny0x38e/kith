@@ -46,7 +46,7 @@ pub struct PermissionRequest {
     pub session_id: SessionId,
     pub tool_call_id: ToolCallId,
     pub tool: String,
-    /// Dotted action, e.g. `fs.write`, `shell.exec`, `net.fetch`, `plugin.browser.click`.
+    /// Dotted action, e.g. `fs.write`, `shell.exec`, `net.fetch`, `net.search`, `plugin.browser.click`.
     pub action: String,
     /// Resource the action targets: path, command line, URL, ...
     pub resource: String,
@@ -58,6 +58,16 @@ pub struct PermissionRequest {
     pub summary: String,
     /// Set when raised by a subagent (so the UI can attribute it).
     pub subagent: Option<String>,
+}
+
+impl PermissionRequest {
+    /// Default rule pattern used when the user approves this request with "Always allow".
+    ///
+    /// Free-form search queries (`net.search`) match `*` so approving one search allows later
+    /// queries instead of locking the rule to one literal phrase.
+    pub fn default_allow_pattern(&self) -> String {
+        if self.action == "net.search" { "*".into() } else { self.resource.clone() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,4 +115,28 @@ pub struct PermissionRule {
     pub resource: String,
     pub origin: String,
     pub created_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_allow_pattern_uses_wildcard_for_web_search_only() {
+        let make = |action: &str, resource: &str| PermissionRequest {
+            id: PermissionRequestId::new("p1"),
+            session_id: SessionId::new("s1"),
+            tool_call_id: ToolCallId::new("t1"),
+            tool: "web_search".into(),
+            action: action.into(),
+            resource: resource.into(),
+            risk: Risk::Exec,
+            protected: false,
+            summary: String::new(),
+            subagent: None,
+        };
+        assert_eq!(make("net.search", "rust ownership").default_allow_pattern(), "*");
+        assert_eq!(make("net.fetch", "https://docs.rs/").default_allow_pattern(), "https://docs.rs/");
+        assert_eq!(make("shell.exec", "cargo test").default_allow_pattern(), "cargo test");
+    }
 }

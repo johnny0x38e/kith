@@ -60,6 +60,15 @@ impl ModelOverride {
                 }
             }
         }
+        if let Some(none_value) = self.compatibility.get("reasoning_effort_none")
+            && matches!(fields.get("reasoning_effort").and_then(serde_json::Value::as_str), Some("none" | "off"))
+        {
+            if none_value.is_empty() {
+                fields.remove("reasoning_effort");
+            } else {
+                fields.insert("reasoning_effort".into(), serde_json::json!(none_value));
+            }
+        }
         for (key, value) in &self.extra_body {
             fields.entry(key.clone()).or_insert_with(|| value.clone());
         }
@@ -451,7 +460,8 @@ where
                 AggregatorProvider::new(name.into(), base, api_key.unwrap_or_default(), overrides, cache_path)
                     .with_options(entry.models.clone())
                     .with_headers(headers)
-                    .with_messages_bearer_auth(preset.messages_bearer_auth),
+                    .with_messages_bearer_auth(preset.messages_bearer_auth)
+                    .with_chat_quirks(preset.chat_quirks),
             ))
         }
     }
@@ -596,5 +606,26 @@ api_key_env = "DEEPSEEK_API_KEY"
             .err()
             .unwrap();
         assert!(matches!(err, ProviderError::Auth(_)));
+    }
+
+    #[test]
+    fn model_override_rewrites_or_omits_reasoning_effort_none() {
+        let mut override_off = ModelOverride {
+            protocol: ModelProtocol::Chat,
+            options: Default::default(),
+            extra_body: BTreeMap::new(),
+            compatibility: BTreeMap::from([("reasoning_effort_none".into(), "off".into())]),
+        };
+        let mut body = serde_json::json!({"reasoning_effort": "none"});
+        override_off.apply_body(&mut body);
+        assert_eq!(body["reasoning_effort"], "off");
+
+        let mut low = serde_json::json!({"reasoning_effort": "low"});
+        override_off.apply_body(&mut low);
+        assert_eq!(low["reasoning_effort"], "low");
+
+        override_off.compatibility.insert("reasoning_effort_none".into(), String::new());
+        override_off.apply_body(&mut body);
+        assert!(body.get("reasoning_effort").is_none());
     }
 }

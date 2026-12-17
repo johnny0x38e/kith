@@ -251,8 +251,6 @@ mod asset_tests {
 
     #[test]
     fn settings_navigation_icons_are_bundled() {
-        use gpui_kit::assets::IconNamed as _;
-
         for (tab, _) in super::settings_config::SETTINGS_TABS {
             let path = tab.icon().path();
             assert!(super::KithAssets.load(&path).unwrap().is_some(), "missing {path}");

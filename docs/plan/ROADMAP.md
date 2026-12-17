@@ -168,7 +168,7 @@ Johnny 试用 alpha 后的一批决定。任务编号和细节见 [`TASKS.md`](T
 8. **中转 provider**：Command Code 第一版就支持 Claude（走 Anthropic Messages）和动态模型列表。K-160 允许模型 ID 含 `/`；K-161 聚合 provider 基础加 Command Code 预设（合并了调研里的 K-162，K-162 取消）；K-163 OpenRouter；K-164 OpenCode Zen / Go（只用 API key）。当时决定不依赖 models.dev；2026-12-14 改为在构建时用 models.dev 的数据生成内置模型目录的快照，运行时仍不访问它，见 §2.6。→ architecture §10.1
 9. **交互优化批次**（桌面和 Web，K-170–K-176）：侧栏项目常驻与会话菜单、添加项目；主区域标签页；对话流内嵌 diff；审批和提问内嵌到对话流；运行状态行与思考过程设置；设置页分标签（含「项目」标签）；记忆开关重设计。2026-12-13 确认方案并拆成 3 个 PR：① K-175 + K-176 + 界面语言和颜色模式跟随系统，② K-170 + K-171 + K-172，③ K-173 + K-174。K-177 当时定与 K-163 同一个 PR；2026-12-14 改为 K-177 单独做，见 §2.6。多窗口和标签分屏是后续增强。→ architecture §14.3
 10. **README 加「从源码运行」一节**（K-169）；**schema 不一致的启动错误不提示删除文件**（K-166 的补充）。
-11. **工具补充（2026-12-11）**：调研市面 Agent（Claude Code、OpenCode、Gemini CLI、Codex 等）的工具清单后，把 `web_search`（K-178）和后台 shell（K-179）列入内置工具计划；**LSP 语义导航暂不加**（实现难度大，以后再评估）。两个任务 P2、排期未定；`web_search` 的设计动手前先确认，后台 shell 的方案 2026-12-17 已定（见 §2.12）。后台 shell 必须走与前台 `shell` 相同的 OS 沙箱。
+11. **工具补充（2026-12-11）**：调研市面 Agent（Claude Code、OpenCode、Gemini CLI、Codex 等）的工具清单后，把 `web_search`（K-178）和后台 shell（K-179）列入内置工具计划；**LSP 语义导航暂不加**（实现难度大，以后再评估）。两个任务 P2、排期未定；`web_search` 的设计 2026-12-17 已定（见 §2.13），后台 shell 的方案 2026-12-17 已定（见 §2.12）。后台 shell 必须走与前台 `shell` 相同的 OS 沙箱。
 12. **沙箱实现以 Codex 为准（2026-12-12）**：macOS Seatbelt、Linux Landlock + seccomp（bubblewrap 可用时套在外面）、Windows restricted token。结构是选后端、把策略变成命令、由 helper 进程施加限制。可以借用 Apache-2.0 代码，文件头和仓库 `NOTICE` 保留归属（Codex 提交 `640a5d9`）。
 13. **沙箱由用户开关（2026-12-12）**：全局写在 `config.toml` 的 `[sandbox]`，经 `GET/PUT /v1/config`、桌面和 Web 设置页、`kith sandbox` 查看和修改。项目可以用 `projects.sandbox_override` 覆盖，空值继承全局。关掉之后命令与未加沙箱时一样执行，状态标明 off。权限模式和 Auto 分类器照常执行。
 14. **新安装默认开启（2026-12-12）**：平台机制可用时默认开。不可用时仍执行命令，并明确显示 unavailable。这不是静默降级，也不是拒绝执行。
@@ -225,6 +225,7 @@ OpenRouter、OpenCode Zen / Go、办公插件和内置终端不影响 Beta 准�
 4. 保留分类器，但职责收窄为 Auto 下「本来需要审批」的越界 R2 复核；`max_tokens = 512`，按模型能力选择最省的思考档（能关则关，不能关用最低档），失败/截断/格式不符转人工并可见，不静默放行。参考 Codex 的沙盒边界 + Auto-review 结构。
 5. 预发布阶段不做数据迁移；旧 `permissions.mode` 和会话模式值随新 `KITH_HOME` 重置。→ architecture §7.2、§7.4、§7.5
 6. 2026-12-16 晚些时候第三档定名为 `never_ask`（从不询问），默认模式改为 Auto（`70fe5fc`）。2026-12-17 又决定改名为 Beast，并在该会话内关闭 OS 沙箱，见 §2.12（K-206）。
+7. 2026-12-18 决定让已有会话在下一回合采用新的分类器设置，当前回合继续使用原来的选择。见[自动审批](../architecture.md#74-自动审批auto-模式)。
 
 ### 2.12 编码场景的界面与工具（2026-12-17，Johnny 决定）
 
@@ -239,6 +240,14 @@ OpenRouter、OpenCode Zen / Go、办公插件和内置终端不影响 Beta 准�
 7. **后台 shell**：扩展 `shell`，增加 `background: true`；另加 `shell_job` 读取输出、查看状态或停止；前台超过 120 秒转入后台而不是被杀掉。→ K-179
 8. **任务面板**：输入框上方分「消息」「任务」「待办」三个标签，最多 5 行，超出后滚动；右侧任务面板按后台 shell、子任务、待办分组；运行中的后台 shell 和子任务可强制停止。→ K-213（与 K-179 一起做）
 9. **终端列表**：点右侧「终端」只切换面板，面板里「新建终端」才在标签页中打开，可以建多个，面板列出已创建的终端。→ K-061
+
+### 2.13 web_search 工具（2026-12-17，Johnny 决定）
+
+K-178 的设计确认，细节和验收见 [TASKS](TASKS.md) 与[已完成任务](archive/TASKS-done.md)，机制见 [architecture §8](../architecture.md#8-工具接口)。
+
+1. **搜索服务商先做 Tavily，以后再增加其他服务商**：第一版只有 Tavily 后端，代码里留 `SearchBackend` trait 作为扩展点，配置上不做可切换的多后端。
+2. **key 与隐私**：key 取 `TAVILY_API_KEY`（环境变量或 `api_keys.toml`），不进日志和上下文；无 key 时 `web_search` 不注册。
+3. **权限与防护**：经 `assess`（动作 `net.search`）与权限引擎（网络出站）；复用 `web_fetch` 的 SSRF 防护、域名白名单（过滤结果 URL）和输出截断落盘。
 
 ## 3. 里程碑
 

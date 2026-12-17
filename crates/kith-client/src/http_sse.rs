@@ -25,6 +25,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+fn is_loopback_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
+    let Some(host) = url.host_str() else { return false };
+    host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// HTTP/JSON + SSE client for communicating with a local or remote `kithd` instance.
 #[derive(Clone)]
 pub struct HttpSseTransport {
@@ -78,12 +84,14 @@ impl HttpSseTransport {
     }
 
     pub fn desktop(endpoint: Endpoint) -> Result<Self, ClientError> {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(8))
-            .read_timeout(std::time::Duration::from_secs(45))
-            .build()
-            .map_err(|e| ClientError::Transport(e.to_string()))?;
+            .read_timeout(std::time::Duration::from_secs(45));
+        if is_loopback_url(&endpoint.base_url) {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build().map_err(|e| ClientError::Transport(e.to_string()))?;
         Ok(Self::with_client(endpoint, client))
     }
 
@@ -105,14 +113,16 @@ impl HttpSseTransport {
     /// Whether this server origin uses plaintext HTTP outside loopback, so credentials cross the network unencrypted.
     pub fn insecure_server(raw: &str) -> bool {
         let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
-        let Some(host) = url.host_str() else { return false };
-        let local = host == "localhost"
-            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        url.scheme() == "http" && !local
+        url.scheme() == "http" && !is_loopback_url(raw)
     }
 
     pub fn new(endpoint: Endpoint) -> Self {
-        Self { endpoint, client: reqwest::Client::new() }
+        let client = if is_loopback_url(&endpoint.base_url) {
+            reqwest::Client::builder().no_proxy().build().unwrap_or_else(|_| reqwest::Client::new())
+        } else {
+            reqwest::Client::new()
+        };
+        Self { endpoint, client }
     }
 
     pub fn with_client(endpoint: Endpoint, client: reqwest::Client) -> Self {
@@ -208,6 +218,28 @@ impl HttpSseTransport {
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/config")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/search/config")))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
+    }
+
+    pub async fn save_web_search_settings(
+        &self,
+        req: &kith_protocol::owner::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/search/config")))
+            .json(req)
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;

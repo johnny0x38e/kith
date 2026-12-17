@@ -6,11 +6,13 @@
 
 use kith_client::{EntrySummary, SessionSnapshot};
 use kith_protocol::event::{
-    AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, PromptRecord, TodoItem, UserQuestion,
+    AgentEvent, EventEnvelope, ItemDelta, ItemDone, ItemStart, PromptRecord, ResolvedBy, StopReason, TodoItem,
+    UserQuestion,
 };
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub(super) struct ToolLine {
@@ -24,6 +26,8 @@ pub(super) struct ToolLine {
     pub output: Option<String>,
     pub expanded: bool,
     pub error: bool,
+    /// Auto-classifier verdict for this tool call (`Some(true)` = allowed, `Some(false)` = blocked).
+    pub classifier: Option<bool>,
 }
 
 /// One approval or question shown inline in the conversation (K-173), open or answered.
@@ -154,12 +158,16 @@ pub(super) struct Transcript {
     pub pending_questions: Vec<UserQuestion>,
     pub tools: Vec<ToolLine>,
     pub todos: Vec<TodoItem>,
+    /// Auto-classifier verdicts keyed by tool call id, kept across out-of-order events and snapshots.
+    pub classifier_decisions: BTreeMap<ToolCallId, bool>,
     /// Approvals and questions in the order they were raised, answered ones included.
     pub prompts: Vec<PromptCard>,
     /// Thinking text of the reply being written, cleared when that reply completes.
     pub thinking: String,
     pub last_seq: u64,
     pub notice: String,
+    /// Stop reason from the most recent finished turn in this live stream.
+    pub stop_reason: Option<StopReason>,
 }
 
 impl Transcript {
@@ -176,10 +184,22 @@ impl Transcript {
         self.thinking.clear();
         self.tools.clear();
         self.todos.clear();
+        self.classifier_decisions = snap.classifier_decisions.clone();
         for message in &snap.messages {
             self.record_tools(message);
         }
+        if self.todos.is_empty()
+            && let Some(items) = self
+                .tools
+                .iter()
+                .rev()
+                .filter(|line| !line.error && line.output.is_none())
+                .find_map(|line| parse_todo_write(&line.name, &line.input))
+        {
+            self.todos = items;
+        }
         self.notice.clear();
+        self.stop_reason = None;
     }
 
     pub(super) fn apply_event(&mut self, env: &EventEnvelope) {
@@ -187,6 +207,10 @@ impl Transcript {
             self.last_seq = self.last_seq.max(env.seq);
         }
         match &env.event {
+            AgentEvent::TurnStarted { .. } => {
+                self.notice.clear();
+                self.stop_reason = None;
+            }
             AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => self.draft.push_str(text),
             AgentEvent::ItemDelta { delta: ItemDelta::Thinking { text }, .. } => self.thinking.push_str(text),
             AgentEvent::ItemStarted { item: ItemStart::ToolCall { tool_call_id, name, input }, .. } => {
@@ -230,8 +254,16 @@ impl Transcript {
                     self.prompts.push(card);
                 }
             }
-            AgentEvent::PermissionResolved { request_id, allowed, by, reply } => {
+            AgentEvent::PermissionResolved { request_id, tool_call_id, allowed, by, reply } => {
                 self.pending.retain(|p| &p.id != request_id);
+                if *by == ResolvedBy::Classifier
+                    && let Some(call_id) = tool_call_id
+                {
+                    self.classifier_decisions.insert(call_id.clone(), *allowed);
+                    if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == call_id) {
+                        line.classifier = Some(*allowed);
+                    }
+                }
                 let key = format!("p:{request_id}");
                 if let Some(card) = self.prompts.iter_mut().find(|p| p.key() == key)
                     && let PromptCard::Permission(request) = card
@@ -266,6 +298,7 @@ impl Transcript {
                 }
             }
             AgentEvent::TodoUpdated { items } => self.todos = items.clone(),
+            AgentEvent::TurnFinished { reason } => self.stop_reason = Some(*reason),
             AgentEvent::Error { message } => self.notice = message.clone(),
             _ => {}
         }
@@ -284,6 +317,7 @@ impl Transcript {
     }
 
     fn start_tool(&mut self, id: &ToolCallId, name: &str, input: &serde_json::Value) {
+        let classifier = self.classifier_decisions.get(id).copied();
         self.tools.push(ToolLine {
             id: id.clone(),
             name: name.to_owned(),
@@ -294,6 +328,7 @@ impl Transcript {
             output: None,
             expanded: false,
             error: false,
+            classifier,
         });
     }
 
@@ -302,18 +337,14 @@ impl Transcript {
             match block {
                 ContentBlock::ToolUse { id, name, input } => {
                     self.start_tool(id, name, input);
-                    if name == "todo"
-                        && input.get("action").and_then(|v| v.as_str()) == Some("write")
-                        && let Some(raw_items) = input.get("items")
-                        && let Ok(items) = serde_json::from_value::<Vec<TodoItem>>(raw_items.clone())
-                    {
-                        self.todos = items;
-                    }
                 }
                 ContentBlock::ToolResult { tool_use_id, content, is_error } => {
                     if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_use_id) {
                         line.output = Some(content.clone());
                         line.error = *is_error;
+                        if !is_error && let Some(items) = parse_todo_write(&line.name, &line.input) {
+                            self.todos = items;
+                        }
                     }
                 }
                 _ => {}
@@ -331,11 +362,20 @@ impl Transcript {
     }
 }
 
+fn parse_todo_write(name: &str, input: &serde_json::Value) -> Option<Vec<TodoItem>> {
+    if name != "todo" || input.get("action").and_then(serde_json::Value::as_str) != Some("write") {
+        return None;
+    }
+    serde_json::from_value::<Vec<TodoItem>>(input.get("items")?.clone()).ok()
+}
+
 fn brief_input(input: &serde_json::Value) -> String {
     let raw = input
         .get("command")
         .and_then(|value| value.as_str())
         .or_else(|| input.get("path").and_then(|value| value.as_str()))
+        .or_else(|| input.get("query").and_then(|value| value.as_str()))
+        .or_else(|| input.get("url").and_then(|value| value.as_str()))
         .map(str::to_string)
         .unwrap_or_else(|| input.to_string());
     raw.chars().take(80).collect()
@@ -437,6 +477,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         for resync in [false, true] {
             if resync {
@@ -479,6 +520,7 @@ mod tests {
             0,
             AgentEvent::PermissionResolved {
                 request_id: second.id,
+                tool_call_id: None,
                 allowed: false,
                 by: ResolvedBy::Human,
                 reply: None,
@@ -516,6 +558,7 @@ mod tests {
                 output: None,
                 expanded: false,
                 error: false,
+                classifier: None,
             }],
             last_seq: 4,
             ..Transcript::default()
@@ -538,6 +581,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert!(transcript.draft.is_empty());
@@ -586,6 +630,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.todos.len(), 2);
@@ -639,6 +684,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![q1.clone()],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.pending_questions, [q1]);
@@ -669,6 +715,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.entries.len(), 1);
@@ -735,6 +782,7 @@ mod tests {
             4,
             AgentEvent::PermissionResolved {
                 request_id: first.id.clone(),
+                tool_call_id: Some(first.tool_call_id.clone()),
                 allowed: false,
                 by: kith_protocol::event::ResolvedBy::Human,
                 reply: Some(reply.clone()),
@@ -778,6 +826,7 @@ mod tests {
             pending_permissions: vec![permission("p2", "c2")],
             pending_questions: vec![],
             resolved_prompts: vec![PromptRecord::Question { question: ask("q1"), answer: None }],
+            classifier_decisions: Default::default(),
         };
         let mut transcript = Transcript::default();
         transcript.thinking.push_str("stale");
@@ -872,5 +921,169 @@ mod tests {
             },
         ));
         assert!(transcript.thinking.is_empty());
+    }
+
+    #[test]
+    fn failed_todo_write_does_not_overwrite_checklist() {
+        use kith_protocol::event::TodoStatus;
+
+        let ok_call = Message::assistant(vec![ContentBlock::ToolUse {
+            id: ToolCallId::new("t-ok"),
+            name: "todo".into(),
+            input: serde_json::json!({
+                "action": "write",
+                "items": [{"id": "1", "content": "Keep me", "status": "in_progress"}]
+            }),
+        }]);
+        let ok_res = Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("t-ok"),
+                content: "[~] (1) Keep me".into(),
+                is_error: false,
+            }],
+        };
+        let err_call = Message::assistant(vec![ContentBlock::ToolUse {
+            id: ToolCallId::new("t-err"),
+            name: "todo".into(),
+            input: serde_json::json!({
+                "action": "write",
+                "items": [{"id": "1", "content": "Bad write", "status": "completed"}]
+            }),
+        }]);
+        let err_res = Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: ToolCallId::new("t-err"),
+                content: "duplicate todo item id".into(),
+                is_error: true,
+            }],
+        };
+
+        let mut transcript = Transcript::default();
+        for msg in [&ok_call, &ok_res, &err_call, &err_res] {
+            transcript.push_message(msg);
+        }
+        assert_eq!(transcript.todos.len(), 1);
+        assert_eq!(transcript.todos[0].content, "Keep me");
+        assert_eq!(transcript.todos[0].status, TodoStatus::InProgress);
+
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: Some(ProjectId::new("p")),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Ask,
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 4,
+            messages: vec![ok_call, ok_res, err_call, err_res],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.todos.len(), 1);
+        assert_eq!(transcript.todos[0].content, "Keep me");
+    }
+
+    #[test]
+    fn classifier_decisions_attach_to_tool_lines_live_and_from_snapshot() {
+        use kith_protocol::ids::PermissionRequestId;
+
+        let mut transcript = Transcript::default();
+        let c1 = ToolCallId::new("c1");
+        let c2 = ToolCallId::new("c2");
+        transcript.apply_event(&env(
+            1,
+            AgentEvent::ItemStarted {
+                item_id: ItemId::new("i1"),
+                item: ItemStart::ToolCall {
+                    tool_call_id: c1.clone(),
+                    name: "web_fetch".into(),
+                    input: serde_json::json!({"url": "https://example.com"}),
+                },
+            },
+        ));
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p1"),
+                tool_call_id: Some(c1.clone()),
+                allowed: true,
+                by: ResolvedBy::Classifier,
+                reply: None,
+            },
+        ));
+        assert_eq!(transcript.tool_by_id(&c1).and_then(|line| line.classifier), Some(true));
+
+        // Resolution arriving before ItemStarted still binds when the tool starts.
+        transcript.apply_event(&env(
+            3,
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p2"),
+                tool_call_id: Some(c2.clone()),
+                allowed: false,
+                by: ResolvedBy::Classifier,
+                reply: None,
+            },
+        ));
+        transcript.apply_event(&env(
+            4,
+            AgentEvent::ItemStarted {
+                item_id: ItemId::new("i2"),
+                item: ItemStart::ToolCall {
+                    tool_call_id: c2.clone(),
+                    name: "shell".into(),
+                    input: serde_json::json!({"command": "rm -rf /"}),
+                },
+            },
+        ));
+        assert_eq!(transcript.tool_by_id(&c2).and_then(|line| line.classifier), Some(false));
+
+        let snap = SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: Some(ProjectId::new("p")),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Auto,
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 4,
+            messages: vec![Message::assistant(vec![ContentBlock::ToolUse {
+                id: c1.clone(),
+                name: "web_fetch".into(),
+                input: serde_json::json!({"url": "https://example.com"}),
+            }])],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: BTreeMap::from([(c1.clone(), true)]),
+        };
+        transcript.apply_snapshot(&snap);
+        assert_eq!(transcript.tool_by_id(&c1).and_then(|line| line.classifier), Some(true));
+    }
+
+    #[test]
+    fn turn_finished_records_stop_reason_and_next_turn_clears_notices() {
+        let mut transcript = Transcript::default();
+        transcript.apply_event(&env(1, AgentEvent::TurnFinished { reason: StopReason::MaxTokens }));
+        assert_eq!(transcript.stop_reason, Some(StopReason::MaxTokens));
+        transcript.apply_event(&env(2, AgentEvent::Error { message: "boom".into() }));
+        assert_eq!(transcript.notice, "boom");
+        transcript.apply_event(&env(3, AgentEvent::TurnStarted { turn: 2 }));
+        assert!(transcript.notice.is_empty());
+        assert_eq!(transcript.stop_reason, None);
     }
 }

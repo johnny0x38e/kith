@@ -23,6 +23,7 @@ pub struct ProviderPreset {
     pub default_model: &'static str,
     pub messages_bearer_auth: bool,
     pub extra_headers: &'static [(&'static str, &'static str)],
+    pub chat_quirks: Quirks,
 }
 
 pub const COMMANDCODE: ProviderPreset = ProviderPreset {
@@ -34,6 +35,7 @@ pub const COMMANDCODE: ProviderPreset = ProviderPreset {
     default_model: COMMANDCODE_DEFAULT_MODEL,
     messages_bearer_auth: true,
     extra_headers: &[],
+    chat_quirks: Quirks { reasoning_effort_none: "off", ..Quirks::generic() },
 };
 
 pub fn preset(id: &str) -> Option<&'static ProviderPreset> {
@@ -194,6 +196,11 @@ impl AggregatorProvider {
 
     pub fn with_messages_bearer_auth(mut self, enabled: bool) -> Self {
         self.messages = self.messages.with_bearer_auth(enabled);
+        self
+    }
+
+    pub fn with_chat_quirks(mut self, quirks: Quirks) -> Self {
+        self.chat = self.chat.with_quirks(quirks);
         self
     }
 

@@ -8,6 +8,7 @@ mod read;
 mod shell;
 mod todo;
 mod web_fetch;
+mod web_search;
 mod write;
 
 use crate::tool::Tool;
@@ -21,6 +22,7 @@ pub use read::ReadTool;
 pub use shell::{CommandAnalysis, ShellTool, SubCommand, WriteRedirect, analyze_command};
 pub use todo::TodoTool;
 pub use web_fetch::{WebFetchPolicy, WebFetchTool};
+pub use web_search::{SearchBackend, SearchResult, TavilyBackend, WebSearchTool};
 pub use write::WriteTool;
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
@@ -34,5 +36,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(WebFetchTool::default()),
         Arc::new(TodoTool),
         Arc::new(AskUserTool),
+        // `web_search` is absent here on purpose: it needs a search API key, so `kithd` registers
+        // it per session once `TAVILY_API_KEY` resolves (see `kithd/src/session.rs`).
     ]
 }

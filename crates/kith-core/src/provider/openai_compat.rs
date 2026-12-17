@@ -41,6 +41,9 @@ pub struct Quirks {
     pub max_tokens_field: &'static str,
     /// Send `stream_options.include_usage`.
     pub stream_usage_option: bool,
+    /// Wire value sent in `reasoning_effort` for `ReasoningEffort::None` when `thinking_param`
+    /// is false (`"none"` for OpenAI-style endpoints, `"off"` for Command Code).
+    pub reasoning_effort_none: &'static str,
 }
 
 impl Quirks {
@@ -52,6 +55,7 @@ impl Quirks {
             end_user_field: Some("user"),
             max_tokens_field: "max_tokens",
             stream_usage_option: true,
+            reasoning_effort_none: "none",
         }
     }
 
@@ -63,6 +67,7 @@ impl Quirks {
             end_user_field: Some("user_id"),
             max_tokens_field: "max_tokens",
             stream_usage_option: true,
+            reasoning_effort_none: "none",
         }
     }
 }
@@ -109,6 +114,11 @@ impl OpenAiCompatProvider {
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.headers = headers;
+        self
+    }
+
+    pub fn with_quirks(mut self, quirks: Quirks) -> Self {
+        self.cfg.quirks = quirks;
         self
     }
 

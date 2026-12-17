@@ -5,7 +5,7 @@ use crate::instructions::{InstructionCache, InstructionRefresh};
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::command::QueuedKind;
-use kith_protocol::event::Usage;
+use kith_protocol::event::{TodoItem, Usage};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::owner::OwnerConfig;
@@ -483,6 +483,47 @@ pub fn merge_tool_results(messages: Vec<Message>) -> Vec<Message> {
     out
 }
 
+/// Rebuild the latest valid todo checklist from committed session messages.
+///
+/// Only successful `todo` calls with `action: "write"` take effect; errored or unfinished writes
+/// are ignored so a resumed session sees the same list `TodoTool` last accepted.
+pub fn restore_todo_list(messages: &[Message]) -> Vec<TodoItem> {
+    let mut pending: HashMap<ToolCallId, Vec<TodoItem>> = HashMap::new();
+    let mut latest = Vec::new();
+    for message in messages {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse { id, name, input }
+                    if name == "todo" && input.get("action").and_then(serde_json::Value::as_str) == Some("write") =>
+                {
+                    if let Some(raw_items) = input.get("items")
+                        && let Ok(items) = serde_json::from_value::<Vec<TodoItem>>(raw_items.clone())
+                    {
+                        let cleaned = items
+                            .into_iter()
+                            .map(|item| TodoItem {
+                                id: item.id.trim().to_owned(),
+                                content: item.content.trim().to_owned(),
+                                status: item.status,
+                            })
+                            .collect();
+                        pending.insert(id.clone(), cleaned);
+                    }
+                }
+                ContentBlock::ToolResult { tool_use_id, is_error, .. } => {
+                    if let Some(items) = pending.remove(tool_use_id)
+                        && !is_error
+                    {
+                        latest = items;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    latest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +585,44 @@ mod tests {
         assert_eq!(msgs[2].content, vec![tool_res("c1", INTERRUPTED_TOOL_RESULT, true)]);
         assert_eq!(msgs[3].text(), "next prompt");
         assert_eq!(repair_dangling_tool_uses(&mut msgs), 0);
+    }
+
+    #[test]
+    fn restore_todo_list_takes_latest_successful_write_and_ignores_errors() {
+        use kith_protocol::event::TodoStatus;
+
+        let write_call = |id: &str, items: serde_json::Value| ContentBlock::ToolUse {
+            id: ToolCallId::new(id),
+            name: "todo".into(),
+            input: json!({"action": "write", "items": items}),
+        };
+        let msgs = vec![
+            Message::assistant(vec![write_call(
+                "c1",
+                json!([{"id": "1", "content": "Read", "status": "in_progress"}]),
+            )]),
+            Message { role: Role::User, content: vec![tool_res("c1", "[~] (1) Read", false)] },
+            Message::assistant(vec![write_call(
+                "c2",
+                json!([
+                    {"id": "1", "content": "Read", "status": "completed"},
+                    {"id": "2", "content": "Patch", "status": "in_progress"}
+                ]),
+            )]),
+            Message { role: Role::User, content: vec![tool_res("c2", "ok", false)] },
+            Message::assistant(vec![write_call("c3", json!([{"id": "1", "content": "Dup", "status": "pending"}]))]),
+            Message { role: Role::User, content: vec![tool_res("c3", "duplicate todo item id", true)] },
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: ToolCallId::new("c4"),
+                name: "todo".into(),
+                input: json!({"action": "read"}),
+            }]),
+            Message { role: Role::User, content: vec![tool_res("c4", "ok", false)] },
+        ];
+
+        let restored = restore_todo_list(&msgs);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0], TodoItem { id: "1".into(), content: "Read".into(), status: TodoStatus::Completed });
+        assert_eq!(restored[1], TodoItem { id: "2".into(), content: "Patch".into(), status: TodoStatus::InProgress });
     }
 }

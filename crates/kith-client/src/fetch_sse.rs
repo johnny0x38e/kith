@@ -107,6 +107,18 @@ impl FetchSse {
         self.json("GET", "/v1/config", None).await
     }
 
+    pub async fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        self.json("GET", "/v1/search/config", None).await
+    }
+
+    pub async fn save_web_search_settings(
+        &self,
+        req: &kith_protocol::owner::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        let body = serde_json::to_value(req).map_err(|e| ClientError::Transport(e.to_string()))?;
+        self.json("PUT", "/v1/search/config", Some(body)).await
+    }
+
     pub async fn select_model(&self, session: &SessionId, provider: &str, model: &str) -> Result<(), ClientError> {
         self.request(
             "PATCH",

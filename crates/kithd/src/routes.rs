@@ -395,6 +395,7 @@ fn api_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(version))
         .route("/v1/config", get(owner_config).put(save_owner_config))
+        .route("/v1/search/config", get(web_search_settings).put(save_web_search_settings))
         .route("/v1/rules", get(list_rules).post(create_rule))
         .route("/v1/rules/{id}", delete(delete_rule).put(update_rule))
         .route("/v1/providers", get(provider_settings).put(save_provider))
@@ -572,6 +573,19 @@ async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -
 
 async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
     Ok(Json(state.sessions.owner_config().await?))
+}
+
+async fn web_search_settings(
+    State(state): State<AppState>,
+) -> Result<Json<kith_protocol::owner::WebSearchSettings>, ApiError> {
+    Ok(Json(state.sessions.web_search_settings()?))
+}
+
+async fn save_web_search_settings(
+    State(state): State<AppState>,
+    Json(req): Json<kith_protocol::owner::SaveWebSearchRequest>,
+) -> Result<Json<kith_protocol::owner::WebSearchSettings>, ApiError> {
+    Ok(Json(state.sessions.save_web_search_settings(&req)?))
 }
 
 #[derive(Debug, Deserialize)]

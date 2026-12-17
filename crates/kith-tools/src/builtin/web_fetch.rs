@@ -32,9 +32,9 @@ pub struct WebFetchPolicy {
     /// When empty, any public host is allowed while loopback, private, link-local, and cloud
     /// metadata addresses remain blocked.
     pub allowed_domains: Vec<String>,
-    block_private_ips: bool,
+    pub(crate) block_private_ips: bool,
     #[cfg(test)]
-    allowed_test_loopback_port: Option<u16>,
+    pub(crate) allowed_test_loopback_port: Option<u16>,
 }
 
 impl Default for WebFetchPolicy {
@@ -55,11 +55,11 @@ impl WebFetchPolicy {
 }
 
 #[async_trait]
-trait HostResolver: Send + Sync {
+pub(crate) trait HostResolver: Send + Sync {
     async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String>;
 }
 
-struct SystemResolver;
+pub(crate) struct SystemResolver;
 
 #[async_trait]
 impl HostResolver for SystemResolver {
@@ -146,6 +146,18 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// RFC 2544 benchmarking range (`198.18.0.0/15`), widely used by desktop TUN proxies
+/// (Clash, Mihomo, Surge, sing-box) for Fake-IP DNS responses.
+fn is_benchmark_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| is_benchmark_fake_ip(IpAddr::V4(v4))),
+    }
+}
+
 fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
     a == 0
@@ -201,7 +213,7 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || (seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0)
 }
 
-fn parse_and_validate_url(raw: &str) -> Result<Url, ToolError> {
+pub(crate) fn parse_and_validate_url(raw: &str) -> Result<Url, ToolError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ToolError::InvalidInput("url must not be empty".into()));
@@ -238,7 +250,7 @@ fn is_allowed_test_endpoint(ip: IpAddr, port: Option<u16>, policy: &WebFetchPoli
     }
 }
 
-fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<(), ToolError> {
+pub(crate) fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<(), ToolError> {
     let host_str = url.host_str().ok_or_else(|| ToolError::InvalidInput("url is missing a host".into()))?;
     if !policy.allowed_domains.is_empty() && !host_matches_allowlist(host_str, &policy.allowed_domains) {
         return Err(ToolError::InvalidInput(format!("host `{host_str}` is not in the web_fetch domain allowlist")));
@@ -258,7 +270,7 @@ fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<(), ToolErr
     Ok(())
 }
 
-fn build_hop_client(
+pub(crate) fn build_hop_client(
     timeout: Duration,
     pinned_host: Option<(&str, &[SocketAddr])>,
     no_proxy: bool,
@@ -274,6 +286,19 @@ fn build_hop_client(
         builder = builder.resolve_to_addrs(host, addrs);
     }
     builder.build().map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))
+}
+
+/// Tests talk to raw loopback sockets; bypass any ambient HTTP proxy for those runs.
+pub(crate) fn bypass_proxy_for_test(policy: &WebFetchPolicy) -> bool {
+    #[cfg(test)]
+    {
+        policy.allowed_test_loopback_port.is_some() || !policy.block_private_ips
+    }
+    #[cfg(not(test))]
+    {
+        let _ = policy;
+        false
+    }
 }
 
 #[async_trait]
@@ -337,7 +362,7 @@ impl Tool for WebFetchTool {
     }
 }
 
-async fn resolve_and_validate(
+pub(crate) async fn resolve_and_validate(
     url: &Url,
     policy: &WebFetchPolicy,
     resolver: &dyn HostResolver,
@@ -357,7 +382,10 @@ async fn resolve_and_validate(
     }
     if policy.block_private_ips {
         for addr in &addrs {
-            if is_blocked_ip(addr.ip()) && !is_allowed_test_endpoint(addr.ip(), Some(addr.port()), policy) {
+            if is_blocked_ip(addr.ip())
+                && !is_benchmark_fake_ip(addr.ip())
+                && !is_allowed_test_endpoint(addr.ip(), Some(addr.port()), policy)
+            {
                 return Err(format!(
                     "blocked private or restricted address `{}` resolved from `{host_str}`",
                     addr.ip()
@@ -388,16 +416,7 @@ async fn fetch_text(
                 Ok(pinned) => pinned,
                 Err(reason) => return Ok(ToolOutput::err(format!("fetch blocked for {current_url}: {reason}"))),
             };
-            let no_proxy = {
-                #[cfg(test)]
-                {
-                    policy.allowed_test_loopback_port.is_some() || !policy.block_private_ips
-                }
-                #[cfg(not(test))]
-                {
-                    false
-                }
-            };
+            let no_proxy = bypass_proxy_for_test(policy);
             let client =
                 build_hop_client(remaining, pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())), no_proxy)?;
             let resp = match client
@@ -1068,5 +1087,30 @@ mod tests {
         let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), cancel);
         let err = loopback_test_tool().call(json!({"url": format!("http://{addr}/slow")}), &ctx).await.unwrap_err();
         assert!(matches!(err, ToolError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn allows_fake_ip_dns_for_public_domains_while_blocking_literals_and_private_dns() {
+        let policy = WebFetchPolicy::default();
+        let fake_ip: SocketAddr = "198.18.0.92:443".parse().unwrap();
+        let resolver = StaticResolver(HashMap::from([
+            ("docs.example".into(), vec![fake_ip]),
+            ("evil.example".into(), vec!["169.254.169.254:443".parse().unwrap()]),
+        ]));
+
+        let ok = resolve_and_validate(&Url::parse("https://docs.example/page").unwrap(), &policy, &resolver)
+            .await
+            .expect("public domain resolved to TUN Fake-IP should be allowed");
+        assert_eq!(ok, Some(("docs.example".into(), vec![fake_ip])));
+
+        let literal_err = resolve_and_validate(&Url::parse("http://198.18.0.92/page").unwrap(), &policy, &resolver)
+            .await
+            .unwrap_err();
+        assert!(literal_err.contains("blocked"), "{literal_err}");
+
+        let meta_err = resolve_and_validate(&Url::parse("https://evil.example/meta").unwrap(), &policy, &resolver)
+            .await
+            .unwrap_err();
+        assert!(meta_err.contains("blocked"), "{meta_err}");
     }
 }

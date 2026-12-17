@@ -507,6 +507,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();

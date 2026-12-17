@@ -110,7 +110,8 @@ pub fn build_body(cfg: &CompatConfig, req: &ChatRequest) -> Value {
     } else if req.thinking == ThinkingMode::On {
         body.insert("thinking".into(), json!({"type":"enabled"}));
     } else if let ThinkingMode::Effort(e) = req.thinking {
-        body.insert("reasoning_effort".into(), json!(e));
+        let value = if e == ReasoningEffort::None { json!(cfg.quirks.reasoning_effort_none) } else { json!(e) };
+        body.insert("reasoning_effort".into(), value);
     }
     if let (Some(field), Some(user)) = (cfg.quirks.end_user_field, &req.end_user) {
         body.insert(field.into(), json!(sanitize_end_user(user)));
@@ -187,5 +188,44 @@ fn convert_message(m: &Message, replay_origin: Option<(&str, &str)>, out: &mut V
             }
             out.push(Value::Object(msg));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::openai_compat::Quirks;
+
+    fn effort_request(effort: ReasoningEffort) -> ChatRequest {
+        ChatRequest {
+            model: "deepseek/deepseek-v4.1-flash".into(),
+            system: String::new(),
+            messages: vec![Message::user_text("hi")],
+            tools: Vec::new(),
+            max_tokens: 512,
+            temperature: Some(0.0),
+            thinking: ThinkingMode::Effort(effort),
+            end_user: None,
+        }
+    }
+
+    #[test]
+    fn maps_none_effort_wire_value_per_quirks() {
+        let generic = CompatConfig {
+            id: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: None,
+            models: Vec::new(),
+            quirks: Quirks::generic(),
+        };
+        let commandcode = CompatConfig {
+            id: "commandcode".into(),
+            quirks: crate::provider::aggregator::COMMANDCODE.chat_quirks,
+            ..generic.clone()
+        };
+
+        assert_eq!(build_body(&generic, &effort_request(ReasoningEffort::None))["reasoning_effort"], "none");
+        assert_eq!(build_body(&commandcode, &effort_request(ReasoningEffort::None))["reasoning_effort"], "off");
+        assert_eq!(build_body(&commandcode, &effort_request(ReasoningEffort::Low))["reasoning_effort"], "low");
     }
 }

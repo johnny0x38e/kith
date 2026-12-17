@@ -428,6 +428,7 @@ mod tests {
             pending_permissions: pending,
             pending_questions: vec![],
             resolved_prompts: resolved,
+            classifier_decisions: Default::default(),
         }
     }
 
@@ -503,6 +504,7 @@ mod tests {
                     2,
                     AgentEvent::PermissionResolved {
                         request_id: PermissionRequestId::new("r1"),
+                        tool_call_id: None,
                         allowed: true,
                         by: ResolvedBy::Human,
                         reply: Some(PermissionReply::AllowOnce),

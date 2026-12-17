@@ -96,6 +96,7 @@ pub struct AppView {
     /// Projects folded in the sidebar (K-170).
     pub(super) collapsed_projects: HashSet<kith_protocol::ids::ProjectId>,
     pub(super) owner_config: OwnerConfig,
+    pub(super) web_search: kith_protocol::owner::WebSearchSettings,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
     /// Plugins with toggle layers for the current project and work mode (K-158).
@@ -278,6 +279,7 @@ impl AppView {
             projects: Vec::new(),
             collapsed_projects: HashSet::new(),
             owner_config: OwnerConfig::default(),
+            web_search: kith_protocol::owner::WebSearchSettings::default(),
             rules: Vec::new(),
             devices: Vec::new(),
             plugins: Vec::new(),
@@ -1209,6 +1211,26 @@ impl AppView {
             UiUpdate::OwnerConfig(config) => {
                 self.apply_owner_config(config, window, cx);
             }
+            UiUpdate::WebSearchSettings(settings) => {
+                self.web_search = settings;
+            }
+            UiUpdate::WebSearchSaved { result, cleared } => match result {
+                Ok(settings) => {
+                    self.web_search = settings;
+                    if let Some(page) = &mut self.settings {
+                        page.search_api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                        let key = if cleared { "settings-web-search-cleared" } else { "settings-web-search-saved" };
+                        page.search_status = Some((t(key).to_string(), false));
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.search_status = Some((message, true));
+                    } else {
+                        self.link = message;
+                    }
+                }
+            },
             UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
                     self.apply_owner_config(config, window, cx);

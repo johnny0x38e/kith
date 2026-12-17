@@ -12,7 +12,7 @@ use kith_core::audit::now_ms;
 use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
 use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::extensions::ExtensionRegistry;
-use kith_core::permission::{Approver, PermissionEngine, Rule};
+use kith_core::permission::{Approver, AutoApprover, PermissionEngine, ProviderAutoApprover, Rule};
 use kith_core::plugin_catalog::{PluginCatalogEntry, loaded_plugins};
 use kith_core::provider::{
     ChatRequest, ModelInfo, Provider, ProviderError, ProviderRegistry, ProviderStream, ThinkingMode,
@@ -132,6 +132,9 @@ pub struct SessionSnapshot {
     /// Approvals and questions already answered, oldest first (K-173).
     #[serde(default)]
     pub resolved_prompts: Vec<kith_protocol::event::PromptRecord>,
+    /// Tool calls decided by the auto classifier (`true` = allowed, `false` = blocked).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
 }
 
 /// Errors returned while reading from an [`EventSubscription`].
@@ -464,6 +467,7 @@ struct LiveSession {
     /// Base agent with built-in/memory tools and config hooks; dynamic plugin tools and hooks are
     /// attached from a fresh turn-start [`ActivePluginSnapshot`] via [`Self::turn_agent`].
     base_agent: Agent,
+    providers: Arc<RwLock<ProviderRegistry>>,
     selection: tokio::sync::Mutex<Option<(Arc<dyn Provider>, String)>>,
     memory_pre_compact_hook: Option<Arc<dyn Hook>>,
     plugins: Arc<PluginManager>,
@@ -515,6 +519,27 @@ impl LiveSession {
         *self.sandbox_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = runtime;
     }
 
+    fn turn_classifier(&self, agent: &Agent, spec: Option<&str>) -> Option<Arc<dyn AutoApprover>> {
+        let (provider, model) = match spec.map(str::trim).filter(|s| !s.is_empty()) {
+            None => (Arc::clone(&agent.provider), agent.config.model.clone()),
+            Some(spec) => {
+                let registry = self.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match registry.resolve(Some(spec)) {
+                    Ok((provider, model, _)) => (provider, model),
+                    Err(err) => {
+                        tracing::warn!(
+                            classifier_model = spec,
+                            error = %err,
+                            "classifier model unavailable; asking the user"
+                        );
+                        return None;
+                    }
+                }
+            }
+        };
+        Some(Arc::new(ProviderAutoApprover::new(provider, model)))
+    }
+
     /// Build the agent for one turn (`announce = true`) or for a manual compaction.
     async fn turn_agent(&self, state: &mut SessionState, announce: bool) -> TurnAgent {
         self.refresh_sandbox().await;
@@ -539,18 +564,29 @@ impl LiveSession {
             agent.config.model.clone_from(model);
             agent.config.pricing = kith_core::TokenPricing::for_model(model);
         }
+        let prefs = match self.kith_home.as_deref() {
+            Some(home) => crate::load_owner_config(home).map(|config| config.model),
+            None => Ok(state.owner_config.model.clone()),
+        };
+        if announce {
+            // A session can switch to Auto mid-turn. Keep the same reviewer until the turn ends.
+            agent.auto = match &prefs {
+                Ok(prefs) => self.turn_classifier(&agent, prefs.classifier_model.as_deref()),
+                Err(err) => {
+                    tracing::warn!(error = %err, "cannot read classifier settings; asking the user");
+                    None
+                }
+            };
+        }
+        let prefs = prefs.as_ref().unwrap_or(&state.owner_config.model);
         let provider = agent.provider.id();
         let model = &agent.config.model;
-        let prefs = self
-            .kith_home
-            .as_ref()
-            .and_then(|home| crate::load_owner_config(home).ok())
-            .map(|config| config.model)
-            .unwrap_or_else(|| state.owner_config.model.clone());
         let mut resolved = kith_core::provider::catalog::lookup(provider, model);
         if let Some(info) = agent.provider.models().into_iter().find(|m| m.id == *model) {
             resolved.info = info;
         }
+        let user_max_output =
+            prefs.overrides.get(provider).and_then(|models| models.get(model)).and_then(|opts| opts.max_output);
         if let Some(opts) = prefs.overrides.get(provider).and_then(|models| models.get(model)) {
             resolved.apply(opts, kith_protocol::reasoning::Source::User);
         }
@@ -562,9 +598,16 @@ impl LiveSession {
         if info.context_window > 0 {
             agent.config.context_window = Some(info.context_window);
         }
-        if info.max_output > 0 {
-            agent.config.max_tokens = agent.config.max_tokens.min(info.max_output);
-        }
+        agent.config.max_tokens = effective_max_tokens(agent.config.max_tokens, info.max_output, user_max_output);
+        tracing::debug!(
+            session = %self.id,
+            provider,
+            model = %agent.config.model,
+            max_tokens = agent.config.max_tokens,
+            model_max_output = info.max_output,
+            user_max_output,
+            "resolved turn max_tokens"
+        );
         agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
         if announce {
             let announced = std::mem::replace(
@@ -691,7 +734,7 @@ async fn record_mode_entry(live: &LiveSession, kind: EntryKind) -> Result<(), Se
 /// `fallback` is the adapter resolved when the session was loaded; it is only used if the spec no
 /// longer resolves (for example the provider was removed from the configuration).
 struct RegistryProvider {
-    registry: Arc<ManagerInner>,
+    registry: Arc<RwLock<ProviderRegistry>>,
     /// `provider/model` this handle follows. The `unconfigured/...` sentinel resolves to the
     /// current default once a real provider is configured.
     spec: String,
@@ -700,7 +743,7 @@ struct RegistryProvider {
 
 impl RegistryProvider {
     fn current(&self) -> Option<(Arc<dyn Provider>, String)> {
-        let registry = self.registry.providers.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let registry = self.registry.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         registry.resolve(Some(&self.spec)).ok().map(|(provider, model, _)| (provider, model))
     }
 
@@ -776,7 +819,7 @@ struct ManagerInner {
     config: SessionManagerConfig,
     /// Current provider registry. Replaced after provider settings are saved so new turns and
     /// sessions created before any key existed pick up the new configuration without a restart.
-    providers: RwLock<ProviderRegistry>,
+    providers: Arc<RwLock<ProviderRegistry>>,
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
@@ -872,7 +915,7 @@ impl SessionManager {
         .map_err(|err| SessionError::Invalid(err.to_string()))?
     }
 
-    /// Persist owner settings; new sessions read the file again.
+    /// Persist owner settings. Existing sessions reload model preferences at turn start.
     pub async fn save_owner_config(&self, config: OwnerConfig) -> Result<OwnerConfig, SessionError> {
         let home = self
             .inner
@@ -918,7 +961,7 @@ impl SessionManager {
         Self {
             inner: Arc::new(ManagerInner {
                 store,
-                providers: RwLock::new(config.providers.clone()),
+                providers: Arc::new(RwLock::new(config.providers.clone())),
                 config,
                 memory_plugin,
                 plugins,
@@ -1162,13 +1205,15 @@ impl SessionManager {
     /// currently pending permission prompts). Does not block on an in-progress turn.
     pub async fn snapshot(&self, session_id: &SessionId) -> Result<SessionSnapshot, SessionError> {
         let sid = session_id.clone();
-        let (meta, messages, entries, usage, project_usage, resolved_prompts) = self
+        let (meta, messages, entries, usage, project_usage, resolved_prompts, classifier_decisions) = self
             .inner
             .store
             .call(move |s| {
                 let events = s.list_events_after(&sid, 0)?;
                 let resolved_prompts =
                     kith_protocol::event::resolved_prompts(events.iter().map(|envelope| &envelope.event));
+                let classifier_decisions =
+                    kith_protocol::event::classifier_decisions(events.iter().map(|envelope| &envelope.event));
                 let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let (messages, entries) = match &meta.leaf_entry_id {
                     Some(leaf) => {
@@ -1186,7 +1231,7 @@ impl SessionManager {
                     .map(|id| kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(id, 0))
                     .transpose()?
                     .unwrap_or_default();
-                Ok((meta, messages, entries, usage, project_usage, resolved_prompts))
+                Ok((meta, messages, entries, usage, project_usage, resolved_prompts, classifier_decisions))
             })
             .await?;
 
@@ -1228,6 +1273,7 @@ impl SessionManager {
             pending_permissions,
             pending_questions,
             resolved_prompts,
+            classifier_decisions,
         })
     }
 
@@ -1495,8 +1541,8 @@ impl SessionManager {
         let id = session_id.clone();
         let saved = spec.clone();
         self.inner.store.call(move |s| s.set_session_model(&id, &saved, now_ms())).await?;
-        *selection =
-            Some((Arc::new(RegistryProvider { registry: Arc::clone(&self.inner), spec, fallback: adapter }), model));
+        let provider = RegistryProvider { registry: Arc::clone(&self.inner.providers), spec, fallback: adapter };
+        *selection = Some((Arc::new(provider), model));
         Ok(())
     }
 
@@ -2203,7 +2249,7 @@ impl SessionManager {
         match self.providers().resolve(Some(spec)) {
             Ok((provider, model, canonical)) => {
                 let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
-                    registry: Arc::clone(&self.inner),
+                    registry: Arc::clone(&self.inner.providers),
                     spec: canonical,
                     fallback: provider,
                 });
@@ -2218,6 +2264,55 @@ impl SessionManager {
                 (fallback_provider, fallback_model.to_owned())
             }
         }
+    }
+
+    /// Search API key for the `web_search` tool: `TAVILY_API_KEY` from the environment first, then
+    /// `api_keys.toml`. Missing or empty means the tool stays unregistered; the key never reaches
+    /// logs or the model context.
+    fn tavily_api_key(&self) -> Option<String> {
+        fn non_empty(raw: String) -> Option<String> {
+            let trimmed = raw.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        if let Some(key) = std::env::var("TAVILY_API_KEY").ok().and_then(non_empty) {
+            return Some(key);
+        }
+        let home = self.home()?;
+        let keys = crate::provider_config::load_api_keys(&home).ok()?;
+        keys.get("TAVILY_API_KEY").cloned().and_then(non_empty)
+    }
+
+    pub fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, SessionError> {
+        let key_from_env = std::env::var("TAVILY_API_KEY").ok().is_some_and(|v| !v.trim().is_empty());
+        let has_stored_key = match self.home() {
+            Some(home) => crate::provider_config::load_api_keys(&home)
+                .map_err(|err| SessionError::Invalid(err.to_string()))?
+                .get("TAVILY_API_KEY")
+                .is_some_and(|v| !v.trim().is_empty()),
+            None => false,
+        };
+        Ok(kith_protocol::owner::WebSearchSettings { has_stored_key, key_from_env })
+    }
+
+    pub fn save_web_search_settings(
+        &self,
+        req: &kith_protocol::owner::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::owner::WebSearchSettings, SessionError> {
+        let home = self.home().ok_or_else(|| SessionError::Invalid("data directory is not configured".into()))?;
+        if req.clear_api_key {
+            crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", None)
+                .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        } else if let Some(raw) = &req.api_key {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(SessionError::Invalid("API key must not be empty".into()));
+            }
+            crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", Some(trimmed))
+                .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        } else {
+            return Err(SessionError::Invalid("nothing to update".into()));
+        }
+        self.web_search_settings()
     }
 
     fn build_live_session(
@@ -2250,8 +2345,11 @@ impl SessionManager {
         let questions = Arc::new(SessionQuestionBroker::new());
 
         let session_spec = meta.model.clone().unwrap_or_else(|| format!("{}/{bare_model}", provider.id()));
-        let provider: Arc<dyn Provider> =
-            Arc::new(RegistryProvider { registry: Arc::clone(&self.inner), spec: session_spec, fallback: provider });
+        let provider: Arc<dyn Provider> = Arc::new(RegistryProvider {
+            registry: Arc::clone(&self.inner.providers),
+            spec: session_spec,
+            fallback: provider,
+        });
 
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
@@ -2290,10 +2388,18 @@ impl SessionManager {
             layers: memory_layers,
         });
         let mut tools = self.inner.config.tools.clone();
-        if !config.web_fetch.allowed_domains.is_empty() && tools.get("web_fetch").is_some() {
-            let policy =
-                kith_tools::builtin::WebFetchPolicy::with_allowed_domains(config.web_fetch.allowed_domains.clone());
-            tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(policy)));
+        let web_policy =
+            kith_tools::builtin::WebFetchPolicy::with_allowed_domains(config.web_fetch.allowed_domains.clone());
+        if tools.get("web_fetch").is_some() {
+            if !config.web_fetch.allowed_domains.is_empty() {
+                tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(web_policy.clone())));
+            }
+            if let Some(key) = self.tavily_api_key() {
+                match kith_tools::builtin::WebSearchTool::tavily(key, web_policy) {
+                    Ok(tool) => tools.register(Arc::new(tool)),
+                    Err(err) => tracing::warn!(error = %err, "web_search tool unavailable"),
+                }
+            }
         }
         if let Some(ctx) = &mem_ctx {
             for tool in self.inner.memory_plugin.tools_for(ctx.clone()) {
@@ -2307,30 +2413,13 @@ impl SessionManager {
             .and_then(|spec| self.providers().resolve(Some(spec)).ok().map(|resolved| (spec, resolved)))
             .map(|(spec, (provider, model, canonical))| {
                 let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
-                    registry: Arc::clone(&self.inner),
+                    registry: Arc::clone(&self.inner.providers),
                     spec: if spec.contains('/') { canonical } else { model.clone() },
                     fallback: provider,
                 });
                 (Some(bound), model)
             })
             .unwrap_or((None, String::new()));
-        let classifier = match config.model.classifier_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            None => Some((Arc::clone(&provider), agent_cfg.model.clone())),
-            Some(spec) => match self.providers().resolve(Some(spec)) {
-                Ok((resolved, model, canonical)) => {
-                    let bound: Arc<dyn Provider> = Arc::new(RegistryProvider {
-                        registry: Arc::clone(&self.inner),
-                        spec: canonical,
-                        fallback: resolved,
-                    });
-                    Some((bound, model))
-                }
-                Err(err) => {
-                    tracing::warn!(classifier_model = spec, error = %err, "classifier model unavailable; asking the user");
-                    None
-                }
-            },
-        };
         let kith_home = self.home();
         let sandbox_slot = Arc::new(std::sync::Mutex::new(kith_sandbox::SandboxRuntime::from_prefs(
             config.sandbox,
@@ -2340,10 +2429,6 @@ impl SessionManager {
         )));
         let mut agent = Agent::new(provider, tools, approvals.clone(), hub.clone());
         agent.sandbox = Arc::clone(&sandbox_slot);
-        agent.auto = classifier.map(|(provider, model)| {
-            Arc::new(kith_core::permission::ProviderAutoApprover::new(provider, model))
-                as Arc<dyn kith_core::permission::AutoApprover>
-        });
         agent.question_broker = Some(questions.clone());
         agent.store = Some(store_arc.clone());
         agent.queue = Some(store_arc.clone());
@@ -2373,6 +2458,10 @@ impl SessionManager {
         state.kith_home = self.home();
         state.owner_config = config.clone();
         state.messages = messages;
+        let restored_todos = kith_core::session::restore_todo_list(&state.messages);
+        if !restored_todos.is_empty() {
+            state.todo_list.replace(restored_todos);
+        }
         state.leaf = meta.leaf_entry_id.clone();
         if resumed {
             // Seed past prior entry/item/permission counters so resumed writes never collide with
@@ -2400,6 +2489,7 @@ impl SessionManager {
             approvals,
             questions,
             base_agent: agent,
+            providers: Arc::clone(&self.inner.providers),
             selection: tokio::sync::Mutex::new(None),
             memory_pre_compact_hook,
             plugins: Arc::clone(&self.inner.plugins),
@@ -2663,4 +2753,31 @@ pub(crate) fn expand_home(raw: &str) -> PathBuf {
         return home.join(rest);
     }
     PathBuf::from(raw)
+}
+
+fn effective_max_tokens(default_max_tokens: u32, model_max_output: u32, user_max_output: Option<u32>) -> u32 {
+    if let Some(limit) = user_max_output.filter(|&n| n > 0) {
+        return limit;
+    }
+    if model_max_output == 0 {
+        return default_max_tokens;
+    }
+    default_max_tokens.max(kith_core::agent::DEFAULT_MAX_OUTPUT_CAP).min(model_max_output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kith_core::agent::{DEFAULT_MAX_OUTPUT_CAP, DEFAULT_MAX_TOKENS};
+
+    #[test]
+    fn effective_max_tokens_raises_known_models_to_default_cap_and_honors_overrides() {
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 384_000, None), DEFAULT_MAX_OUTPUT_CAP);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 131_072, None), DEFAULT_MAX_OUTPUT_CAP);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 16_384, None), 16_384);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 4_096, None), 4_096);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 0, None), DEFAULT_MAX_TOKENS);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 384_000, Some(65_536)), 65_536);
+        assert_eq!(effective_max_tokens(DEFAULT_MAX_TOKENS, 384_000, Some(4_096)), 4_096);
+    }
 }

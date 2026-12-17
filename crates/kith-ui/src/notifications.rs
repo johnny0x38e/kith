@@ -152,6 +152,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         }
     }
 

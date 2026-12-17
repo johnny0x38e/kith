@@ -37,6 +37,20 @@ fn write_api_keys(home: &Path, keys: &BTreeMap<String, String>) -> anyhow::Resul
     crate::write_private_file(&home.join(API_KEYS_FILE), &text)
 }
 
+/// Save or remove one entry in `<home>/api_keys.toml` (`0600`).
+pub fn set_api_key(home: &Path, name: &str, value: Option<&str>) -> anyhow::Result<()> {
+    let mut keys = load_api_keys(home)?;
+    match value {
+        Some(v) => {
+            keys.insert(name.to_owned(), v.to_owned());
+        }
+        None => {
+            keys.remove(name);
+        }
+    }
+    write_api_keys(home, &keys)
+}
+
 struct CatalogEntry {
     id: &'static str,
     kind: ProviderKind,

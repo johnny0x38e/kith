@@ -730,6 +730,106 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
 }
 
 #[tokio::test]
+async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
+    use kith_core::provider::ProviderRegistry;
+
+    let env = TestEnv::new();
+    let external = tempfile::tempdir().unwrap();
+    let write = |id: &str| FakeOutcome::tool(id, "write", json!({"path": external.path().join(id), "content": "ok"}));
+    let main = Arc::new(FakeProvider::new(vec![
+        write("first"),
+        FakeOutcome::text("done"),
+        write("second"),
+        FakeOutcome::text("done"),
+        write("follow"),
+        FakeOutcome::text("ALLOW"),
+        FakeOutcome::text("done"),
+    ]));
+    let reviewer = Arc::new(FakeProvider::new(vec![FakeOutcome::text("ALLOW"), FakeOutcome::text("ALLOW")]));
+    let other =
+        Arc::new(FakeProvider::new(vec![write("switched"), FakeOutcome::text("ALLOW"), FakeOutcome::text("done")]));
+    let registry = ProviderRegistry::single(main.clone(), "main-model")
+        .with_provider("cheap", reviewer.clone())
+        .with_provider("other", other.clone());
+    let mut config = SessionManagerConfig::with_providers(registry);
+    config.default_cwd = env.work_dir.clone();
+    config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
+    let manager = SessionManager::new(env.store.clone(), config);
+    let mut prefs = manager.owner_config().await.unwrap();
+    prefs.permissions.mode = PermissionMode::Auto;
+    prefs.model.classifier_model = Some("cheap/first".into());
+    manager.save_owner_config(prefs.clone()).await.unwrap();
+    let session = manager.create_session(Default::default()).await.unwrap();
+
+    let run = async |id: &str| {
+        manager.send_message(&session.id, format!("write {id}")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), manager.wait_idle(&session.id)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(external.path().join(id)).unwrap(), "ok");
+    };
+    run("first").await;
+    prefs.model.classifier_model = Some("cheap/vendor/second".into());
+    manager.save_owner_config(prefs.clone()).await.unwrap();
+    run("second").await;
+    prefs.model.classifier_model = None;
+    manager.save_owner_config(prefs).await.unwrap();
+    run("follow").await;
+    manager.select_model(&session.id, "other".into(), "new-model".into()).await.unwrap();
+    run("switched").await;
+
+    let reviews = reviewer.requests();
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(reviews[0].model, "first");
+    assert_eq!(reviews[1].model, "vendor/second");
+    let review_models = |provider: &FakeProvider| {
+        provider.requests().into_iter().filter(|r| r.tools.is_empty()).map(|r| r.model).collect::<Vec<_>>()
+    };
+    assert_eq!(review_models(&main), ["main-model"]);
+    assert_eq!(review_models(&other), ["new-model"]);
+}
+
+#[tokio::test]
+async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
+    let env = TestEnv::new();
+    let external = tempfile::tempdir().unwrap();
+    let write = |id: &str| FakeOutcome::tool(id, "write", json!({"path": external.path().join(id), "content": "ok"}));
+    let main = Arc::new(FakeProvider::new(vec![write("first"), write("second"), FakeOutcome::text("done")]));
+    let manager = env.manager(main.clone());
+    let session = manager
+        .create_session(CreateSessionParams { permission_mode: Some(PermissionMode::Auto), ..Default::default() })
+        .await
+        .unwrap();
+    drop(manager);
+
+    let manager = env.manager(main.clone());
+    let mut prefs = manager.owner_config().await.unwrap();
+    prefs.model.classifier_model = Some("missing/reviewer".into());
+    manager.save_owner_config(prefs.clone()).await.unwrap();
+    manager.send_message(&session.id, "write both files".into()).await.unwrap();
+    for id in ["first", "second"] {
+        let request = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(request) = manager.snapshot(&session.id).await.unwrap().pending_permissions.pop() {
+                    break request;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!external.path().join(id).exists());
+        if id == "first" {
+            prefs.model.classifier_model = None;
+            manager.save_owner_config(prefs.clone()).await.unwrap();
+        }
+        manager.resolve_permission(&session.id, &request.id, PermissionReply::AllowOnce).await.unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), manager.wait_idle(&session.id)).await.unwrap();
+    assert_eq!(main.stream_calls(), 3);
+    assert!(external.path().join("first").exists());
+    assert!(external.path().join("second").exists());
+}
+
+#[tokio::test]
 async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_memory() {
     use kith_core::compaction::CompactionPolicy;
     use kith_core::provider::ProviderRegistry;

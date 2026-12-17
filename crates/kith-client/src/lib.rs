@@ -215,6 +215,9 @@ pub struct SessionSnapshot {
     /// Approvals and questions already answered, oldest first (K-173).
     #[serde(default)]
     pub resolved_prompts: Vec<kith_protocol::event::PromptRecord>,
+    /// Tool calls decided by the auto classifier (`true` = allowed, `false` = blocked).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub classifier_decisions: std::collections::BTreeMap<kith_protocol::ids::ToolCallId, bool>,
 }
 
 /// Response from `POST /v1/sessions/{id}/messages` and `POST /v1/sessions/{id}/steer`.

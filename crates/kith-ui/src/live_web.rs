@@ -17,7 +17,7 @@ use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
-use kith_protocol::owner::OwnerConfig;
+use kith_protocol::owner::{OwnerConfig, SaveWebSearchRequest, WebSearchSettings};
 use kith_protocol::permission::{PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 
@@ -56,6 +56,8 @@ pub(super) enum UiCmd {
         project: Option<kith_protocol::ids::ProjectId>,
     },
     RefreshVersion,
+    RefreshWebSearch,
+    SaveWebSearch(SaveWebSearchRequest),
     RefreshPlugins {
         project: Option<kith_protocol::ids::ProjectId>,
         mode: Option<kith_client::WorkMode>,
@@ -164,6 +166,8 @@ pub(super) enum UiUpdate {
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     OwnerConfig(OwnerConfig),
+    WebSearchSettings(WebSearchSettings),
+    WebSearchSaved { result: Result<WebSearchSettings, String>, cleared: bool },
     ConfigSaved { result: Result<OwnerConfig, String>, dismiss: bool },
     ScopedMemories(Vec<kith_protocol::memory::MemoryRecord>),
     Version(Result<String, String>),
@@ -420,6 +424,19 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                 Ok(version) => out.send(UiUpdate::Version(Ok(version.version))),
                 Err(err) => out.send(UiUpdate::Version(Err(super::i18n::localize_client_error(&err)))),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshWebSearch => {
+            if let Ok(settings) = client.web_search_settings().await {
+                out.send(UiUpdate::WebSearchSettings(settings));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SaveWebSearch(req) => {
+            let cleared = req.clear_api_key;
+            let result =
+                client.save_web_search_settings(&req).await.map_err(|err| super::i18n::localize_client_error(&err));
+            out.send(UiUpdate::WebSearchSaved { result, cleared });
             CmdEffect::Stay
         }
         UiCmd::SetProjectSandbox { project, enabled } => {

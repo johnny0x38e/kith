@@ -46,6 +46,8 @@ pub(super) struct SettingsPage {
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
+    pub(super) search_api_key: Entity<InputState>,
+    pub(super) search_status: Option<(String, bool)>,
     pub(super) error: Option<String>,
 }
 
@@ -122,6 +124,9 @@ impl AppView {
         let Some(page) = &mut self.settings else { return };
         page.tab = tab;
         match tab {
+            SettingsTab::General => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
+            }
             SettingsTab::Memory => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMemory);
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
@@ -150,6 +155,7 @@ impl AppView {
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
+        let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("tvly-…"));
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
@@ -162,13 +168,45 @@ impl AppView {
             models,
             device_label,
             device_result: None,
+            search_api_key,
+            search_status: None,
             rule_editor: None,
             error: None,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
         self.refresh_plugins();
+    }
+
+    fn save_web_search_key(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let key = page.search_api_key.read(cx).value().trim().to_owned();
+        if key.is_empty() {
+            if let Some(page) = &mut self.settings {
+                page.search_status = Some((t("settings-api-key-enter").to_string(), true));
+            }
+            cx.notify();
+            return;
+        }
+        let req = kith_protocol::owner::SaveWebSearchRequest { api_key: Some(key), clear_api_key: false };
+        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.search_status = Some((t("settings-link-closed").to_string(), true));
+        }
+        cx.notify();
+    }
+
+    fn clear_web_search_key(&mut self, cx: &mut Context<Self>) {
+        let req = kith_protocol::owner::SaveWebSearchRequest { api_key: None, clear_api_key: true };
+        if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.search_status = Some((t("settings-link-closed").to_string(), true));
+        }
+        cx.notify();
     }
 
     fn create_device_token(&mut self, cx: &mut Context<Self>) {
@@ -480,7 +518,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match page.tab {
-            SettingsTab::General => self.general_cards(theme, kit, cx),
+            SettingsTab::General => self.general_cards(page, theme, kit, cx),
             SettingsTab::Appearance => self.appearance_cards(theme, kit, cx),
             SettingsTab::Preview => self.preview_cards(theme, kit, cx),
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
@@ -598,7 +636,13 @@ impl AppView {
         choices.into_any_element()
     }
 
-    fn general_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn general_cards(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         use kith_protocol::command::BusyMode;
         let modes =
             [(BusyMode::Steer, "queue-steer"), (BusyMode::FollowUp, "queue-follow"), (BusyMode::SendNow, "queue-now")]
@@ -702,6 +746,47 @@ impl AppView {
             ));
             rows
         };
+        let search_status_hint = if self.web_search.key_from_env {
+            t("settings-web-search-status-env")
+        } else if self.web_search.has_stored_key {
+            t("settings-web-search-status-stored")
+        } else {
+            t("settings-web-search-status-unset")
+        };
+        let mut search_controls = h_flex()
+            .gap(px(tokens::SPACE_1))
+            .items_center()
+            .child(Input::new(&page.search_api_key).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+            .child(
+                action_button(Button::new("save-web-search-key"))
+                    .primary()
+                    .label(t("settings-provider-save"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_web_search_key(cx))),
+            );
+        if self.web_search.has_stored_key {
+            search_controls = search_controls.child(
+                action_button(Button::new("clear-web-search-key"))
+                    .ghost()
+                    .label(t("settings-provider-clear-key"))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
+            );
+        }
+        let mut search_rows = vec![settings_row(
+            theme,
+            t("settings-web-search-key"),
+            Some(search_status_hint),
+            search_controls.into_any_element(),
+        )];
+        if let Some((message, is_error)) = &page.search_status {
+            search_rows.push(
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(if *is_error { theme.danger_foreground } else { theme.muted_foreground })
+                    .child(message.clone())
+                    .into_any_element(),
+            );
+        }
         let cards = vec![
             settings_card(theme, kit, t("settings-tab-general"), general_rows),
             settings_card(
@@ -729,6 +814,7 @@ impl AppView {
                     ),
                 ],
             ),
+            settings_card(theme, kit, t("settings-web-search"), search_rows),
         ];
         #[cfg(target_family = "wasm")]
         let cards = {
@@ -2402,7 +2488,9 @@ mod tests {
             assert!(app.read(cx).settings.is_some());
             let title_top = window.find("settings-title").bounds().top();
             let before = window.find("settings-content").bounds().top();
-            window.scroll("settings-content", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
+            // Content is taller than the scroll viewport in this short window, so its centre lies
+            // outside the modal. Dispatch the wheel event over a row that is visible on screen.
+            window.scroll("setting-language", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
             window.render_frame(cx);
             assert_eq!(window.find("settings-title").bounds().top(), title_top);
             assert!(window.find("settings-content").bounds().top() < before);
@@ -2524,6 +2612,70 @@ mod tests {
             window.click(("settings-nav", SettingsTab::Projects as usize), cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), None);
+        });
+    }
+
+    #[gpui::test]
+    fn general_tab_saves_and_clears_web_search_api_key(cx: &mut TestAppContext) {
+        use crate::live::{UiCmd, UiUpdate};
+        use kith_protocol::owner::WebSearchSettings;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.show_settings(window, cx));
+            window.render_frame(cx);
+
+            assert!(window.try_find("save-web-search-key").is_some());
+            assert!(window.try_find("clear-web-search-key").is_none());
+
+            // Drain initial refresh commands.
+            while cmd_rx.try_recv().is_ok() {}
+
+            app.update(cx, |view, cx| {
+                let input = view.settings.as_ref().unwrap().search_api_key.clone();
+                input.update(cx, |state, cx| state.set_value("tvly-ui-test-key", window, cx));
+            });
+            window.click("save-web-search-key", cx);
+            window.render_frame(cx);
+            let sent_save = std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
+                matches!(
+                    cmd,
+                    UiCmd::SaveWebSearch(req) if req.api_key.as_deref() == Some("tvly-ui-test-key") && !req.clear_api_key
+                )
+            });
+            assert!(sent_save);
+
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::WebSearchSaved {
+                        result: Ok(WebSearchSettings { has_stored_key: true, key_from_env: false }),
+                        cleared: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("clear-web-search-key").is_some());
+            assert!(app.read(cx).settings.as_ref().unwrap().search_api_key.read(cx).value().is_empty());
+
+            window.click("clear-web-search-key", cx);
+            window.render_frame(cx);
+            let sent_clear = std::iter::from_fn(|| cmd_rx.try_recv().ok())
+                .any(|cmd| matches!(cmd, UiCmd::SaveWebSearch(req) if req.clear_api_key));
+            assert!(sent_clear);
         });
     }
 }

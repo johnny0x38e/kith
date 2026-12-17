@@ -121,7 +121,7 @@ fn drawer_subheader(
     left: impl IntoElement,
     right: Option<AnyElement>,
     theme: &Theme,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     container
         .test_support()
         .flex_none()
@@ -919,7 +919,7 @@ mod tests {
                     view.transcript.tools.push(ToolLine {
                         id: ToolCallId::new(format!("call-{i}")), name:"write".into(),detail:String::new(),
                         input:serde_json::json!({"path":path,"content":"result"}),
-                        before:None,new_file:true,output:(i!=3).then(String::new),expanded:false,error:i==2,
+                        before:None,new_file:true,output:(i!=3).then(String::new),expanded:false,error:i==2,classifier:None,
                     });
                 }
                 cx.notify();
@@ -1269,6 +1269,7 @@ mod tests {
                     ts: 0,
                     event: AgentEvent::PermissionResolved {
                         request_id: perm_id,
+                        tool_call_id: None,
                         allowed: true,
                         by: ResolvedBy::Human,
                         reply: None,
@@ -1417,6 +1418,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot.clone()))).unwrap();

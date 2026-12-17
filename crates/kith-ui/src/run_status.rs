@@ -146,6 +146,7 @@ mod tests {
         assert_eq!(status.elapsed_secs(), 3);
         status.apply(&AgentEvent::PermissionResolved {
             request_id: PermissionRequestId::new("p"),
+            tool_call_id: None,
             allowed: true,
             by: kith_protocol::event::ResolvedBy::Human,
             reply: None,

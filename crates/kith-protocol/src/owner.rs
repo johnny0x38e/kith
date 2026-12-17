@@ -350,6 +350,40 @@ impl WebFetchPrefs {
     }
 }
 
+/// Status of the `web_search` API key (never carries the raw secret).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchSettings {
+    #[serde(default)]
+    pub has_stored_key: bool,
+    #[serde(default)]
+    pub key_from_env: bool,
+}
+
+impl WebSearchSettings {
+    pub fn configured(&self) -> bool {
+        self.has_stored_key || self.key_from_env
+    }
+}
+
+/// Save or clear the `web_search` API key in `api_keys.toml`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveWebSearchRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+}
+
+impl std::fmt::Debug for SaveWebSearchRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SaveWebSearchRequest")
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("clear_api_key", &self.clear_api_key)
+            .finish()
+    }
+}
+
 /// The default permission mode for new sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnerPermissions {

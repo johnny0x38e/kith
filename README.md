@@ -80,6 +80,8 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19495:127.0.0.1:9495 user@192.16
 
 使用 Command Code 时，先在「设置 → 模型」刷新列表并启用要用的模型。点击输入框旁的模型名可以切换模型，思考选项随模型变化，选择按服务商和模型分别保存。自定义服务商和能力覆盖见[模型设置](docs/data-model.md#模型设置)。
 
+在「设置 → 模型」中可以为 [Auto 权限分类器](docs/architecture.md#74-自动审批auto-模式)单独选择模型。默认跟随当前会话模型。
+
 在桌面端或 Web 端的设置页选择服务提供方（DeepSeek、Anthropic、OpenAI、Command Code）和模型，填入 API key，点「保存提供方」，还可以「测试连接」。保存后立即生效，不用重启 `kithd`。key 写进 `~/.kith/api_keys.toml`，不进数据库，也不写进 `config.toml`。
 
 也可以在启动 `kithd` 时用环境变量提供，例如 `DEEPSEEK_API_KEY=... just kithd`；变量名见 [`docs/reference.md`](docs/reference.md) §4。`kith doctor` 可检查 kithd、令牌、API key 和数据库是否正常。

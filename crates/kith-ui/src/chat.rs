@@ -218,6 +218,7 @@ impl AppView {
                     .text_color(kit.text_faint)
                     .child(line.detail.clone()),
             )
+            .when_some(line.classifier, |row, allowed| row.child(classifier_badge(tool_ix, allowed, &theme, kit)))
             .child(chevron);
         let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
@@ -288,6 +289,7 @@ impl AppView {
         }
         header = header
             .child(div().flex_1())
+            .when_some(line.classifier, |row, allowed| row.child(classifier_badge(tool_ix, allowed, &theme, kit)))
             .child(
                 div().opacity(if open { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
                     Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
@@ -423,7 +425,11 @@ impl AppView {
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
         let show_draft = !self.transcript.draft.is_empty();
-        let notice = self.transcript.notice.clone();
+        let notice: Option<SharedString> = if !self.transcript.notice.is_empty() {
+            Some(self.transcript.notice.clone().into())
+        } else {
+            self.transcript.stop_reason.and_then(stop_notice_key).map(t)
+        };
         let side = tokens::CONVERSATION_PAD_X;
         let mut column = v_flex()
             .id("conversation-column")
@@ -521,14 +527,22 @@ impl AppView {
                 ),
             );
         }
-        if !notice.is_empty() {
-            column = column.child(div().text_ui().text_color(theme.danger_foreground).child(notice));
+        if let Some(notice) = notice {
+            column = column.child(
+                div()
+                    .id("conversation-notice")
+                    .test_support()
+                    .text_ui()
+                    .text_color(theme.danger_foreground)
+                    .child(notice),
+            );
         }
 
         if self.transcript.messages.is_empty()
             && self.queued.is_empty()
             && !show_draft
             && self.transcript.notice.is_empty()
+            && self.transcript.stop_reason.and_then(stop_notice_key).is_none()
             && self.transcript.prompts.is_empty()
             && self.transcript.thinking.is_empty()
             && !self.run_status.is_running()
@@ -1482,6 +1496,35 @@ pub(super) fn permission_mode_menu(
     menu
 }
 
+fn stop_notice_key(reason: kith_protocol::event::StopReason) -> Option<&'static str> {
+    use kith_protocol::event::StopReason;
+    match reason {
+        StopReason::MaxTokens => Some("run-stopped-max-tokens"),
+        StopReason::MaxSteps => Some("run-stopped-max-steps"),
+        StopReason::BudgetExceeded => Some("run-stopped-budget"),
+        StopReason::EndTurn | StopReason::Denied | StopReason::Interrupted | StopReason::Error => None,
+    }
+}
+
+fn classifier_badge(tool_ix: usize, allowed: bool, theme: &Theme, kit: KithTokens) -> AnyElement {
+    let color = if allowed { kit.text_faint } else { theme.danger_foreground };
+    let label = t(if allowed { "prompt-allowed-classifier" } else { "prompt-denied-classifier" });
+    h_flex()
+        .id(("tool-classifier", tool_ix))
+        .test_support()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::SPACE_1))
+        .px(px(tokens::SPACE_1_5))
+        .rounded(px(tokens::BADGE_RADIUS))
+        .bg(kit.layer_01)
+        .text_caption()
+        .text_color(color)
+        .child(Icon::new(gpui_kit::assets::IconName::ShieldCheck).size(px(tokens::UI_CAPTION_SIZE)).text_color(color))
+        .child(label)
+        .into_any_element()
+}
+
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::AppView;
@@ -1624,6 +1667,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
@@ -1680,6 +1724,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
@@ -1762,6 +1807,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
@@ -1886,6 +1932,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
@@ -2034,6 +2081,7 @@ mod tests {
             pending_permissions: vec![],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         };
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
@@ -2140,6 +2188,129 @@ mod tests {
                         .is_some_and(|message| message == crate::i18n::t("chat-images-unsupported").as_ref())
                 );
             });
+        });
+    }
+
+    #[gpui::test]
+    fn tool_row_renders_lightweight_classifier_badge_from_snapshot_and_live_event(cx: &mut TestAppContext) {
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ResolvedBy};
+        use kith_protocol::ids::PermissionRequestId;
+        use std::collections::BTreeMap;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let _app = app.unwrap();
+        let call_a = ToolCallId::new("call-a");
+        let call_b = ToolCallId::new("call-b");
+        let summary = SessionSummary {
+            id: SessionId::new("s-clf"),
+            project_id: Some(ProjectId::new("p1")),
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: kith_protocol::permission::PermissionMode::Auto,
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 2,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s-clf"),
+            project_id: Some(ProjectId::new("p1")),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: kith_protocol::permission::PermissionMode::Auto,
+            work_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 2,
+            messages: vec![
+                Message::assistant(vec![
+                    ContentBlock::ToolUse {
+                        id: call_a.clone(),
+                        name: "web_fetch".into(),
+                        input: serde_json::json!({"url": "https://example.com"}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: call_b.clone(),
+                        name: "shell".into(),
+                        input: serde_json::json!({"command": "echo hi"}),
+                    },
+                ]),
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::ToolResult { tool_use_id: call_a.clone(), content: "ok".into(), is_error: false },
+                        ContentBlock::ToolResult { tool_use_id: call_b.clone(), content: "hi".into(), is_error: false },
+                    ],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: BTreeMap::from([(call_a, true)]),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-classifier", 0usize)).is_some());
+            assert!(window.try_find(("tool-classifier", 1usize)).is_none());
+        });
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: SessionId::new("s-clf"),
+                    seq: 3,
+                    ts: 0,
+                    event: AgentEvent::PermissionResolved {
+                        request_id: PermissionRequestId::new("p-b"),
+                        tool_call_id: Some(call_b),
+                        allowed: false,
+                        by: ResolvedBy::Classifier,
+                        reply: None,
+                    },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-classifier", 1usize)).is_some());
+        });
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: SessionId::new("s-clf"),
+                    seq: 4,
+                    ts: 0,
+                    event: AgentEvent::TurnFinished { reason: kith_protocol::event::StopReason::MaxTokens },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("conversation-notice").is_some());
         });
     }
 }

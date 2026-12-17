@@ -92,7 +92,7 @@ impl ApprovalForm {
     }
 
     fn allow_always(&mut self, rule_scope: RuleScope, cx: &mut Context<Self>) {
-        self.submit(PermissionReply::AllowAlways { rule_scope, pattern: self.request.resource.clone() }, cx);
+        self.submit(PermissionReply::AllowAlways { rule_scope, pattern: self.request.default_allow_pattern() }, cx);
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -303,6 +303,7 @@ mod tests {
             pending_permissions: vec![request()],
             pending_questions: vec![],
             resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
         }
     }
 

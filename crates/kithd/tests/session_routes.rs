@@ -2256,3 +2256,119 @@ async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
     assert!(body["rules"].as_array().unwrap().is_empty());
     assert!(keep_file.exists());
 }
+
+#[tokio::test]
+async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
+    use kith_protocol::context::SessionContext;
+    use kith_store::layout::DataLayout;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+
+    let key = "tvly-test-key-0123456789abcdef";
+    std::fs::write(home.join("api_keys.toml"), format!("[keys]\nTAVILY_API_KEY = \"{key}\"\n")).unwrap();
+
+    // Default toolset includes `web_fetch`, so `web_search` is registered and the key stays out of context.
+    let store = Store::open_in_memory().unwrap();
+    let handle = StoreHandle::spawn(store).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.default_cwd = work.clone();
+    cfg.data_layout = Some(DataLayout::new(home.clone()));
+    let sessions = SessionManager::new(handle, cfg);
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local("test-token"));
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd": work})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}/context", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let context_json = body.to_string();
+    assert!(!context_json.contains(key), "search API key leaked into session context");
+    let ctx: SessionContext = serde_json::from_value(body).unwrap();
+    assert!(ctx.tools.iter().any(|tool| tool.name == "web_search"), "expected web_search tool: {:?}", ctx.tools);
+
+    // A custom toolset without `web_fetch` must not inject `web_search` even when a key exists.
+    let store = Store::open_in_memory().unwrap();
+    let handle = StoreHandle::spawn(store).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.default_cwd = work.clone();
+    cfg.data_layout = Some(DataLayout::new(home.clone()));
+    cfg.tools = kith_tools::ToolRegistry::new();
+    let sessions = SessionManager::new(handle, cfg);
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local("test-token"));
+
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd": work})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (status, body) =
+        send_json(&app, Method::GET, &format!("/v1/sessions/{}/context", created.id), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ctx: SessionContext = serde_json::from_value(body).unwrap();
+    assert!(!ctx.tools.iter().any(|tool| tool.name == "web_search"));
+
+    // Blank key leaves `web_search` unregistered when host env also has no `TAVILY_API_KEY`.
+    if std::env::var("TAVILY_API_KEY").ok().is_none_or(|v| v.trim().is_empty()) {
+        std::fs::write(home.join("api_keys.toml"), "[keys]\nTAVILY_API_KEY = \"   \"\n").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let handle = StoreHandle::spawn(store).unwrap();
+        let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+        cfg.default_cwd = work.clone();
+        cfg.data_layout = Some(DataLayout::new(home));
+        let sessions = SessionManager::new(handle, cfg);
+        let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local("test-token"));
+
+        let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd": work})), None).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
+        let (status, body) =
+            send_json(&app, Method::GET, &format!("/v1/sessions/{}/context", created.id), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let ctx: SessionContext = serde_json::from_value(body).unwrap();
+        assert!(!ctx.tools.iter().any(|tool| tool.name == "web_search"));
+    }
+}
+
+#[tokio::test]
+async fn web_search_config_routes_save_and_clear_key_without_returning_secret() {
+    use kith_store::layout::DataLayout;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    let handle = StoreHandle::spawn(store).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.data_layout = Some(DataLayout::new(home.clone()));
+    let sessions = SessionManager::new(handle, cfg);
+    let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local("test-token"));
+
+    let (status, _) = send_json(&app, Method::GET, "/v1/search/config", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, body) = send_json(&app, Method::GET, "/v1/search/config", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["has_stored_key"], false);
+
+    let (status, _) = send_json(&app, Method::PUT, "/v1/search/config", Some(json!({"api_key": "   "})), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let key = "tvly-route-secret-0123456789abcd";
+    let (status, body) = send_json(&app, Method::PUT, "/v1/search/config", Some(json!({"api_key": key})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["has_stored_key"], true);
+    assert!(!body.to_string().contains(key), "response must never echo the API key");
+    let raw_keys = std::fs::read_to_string(home.join("api_keys.toml")).unwrap();
+    assert!(raw_keys.contains("TAVILY_API_KEY"));
+
+    let (status, body) =
+        send_json(&app, Method::PUT, "/v1/search/config", Some(json!({"clear_api_key": true})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["has_stored_key"], false);
+    let raw_keys = std::fs::read_to_string(home.join("api_keys.toml")).unwrap();
+    assert!(!raw_keys.contains("TAVILY_API_KEY"));
+}

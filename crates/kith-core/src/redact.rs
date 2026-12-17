@@ -30,6 +30,7 @@ static KNOWN_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         r"|\bhf_[A-Za-z0-9]{20,}\b",
         r"|\bnpm_[A-Za-z0-9]{20,}\b",
         r"|\bkith_dev_[0-9a-f]{32,}\b",
+        r"|\btvly-[A-Za-z0-9_-]{16,}\b",
         r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
         r")",
     ))
@@ -181,6 +182,7 @@ mod tests {
             "aws=AKIAIOSFODNN7EXAMPLE",
             "gcp=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
             "dev=kith_dev_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "search=tvly-dev-0123456789abcdef012345",
             "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
             "Authorization: Bearer super_secret_token_value_123",
             "DEEPSEEK_API_KEY=plainsecretvalue1234",

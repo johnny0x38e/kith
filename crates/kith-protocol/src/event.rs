@@ -174,6 +174,9 @@ pub enum AgentEvent {
     },
     PermissionResolved {
         request_id: crate::ids::PermissionRequestId,
+        /// Tool call this resolution applies to, used by clients to annotate classifier verdicts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<ToolCallId>,
         allowed: bool,
         by: ResolvedBy,
         /// The owner's reply when `by` is `Human`, so clients can show the choice later (K-173).
@@ -280,7 +283,7 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
     for event in events {
         match event {
             AgentEvent::PermissionRequested { request } => open_requests.push(request.clone()),
-            AgentEvent::PermissionResolved { request_id, allowed, by, reply } => {
+            AgentEvent::PermissionResolved { request_id, allowed, by, reply, .. } => {
                 if let Some(ix) =
                     open_requests.iter().position(|r: &crate::permission::PermissionRequest| &r.id == request_id)
                 {
@@ -299,6 +302,21 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
         }
     }
     done
+}
+
+/// Map each classifier-resolved tool call to whether it was allowed (`true`) or blocked (`false`).
+pub fn classifier_decisions<'a>(
+    events: impl IntoIterator<Item = &'a AgentEvent>,
+) -> std::collections::BTreeMap<ToolCallId, bool> {
+    let mut out = std::collections::BTreeMap::new();
+    for event in events {
+        if let AgentEvent::PermissionResolved { tool_call_id: Some(id), allowed, by: ResolvedBy::Classifier, .. } =
+            event
+        {
+            out.insert(id.clone(), *allowed);
+        }
+    }
+    out
 }
 
 /// Who answered a permission prompt.
@@ -351,6 +369,7 @@ mod tests {
             AgentEvent::UserQuestionAnswered { question_id: QuestionId::new("q1"), answer: None },
             AgentEvent::PermissionResolved {
                 request_id: PermissionRequestId::new("p1"),
+                tool_call_id: Some(ToolCallId::new("c")),
                 allowed: false,
                 by: ResolvedBy::Human,
                 reply: Some(PermissionReply::Deny { reason: Some("no".into()) }),
@@ -372,6 +391,47 @@ mod tests {
     fn older_resolved_events_without_a_reply_still_parse() {
         let raw = r#"{"type":"permission_resolved","request_id":"p","allowed":true,"by":"rule"}"#;
         let event: AgentEvent = serde_json::from_str(raw).unwrap();
-        assert!(matches!(event, AgentEvent::PermissionResolved { reply: None, by: ResolvedBy::Rule, .. }));
+        assert!(matches!(
+            event,
+            AgentEvent::PermissionResolved { tool_call_id: None, reply: None, by: ResolvedBy::Rule, .. }
+        ));
+    }
+
+    #[test]
+    fn classifier_decisions_collect_only_classifier_verdicts_with_tool_call_id() {
+        let events = vec![
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p1"),
+                tool_call_id: Some(ToolCallId::new("c1")),
+                allowed: true,
+                by: ResolvedBy::Classifier,
+                reply: None,
+            },
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p2"),
+                tool_call_id: Some(ToolCallId::new("c2")),
+                allowed: false,
+                by: ResolvedBy::Classifier,
+                reply: None,
+            },
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p3"),
+                tool_call_id: Some(ToolCallId::new("c3")),
+                allowed: true,
+                by: ResolvedBy::Human,
+                reply: Some(PermissionReply::AllowOnce),
+            },
+            AgentEvent::PermissionResolved {
+                request_id: PermissionRequestId::new("p4"),
+                tool_call_id: None,
+                allowed: true,
+                by: ResolvedBy::Classifier,
+                reply: None,
+            },
+        ];
+        let decisions = classifier_decisions(&events);
+        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions.get(&ToolCallId::new("c1")), Some(&true));
+        assert_eq!(decisions.get(&ToolCallId::new("c2")), Some(&false));
     }
 }

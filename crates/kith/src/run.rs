@@ -172,7 +172,8 @@ async fn prompt_for_approval<R: LineInput, WErr: Write>(
     if n == 0 {
         return Ok(PromptOutcome::Eof);
     }
-    let reply = parse_approval_input(&line, &req.resource);
+    let pattern = req.default_allow_pattern();
+    let reply = parse_approval_input(&line, &pattern);
     if !has_project && matches!(reply, PermissionReply::AllowAlways { rule_scope: RuleScope::Project, .. }) {
         return Ok(PromptOutcome::Value(PermissionReply::Deny { reason: None }));
     }

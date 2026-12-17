@@ -16,7 +16,9 @@ impl Tool for TodoTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "todo".into(),
-            description: "Read or update the current session's task checklist (`action`: \"read\" or \"write\")."
+            description: "Read or update the current session's task checklist (`action`: \"read\" or \"write\"). \
+                For multi-step tasks, write the checklist up front, mark the active item `in_progress`, \
+                and call `todo` with `action: \"write\"` and the full updated `items` list whenever a step finishes or changes."
                 .into(),
             input_schema: json!({
                 "type": "object",

@@ -58,6 +58,14 @@ struct Sample {
 /// Default main-session step cap. Subagents keep the lower limits on their specs.
 pub const DEFAULT_MAX_STEPS: u32 = 200;
 
+/// Default per-request output token limit when a model's `max_output` is unknown.
+pub const DEFAULT_MAX_TOKENS: u32 = 16_384;
+
+/// Default per-request output token ceiling for catalog models with large `max_output` limits.
+/// Keeps long thinking turns from hitting `DEFAULT_MAX_TOKENS` without sending 384k–1M
+/// `max_tokens` values to gateways that reject or pre-reserve huge output budgets.
+pub const DEFAULT_MAX_OUTPUT_CAP: u32 = 32_768;
+
 /// Injected as a user message when a step or budget cap is hit, with tools disabled.
 pub(crate) const LIMIT_SUMMARY_PROMPT: &str = concat!(
     "You have reached a limit for this turn (maximum steps or budget). ",
@@ -205,7 +213,7 @@ impl Default for AgentConfig {
             subagent_max_steps: None,
             subagent_max_tokens: None,
             subagent_max_wall_time: None,
-            max_tokens: 8192,
+            max_tokens: DEFAULT_MAX_TOKENS,
             max_turn_tokens: None,
             max_session_tokens: None,
             max_turn_cost_usd: None,
@@ -504,6 +512,14 @@ impl Agent {
             }
             if sample.calls.is_empty() {
                 if sample.stop == ProviderStop::MaxTokens {
+                    tracing::warn!(
+                        session = %session.id,
+                        model = %self.config.model,
+                        max_tokens = self.config.max_tokens,
+                        text_len = sample.text.len(),
+                        thinking_len = sample.thinking.len(),
+                        "turn stopped at max_tokens limit"
+                    );
                     break StopReason::MaxTokens;
                 }
                 if self.drain_steer(session).await? > 0 {
@@ -1937,18 +1953,41 @@ impl Agent {
             Verdict::Deny(reason) => Err(AuthDenied { message: reason, by: ResolvedBy::Rule, stop_turn: false }),
             Verdict::Ask => self.ask_human(session, req, cancel).await,
             Verdict::Classify => match &self.auto {
-                None => self.ask_human(session, req, cancel).await,
+                None => {
+                    tracing::info!(
+                        session = %session.id,
+                        tool = %req.tool,
+                        action = %req.action,
+                        "auto classifier not configured; asking user"
+                    );
+                    self.ask_human(session, req, cancel).await
+                }
                 Some(auto) => {
                     if session.messages.iter().any(|message| {
                         message.role == Role::User && message.text().starts_with(crate::compaction::SUMMARY_PREFIX)
                     }) {
+                        tracing::info!(
+                            session = %session.id,
+                            tool = %req.tool,
+                            action = %req.action,
+                            "auto classifier skipped after compaction; asking user"
+                        );
                         return self.ask_human(session, req, cancel).await;
                     }
                     let transcript = classifier_transcript(&session.messages);
-                    match tokio::select! {
-                        _ = cancel.cancelled() => ClassifierVerdict::Unsure,
+                    let verdict = tokio::select! {
+                        _ = cancel.cancelled() => {
+                            tracing::info!(
+                                session = %session.id,
+                                tool = %req.tool,
+                                action = %req.action,
+                                "auto classifier cancelled; asking user"
+                            );
+                            ClassifierVerdict::Unsure
+                        }
                         verdict = auto.review(&req, &transcript) => verdict,
-                    } {
+                    };
+                    match verdict {
                         ClassifierVerdict::Allow => {
                             self.refresh_rules(session).await?;
                             if let Verdict::Deny(message) = session.permissions.evaluate(&req, sandbox.enforces()) {
@@ -1957,6 +1996,7 @@ impl Agent {
                             session.classifier_rejections = 0;
                             self.sink.emit(AgentEvent::PermissionResolved {
                                 request_id: req.id,
+                                tool_call_id: Some(req.tool_call_id),
                                 allowed: true,
                                 by: ResolvedBy::Classifier,
                                 reply: None,
@@ -1966,11 +2006,18 @@ impl Agent {
                         ClassifierVerdict::Block(reason) => {
                             session.classifier_rejections = session.classifier_rejections.saturating_add(1);
                             if session.classifier_rejections >= 3 {
+                                tracing::warn!(
+                                    session = %session.id,
+                                    tool = %req.tool,
+                                    action = %req.action,
+                                    "auto classifier blocked 3 consecutive calls; escalating to user"
+                                );
                                 session.classifier_rejections = 0;
                                 return self.ask_human(session, req, cancel).await;
                             }
                             self.sink.emit(AgentEvent::PermissionResolved {
                                 request_id: req.id,
+                                tool_call_id: Some(req.tool_call_id),
                                 allowed: false,
                                 by: ResolvedBy::Classifier,
                                 reply: None,
@@ -2029,6 +2076,7 @@ impl Agent {
         };
         self.sink.emit(AgentEvent::PermissionResolved {
             request_id: req.id,
+            tool_call_id: Some(req.tool_call_id),
             allowed,
             by: ResolvedBy::Human,
             reply: Some(recorded),
