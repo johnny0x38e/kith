@@ -16,7 +16,14 @@ async fn session_cwd(
     project: Option<kith_protocol::ids::ProjectId>,
     cwd: Option<String>,
     has_session: bool,
+    no_project: bool,
 ) -> anyhow::Result<Option<String>> {
+    if no_project {
+        if project.is_some() || cwd.is_some() || has_session {
+            anyhow::bail!("--no-project conflicts with --project, --cwd and --session");
+        }
+        return Ok(None);
+    }
     if let Some(project) = project {
         if cwd.is_some() || has_session {
             anyhow::bail!("--project cannot be combined with --cwd or --session");
@@ -37,7 +44,7 @@ fn check_session_project(
     created: &kith_client::CreatedSession,
 ) -> anyhow::Result<()> {
     if let Some(requested) = requested
-        && created.project_id != *requested
+        && created.project_id.as_ref() != Some(requested)
     {
         anyhow::bail!("project root now belongs to a different project: {requested}");
     }

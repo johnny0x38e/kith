@@ -17,7 +17,7 @@ impl<'a> UsageRepository<'a> {
 
     pub fn record(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         session: &SessionId,
         model: &str,
         usage: &Usage,
@@ -29,7 +29,7 @@ impl<'a> UsageRepository<'a> {
         };
         self.conn.execute(
             "INSERT INTO usage_records(project_id, session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![project.as_str(), session.as_str(), model, as_integer(usage.input_tokens)?, as_integer(usage.output_tokens)?, as_integer(usage.cache_read_tokens)?, as_integer(usage.cache_write_tokens)?, as_integer(usage.reasoning_tokens)?, cost_usd, now],
+            params![project.map(ProjectId::as_str), session.as_str(), model, as_integer(usage.input_tokens)?, as_integer(usage.output_tokens)?, as_integer(usage.cache_read_tokens)?, as_integer(usage.cache_write_tokens)?, as_integer(usage.reasoning_tokens)?, cost_usd, now],
         )?;
         Ok(())
     }

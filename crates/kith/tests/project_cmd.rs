@@ -39,10 +39,12 @@ async fn project_list_run_and_chat_use_registered_project() {
     std::fs::create_dir(&work).unwrap();
     let store = open_and_reconcile_store(tmp.path()).unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
-    let cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![
         FakeOutcome::text("run answer"),
         FakeOutcome::text("chat answer"),
+        FakeOutcome::text("office answer"),
     ])));
+    cfg.data_layout = Some(kith_store::layout::DataLayout::new(tmp.path()));
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -56,7 +58,7 @@ async fn project_list_run_and_chat_use_registered_project() {
         })
         .await
         .unwrap();
-    let id = initial.project_id.as_str();
+    let id = initial.project_id.as_ref().unwrap().as_str();
 
     let list = cli(&url, &token, &["project", "list"], "").await;
     assert!(list.status.success());
@@ -80,7 +82,7 @@ async fn project_list_run_and_chat_use_registered_project() {
         assert!(!output.status.success());
         assert!(!output.stderr.is_empty());
     }
-    let sessions = client.list_sessions(Some(&initial.project_id), None).await.unwrap();
+    let sessions = client.list_sessions(initial.project_id.as_ref(), None).await.unwrap();
     assert_eq!(sessions.len(), 3);
     for session in sessions {
         assert_eq!(session.cwd.as_deref(), work.canonicalize().unwrap().to_str());
@@ -93,8 +95,15 @@ async fn project_list_run_and_chat_use_registered_project() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("different project"));
     }
-    assert_eq!(client.list_sessions(Some(&initial.project_id), None).await.unwrap().len(), 3);
+    assert_eq!(client.list_sessions(initial.project_id.as_ref(), None).await.unwrap().len(), 3);
     assert_eq!(client.list_sessions(None, None).await.unwrap().len(), 3);
+    assert_eq!(client.list_projects().await.unwrap().len(), 1);
+    let output = cli(&url, &token, &["run", "hello", "--no-project", "--work-mode", "office"], "").await;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let rows = client.list_sessions(None, None).await.unwrap();
+    let office = rows.iter().find(|s| s.project_id.is_none()).unwrap();
+    assert_eq!(office.work_mode, kith_client::WorkMode::Office);
+    assert!(office.cwd.as_deref().unwrap().ends_with("office"));
     assert_eq!(client.list_projects().await.unwrap().len(), 1);
     server.abort();
 }

@@ -239,7 +239,7 @@ mod tests {
     fn snapshot_with_questions(session: &str, questions: Vec<UserQuestion>) -> SessionSnapshot {
         SessionSnapshot {
             id: SessionId::new(session),
-            project_id: ProjectId::new("p1"),
+            project_id: Some(ProjectId::new("p1")),
             title: None,
             cwd: None,
             model: None,

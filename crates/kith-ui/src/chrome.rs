@@ -523,7 +523,7 @@ mod tests {
             app.update(cx, |view, cx| {
                 let session = SessionSummary {
                     id: SessionId::new("split"),
-                    project_id: ProjectId::new("split-project"),
+                    project_id: Some(ProjectId::new("split-project")),
                     title: Some("磁盘备份，在备份完成后继续处理后续任务".into()),
                     archived_at: None,
                     cwd: None,

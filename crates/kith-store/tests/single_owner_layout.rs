@@ -46,3 +46,27 @@ fn single_owner_directories_are_created_and_private() {
         }
     }
 }
+
+#[test]
+fn workspace_directories_are_private_and_distinct() {
+    use kith_protocol::work_mode::WorkMode;
+    let temp = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(temp.path());
+    for mode in WorkMode::ALL {
+        let path = layout.ensure_workspace_dir(mode).unwrap();
+        assert_eq!(path, layout.workspace_dir(mode).canonicalize().unwrap());
+        assert!(path.is_dir());
+        assert_eq!(path.file_name().unwrap(), mode.as_str());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(temp.path(), other.path().join("workspaces")).unwrap();
+        assert!(DataLayout::new(other.path()).ensure_workspace_dir(WorkMode::Coding).is_err());
+    }
+}

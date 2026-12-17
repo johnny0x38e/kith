@@ -45,7 +45,7 @@ impl ActionAssessment {
             } else {
                 resolve_canonical(ctx, target)
             };
-            is_protected_path(&path) || ctx.sandbox.kith_home.as_ref().is_some_and(|home| path.starts_with(home))
+            protected_target(ctx, &path)
         };
         match self.action.as_str() {
             "fs.write" => protected(&self.resource),
@@ -301,11 +301,26 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 pub fn is_protected_path(path: &Path) -> bool {
+    protected_location(path, false)
+}
+
+fn workspace_file(ctx: &ToolContext, path: &Path) -> bool {
+    path.starts_with(&ctx.project_root)
+        && ctx.sandbox.kith_home.as_deref().is_some_and(|home| kith_sandbox::is_workspace(home, &ctx.project_root))
+}
+
+fn protected_target(ctx: &ToolContext, path: &Path) -> bool {
+    let workspace = workspace_file(ctx, path);
+    protected_location(path, workspace)
+        || (!workspace && ctx.sandbox.kith_home.as_ref().is_some_and(|home| path.starts_with(home)))
+}
+
+fn protected_location(path: &Path, workspace: bool) -> bool {
     if path.components().any(|component| component.as_os_str() == ".git") {
         return true;
     }
     if let Some(home) = home_dir() {
-        if path.starts_with(home.join(".ssh")) || path.starts_with(home.join(".kith")) {
+        if path.starts_with(home.join(".ssh")) || (!workspace && path.starts_with(home.join(".kith"))) {
             return true;
         }
         if path.starts_with(home.join(".config").join("fish"))
@@ -321,9 +336,10 @@ pub fn is_protected_path(path: &Path) -> bool {
 
 /// Returns `true` when `path` looks like an environment or credential/key file whose contents may
 /// hold secrets (K-143). Template files such as `.env.example` are excluded.
-pub(crate) fn is_sensitive_secret_file(path: &Path) -> bool {
+pub(crate) fn is_sensitive_secret_file(ctx: &ToolContext, path: &Path) -> bool {
+    let workspace = workspace_file(ctx, path);
     if let Some(home) = home_dir()
-        && (path.starts_with(home.join(".ssh")) || path.starts_with(home.join(".kith")))
+        && (path.starts_with(home.join(".ssh")) || (!workspace && path.starts_with(home.join(".kith"))))
     {
         return true;
     }
@@ -367,9 +383,9 @@ pub(crate) fn is_sensitive_secret_file(path: &Path) -> bool {
 /// modes.
 pub(crate) fn fs_risk(ctx: &ToolContext, path: &Path, write: bool) -> Risk {
     let path = canonicalize_nearest(path);
-    if write && is_protected_path(&path) {
+    if write && protected_target(ctx, &path) {
         Risk::Critical
-    } else if !path.starts_with(&ctx.project_root) || (!write && is_sensitive_secret_file(&path)) {
+    } else if !path.starts_with(&ctx.project_root) || (!write && is_sensitive_secret_file(ctx, &path)) {
         Risk::Exec
     } else if write {
         Risk::LocalWrite
@@ -432,6 +448,20 @@ mod path_tests {
         assert_eq!(escaped, outside.canonicalize().unwrap().join("new.txt"));
         assert_eq!(fs_risk(&ctx, &escaped, false), Risk::Exec);
         assert_eq!(fs_risk(&ctx, &escaped, true), Risk::Exec);
+    }
+
+    #[test]
+    fn workspace_writes_do_not_grant_access_to_other_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let cwd = home.join("workspaces/office");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut ctx = ctx(&cwd);
+        ctx.sandbox.kith_home = Some(home.clone());
+        assert_eq!(fs_risk(&ctx, &cwd.join("report"), true), Risk::LocalWrite);
+        for path in [cwd.join(".git/config"), home.join("token"), home.join("workspaces/coding/report")] {
+            assert_eq!(fs_risk(&ctx, &path, true), Risk::Critical);
+        }
     }
 
     #[test]

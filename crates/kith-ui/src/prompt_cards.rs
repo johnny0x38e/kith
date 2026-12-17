@@ -412,7 +412,7 @@ mod tests {
     fn snapshot(status: &str, pending: Vec<PermissionRequest>, resolved: Vec<PromptRecord>) -> SessionSnapshot {
         SessionSnapshot {
             id: SessionId::new("s1"),
-            project_id: ProjectId::new("p1"),
+            project_id: Some(ProjectId::new("p1")),
             title: None,
             cwd: None,
             model: None,

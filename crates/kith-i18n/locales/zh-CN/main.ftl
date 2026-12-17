@@ -104,6 +104,7 @@ session-checkpoint-uncommitted-warning = 提示：以下文件在 Git 暂存区�
 session-checkpoint-restored = 已将文件回退到第 { $turn } 轮之前。
 
 sidebar-sessions = 会话
+sidebar-no-project = 无项目
 sidebar-new-session = 新建会话
 session-untitled = 未命名会话
 settings-language = 界面语言
@@ -335,6 +336,7 @@ settings-diff-signs = 仅 +/-
 
 ## CLI 文案（`kith run` / `kith daemon`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:
+cli-permission-no-project = [a] 仅此一次 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:
 cli-permission-risk = 风险级别：{ $risk }
 cli-permission-subagent = 子代理：{ $name }
 cli-tool-started = [工具] { $name }
@@ -400,7 +402,6 @@ cli-sandbox-status = 沙箱：{ $enabled }，网络 { $network }
 cli-sandbox-set = 沙箱：{ $enabled }
 cli-sandbox-network = 沙箱网络：{ $network }
 cli-project-sandbox = 项目 { $project } 的沙箱：{ $setting }
-cli-project-mode = 项目 { $project } 的默认工作模式：{ $mode }
 cli-project-not-found = 找不到项目 { $project }。
 cli-memory-global = 全局记忆：{ $value }。
 cli-memory-project = 项目 { $project } 的记忆：{ $value }。
@@ -423,7 +424,6 @@ work-mode-coding = Kith Coding
 work-mode-office = Kith Office
 workspace-welcome-coding = 今天想构建什么？
 workspace-welcome-office = 今天有什么可以帮你的？
-project-other-mode = 此目录已属于另一工作模式，请选择其他目录。
 palette-toggle-work-mode = 切换工作模式（Kith Coding / Kith Office）
 settings-plugins = 插件
 settings-plugins-empty = 未安装插件

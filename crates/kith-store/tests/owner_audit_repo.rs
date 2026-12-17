@@ -18,7 +18,7 @@ fn database() -> Connection {
 fn record(id: &str) -> ToolCallRecord {
     ToolCallRecord {
         id: id.into(),
-        project_id: ProjectId::new("p"),
+        project_id: Some(ProjectId::new("p")),
         session_id: SessionId::new("s"),
         subagent: None,
         tool_call_id: ToolCallId::new(format!("call-{id}")),
@@ -62,9 +62,9 @@ fn existing_sessions_cannot_be_recorded_under_a_different_project() {
     let conn = database();
     let repo = OwnerAuditRepository::new(&conn);
     let mut call = record("one");
-    call.project_id = ProjectId::new("other");
+    call.project_id = Some(ProjectId::new("other"));
     assert!(repo.begin(&call).is_err());
-    call.project_id = ProjectId::new("p");
+    call.project_id = Some(ProjectId::new("p"));
     call.status = ToolCallStatus::Ok;
     assert!(repo.begin(&call).is_err());
     call.status = ToolCallStatus::Started;

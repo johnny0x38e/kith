@@ -76,6 +76,7 @@ pub(super) enum UiCmd {
         mode: Option<kith_client::WorkMode>,
     },
     NewSession {
+        mode: kith_client::WorkMode,
         epoch: u64,
         project: Option<Project>,
     },
@@ -129,7 +130,7 @@ pub(super) enum UiCmd {
     },
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
-    AddProject(String, kith_client::WorkMode),
+    AddProject(String),
     BrowseWorkspace(u64),
     CompactSession(SessionId),
     ForkSession {
@@ -308,10 +309,13 @@ async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<()
     Ok(())
 }
 
-async fn create_session(client: &HttpSseTransport, project: Option<Project>) -> Result<CreatedSession, ClientError> {
-    let mut opts = kith_client::CreateSessionOpts::default();
+async fn create_session(
+    client: &HttpSseTransport,
+    project: Option<Project>,
+    mode: kith_client::WorkMode,
+) -> Result<CreatedSession, ClientError> {
+    let mut opts = kith_client::CreateSessionOpts { work_mode: Some(mode), ..Default::default() };
     if let Some(project) = project {
-        opts.work_mode = Some(project.default_work_mode);
         opts.cwd = Some(project.root_path);
         opts.expected_project_id = Some(project.id);
     }
@@ -326,7 +330,7 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<Option<Sess
     out.send(UiUpdate::Link(String::new()));
     let mut sessions = client.list_sessions(None, Some(50)).await?;
     if sessions.is_empty() {
-        let created = match create_session(client, None).await {
+        let created = match create_session(client, None, Default::default()).await {
             Ok(created) => created,
             Err(err) => {
                 out.send(UiUpdate::Projects(client.list_projects().await?));
@@ -727,11 +731,8 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::AddProject(path, mode) => {
-            match client.add_project(&path, mode).await {
-                Ok(project) if project.default_work_mode != mode => {
-                    out.send(UiUpdate::Link(super::i18n::t("project-other-mode").to_string()));
-                }
+        UiCmd::AddProject(path) => {
+            match client.add_project(&path).await {
                 Ok(_) => match client.list_projects().await {
                     Ok(projects) => {
                         out.send(UiUpdate::Projects(projects));
@@ -763,7 +764,7 @@ async fn apply_cmd(
                         out.send(UiUpdate::SessionDeleted(id));
                         let mut message = String::new();
                         if sessions.is_empty() {
-                            match create_session(client, None).await {
+                            match create_session(client, None, Default::default()).await {
                                 Ok(created) => {
                                     out.send(UiUpdate::Created(created.id.clone()));
                                     sessions.push(summary_from_created(created));
@@ -866,9 +867,9 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::NewSession { epoch, project } => {
+        UiCmd::NewSession { epoch, project, mode } => {
             out.epoch = epoch;
-            match create_session(client, project).await {
+            match create_session(client, project, mode).await {
                 Ok(created) => {
                     out.send(UiUpdate::Created(created.id.clone()));
                     match publish_sessions(client, out).await {

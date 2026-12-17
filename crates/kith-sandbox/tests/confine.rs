@@ -176,3 +176,24 @@ if echo bad > .git/hooks/pre-commit; then exit 1; fi
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(root.join(".git/refs/heads/feature").is_file());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn workspace_exposes_only_the_active_directory_inside_kith_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("workspaces/coding");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(home.join("workspaces/office")).unwrap();
+    fs::write(home.join("token"), "private").unwrap();
+    fs::write(home.join("workspaces/office/note"), "private").unwrap();
+    let mut runtime = kith_sandbox::SandboxRuntime::off();
+    runtime.enabled = true;
+    runtime.kith_home = Some(home);
+    runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
+    let script = "echo ok > file && cat file && ! cat ../../token && ! cat ../office/note && ! touch ../../config.toml";
+    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]);
+    assert_eq!(plan.program, runtime.helper.unwrap());
+    let output = Command::new(plan.program).args(plan.args).current_dir(root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

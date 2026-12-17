@@ -19,16 +19,16 @@ impl<'a> OwnerAuditRepository<'a> {
         if record.status != ToolCallStatus::Started || record.finished_at.is_some() || record.output_summary.is_some() {
             return Err(StoreError::Invalid("new tool-call record must be started and unfinished".into()));
         }
-        let project: Option<String> = self
+        let project: Option<Option<String>> = self
             .conn
             .query_row("SELECT project_id FROM sessions WHERE id = ?1", [record.session_id.as_str()], |row| row.get(0))
             .optional()?;
-        if project.as_deref().is_some_and(|id| id != record.project_id.as_str()) {
+        if project.is_some_and(|id| id.as_deref() != record.project_id.as_ref().map(ProjectId::as_str)) {
             return Err(StoreError::Invalid("tool-call project does not match its session".into()));
         }
         self.conn.execute(
             "INSERT INTO tool_calls(id, project_id, session_id, subagent, tool_call_id, tool, action, resource, risk, summary, decision, decided_by, started_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![record.id, record.project_id.as_str(), record.session_id.as_str(), record.subagent, record.tool_call_id.as_str(), record.tool, record.action, record.resource, enum_text(&record.risk)?, record.summary, enum_text(&record.decision)?, enum_text(&record.decided_by)?, record.started_at],
+            params![record.id, record.project_id.as_ref().map(ProjectId::as_str), record.session_id.as_str(), record.subagent, record.tool_call_id.as_str(), record.tool, record.action, record.resource, enum_text(&record.risk)?, record.summary, enum_text(&record.decision)?, enum_text(&record.decided_by)?, record.started_at],
         )?;
         Ok(())
     }
@@ -78,7 +78,7 @@ fn enum_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Re
 fn record_row(row: &Row<'_>) -> rusqlite::Result<ToolCallRecord> {
     Ok(ToolCallRecord {
         id: row.get(0)?,
-        project_id: ProjectId::new(row.get::<_, String>(1)?),
+        project_id: row.get::<_, Option<String>>(1)?.map(ProjectId::new),
         session_id: SessionId::new(row.get::<_, String>(2)?),
         subagent: row.get(3)?,
         tool_call_id: ToolCallId::new(row.get::<_, String>(4)?),

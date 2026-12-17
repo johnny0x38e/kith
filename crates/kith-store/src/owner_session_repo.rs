@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 #[derive(Debug, Clone, PartialEq)]
 pub struct OwnerSession {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub parent_session_id: Option<SessionId>,
     pub subagent: Option<String>,
     pub title: Option<String>,
@@ -33,7 +33,7 @@ pub struct OwnerSession {
 
 pub struct NewOwnerSession<'a> {
     pub id: &'a SessionId,
-    pub project_id: &'a ProjectId,
+    pub project_id: Option<&'a ProjectId>,
     pub parent_session_id: Option<&'a SessionId>,
     pub subagent: Option<&'a str>,
     pub cwd: Option<&'a str>,
@@ -55,11 +55,13 @@ impl<'a> OwnerSessionRepository<'a> {
 
     pub fn create(&self, session: NewOwnerSession<'_>) -> Result<(), StoreError> {
         safe_segment(session.id.as_str())?;
-        safe_segment(session.project_id.as_str())?;
+        if let Some(project) = session.project_id {
+            safe_segment(project.as_str())?;
+        }
         if let Some(parent) = session.parent_session_id {
             let belongs_to_project: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND project_id = ?2)",
-                params![parent.as_str(), session.project_id.as_str()],
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND project_id IS ?2)",
+                params![parent.as_str(), session.project_id.map(ProjectId::as_str)],
                 |row| row.get(0),
             )?;
             if !belongs_to_project {
@@ -76,7 +78,7 @@ impl<'a> OwnerSessionRepository<'a> {
             session.model.and_then(|s| s.split_once('/')).map_or((None, session.model), |(p, m)| (Some(p), Some(m)));
         self.conn.execute(
             "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9,?11,?12,?13)",
-            params![session.id.as_str(), session.project_id.as_str(), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global), provider],
+            params![session.id.as_str(), session.project_id.map(ProjectId::as_str), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global), provider],
         )?;
         Ok(())
     }
@@ -139,7 +141,7 @@ impl<'a> OwnerSessionRepository<'a> {
     fn starting_layers(
         &self,
         parent: Option<&SessionId>,
-        project_id: &ProjectId,
+        project_id: Option<&ProjectId>,
         config: &OwnerConfig,
     ) -> Result<(bool, bool), StoreError> {
         if let Some(parent) = parent {
@@ -150,6 +152,9 @@ impl<'a> OwnerSessionRepository<'a> {
             )?;
             return Ok(layers);
         }
+        let Some(project_id) = project_id else {
+            return Ok((false, config.memory.global));
+        };
         let (enabled, use_global) = self.conn.query_row(
             "SELECT memory_enabled, use_global_memory FROM projects WHERE id = ?1",
             [project_id.as_str()],
@@ -181,7 +186,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(err)))?;
     Ok(OwnerSession {
         id: SessionId::new(row.get::<_, String>(0)?),
-        project_id: ProjectId::new(row.get::<_, String>(1)?),
+        project_id: row.get::<_, Option<String>>(1)?.map(ProjectId::new),
         parent_session_id: row.get::<_, Option<String>>(2)?.map(SessionId::new),
         subagent: row.get(3)?,
         title: row.get(4)?,

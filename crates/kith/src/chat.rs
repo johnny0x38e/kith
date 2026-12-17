@@ -23,6 +23,7 @@ pub struct ChatOptions {
     pub locale: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
+    pub no_project: bool,
     pub mode: Option<PermissionMode>,
     /// Work mode for a new session, or a switch applied to the resumed one.
     pub work_mode: Option<WorkMode>,
@@ -177,8 +178,9 @@ where
     WErr: Write,
 {
     let i18n = I18n::global();
-    let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
-    let (mut session_id, mut last_seq) = match opts.session {
+    let cwd =
+        crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some(), opts.no_project).await?;
+    let (mut session_id, mut last_seq, has_project) = match opts.session {
         Some(id) => {
             if let Some(mode) = opts.work_mode {
                 client.set_work_mode(&id, mode).await?;
@@ -195,7 +197,7 @@ where
                 )
             )?;
             err.flush()?;
-            (id, snap.last_event_seq)
+            (id, snap.last_event_seq, snap.project_id.is_some())
         }
         None => {
             let created = client
@@ -215,7 +217,7 @@ where
                 i18n.t_args(locale, "cli-chat-welcome", &[("session", FluentValue::from(created.id.as_str()))])
             )?;
             err.flush()?;
-            (created.id, 0u64)
+            (created.id, 0u64, created.project_id.is_some())
         }
     };
 
@@ -526,6 +528,7 @@ where
         let _reason = drive_turn(
             client,
             &session_id,
+            has_project,
             &mut stream,
             &mut last_seq,
             locale,

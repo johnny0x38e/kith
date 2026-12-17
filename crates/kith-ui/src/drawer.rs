@@ -524,7 +524,7 @@ mod tests {
     fn session_summary(id: &str, cwd: &std::path::Path) -> SessionSummary {
         SessionSummary {
             id: SessionId::new(id),
-            project_id: ProjectId::new("coding"),
+            project_id: Some(ProjectId::new("coding")),
             title: Some(id.into()),
             archived_at: None,
             cwd: Some(cwd.display().to_string()),
@@ -1091,7 +1091,7 @@ mod tests {
         let call = ToolCallId::new("call-edit");
         let snapshot = SessionSnapshot {
             id: SessionId::new("s1"),
-            project_id: ProjectId::new("coding"),
+            project_id: Some(ProjectId::new("coding")),
             title: None,
             cwd: Some(repo.path().display().to_string()),
             model: None,

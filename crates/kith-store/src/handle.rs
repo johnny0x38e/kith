@@ -78,17 +78,17 @@ impl StoreHandle {
 impl SessionStore for StoreHandle {
     async fn permission_rules(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         parent: &SessionId,
         session: &SessionId,
     ) -> Result<Option<Vec<kith_core::permission::Rule>>, String> {
-        let (project, parent, session) = (project.clone(), parent.clone(), session.clone());
+        let (project, parent, session) = (project.cloned(), parent.clone(), session.clone());
         self.call(move |store| {
             let repo = crate::permission_repo::PermissionRuleRepository::new(&store.conn);
-            let mut rules = repo.list_for_session(&project, &parent)?;
+            let mut rules = repo.list_for_session(project.as_ref(), &parent)?;
             if session != parent {
                 rules.extend(
-                    repo.list_for_session(&project, &session)?
+                    repo.list_for_session(project.as_ref(), &session)?
                         .into_iter()
                         .filter(|rule| rule.scope == kith_protocol::permission::RuleScope::Session),
                 );
@@ -118,19 +118,19 @@ impl SessionStore for StoreHandle {
 
     async fn record_usage(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         session: &SessionId,
         model: &str,
         usage: &Usage,
         cost_usd: f64,
         now: i64,
     ) -> Result<(), String> {
-        let project = project.clone();
+        let project = project.cloned();
         let session = session.clone();
         let model = model.to_string();
         let usage = usage.clone();
         self.call(move |store| {
-            UsageRepository::new(&store.conn).record(&project, &session, &model, &usage, cost_usd, now)
+            UsageRepository::new(&store.conn).record(project.as_ref(), &session, &model, &usage, cost_usd, now)
         })
         .await
         .map_err(|err| err.to_string())
@@ -139,7 +139,7 @@ impl SessionStore for StoreHandle {
     async fn ensure_child_session(&self, meta: kith_core::session::ChildSessionMeta<'_>) -> Result<(), String> {
         let child_id = meta.child_id.clone();
         let parent_id = meta.parent_id.clone();
-        let project_id = meta.project_id.clone();
+        let project_id = meta.project_id.cloned();
         let subagent = meta.subagent.to_owned();
         let cwd = meta.cwd.to_string_lossy().into_owned();
         let model = meta.model.to_owned();
@@ -153,7 +153,7 @@ impl SessionStore for StoreHandle {
             }
             repo.create(crate::owner_session_repo::NewOwnerSession {
                 id: &child_id,
-                project_id: &project_id,
+                project_id: project_id.as_ref(),
                 parent_session_id: Some(&parent_id),
                 subagent: Some(&subagent),
                 cwd: Some(&cwd),

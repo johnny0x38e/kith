@@ -16,7 +16,7 @@ fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
     OwnerSessionRepository::new(&store.conn)
         .create(NewOwnerSession {
             id: &session,
-            project_id: &project,
+            project_id: Some(&project),
             parent_session_id: None,
             subagent: None,
             cwd: Some("/repo"),

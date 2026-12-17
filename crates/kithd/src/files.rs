@@ -21,6 +21,7 @@ pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io:
         return list(&dir, &dir, true, private);
     }
     let root = Path::new(cwd.ok_or_else(denied)?).canonicalize()?;
+    let private = private.filter(|home| !kith_sandbox::is_workspace(home, &root));
     let (raw, preview) = match req {
         Browse::Tree { path, .. } => (path, false),
         Browse::Preview { path, .. } => (path, true),
@@ -118,6 +119,22 @@ fn list(root: &Path, dir: &Path, folders: bool, private: Option<&Path>) -> io::R
 mod tests {
     use super::*;
     use kith_protocol::ids::SessionId;
+
+    #[test]
+    fn workspace_preview_keeps_private_and_sibling_files_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let layout = kith_store::layout::DataLayout::new(home);
+        let cwd = layout.ensure_workspace_dir(kith_protocol::work_mode::WorkMode::Office).unwrap();
+        std::fs::write(cwd.join("doc"), "text").unwrap();
+        let preview = |path: &str| {
+            browse(Browse::Preview { session: SessionId::new("test"), path: path.into() }, cwd.to_str(), Some(home))
+        };
+        assert!(matches!(preview("doc"),Ok(Contents::Text{text:Some(s)}) if s=="text"));
+        assert!(preview("../../token").is_err());
+        assert!(preview("../coding/file").is_err());
+        assert!(preview(".git/config").is_err());
+    }
 
     #[test]
     fn preview_is_scoped_and_bounded() {

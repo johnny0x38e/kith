@@ -80,8 +80,8 @@ impl FetchSse {
     }
 
     /// Register a project directory on the kithd machine (`POST /v1/projects`).
-    pub async fn add_project(&self, path: &str, mode: crate::WorkMode) -> Result<Project, ClientError> {
-        self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path, "work_mode": mode }))).await
+    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
+        self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await
     }
 
     pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
@@ -342,10 +342,6 @@ impl FetchSse {
 
     pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
         self.json("PUT", &format!("/v1/sessions/{session}/work-mode"), Some(json!({ "work_mode": mode }))).await
-    }
-
-    pub async fn set_project_work_mode(&self, project: &ProjectId, mode: WorkMode) -> Result<Project, ClientError> {
-        self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "default_work_mode": mode }))).await
     }
 
     /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.

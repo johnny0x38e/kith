@@ -100,7 +100,7 @@ args = []
         })
         .await
         .unwrap();
-    let project = Some(created.project_id.clone());
+    let project = created.project_id.clone();
     let mut out = Vec::new();
     execute_plugin(&client, PluginAction::Disable { id: "acme".into(), project: project.clone() }, "en", &mut out)
         .await

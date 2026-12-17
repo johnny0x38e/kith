@@ -26,9 +26,9 @@ fn totals_are_scoped_to_project_and_start_time() {
         cache_write_tokens: n / 5,
         reasoning_tokens: 1,
     };
-    repo.record(&p1, &s, "model", &usage(100), 0.01, 10).unwrap();
-    repo.record(&p1, &s, "model", &usage(200), 0.02, 20).unwrap();
-    repo.record(&p2, &s, "model", &usage(40), 0.004, 20).unwrap();
+    repo.record(Some(&p1), &s, "model", &usage(100), 0.01, 10).unwrap();
+    repo.record(Some(&p1), &s, "model", &usage(200), 0.02, 20).unwrap();
+    repo.record(Some(&p2), &s, "model", &usage(40), 0.004, 20).unwrap();
     assert_eq!(
         repo.project_totals(&p1, 0).unwrap(),
         Usage {
@@ -52,6 +52,6 @@ fn token_counts_outside_sqlite_range_are_rejected_without_inserting() {
     let project = ProjectId::new("p");
     let session = SessionId::new("s");
     let usage = Usage { input_tokens: u64::MAX, ..Usage::default() };
-    assert!(repo.record(&project, &session, "model", &usage, 0.0, 0).is_err());
+    assert!(repo.record(Some(&project), &session, "model", &usage, 0.0, 0).is_err());
     assert_eq!(repo.project_totals(&project, 0).unwrap(), Usage::default());
 }

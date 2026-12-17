@@ -32,6 +32,10 @@ pub fn profile(policy: &HelperPolicy) -> String {
         let filter = if path.is_dir() { "subpath" } else { "literal" };
         out.push_str(&format!("(deny file-read* file-write* ({filter} \"{rendered}\"))\n"));
     }
+    if policy.mask_paths.iter().any(|home| crate::is_workspace(home, &policy.project_root)) {
+        let path = sbpl_string(&policy.project_root);
+        out.push_str(&format!("(allow file-read* file-write* (subpath \"{path}\"))\n"));
+    }
     for path in &policy.read_only_subpaths {
         let rendered = sbpl_string(path);
         out.push_str(&format!("(deny file-write* (subpath \"{rendered}\"))\n"));

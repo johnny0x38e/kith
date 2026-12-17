@@ -17,7 +17,7 @@ fn database() -> Connection {
 fn create(repo: &OwnerSessionRepository<'_>, id: &SessionId, project: &str, parent: Option<&SessionId>, now: i64) {
     repo.create(NewOwnerSession {
         id,
-        project_id: &ProjectId::new(project),
+        project_id: Some(&ProjectId::new(project)),
         parent_session_id: parent,
         subagent: parent.map(|_| "worker"),
         cwd: Some("/work"),
@@ -37,7 +37,7 @@ fn new_session<'a>(
 ) -> NewOwnerSession<'a> {
     NewOwnerSession {
         id,
-        project_id,
+        project_id: Some(project_id),
         parent_session_id,
         subagent: None,
         cwd: None,
@@ -70,7 +70,7 @@ fn sessions_are_stored_and_listed_by_project_without_subagents() {
     )
     .unwrap();
     let loaded = repo.get(&child).unwrap().unwrap();
-    assert_eq!(loaded.project_id, ProjectId::new("p1"));
+    assert_eq!(loaded.project_id, Some(ProjectId::new("p1")));
     assert_eq!(loaded.parent_session_id, Some(first.clone()));
     assert_eq!(loaded.subagent.as_deref(), Some("worker"));
     assert_eq!(loaded.permission_mode, PermissionMode::Ask);

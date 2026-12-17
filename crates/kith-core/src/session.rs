@@ -119,14 +119,19 @@ impl SessionState {
     }
 
     pub fn refresh_instructions(&mut self) -> InstructionRefresh {
+        if self.project_id.is_none() && self.kith_home.is_some() {
+            self.instructions = Default::default();
+            return Default::default();
+        }
         self.instructions.refresh(&self.cwd)
     }
 
     /// Re-discover skills, custom subagents, and slash commands from `kith_home` and the project
     /// root, updating the compact system-prompt skills index (K-141).
     pub fn refresh_extensions(&mut self) {
-        let project_root = self.project_root.as_deref().unwrap_or(self.cwd.as_path());
-        let reg = ExtensionRegistry::discover(self.kith_home.as_deref(), Some(project_root));
+        let project_root =
+            self.project_root.as_deref().or_else(|| self.kith_home.is_none().then_some(self.cwd.as_path()));
+        let reg = ExtensionRegistry::discover(self.kith_home.as_deref(), project_root);
         self.skills_block = reg.render_skills_block();
         *self.extensions.write().unwrap_or_else(std::sync::PoisonError::into_inner) = reg;
     }
@@ -170,7 +175,7 @@ pub enum EntryKind {
 pub struct ChildSessionMeta<'a> {
     pub child_id: &'a SessionId,
     pub parent_id: &'a SessionId,
-    pub project_id: &'a ProjectId,
+    pub project_id: Option<&'a ProjectId>,
     pub subagent: &'a str,
     pub cwd: &'a std::path::Path,
     pub model: &'a str,
@@ -183,7 +188,7 @@ pub trait SessionStore: Send + Sync {
     /// Stores without a rule repository leave in-memory rules untouched.
     async fn permission_rules(
         &self,
-        _project: &ProjectId,
+        _project: Option<&ProjectId>,
         _parent: &SessionId,
         _session: &SessionId,
     ) -> Result<Option<Vec<crate::permission::Rule>>, String> {
@@ -196,7 +201,7 @@ pub trait SessionStore: Send + Sync {
     /// Append one model response to the usage ledger.
     async fn record_usage(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         session: &SessionId,
         model: &str,
         usage: &Usage,

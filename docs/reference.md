@@ -29,13 +29,13 @@
 | `PATCH /v1/memory/{id}`                                         | 修改记忆的内容和标签，或确认 / 拒绝（归档）一条待审记忆                                                                                                                                                                                                                                                          |
 | `GET /v1/projects`                                              | 项目列表，按最近使用排序                                                                                                                                                                                                                                                                                         |
 | `POST /v1/browse`                                               | 需要鉴权。`folders` 按 `path` 列服务器目录，`tree` 和 `preview` 按 `session`、`path` 返回会话目录列表和文本，`before` 按 `session`、`tool` 取写入前的内容。                                                                                                                                                      |
-| `POST /v1/projects`                                             | 按路径登记项目（`{ path, work_mode? }`，`work_mode` 仅在新建时生效，可选 `coding`（默认）或 `office`，kithd 所在机器上的绝对路径，`~` 展开为主目录；Git 子目录和链接工作树登记主工作树）；新登记返回 `201`，已登记返回 `200` 和已有项目                                                                          |
-| `PATCH /v1/projects/{id}`                                       | 改项目默认工作模式、沙箱覆盖、项目记忆开关和「使用全局记忆」覆盖                                                                                                                                                                                                                                                 |
+| `POST /v1/projects`                                             | 按路径登记项目（`{ path }`，`path` 为 kithd 所在机器上的绝对路径，`~` 展开为主目录；Git 子目录和链接工作树登记主工作树）；新登记返回 `201`，已登记返回 `200` 和已有项目                                                                                                                                          |
+| `PATCH /v1/projects/{id}`                                       | 改项目沙箱覆盖、项目记忆开关和「使用全局记忆」覆盖                                                                                                                                                                                                                                                               |
 | `GET /v1/plugins`                                               | 插件列表，带全局 / 项目覆盖和生效状态（可带 `project`、`work_mode` 参数）                                                                                                                                                                                                                                        |
 | `PUT /v1/plugins/{id}/global`                                   | 设置 / 清除全局开关覆盖                                                                                                                                                                                                                                                                                          |
 | `PUT /v1/projects/{pid}/plugins/{id}`                           | 设置 / 清除项目开关覆盖（`{ enabled: bool\|null }`）                                                                                                                                                                                                                                                             |
 | `POST /v1/plugins/{id}/enable`、`disable`、`reload`             | 启动、停止、重新加载插件进程                                                                                                                                                                                                                                                                                     |
-| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话。`model` 为 `{provider, model}` 对象                                                                                                                                                                                                                                          |
+| `GET` / `POST /v1/sessions`                                     | 会话列表（可按项目过滤）/ 新建会话。`work_mode` 取 `coding`（默认）或 `office`。提供 `cwd` 时关联项目，否则使用该模式的默认目录，`project_id` 为 `null`。`model` 为 `{provider, model}` 对象                                                                                                                     |
 | `GET` / `PATCH` / `DELETE /v1/sessions/{id}`                    | 会话快照（当前分支的消息和状态）/ 重命名、归档或用 `{provider, model}` 切换空闲会话的模型 / 删除                                                                                                                                                                                                                 |
 | `POST /v1/sessions/{id}/messages`                               | 发送 `text` 和可选的 `images` 数组（每项 `{ media_type, data, name? }`，`data` 为 base64；最多 4 张、每张解码后不超过 10 MB，支持 PNG / JPEG / GIF / WebP）；`text` 和 `images` 至少有一个非空。返回 202，事件走 SSE。可选 `busy_mode` 仅在会话忙时生效，取值见 [配置](data-model.md)。省略时按 `follow_up` 处理 |
 | `GET /v1/sessions/{id}/queue`                                   | 按入队顺序返回待处理消息数组，每项含 `id`、`kind`、`text`、`images`                                                                                                                                                                                                                                              |
@@ -69,24 +69,24 @@
 
 全局选项（也可用对应环境变量）：`--url`（`KITH_URL`，默认 `http://127.0.0.1:9495`）、`--token`（`KITH_TOKEN`，默认读 `<数据目录>/token`）、`--home`（`KITH_HOME`）、`--locale`（`KITH_LOCALE`，`en` 或 `zh-CN`）。
 
-| 命令                                                                              | 作用                                                                                  |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `run <提示词>`                                                                    | 单次运行：流式输出，审批在终端里问                                                    |
-| `chat`                                                                            | 终端里的交互式对话                                                                    |
-| `session list` / `rename` / `archive` / `unarchive` / `delete`                    | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                |
-| `usage`                                                                           | token 与费用汇总，可加 `--session`、`--project`                                       |
-| `project list` / `mode <项目 ID> [模式]` / `sandbox <项目 ID> [on\|off\|inherit]` | 项目列表；查看或设置项目默认工作模式、沙箱覆盖                                        |
-| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled`         | 查看或修改全局 OS 沙箱                                                                |
-| `memory on\|off [--project]`                                                      | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                           |
-| `plugin list` / `enable` / `disable` / `reset` / `reload`                         | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目        |
-| `auth login [--no-browser]` / `logout`                                            | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示       |
-| `auth set-password` / `clear-password` / `device create\|list\|revoke`            | owner 口令和设备令牌                                                                  |
-| `daemon start` / `stop` / `status` / `install` / `uninstall`                      | 启停 `kithd`；`install` 把它装成用户级系统服务（launchd / systemd --user / 计划任务） |
-| `doctor [--json]`                                                                 | 检查 kithd、端口、令牌、API key 和数据库                                              |
+| 命令                                                                      | 作用                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `run <提示词>`                                                            | 单次运行：流式输出，审批在终端里问                                                    |
+| `chat`                                                                    | 终端里的交互式对话                                                                    |
+| `session list` / `rename` / `archive` / `unarchive` / `delete`            | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                |
+| `usage`                                                                   | token 与费用汇总，可加 `--session`、`--project`                                       |
+| `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                      |
+| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱                                                                |
+| `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                           |
+| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目        |
+| `auth login [--no-browser]` / `logout`                                    | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示       |
+| `auth set-password` / `clear-password` / `device create\|list\|revoke`    | owner 口令和设备令牌                                                                  |
+| `daemon start` / `stop` / `status` / `install` / `uninstall`              | 启停 `kithd`；`install` 把它装成用户级系统服务（launchd / systemd --user / 计划任务） |
+| `doctor [--json]`                                                         | 检查 kithd、端口、令牌、API key 和数据库                                              |
 
 交互对话用 `/mode` 查看当前权限模式，用 `/mode ask`、`/mode auto` 或 `/mode beast` 切换。
 
-`run` 和 `chat` 共用的选项：`--session <ID>`（继续已有会话）、`--project <项目 ID>`（在该项目根目录建会话）、`--cwd`、`--model`（`provider/model` 或裸模型 ID）、`--mode`（权限模式：`ask` 请求批准、`auto` 自动、`beast` 跳过审批并关闭本会话命令沙箱）、`--work-mode`（`coding` 或 `office`）。`--project` 不能与 `--cwd` 或 `--session` 同用。审批提示里 `a` 仅允许一次，`A` 本项目总是允许，`s` 仅本会话，`g` 全局，`d` 拒绝。
+`run` 和 `chat` 共用的选项：`--session <ID>`（继续已有会话）、`--project <项目 ID>`（在该项目根目录建会话）、`--cwd`、`--model`（`provider/model` 或裸模型 ID）、`--mode`（权限模式：`ask` 请求批准、`auto` 自动、`beast` 跳过审批并关闭本会话命令沙箱）、`--work-mode`（`coding` 或 `office`）。默认使用当前目录。`--no-project` 在服务端的[模式默认目录](data-model.md#目录布局)创建无项目会话，不能与 `--project`、`--cwd` 或 `--session` 同用。`--project` 不能与 `--cwd` 或 `--session` 同用。审批提示里 `a` 仅允许一次，`A` 本项目总是允许（仅关联项目时可用），`s` 仅本会话，`g` 全局，`d` 拒绝。
 
 ## 4. 环境变量
 

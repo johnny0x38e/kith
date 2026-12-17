@@ -421,7 +421,7 @@ mod tests {
         ));
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,
@@ -522,7 +522,7 @@ mod tests {
         };
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,
@@ -560,7 +560,7 @@ mod tests {
 
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,
@@ -623,7 +623,7 @@ mod tests {
 
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,
@@ -653,7 +653,7 @@ mod tests {
         let mut transcript = Transcript::default();
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,
@@ -762,7 +762,7 @@ mod tests {
     fn snapshot_restores_answered_and_open_cards() {
         let snap = SessionSnapshot {
             id: SessionId::new("s"),
-            project_id: ProjectId::new("p"),
+            project_id: Some(ProjectId::new("p")),
             title: None,
             cwd: None,
             model: None,

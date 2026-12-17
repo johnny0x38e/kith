@@ -436,7 +436,7 @@ async fn test_project_mcp_requires_explicit_enable() {
     let cwd = Some(root.to_string_lossy().into_owned());
     let session =
         client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
-    let project = session.project_id.clone();
+    let project = session.project_id.clone().unwrap();
     let plugin_id = format!("project_mcp.{project}.local");
     let list = client.list_plugins_for(Some(&project), None).await.unwrap();
     let entry = list.iter().find(|entry| entry.id == plugin_id).unwrap();
@@ -458,8 +458,8 @@ async fn test_project_mcp_requires_explicit_enable() {
         })
         .await
         .unwrap();
-    assert!(client.set_project_plugin(&other.project_id, &plugin_id, Some(true)).await.is_err());
-    assert!(!client.list_plugins_for(Some(&other.project_id), None).await.unwrap().iter().any(|p| p.id == plugin_id));
+    assert!(client.set_project_plugin(other.project_id.as_ref().unwrap(), &plugin_id, Some(true)).await.is_err());
+    assert!(!client.list_plugins_for(other.project_id.as_ref(), None).await.unwrap().iter().any(|p| p.id == plugin_id));
     assert!(!client.list_plugins().await.unwrap().iter().any(|p| p.id == plugin_id));
     client.set_project_plugin(&project, &plugin_id, Some(true)).await.unwrap();
     client.send_message(&session.id, "on").await.unwrap();
@@ -1338,14 +1338,14 @@ async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
 
     // A project override beats the default; a global disable silences the broken plugin.
     let mgr = sessions.plugins();
-    mgr.set_project_override(&session.project_id, &PluginId::new("both"), Some(false)).await.unwrap();
+    mgr.set_project_override(session.project_id.as_ref().unwrap(), &PluginId::new("both"), Some(false)).await.unwrap();
     mgr.disable(&PluginId::new("broken")).await.unwrap();
     assert!(mgr.disable(&PluginId::new("builtin.memory")).await.is_err());
     client.send_message(&session.id, "override").await.unwrap();
     let events = collect_turn(&mut sub).await;
     assert_eq!(names(2), vec!["office.echo"]);
     assert!(!events.iter().any(|e| matches!(e, AgentEvent::PluginUnavailable { .. })));
-    let view = mgr.prefs_view(Some(&session.project_id)).await.unwrap();
+    let view = mgr.prefs_view(session.project_id.as_ref()).await.unwrap();
     assert_eq!(view.project.get(&PluginId::new("both")), Some(&false));
     assert_eq!(view.global.get(&PluginId::new("broken")), Some(&false));
 
@@ -1399,7 +1399,7 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
     let cwd = Some(workdir.to_string_lossy().into_owned());
     let s1 =
         client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
-    let project = s1.project_id.clone();
+    let project = s1.project_id.clone().unwrap();
 
     // Listing: office-only plugin is off in coding, on in office; builtin memory is not toggleable.
     let find = |list: &[kith_client::PluginSummary], id: &str| list.iter().find(|p| p.id == id).cloned().unwrap();

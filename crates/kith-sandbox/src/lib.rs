@@ -27,5 +27,5 @@ mod windows;
 
 pub use helper::{args_request_helper, run_helper};
 pub use plan::{SpawnPlan, plan_shell, probe_helper};
-pub use policy::{BackendChoice, HelperPolicy, HelperStage, SandboxRuntime, discover_helper};
+pub use policy::{BackendChoice, HelperPolicy, HelperStage, SandboxRuntime, discover_helper, is_workspace};
 pub use status::{NetworkReport, StatusKind, status_line};

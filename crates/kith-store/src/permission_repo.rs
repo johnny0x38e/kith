@@ -130,13 +130,13 @@ impl<'a> PermissionRuleRepository<'a> {
     /// Rules that apply to a session, lowest layer first.
     pub fn list_for_session(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         session: &SessionId,
     ) -> Result<Vec<PermissionRule>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, scope, owner_id, effect, action, resource, origin, created_at FROM permission_rules WHERE scope = 'global' OR (scope = 'project' AND owner_id = ?1) OR (scope = 'session' AND owner_id = ?2) ORDER BY CASE scope WHEN 'global' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, position, created_at, id",
         )?;
-        let rows = statement.query_map(params![project.as_str(), session.as_str()], row_to_rule)?;
+        let rows = statement.query_map(params![project.map(ProjectId::as_str), session.as_str()], row_to_rule)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 

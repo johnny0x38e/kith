@@ -30,7 +30,7 @@ impl Tool for ReadTool {
 
     fn assess(&self, input: &Value, ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
         let p = resolve_canonical(ctx, str_field(input, "path")?);
-        let sensitive = is_sensitive_secret_file(&p);
+        let sensitive = is_sensitive_secret_file(ctx, &p);
         let summary = if sensitive {
             format!("Read sensitive file {} (may contain secrets)", p.display())
         } else {

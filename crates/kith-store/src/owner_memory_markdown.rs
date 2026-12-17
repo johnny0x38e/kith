@@ -12,24 +12,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-pub fn path(layout: &DataLayout, project: &ProjectId, scope: MemoryScope) -> Result<PathBuf, StoreError> {
+pub fn path(layout: &DataLayout, project: Option<&ProjectId>, scope: MemoryScope) -> Result<PathBuf, StoreError> {
     Ok(match scope {
         MemoryScope::Global => layout.global_memory_markdown_path(),
-        MemoryScope::Project => layout.project_memory_markdown_path(project)?,
+        MemoryScope::Project => layout.project_memory_markdown_path(project.ok_or(StoreError::NotFound("project"))?)?,
     })
 }
 
-fn project_for(scope: MemoryScope, project: &ProjectId) -> Option<&ProjectId> {
+fn project_for(scope: MemoryScope, project: Option<&ProjectId>) -> Option<&ProjectId> {
     match scope {
         MemoryScope::Global => None,
-        MemoryScope::Project => Some(project),
+        MemoryScope::Project => project,
     }
 }
 
 pub fn write(
     store: &Store,
     layout: &DataLayout,
-    project: &ProjectId,
+    project: Option<&ProjectId>,
     scope: MemoryScope,
 ) -> Result<(PathBuf, u64), StoreError> {
     let records = OwnerMemoryRepository::new(&store.conn).list_scope(scope, project_for(scope, project))?;
@@ -58,7 +58,7 @@ pub fn write(
 pub fn sync(
     store: &Store,
     layout: &DataLayout,
-    project: &ProjectId,
+    project: Option<&ProjectId>,
     scope: MemoryScope,
     now: i64,
 ) -> Result<Option<u64>, StoreError> {

@@ -4,7 +4,6 @@ CREATE TABLE projects (
   id                TEXT PRIMARY KEY,
   root_path         TEXT NOT NULL UNIQUE,
   name              TEXT NOT NULL,
-  default_work_mode TEXT NOT NULL DEFAULT 'coding' CHECK (default_work_mode IN ('coding','office')),
   sandbox_override  TEXT CHECK (sandbox_override IS NULL OR sandbox_override IN ('on', 'off')),
   memory_enabled    INTEGER NOT NULL DEFAULT 1 CHECK (memory_enabled IN (0, 1)),
   use_global_memory TEXT CHECK (use_global_memory IS NULL OR use_global_memory IN ('on', 'off')),
@@ -14,7 +13,7 @@ CREATE TABLE projects (
 
 CREATE TABLE sessions (
   id                TEXT PRIMARY KEY,
-  project_id        TEXT NOT NULL REFERENCES projects(id),
+  project_id        TEXT REFERENCES projects(id),
   parent_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
   subagent          TEXT,
   title             TEXT,
@@ -85,7 +84,7 @@ CREATE INDEX rules_owner ON permission_rules(scope, owner_id);
 CREATE TABLE tool_calls (
   seq            INTEGER PRIMARY KEY AUTOINCREMENT,
   id             TEXT NOT NULL UNIQUE,
-  project_id     TEXT NOT NULL,
+  project_id     TEXT,
   session_id     TEXT NOT NULL,
   subagent       TEXT,
   tool_call_id   TEXT NOT NULL,
@@ -116,7 +115,7 @@ BEGIN SELECT RAISE(ABORT, 'tool_calls: finished rows are immutable and identity 
 
 CREATE TABLE usage_records (
   seq               INTEGER PRIMARY KEY AUTOINCREMENT,
-  project_id        TEXT NOT NULL,
+  project_id        TEXT,
   session_id        TEXT NOT NULL,
   model             TEXT NOT NULL,
   input_tokens      INTEGER NOT NULL,

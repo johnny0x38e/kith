@@ -60,7 +60,13 @@ async fn memory_on_off_updates_global_and_current_project() {
 
     let project_off = cli(&url, &token, &["memory", "off", "--project"], Some(&work)).await;
     assert!(project_off.status.success(), "{}", String::from_utf8_lossy(&project_off.stderr));
-    let project = client.list_projects().await.unwrap().into_iter().find(|item| item.id == created.project_id).unwrap();
+    let project = client
+        .list_projects()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| Some(&item.id) == created.project_id.as_ref())
+        .unwrap();
     assert!(!project.memory_enabled);
 
     let missing = cli(&url, &token, &["memory", "on", "--project"], Some(tmp.path())).await;

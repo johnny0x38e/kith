@@ -62,6 +62,9 @@ enum Cmd {
         /// Working directory for tool execution (defaults to current directory).
         #[arg(long)]
         cwd: Option<String>,
+        /// Use the work mode's directory under KITH_HOME without registering a project.
+        #[arg(long, conflicts_with_all = ["project", "cwd", "session"])]
+        no_project: bool,
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
@@ -83,6 +86,9 @@ enum Cmd {
         /// Working directory for tool execution (defaults to current directory).
         #[arg(long)]
         cwd: Option<String>,
+        /// Use the work mode's directory under KITH_HOME without registering a project.
+        #[arg(long, conflicts_with_all = ["project", "cwd", "session"])]
+        no_project: bool,
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
@@ -184,7 +190,7 @@ enum PluginCmd {
         /// Compute effective state for this project (project ID).
         #[arg(long)]
         project: Option<String>,
-        /// Compute effective state for this work mode (defaults to the project's default).
+        /// Compute effective state for this work mode (defaults to Coding).
         #[arg(long)]
         work_mode: Option<WorkMode>,
     },
@@ -284,11 +290,6 @@ enum DeviceCmd {
 #[derive(Subcommand)]
 enum ProjectCmd {
     List,
-    /// Show or set the work mode new sessions in a project start in.
-    Mode {
-        id: String,
-        mode: Option<WorkMode>,
-    },
     /// Show or set this project's sandbox override.
     Sandbox {
         id: String,
@@ -361,7 +362,7 @@ async fn main() -> ExitCode {
     };
     let locale = resolve_cli_locale(cli.locale.as_deref(), owner_locale.as_deref());
     match cli.cmd {
-        Cmd::Run { prompt, session, project, model, cwd, mode, work_mode } => {
+        Cmd::Run { prompt, session, project, model, cwd, no_project, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::run::RunOptions {
                 prompt,
@@ -370,6 +371,7 @@ async fn main() -> ExitCode {
                 locale: cli.locale.clone(),
                 model,
                 cwd,
+                no_project,
                 mode: mode.map(Into::into),
                 work_mode,
             };
@@ -391,7 +393,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat { session, project, model, cwd, mode, work_mode } => {
+        Cmd::Chat { session, project, model, cwd, no_project, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
@@ -399,6 +401,7 @@ async fn main() -> ExitCode {
                 locale: cli.locale.clone(),
                 model,
                 cwd,
+                no_project,
                 mode: mode.map(Into::into),
                 work_mode,
             };
@@ -536,47 +539,6 @@ async fn main() -> ExitCode {
                         println!("{}	{}", project.id, project.root_path);
                     }
                     ExitCode::SUCCESS
-                }
-                Err(err) => {
-                    let rendered = kith::localize_client_error(locale, &err);
-                    let msg = kith_i18n::I18n::global().t_args(
-                        locale,
-                        "cli-error",
-                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
-                    );
-                    eprintln!("{msg}");
-                    ExitCode::from(1)
-                }
-            }
-        }
-        Cmd::Project { action: ProjectCmd::Mode { id, mode } } => {
-            let client = HttpSseTransport::new(ep);
-            let project_id = ProjectId::new(id);
-            let result = match mode {
-                Some(mode) => client.set_project_work_mode(&project_id, mode).await.map(Some),
-                None => client.list_projects().await.map(|all| all.into_iter().find(|p| p.id == project_id)),
-            };
-            match result {
-                Ok(Some(project)) => {
-                    let msg = kith_i18n::I18n::global().t_args(
-                        locale,
-                        "cli-project-mode",
-                        &[
-                            ("project", kith_i18n::FluentValue::from(project.id.as_str())),
-                            ("mode", kith_i18n::FluentValue::from(project.default_work_mode.as_str())),
-                        ],
-                    );
-                    println!("{msg}");
-                    ExitCode::SUCCESS
-                }
-                Ok(None) => {
-                    let msg = kith_i18n::I18n::global().t_args(
-                        locale,
-                        "cli-project-not-found",
-                        &[("project", kith_i18n::FluentValue::from(project_id.as_str()))],
-                    );
-                    eprintln!("{msg}");
-                    ExitCode::from(1)
                 }
                 Err(err) => {
                     let rendered = kith::localize_client_error(locale, &err);

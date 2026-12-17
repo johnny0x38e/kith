@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Start a session without a project, or use the same project in Coding and Office. The CLI accepts `--no-project` for `run` and `chat`. Projectless sessions use global memory only when enabled. This alpha changes the database schema. Use a fresh data directory.
 - Desktop and Web show the Git branch and number of changed files next to the session title. The Changes panel includes edits from the shell and other applications. Sandboxed shell commands can now switch branches, stage files and commit.
 - Hover over a tick on the left of a conversation to preview a question and its reply. Click to jump to the question.
 - Messages sent during a turn now steer it by default. Choose Queue or Send now in Settings → General. Edit, withdraw, switch delivery mode or send pending messages immediately above the composer.
@@ -31,6 +32,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 现在可以直接新建无项目会话，也可以在 Coding 和 Office 中使用同一个项目。`kith run` 和 `kith chat` 新增 `--no-project`。无项目会话只在全局记忆开启时使用全局记忆。本次修改了数据库表结构，试用时请使用新的数据目录。
 - 桌面和 Web 在会话标题旁显示 Git 分支和未提交的文件数。右侧「变更」也列出通过命令行和其他应用修改的文件。沙箱内的 shell 支持切换分支、暂存和提交。
 - 悬停在对话左侧的短线上可预览提问和回复，点击可跳转到对应提问。
 - 模型工作时发送的消息默认在下一步引导当前回合，可在「设置 → 通用」改为排队或立即发送。输入框上方的待处理消息可编辑、撤回、切换类型或立即发送。

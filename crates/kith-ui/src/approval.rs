@@ -25,6 +25,7 @@ pub(super) struct ApprovalForm {
     pub request: PermissionRequest,
     // Child requests are resolved through the parent session's approval broker.
     pub(super) session: SessionId,
+    has_project: bool,
     pub(super) diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
@@ -38,6 +39,7 @@ impl ApprovalForm {
     pub fn new(
         request: PermissionRequest,
         session: SessionId,
+        has_project: bool,
         diff: Option<ApprovalDiff>,
         diff_changes: DiffChangeStyle,
         tx: UnboundedSender<UiCmd>,
@@ -47,8 +49,18 @@ impl ApprovalForm {
     ) -> Self {
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
         let focus_handle = cx.focus_handle();
-        let form =
-            Self { request, session, diff, tx, reason, focus_handle, submitting: false, diff_changes, error: None };
+        let form = Self {
+            request,
+            session,
+            has_project,
+            diff,
+            tx,
+            reason,
+            focus_handle,
+            submitting: false,
+            diff_changes,
+            error: None,
+        };
         if take_focus {
             form.focus(window, cx);
         }
@@ -94,7 +106,7 @@ impl ApprovalForm {
                 self.allow_always(RuleScope::Session, cx);
                 cx.stop_propagation();
             }
-            "3" | "a" => {
+            "3" | "a" if self.has_project => {
                 self.allow_always(RuleScope::Project, cx);
                 cx.stop_propagation();
             }
@@ -225,10 +237,12 @@ impl Render for ApprovalForm {
                     action("allow-session", t("permission-allow-session"), "2 / S", false)
                         .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Session, cx))),
                 )
-                .child(
-                    action("allow-project", t("permission-allow-project"), "3 / A", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Project, cx))),
-                )
+                .when(self.has_project, |row| {
+                    row.child(
+                        action("allow-project", t("permission-allow-project"), "3 / A", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.allow_always(RuleScope::Project, cx))),
+                    )
+                })
                 .child(
                     action("deny", t("permission-deny"), "4 / D", false)
                         .on_click(cx.listener(|this, _, _, cx| this.deny(cx))),
@@ -270,7 +284,7 @@ mod tests {
     fn snapshot() -> SessionSnapshot {
         SessionSnapshot {
             id: SessionId::new("s1"),
-            project_id: ProjectId::new("p1"),
+            project_id: Some(ProjectId::new("p1")),
             title: None,
             cwd: None,
             model: None,
@@ -412,6 +426,30 @@ mod tests {
             }
             other => panic!("expected Resolve, got {other:?}"),
         }
+    }
+
+    #[gpui::test]
+    fn no_project_approval_omits_project_button_and_shortcut(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (tx, rx) = unbounded();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let mut snap = snapshot();
+        snap.project_id = None;
+        tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find("allow-project").is_none());
+            assert!(window.try_find("allow-session").is_some());
+            window.press("3", cx);
+        });
+        cx.run_until_parked();
+        assert!(cmd_rx.try_recv().is_err());
     }
 
     #[gpui::test]

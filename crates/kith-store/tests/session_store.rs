@@ -34,7 +34,7 @@ fn setup() -> (StoreHandle, SessionId) {
     OwnerSessionRepository::new(&store.conn)
         .create(NewOwnerSession {
             id: &sid,
-            project_id: &project,
+            project_id: Some(&project),
             parent_session_id: None,
             subagent: None,
             cwd: Some("/tmp"),
@@ -238,7 +238,7 @@ async fn rejects_cross_session_parent_entries() {
         .call(move |s| {
             OwnerSessionRepository::new(&s.conn).create(NewOwnerSession {
                 id: &sid2_c,
-                project_id: &ProjectId::new("project"),
+                project_id: Some(&ProjectId::new("project")),
                 parent_session_id: None,
                 subagent: None,
                 cwd: None,
@@ -619,7 +619,7 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
     // Newest first: c2 (write, denied), then c1 (read, allowed).
     let write_rec = &recs[0];
     assert_eq!(write_rec.tool, "write");
-    assert_eq!(write_rec.project_id, project);
+    assert_eq!(write_rec.project_id, Some(project));
     assert_eq!(write_rec.decision, AuditDecision::Deny);
     assert_eq!(write_rec.decided_by, ResolvedBy::Human);
     assert_eq!(write_rec.status, ToolCallStatus::Denied);

@@ -295,7 +295,7 @@ impl Store {
              VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL, 0, 'idle', ?9, ?9, ?10, ?11)",
             params![
                 new_session_id.as_str(),
-                source.project_id.as_str(),
+                source.project_id.as_ref().map(|id| id.as_str()),
                 forked_title.as_deref(),
                 source.cwd.as_deref(),
                 source.model.as_deref(),

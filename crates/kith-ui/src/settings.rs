@@ -138,7 +138,9 @@ impl AppView {
     /// Reload plugin overrides and project memories for the project picked in the Projects tab.
     fn refresh_project_settings(&mut self) {
         let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) else { return };
-        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: None });
+        let _ = self
+            .cmd_tx
+            .unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: Some(self.workspace) });
         let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
             scope: kith_protocol::memory::MemoryScope::Project,
             project: Some(project),
@@ -1314,14 +1316,6 @@ impl AppView {
             for (index, project) in self.projects.iter().enumerate() {
                 let id = project.id.clone();
                 let summary = project_status_summary(project);
-                let badge = div()
-                    .px(px(tokens::SPACE_2))
-                    .py(px(1.))
-                    .rounded_full()
-                    .bg(kit.layer_02)
-                    .text_caption()
-                    .text_color(theme.muted_foreground)
-                    .child(work_mode_label(project.default_work_mode));
                 rows.push(
                     h_flex()
                         .id(("project-row", index))
@@ -1362,8 +1356,7 @@ impl AppView {
                                             h_flex()
                                                 .items_center()
                                                 .gap(px(tokens::SPACE_2))
-                                                .child(div().text_ui_medium().truncate().child(project.name.clone()))
-                                                .child(badge),
+                                                .child(div().text_ui_medium().truncate().child(project.name.clone())),
                                         )
                                         .child(
                                             div()
@@ -1418,18 +1411,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let project_id = project.id.clone();
-        let session_here = self.current_session().filter(|session| session.project_id == project_id).cloned();
+        let session_here =
+            self.current_session().filter(|session| session.project_id.as_ref() == Some(&project_id)).cloned();
         let memory_count = self.listed_memories.len();
         let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != "memory").count();
         let skill_count = if session_here.is_some() { self.extensions.skills.len() } else { 0 };
-        let badge = div()
-            .px(px(tokens::SPACE_2))
-            .py(px(1.))
-            .rounded_full()
-            .bg(kit.layer_02)
-            .text_caption()
-            .text_color(theme.muted_foreground)
-            .child(work_mode_label(project.default_work_mode));
 
         let tab_label = |label: SharedString, count: usize| -> SharedString {
             if count > 0 { format!("{label} · {count}").into() } else { label }
@@ -1467,33 +1453,27 @@ impl AppView {
                     .w_full()
                     .gap(px(tokens::SPACE_1))
                     .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(tokens::SPACE_3))
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(px(tokens::SPACE_2))
-                                    .child(
-                                        pill(Button::new("projects-back-overview"))
-                                            .ghost()
-                                            .icon(IconName::ChevronLeft)
-                                            .label(t("settings-tab-projects"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(page) = &mut this.settings {
-                                                    page.project_id = None;
-                                                    page.project_tab = ProjectDetailTab::General;
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
-                                    .child(div().text_ui_medium().truncate().child(project.name.clone())),
-                            )
-                            .child(badge),
+                        h_flex().w_full().items_center().justify_between().gap(px(tokens::SPACE_3)).child(
+                            h_flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2))
+                                .child(
+                                    pill(Button::new("projects-back-overview"))
+                                        .ghost()
+                                        .icon(IconName::ChevronLeft)
+                                        .label(t("settings-tab-projects"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(page) = &mut this.settings {
+                                                page.project_id = None;
+                                                page.project_tab = ProjectDetailTab::General;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                                .child(div().text_ui_medium().truncate().child(project.name.clone())),
+                        ),
                     )
                     .child(
                         div()
@@ -1917,13 +1897,6 @@ fn status_label(value: Option<bool>) -> SharedString {
     }
 }
 
-fn work_mode_label(mode: kith_protocol::work_mode::WorkMode) -> SharedString {
-    match mode {
-        kith_protocol::work_mode::WorkMode::Coding => t("work-mode-coding"),
-        kith_protocol::work_mode::WorkMode::Office => t("work-mode-office"),
-    }
-}
-
 fn project_status_summary(project: &kith_protocol::model::Project) -> SharedString {
     let sandbox = status_label(project.sandbox);
     let memory = if project.memory_enabled { t("settings-memory-on") } else { t("settings-memory-off") };
@@ -2301,7 +2274,6 @@ mod tests {
             id: ProjectId::new("p-alpha"),
             root_path: "/code/alpha".into(),
             name: "Alpha".into(),
-            default_work_mode: Default::default(),
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
@@ -2312,7 +2284,6 @@ mod tests {
             id: ProjectId::new("p-beta"),
             root_path: "/code/beta".into(),
             name: "Beta".into(),
-            default_work_mode: Default::default(),
             sandbox: Some(false),
             memory_enabled: false,
             use_global_memory: Some(true),

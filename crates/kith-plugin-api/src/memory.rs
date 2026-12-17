@@ -6,7 +6,7 @@ use kith_protocol::memory::{MemoryItem, MemoryScope};
 /// The project and owner preference used for memory operations.
 #[derive(Debug, Clone)]
 pub struct MemoryContext {
-    pub project: ProjectId,
+    pub project: Option<ProjectId>,
     pub auto_adopt: bool,
     pub layers: kith_protocol::memory::MemoryLayers,
 }
@@ -14,7 +14,7 @@ pub struct MemoryContext {
 impl MemoryContext {
     /// Both layers on. A session with project switches replaces `layers`.
     pub fn new(project: ProjectId, auto_adopt: bool) -> Self {
-        Self { project, auto_adopt, layers: kith_protocol::memory::MemoryLayers::default() }
+        Self { project: Some(project), auto_adopt, layers: kith_protocol::memory::MemoryLayers::default() }
     }
 }
 

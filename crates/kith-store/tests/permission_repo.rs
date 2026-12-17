@@ -38,12 +38,12 @@ fn rules_load_for_the_matching_session_and_delete_individually() {
     repo.insert(new_rule(&other, RuleScope::Project, Some("p-2"))).unwrap();
 
     let scopes: Vec<RuleScope> =
-        repo.list_for_session(&project, &session).unwrap().into_iter().map(|rule| rule.scope).collect();
+        repo.list_for_session(Some(&project), &session).unwrap().into_iter().map(|rule| rule.scope).collect();
     assert_eq!(scopes, vec![RuleScope::Global, RuleScope::Project, RuleScope::Session]);
     assert_eq!(repo.list_all().unwrap().len(), 4);
     assert_eq!(repo.get(&session_rule).unwrap().unwrap().effect, Effect::Ask);
     assert!(repo.delete(&project_rule).unwrap());
     assert!(!repo.delete(&project_rule).unwrap());
-    assert_eq!(repo.list_for_session(&project, &session).unwrap().len(), 2);
+    assert_eq!(repo.list_for_session(Some(&project), &session).unwrap().len(), 2);
     assert!(repo.insert(new_rule(&RuleId::new("r-invalid"), RuleScope::Global, Some("p-1"))).is_err());
 }

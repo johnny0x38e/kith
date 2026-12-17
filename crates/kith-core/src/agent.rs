@@ -770,12 +770,12 @@ impl Agent {
     }
 
     async fn refresh_memory_block(&self, session: &mut SessionState) {
-        let (Some(provider), Some(project)) = (&self.memory, &session.project_id) else {
+        let Some(provider) = &self.memory else {
             session.memory_block.clear();
             return;
         };
         let ctx = MemoryContext {
-            project: project.clone(),
+            project: session.project_id.clone(),
             auto_adopt: session.owner_config.memory.auto_adopt,
             layers: self.memory_layers,
         };
@@ -843,12 +843,14 @@ impl Agent {
     }
 
     async fn persist_usage(&self, session: &SessionState, usage: &Usage) {
-        let (Some(store), Some(project)) = (self.store.as_ref(), session.project_id.as_ref()) else {
+        let Some(store) = self.store.as_ref() else {
             return;
         };
         let target = session.usage_session_id.as_ref().unwrap_or(&session.id);
         let cost = self.config.pricing.cost_usd(usage);
-        if let Err(err) = store.record_usage(project, target, &self.config.model, usage, cost, now_ms()).await {
+        if let Err(err) =
+            store.record_usage(session.project_id.as_ref(), target, &self.config.model, usage, cost, now_ms()).await
+        {
             tracing::warn!(session = %session.id, error = %err, "usage record failed; budgets still apply");
         }
     }
@@ -1861,10 +1863,10 @@ impl Agent {
     }
 
     fn audit_record(&self, session: &SessionState, req: &PermissionRequest) -> Option<ToolCallRecord> {
-        let (_, project) = (self.audit.as_ref()?, session.project_id.as_ref()?);
+        self.audit.as_ref()?;
         Some(ToolCallRecord {
             id: format!("tc-{}-{}", session.id, req.id),
-            project_id: project.clone(),
+            project_id: session.project_id.clone(),
             session_id: session.id.clone(),
             subagent: session.subagent.clone(),
             tool_call_id: req.tool_call_id.clone(),
@@ -1900,13 +1902,15 @@ impl Agent {
     }
 
     async fn refresh_rules(&self, session: &mut SessionState) -> Result<(), AuthDenied> {
-        if let (Some(store), Some(project)) = (&self.store, &session.project_id) {
+        if let Some(store) = &self.store {
             let owner = session.parent.as_ref().unwrap_or(&session.id);
             if let Some(rules) =
-                store.permission_rules(project, owner, &session.id).await.map_err(|message| AuthDenied {
-                    message: format!("cannot load permission rules: {message}"),
-                    by: ResolvedBy::Rule,
-                    stop_turn: false,
+                store.permission_rules(session.project_id.as_ref(), owner, &session.id).await.map_err(|message| {
+                    AuthDenied {
+                        message: format!("cannot load permission rules: {message}"),
+                        by: ResolvedBy::Rule,
+                        stop_turn: false,
+                    }
                 })?
             {
                 session.permissions.replace_rules(rules);
@@ -2348,16 +2352,14 @@ enum ConcurrentOutcome {
 }
 
 async fn ensure_persisted_child(sub: &PreparedSubagent) -> Result<(), String> {
-    let (Some(store), Some(parent_id), Some(project_id)) =
-        (&sub.child.store, &sub.session.parent, &sub.session.project_id)
-    else {
+    let (Some(store), Some(parent_id)) = (&sub.child.store, &sub.session.parent) else {
         return Ok(());
     };
     store
         .ensure_child_session(crate::session::ChildSessionMeta {
             child_id: &sub.session.id,
             parent_id,
-            project_id,
+            project_id: sub.session.project_id.as_ref(),
             subagent: &sub.spec_name,
             cwd: &sub.session.cwd,
             model: &sub.child.config.model,
@@ -2640,7 +2642,7 @@ mod tests {
         assert_eq!(recs.len(), 2);
         let read = &recs[0];
         assert_eq!(
-            (read.project_id.as_str(), read.tool.as_str(), read.session_id.as_str()),
+            (read.project_id.as_ref().unwrap().as_str(), read.tool.as_str(), read.session_id.as_str()),
             ("project", "read", "s-audit")
         );
         assert_eq!(
@@ -2658,7 +2660,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_project_means_no_audit_records() {
+    async fn audit_keeps_projectless_tool_calls() {
         use crate::audit::MemoryAudit;
         let dir = std::env::temp_dir().join("kith-core-test-audit2");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2668,7 +2670,10 @@ mod tests {
         a.audit = Some(audit.clone());
         let mut s = SessionState::new("s", &dir, PermissionEngine::default());
         a.run_turn(&mut s, "go".into(), CancellationToken::new()).await.unwrap();
-        assert!(audit.0.lock().unwrap().is_empty());
+        let records = audit.0.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].session_id, s.id);
+        assert!(records[0].project_id.is_none());
     }
 
     #[tokio::test]
@@ -2692,7 +2697,7 @@ mod tests {
 
         let records = audit.0.lock().unwrap();
         let read = records.iter().find(|record| record.tool_call_id.as_str() == "child-read").unwrap();
-        assert_eq!(read.project_id.as_str(), "project");
+        assert_eq!(read.project_id.as_ref().unwrap().as_str(), "project");
         assert_eq!(read.subagent.as_deref(), Some("explore"));
         assert!(read.session_id.as_str().starts_with("sub-"));
         assert_eq!(read.status, ToolCallStatus::Ok);

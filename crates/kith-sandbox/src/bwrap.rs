@@ -30,6 +30,15 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
             args.push(root.as_os_str().to_os_string());
         }
     }
+    for home in policy.mask_paths.iter().filter(|home| crate::is_workspace(home, &policy.project_root)) {
+        push(&mut args, "--tmpfs");
+        args.push(home.into());
+        push(&mut args, "--bind");
+        args.push(policy.project_root.clone().into());
+        args.push(policy.project_root.clone().into());
+        push(&mut args, "--remount-ro");
+        args.push(home.into());
+    }
     for path in &policy.read_only_subpaths {
         if path.exists() {
             push(&mut args, "--ro-bind");
@@ -38,7 +47,7 @@ pub fn bwrap_command(bwrap: &Path, helper: &Path, policy: &HelperPolicy) -> Vec<
         }
     }
     for path in &policy.mask_paths {
-        if path.is_dir() {
+        if path.is_dir() && !crate::is_workspace(path, &policy.project_root) {
             push(&mut args, "--tmpfs");
             args.push(path.as_os_str().to_os_string());
         }

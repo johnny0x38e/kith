@@ -35,7 +35,7 @@ impl ToolCallStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCallRecord {
     pub id: String,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub session_id: SessionId,
     pub subagent: Option<String>,
     pub tool_call_id: ToolCallId,

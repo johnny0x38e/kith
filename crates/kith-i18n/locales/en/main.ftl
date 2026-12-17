@@ -110,6 +110,7 @@ session-checkpoint-uncommitted-warning = Warning: these files also have staged G
 session-checkpoint-restored = Reverted files to before turn { $turn }.
 
 sidebar-sessions = Sessions
+sidebar-no-project = No project
 sidebar-new-session = New session
 session-untitled = Untitled session
 settings-language = Interface language
@@ -344,6 +345,7 @@ settings-diff-signs = +/- only
 
 ## CLI strings (`kith run` / `kith daemon`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:
+cli-permission-no-project = [a]llow once / [s]ession / [g]lobal / [d]eny / [d <reason>]:
 cli-permission-risk = Risk: { $risk }
 cli-permission-subagent = Subagent: { $name }
 cli-tool-started = [tool] { $name }
@@ -409,7 +411,6 @@ cli-sandbox-status = Sandbox: { $enabled }, network { $network }
 cli-sandbox-set = Sandbox: { $enabled }
 cli-sandbox-network = Sandbox network: { $network }
 cli-project-sandbox = Project { $project } sandbox: { $setting }
-cli-project-mode = Project { $project } default work mode: { $mode }
 cli-project-not-found = Project { $project } not found.
 cli-memory-global = Global memory is { $value }.
 cli-memory-project = Project { $project } memory is { $value }.
@@ -432,7 +433,6 @@ work-mode-coding = Kith Coding
 work-mode-office = Kith Office
 workspace-welcome-coding = What would you like to build?
 workspace-welcome-office = What can I help you with today?
-project-other-mode = This folder belongs to the other workspace. Choose another folder.
 palette-toggle-work-mode = Switch work mode (Kith Coding / Kith Office)
 settings-plugins = Plugins
 settings-plugins-empty = No plugins installed

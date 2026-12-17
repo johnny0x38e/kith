@@ -80,7 +80,7 @@ async fn create_session_send_message_202_and_get_snapshot() {
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert!(!created.project_id.as_str().is_empty());
+    assert!(created.project_id.is_none());
     assert_eq!(created.status, SessionStatus::Idle);
 
     // Initial snapshot has no messages yet.
@@ -619,13 +619,19 @@ async fn list_sessions_filters_by_project() {
     let app = env.app();
     let other = env.work.join("other");
     std::fs::create_dir(&other).unwrap();
-    let (_, first) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let (_, first) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":env.work})), None).await;
     let first: CreateSessionResponse = serde_json::from_value(first).unwrap();
     let (_, second) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd": other})), None).await;
     let second: CreateSessionResponse = serde_json::from_value(second).unwrap();
     assert_ne!(first.project_id, second.project_id);
-    let (status, body) =
-        send_json(&app, Method::GET, &format!("/v1/sessions?project_id={}", first.project_id), None, None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/v1/sessions?project_id={}", first.project_id.as_ref().unwrap()),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let list: ListSessionsResponse = serde_json::from_value(body).unwrap();
     assert_eq!(list.sessions.len(), 1);
@@ -671,7 +677,7 @@ async fn project_listing_groups_git_worktrees_and_tracks_recent_use() {
     assert_eq!(status, StatusCode::CREATED);
     let second: CreateSessionResponse = serde_json::from_value(body).unwrap();
     assert_ne!(first.project_id, second.project_id);
-    let first_project = first.project_id.clone();
+    let first_project = first.project_id.clone().unwrap();
     env.sessions
         .store()
         .call(move |store| {
@@ -693,11 +699,17 @@ async fn project_listing_groups_git_worktrees_and_tracks_recent_use() {
     assert_eq!(status, StatusCode::OK);
     let list: ListProjectsResponse = serde_json::from_value(body).unwrap();
     assert_eq!(list.projects.len(), 2);
-    assert_eq!(list.projects[0].id, first.project_id);
+    assert_eq!(Some(list.projects[0].id.clone()), first.project_id);
     assert_eq!(list.projects[0].root_path, repo.canonicalize().unwrap().to_str().unwrap());
     assert!(list.projects[0].last_used_at > 0);
-    let (_, body) =
-        send_json(&app, Method::GET, &format!("/v1/sessions?project_id={}", first.project_id), None, None).await;
+    let (_, body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/v1/sessions?project_id={}", first.project_id.as_ref().unwrap()),
+        None,
+        None,
+    )
+    .await;
     let sessions: ListSessionsResponse = serde_json::from_value(body).unwrap();
     assert_eq!(sessions.sessions.len(), 2);
     assert!(sessions.sessions.iter().any(|session| session.id == first.id));
@@ -944,10 +956,10 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
             kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn).create(
                 kith_store::owner_session_repo::NewOwnerSession {
                     id: &child_for_store,
-                    project_id: &project,
+                    project_id: project.as_ref(),
                     parent_session_id: Some(&parent_id),
                     subagent: Some("writer"),
-                    cwd: None,
+                    cwd: parent.cwd.as_deref(),
                     model: None,
                     permission_mode: PermissionMode::Auto,
                     work_mode: Default::default(),
@@ -1293,7 +1305,7 @@ async fn usage_totals_are_persisted_and_exposed() {
     )]));
     let env = RouteTestEnv::new(provider);
     let app = env.app();
-    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":env.work})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     let (status, _) = send_json(
@@ -1384,9 +1396,9 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
 
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();
-    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":env.work})), None).await;
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    let project = created.project_id.clone();
+    let project = created.project_id.clone().unwrap();
     let record = |id: &str, scope: MemoryScope, project_id: Option<kith_protocol::ids::ProjectId>| MemoryRecord {
         id: id.into(),
         scope,
@@ -1419,6 +1431,23 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
         })
         .await
         .unwrap();
+
+    let (_, unassigned) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
+    let id = unassigned["id"].as_str().unwrap().to_owned();
+    let unassigned_url = format!("/v1/memory/pending?session_id={id}");
+    let (_, body) = send_json(&app, Method::GET, &unassigned_url, None, None).await;
+    assert_eq!(body["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(body["memories"][0]["id"], "global-1");
+    env.sessions
+        .store()
+        .call(move |s| {
+            s.conn.execute("UPDATE sessions SET memory_global = 0 WHERE id = ?1", [id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (_, body) = send_json(&app, Method::GET, &unassigned_url, None, None).await;
+    assert_eq!(body["memories"], json!([]));
 
     let url = format!("/v1/memory/pending?session_id={}", created.id);
     let (status, _) = send_json(&app, Method::GET, &url, None, Some(false)).await;
@@ -1832,8 +1861,14 @@ async fn extensions_load_skills_custom_agents_and_expand_slash_commands() {
     let sessions = SessionManager::new(store, cfg);
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
 
-    let (status, body) =
-        send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "permission_mode": "ask" })), None).await;
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/sessions",
+        Some(json!({ "cwd":work.path(), "permission_mode": "ask" })),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
@@ -2074,20 +2109,20 @@ async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
     assert!(init.status.success());
     let root = repo.canonicalize().unwrap();
 
-    let body = json!({"path": repo.join("nested").to_str().unwrap(), "work_mode":"office"});
+    let body = json!({"path": repo.join("nested").to_str().unwrap()});
     let (status, _) = send_json(&app, Method::POST, "/v1/projects", Some(body.clone()), Some(false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, created) = send_json(&app, Method::POST, "/v1/projects", Some(body), None).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["root_path"], root.to_str().unwrap());
     assert_eq!(created["name"], "repo");
-    assert_eq!(created["default_work_mode"], "office");
+    assert!(created.get("default_work_mode").is_none());
 
     let (status, again) =
         send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": root.to_str().unwrap()})), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again["id"], created["id"]);
-    assert_eq!(again["default_work_mode"], "office");
+    assert!(again.get("default_work_mode").is_none());
 
     let (_, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
     let list: ListProjectsResponse = serde_json::from_value(body).unwrap();

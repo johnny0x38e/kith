@@ -15,7 +15,7 @@
 3. **core 作为独立服务 `kithd`**：UI 与 CLI 都是它的客户端；会话在客户端断开后继续跑（长任务、多端接力、远程访问自己的 kithd）。
 4. **core 从零自写**，借鉴 Pi（极简 loop + 会话树）、Claude Code（权限模式 + auto 分类器 + subagent 隔离上下文）、Codex（线程/轮次/item 协议、审批 + 沙箱）、OpenCode（C/S + SSE + SQLite + 通配规则）、Goose（inspector 链、MCP 化扩展）。**不使用 ACP**。
 5. core 只含：主循环、上下文压缩、subagent、自动权限、常用编码工具（read/write/edit/glob/grep/shell…）。其余能力为**热插拔插件**：记忆（内置）、MCP 与第三方进程插件；办公类插件见第 1 条，开关见 §9.5。
-6. 数据模型：**单一 owner → 项目 → 会话**；记忆两层：**全局 / 项目**（见 [data-model.md](data-model.md)）。
+6. 数据模型：**单一 owner → 会话（项目可选）**；记忆两层：**全局 / 项目**（见 [data-model.md](data-model.md)）。
 7. 默认安全：本机默认只监听 loopback；任何会改变外部世界的动作（R3）不会被自动放行。
 
 ### 1.2 非目标
@@ -363,7 +363,7 @@ flowchart TD
 
 三个平台的后端、能做到什么、做不到时怎么说，写在 [`research/os-sandbox.md`](research/os-sandbox.md)。简要：macOS 用 Seatbelt，Linux 用 Landlock + seccomp（bubblewrap 可用时套在外面），Windows 用 restricted token 加 Job Object；平台机制不可用时命令照常执行，输出里标明 unavailable，不声称没有施加的限制。
 
-可写根：项目目录、会话工作目录、系统临时目录，以及平台上的 `/tmp`、`/dev/shm`、`/private/tmp`。掩码路径（仅 bwrap 和 Seatbelt）：`KITH_HOME`、`~/.ssh`、`~/.aws`、`~/.azure`、`~/.kube`、`~/.config/gh`、`~/.config/gcloud`。掩码路径如果是可写根的祖先就跳过，避免把项目藏起来。
+可写根：项目目录、会话工作目录、系统临时目录，以及平台上的 `/tmp`、`/dev/shm`、`/private/tmp`。掩码路径（仅 bwrap 和 Seatbelt）：`KITH_HOME`、`~/.ssh`、`~/.aws`、`~/.azure`、`~/.kube`、`~/.config/gh`、`~/.config/gcloud`。一般情况下，掩码路径是可写根的祖先时就跳过该掩码。对无项目会话的默认目录，Seatbelt 和 bubblewrap 仍隐藏 `KITH_HOME`，只开放当前工作目录。
 
 Git 写入（K-210）：`shell` 可以在项目里创建和切换分支、暂存和提交。Seatbelt 禁止写入项目的 `.git/hooks` 和 `.git/config`，bubblewrap 将这两处已有路径挂为只读。单独使用 Landlock 或 Windows restricted token 时没有这两处单独的写入限制。`edit` 和 `write` 对整个 `.git` 的保护仍按 §7.2 执行。
 
@@ -463,7 +463,8 @@ stateDiagram-v2
 
 > **状态**：Johnny 于 2026-12-11 确认下面的决定 W1–W7（本文是它们的出处）。K-158a–f 已于 2026-12-11 实现（协议、kithd、CLI、桌面和 Web 界面）；skills 开关（`skill_overrides`，W4）和插件 skills 目录是第二批 K-158g，未实现。
 
-- **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话缺省用项目默认（`projects.default_work_mode`，缺省 `coding`）。子会话继承父会话的模式。
+- **无项目会话（K-211）**：按[目录布局](data-model.md#目录布局)创建工作目录，不登记项目。仅加载全局扩展、全局和会话权限规则，以及已启用的全局记忆。审批不提供项目级授权。文件预览限定在当前工作目录，仍排除 `.git` 和符号链接。
+- **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话默认使用 `coding`。子会话继承父会话的模式。
 - **模式对执行过程的影响（W2）**：① 插件的默认开关（manifest `work_modes`，缺省两种模式都开）；② system prompt 里的一小段模式说明。**办公模式不去掉任何内置工具**，write / edit / shell 两种模式都有。
 - **生效规则（W1，三态覆盖）**：`effective = 项目覆盖 ?? 全局覆盖 ?? manifest.work_modes 含当前模式`。每层都是「开 / 关 / 不设置」，不做会话级覆盖。内置记忆插件 `builtin.memory` 不进这套三态开关。2026-12-13 确认（K-176）：它读写 `[memory] global` 和项目记忆字段，插件页不再另标「由配置文件控制」，见 §12。
 - **按需启动（W3）**：每个 turn 开始时算出该会话的生效集合，对还没运行的插件 `ensure_active`；不生效的插件不启动。启动失败不让 turn 失败：这个 turn 不带该插件，会话事件流发一条 `PluginUnavailable` 通知，下一个 turn 再试一次。全局关闭会停掉进程（等租约排空）；项目覆盖关闭只影响该项目的会话，不停进程。
@@ -473,7 +474,7 @@ stateDiagram-v2
 - **按需加载（W5）**：插件缺省 `load = "on_demand"`：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。清单只列有工具的插件；子 agent 只列它的工具白名单里有的插件工具。历史里已不在 `tools` 里的工具调用照原样回放（Anthropic、OpenAI 兼容、DeepSeek 的请求构造有离线测试；Anthropic 要求带 tool_use 的请求必须有 `tools`，Agent 总会带内置工具，所以不会为空）。
 - **切换模式（W6）**：`PUT /v1/sessions/{id}/work-mode` 写 `sessions.work_mode`，追加 `work_mode_change` entry，发持久事件 `WorkModeChanged`；下一个 turn 开始时向上下文追加一行说明。历史完整保留；历史里已不可用的工具调用照原样回放，模型再调用会得到配对的 `unknown tool` 结果。
 - **项目声明的插件（W7）**：项目目录里声明的 MCP server 等（K-087 以后）永不自动启动，必须 owner 显式开启（项目覆盖为开）。
-- **入口**：`kith run|chat --work-mode`、`kith chat` 的 `/work-mode`、`kith plugin list|enable|disable|reset [--project]`、`kith project mode`；桌面和 Web 的侧栏工作区切换、设置页插件分区；`GET /v1/sessions/{id}/context` 返回下一个 turn 会发给模型的工具、提示词段、skills 和粗略 token 数。
+- **入口**：`kith run|chat --work-mode`、`kith chat` 的 `/work-mode`、`kith plugin list|enable|disable|reset [--project]`；桌面和 Web 的侧栏工作区切换、设置页插件分区；`GET /v1/sessions/{id}/context` 返回下一个 turn 会发给模型的工具、提示词段、skills 和粗略 token 数。
 - **存储**：见 [data-model.md](data-model.md) §6.1。
 
 ### 9.6 MCP
@@ -616,7 +617,7 @@ pub trait Provider: Send + Sync {
 
 ### 11.2 表与配置
 
-- 数据模型是**单一 owner → 项目 → 会话**，记忆分全局 / 项目两层。表结构说明、`config.toml` 的键和目录布局见 [data-model.md](data-model.md) §4、§7、§8，schema 本身是 `crates/kith-store/migrations/0001_init.sql`。
+- 数据模型是**单一 owner → 会话（项目可选）**，记忆分全局 / 项目两层。表结构说明、`config.toml` 的键和目录布局见 [data-model.md](data-model.md) §4、§7、§8，schema 本身是 `crates/kith-store/migrations/0001_init.sql`。
 - 会话是**追加式 entry 树**：压缩、分叉、切换工作模式都是追加 entry，不改旧记录（§6、§9.5）。
 - 配置分三个文件：`config.toml`（owner 配置，会话创建时读取并保存快照）、`providers.toml`（provider 条目和环境变量名）、`api_keys.toml`（API key，0600）。设置页保存 provider 后，kithd 立即从磁盘重建注册表；已加载的会话通过按当前注册表解析的 provider 句柄，在下一次模型调用时用上新配置，不需要重启（K-165）。
 - 密钥只从环境变量或 `api_keys.toml` 读取，不进 SQLite，也不写进其他配置文件（§10）。
@@ -702,7 +703,7 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 
 ### 14.3 桌面和 Web 的界面（K-170–K-205）
 
-> 现状：本节描述已实现的界面。2026-12-17 已定、尚未实现的改动只写在 TASKS 里：工作模式不再依赖项目（K-211）、产物（K-212）、任务面板与后台 shell（K-213、K-179）和终端列表（K-061），实现时再改本节。
+> 现状：本节描述已实现的界面。2026-12-17 已定、尚未实现的改动只写在 TASKS 里：产物（K-212）、任务面板与后台 shell（K-213、K-179）和终端列表（K-061），实现时再改本节。
 
 桌面端的「服务器连接」（K-184）通过读取受保护的项目列表验证地址和设备令牌。远程连接使用 HTTPS，回环地址还可经 SSH 隧道使用 HTTP。启动时选择远程服务会跳过本机守护进程自启动。切换后丢弃旧连接的更新队列和窗口状态，重新加载选中服务的数据。连接中断时自动重试并恢复会话快照和事件流。
 
@@ -717,8 +718,8 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 - **变更（K-210）**：打开会话、回合结束和每次刷新侧栏状态时（约 3 秒一次），客户端向 `kithd` 请求[会话 Git 状态](reference.md)。标题旁显示分支和未提交文件数，右侧按路径列出每个文件的暂存区和工作区状态。桌面端可点击仍存在的文件预览。Git 读取超过 5 秒、输出超过 8 MiB 或无法读取时，和非仓库目录一样，按时间倒序列出本会话成功的 `edit` 和 `write`，点击查看对应差异。
 - **应用图标（K-196）**：客户端读取或保存 owner 配置时更新图标。空会话标签和「关于」页显示当前选择。Web 更新标签页图标，macOS 更新运行中的 Dock 图标，Linux X11 更新窗口图标。macOS 应用包和 Windows 可执行文件使用墨燕。
 - **设置页（K-190、K-195）**：设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32，宽度不足 800 时切换窄版。底层主界面保持在原位并覆盖遮罩，点击遮罩或按 Esc 关闭；宽版右上角有关闭按钮，弹窗打开后焦点放在弹窗内并限制 Tab 循环。内部左侧导航宽 228（窄版换成带返回和标签菜单的顶栏），右侧内容居中，页面列最大 728，卡片宽 720；两栏沿用弹窗圆角，内容区和导航滚动时显示滚动条。左侧「设置」标题用图标和较大字重，以留白与菜单项区分，不加横向分隔线。每个小节一张 layer-01 卡片，行标题加粗，说明用次要文字颜色，控件在右侧；选项用开关或菜单，不再用一排按钮。「通用 → 外观」可选择编辑器语法主题（文件预览、差异和代码块共用），分别调节界面字号和代码字号，设置内容打开方式（见 [owner 配置](data-model.md#7-owner-配置configtoml)）。「对话宽度」设置（owner 配置 `conversation_width`，`standard` 缺省 / `full`），同时作用于会话列和输入框。
-- **工作区（K-191）**：侧栏顶部在应用图标旁用下拉菜单切换 Kith Coding 和 Kith Office，按钮和菜单使用内置 SVG 字标，Coding 用点阵，Office 用 Baskerville 斜体。菜单右侧勾选当前工作区，另一组有待审批会话时触发器显示圆点。项目按 `default_work_mode` 分组，会话按 `work_mode` 分组。CLI 单独改过模式的会话若在本组找不到项目，列入「会话」。根目录只能登记一次。启动时打开最近会话所在的工作区。窗口内切换时分别保留会话选择、草稿和右侧面板状态。
-- **侧栏（K-170）**：当前工作区已登记的项目常驻显示、可折叠，项目名称使用次要文字颜色，与下方的会话标题区分。每个项目行右侧的「新建会话」按钮和「更多」菜单在悬停项目行时显示；「更多」菜单里的「项目设置」打开设置并选中该项目，右键菜单同样提供这两项。每个项目下是它的会话和「新建会话」。添加项目时，本机模式打开系统文件夹选择框，远程模式浏览服务端目录，Web 端手动输入 kithd 所在机器上的路径。会话行支持重命名、归档、删除（需确认）。项目折叠时用状态图标和数量汇总会话的运行和审批状态；会话行右侧也用图标表示运行中（转圈）或等待审批（提示），不再使用文字标签。切换会话会更新工作目录、文件树、项目设置和标签集合，其他会话在 kithd 里照常运行。客户端每 3 秒刷新一次会话列表来更新状态图标。项目折叠状态只在本窗口内保存。
+- **工作区（K-191）**：侧栏顶部在应用图标旁用下拉菜单切换 Kith Coding 和 Kith Office，按钮和菜单使用内置 SVG 字标，Coding 用点阵，Office 用 Baskerville 斜体。菜单右侧勾选当前工作区，另一组有待审批会话时触发器显示圆点。两个工作区共用项目列表。每个工作区只列出当前模式的会话，按项目分组，未关联项目的会话列在「无项目」下。顶部「新建会话」直接创建无项目会话。项目行上的按钮创建关联该项目的会话。启动时打开最近会话所在的工作区。窗口内切换时分别保留会话选择、草稿和右侧面板状态。
+- **侧栏（K-170）**：已登记的项目常驻显示、可折叠，项目名称使用次要文字颜色，与下方的会话标题区分。每个项目行右侧的「新建会话」按钮和「更多」菜单在悬停项目行时显示；「更多」菜单里的「项目设置」打开设置并选中该项目，右键菜单同样提供这两项。每个项目下是它的会话和「新建会话」。添加项目时，本机模式打开系统文件夹选择框，远程模式浏览服务端目录，Web 端手动输入 kithd 所在机器上的路径。会话行支持重命名、归档、删除（需确认）。项目折叠时用状态图标和数量汇总会话的运行和审批状态；会话行右侧也用图标表示运行中（转圈）或等待审批（提示），不再使用文字标签。切换会话会更新工作目录、文件树、项目设置和标签集合，其他会话在 kithd 里照常运行。客户端每 3 秒刷新一次会话列表来更新状态图标。项目折叠状态只在本窗口内保存。
 - **内容预览（K-193）**：`SessionTabs` 按会话保存文件、差异、任务、终端占位和 Artifacts 标签。重复打开同一内容时选中已有标签。完整预览占用中间区域，半屏预览与对话横向排列，分隔线可拖动。标签栏右侧按钮临时切换当前会话布局。点击标题返回对话，标签保留，点击相应标签恢复。关闭最后一个标签后回到默认布局。文本预览按扩展名选语法高亮，上限 512 KB；编辑器上方显示从项目根目录开始的相对路径。本地非文本 Artifacts 可以从详情页用系统应用打开。
 - **内嵌 diff（K-172）**：edit / write 卡片可展开、切换合并或分栏视图，也可跳到 diff 标签。桌面远程模式下，kithd 在每个会话的内存中保留最近 8 次可预览的 `write` 原文。服务重启或原文被淘汰后，客户端不再显示这次写入的 diff。审批 `edit` 时客户端从服务端读取上下文。远程文件树和预览限制在会话工作目录内，排除符号链接、`.git` 和 Kith 数据目录，不提供本机外部编辑器入口。
 - **内嵌审批与提问（K-173）**：审批和 `ask_user` 不再是弹窗，而是对话流里的聊天气泡卡片；多个请求排队，一次处理一个；处理完卡片留在记录里并显示当时的选择；卡片滚出视野时，输入框上方显示「有 N 个待处理」的细提示，点击跳回。实现：已处理的卡片来自快照的 `resolved_prompts`（kithd 把持久事件里的请求和结果配对，`kith_protocol::event::resolved_prompts`）加上实时事件；`PermissionResolved` 带可选的 `reply`，记下允许一次、总是允许及作用域或拒绝理由，没有它的旧事件按处理方（人、规则、模式、分类器）显示。审批卡片紧跟对应工具调用所在的消息，提问卡片按 `ask_user` 调用的顺序放置，找不到位置的放在末尾。同一时间只有一张卡片接收输入（审批优先），其余显示排队；表单沿用 `ApprovalForm` / `QuestionForm`，subagent 归属不变。卡片出现时自动获得键盘焦点，选项行带数字按键徽标并左对齐，操作按钮统一为胶囊样式；提问选项支持 1–9 数字，提问卡片 Esc 取消，权限卡片直接平铺四个操作并支持 1 / Y 允许一次、2 / S 总是允许（仅会话）、3 / A 总是允许（本项目）、4 / D 拒绝，不再有作用域确认页。文本框聚焦时不响应卡片快捷键，避免拦截输入。提示条在有未处理卡片且对话没滚到底时出现，点击滚到底部。
@@ -869,7 +870,7 @@ crates/kith-i18n/
 | Subagent              | §5        | `kith_core::subagent`、`kith_core::extensions`                                        | 深度 1、并发、结构化返回、`agents/*.md` 自定义 agent 与子会话持久化已实现（K-141）                                                                                                                                                                                                                                           | 返回检查与 resume；任务面板里可强制停止运行中的子任务（K-213）                                                                                                   | K-028、K-090、K-108、K-141、K-213                                                                                                     |
 | 权限                  | §7        | `kith_core::permission`                                                               | 引擎、模式、审批和规则持久化已实现（审批卡片平铺允许一次、总是允许（仅会话）、总是允许（本项目）和拒绝，K-167）；Auto 分类器已接入（K-088）。新会话默认权限和沙箱设置自动保存，当前会话在输入框切换权限（K-202）。Beast 关闭会话命令沙箱（K-206），设置页支持增删改三种效果的全局规则，可一次添加多行动作与匹配内容（K-209） | —                                                                                                                                                                | K-020、K-062、K-132、K-133、K-138、K-088、K-206、K-209                                                                                |
 | 工具                  | §8        | `kith-tools`、`kith-sandbox`、`kith_core::checkpoint`、`kith_store::checkpoint_repo`  | 9 个内置工具；文件路径风险、Windows PowerShell、`web_fetch` SSRF 防护、按 turn 检查点撤销，以及 `shell` 的 OS 沙箱已实现                                                                                                                                                                                                     | 11 个内置工具：+`web_search`、`shell_job`（`shell` 增加 `background`，后台 shell 走同一套沙箱）                                                                  | K-030–K-032、K-063–K-066、K-133、K-137、K-140、K-142、K-097–K-099、K-178、K-179                                                       |
-| 工作模式              | §9.5      | `kith_protocol::work_mode`、`kithd`、客户端                                           | `WorkMode`、会话 / 项目字段、切换记录与模式段已实现（K-158a）；CLI 可切换会话模式，桌面和 Web 支持工作区切换及对应字标（K-191、K-203）                                                                                                                                                                                       | 编码 / 办公两种模式，共享能力之上的过滤器；工作模式只属于会话，项目可选（K-211）                                                                                 | K-158、K-191、K-203、K-211                                                                                                            |
+| 工作模式              | §9.5      | `kith_protocol::work_mode`、`kithd`、客户端                                           | 工作模式由会话保存，项目可选（K-211）；CLI 可切换会话模式，桌面和 Web 支持工作区切换及对应字标（K-191、K-203）                                                                                                                                                                                                               | 编码 / 办公两种模式，共享能力之上的过滤器                                                                                                                        | K-158、K-191、K-203、K-211                                                                                                            |
 | 插件                  | §9        | `kith-plugin-api`、`kithd/src/plugins.rs`、`kith/src/plugin.rs`                       | Builtin 与 Process runtime；目录监听热插拔、原子替换与崩溃自动重启已实现（K-084）；全局 / 项目三态开关持久化、按需启动、`plugin_load` 按需加载、提示词段和设置页开关已实现（K-158b–f）                                                                                                                                       | 按全局和按项目的开关、零上下文开销、办公插件（可选、非内置）、Wasm runtime                                                                                       | K-067、K-068、K-084、K-158、K-085、K-086、K-094、K-095、K-096、K-149                                                                  |
 | MCP                   | §9.6      | `kithd` 适配器（K-087）                                                               | 已实现（K-087）：stdio、Streamable HTTP、旧式 SSE 和项目声明已接入，完整回归通过                                                                                                                                                                                                                                             | MCP server 有全局与项目开关，项目声明须显式开启；OAuth 暂缓                                                                                                      | K-087、K-156                                                                                                                          |
 | Skills                | §9.7      | `kith_core::extensions`、`kith_protocol::extensions`、`kithd`、`kith`、`kith-ui`      | 全局与项目（`.kith` / `.agents` / `.claude`）加载、`skill` 工具按需读全文与斜杠命令展开已实现（K-141）                                                                                                                                                                                                                       | 按全局和按项目的开关（K-158g）                                                                                                                                   | K-141、K-158                                                                                                                          |

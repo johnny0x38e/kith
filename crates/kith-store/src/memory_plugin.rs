@@ -55,7 +55,10 @@ impl StoreMemoryProvider {
         self.store
             .call(move |store| {
                 for scope in [MemoryScope::Global, MemoryScope::Project] {
-                    let path = owner_memory_markdown::path(&layout, &project, scope)?;
+                    if scope == MemoryScope::Project && project.is_none() {
+                        continue;
+                    }
+                    let path = owner_memory_markdown::path(&layout, project.as_ref(), scope)?;
                     let bytes = match std::fs::read(&path) {
                         Ok(bytes) => bytes,
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -65,7 +68,8 @@ impl StoreMemoryProvider {
                     if hashes.lock().ok().and_then(|guard| guard.get(&path).copied()) == Some(hash) {
                         continue;
                     }
-                    if let Some(updated) = owner_memory_markdown::sync(store, &layout, &project, scope, now_ms())?
+                    if let Some(updated) =
+                        owner_memory_markdown::sync(store, &layout, project.as_ref(), scope, now_ms())?
                         && let Ok(mut guard) = hashes.lock()
                     {
                         guard.insert(path, updated);
@@ -85,7 +89,7 @@ impl StoreMemoryProvider {
         let hashes = Arc::clone(&self.mirrored_hashes);
         self.store
             .call(move |store| {
-                let (path, hash) = owner_memory_markdown::write(store, &layout, &project, scope)?;
+                let (path, hash) = owner_memory_markdown::write(store, &layout, project.as_ref(), scope)?;
                 if let Ok(mut guard) = hashes.lock() {
                     guard.insert(path, hash);
                 }
@@ -114,7 +118,7 @@ impl StoreMemoryProvider {
         let record = MemoryRecord {
             id: format!("mem-{now}-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
             scope,
-            project_id: (scope == MemoryScope::Project).then(|| ctx.project.clone()),
+            project_id: ctx.project.clone().filter(|_| scope == MemoryScope::Project),
             content,
             tags,
             source: MemorySource::Agent,
@@ -138,11 +142,11 @@ impl StoreMemoryProvider {
 
 fn visible_record(
     store: &crate::Store,
-    project: &kith_protocol::ids::ProjectId,
+    project: Option<&kith_protocol::ids::ProjectId>,
     id: &str,
 ) -> Result<MemoryRecord, crate::StoreError> {
     let record = OwnerMemoryRepository::new(&store.conn).get(id)?.ok_or(crate::StoreError::NotFound("memory"))?;
-    if record.scope == MemoryScope::Project && record.project_id.as_ref() != Some(project) {
+    if record.scope == MemoryScope::Project && record.project_id.as_ref() != project {
         return Err(crate::StoreError::NotFound("memory"));
     }
     Ok(record)
@@ -164,8 +168,8 @@ impl MemoryProvider for StoreMemoryProvider {
             .call(move |store| {
                 let repo = OwnerMemoryRepository::new(&store.conn);
                 match query {
-                    Some(query) => repo.search(&project, &query, limit),
-                    None => repo.list_visible(&project, None, false, limit),
+                    Some(query) => repo.search(project.as_ref(), &query, limit),
+                    None => repo.list_visible(project.as_ref(), None, false, limit),
                 }
             })
             .await
@@ -201,7 +205,7 @@ impl MemoryProvider for StoreMemoryProvider {
         let record = self
             .store
             .call(move |store| {
-                let old = visible_record(store, &project, &id)?;
+                let old = visible_record(store, project.as_ref(), &id)?;
                 if !layers.allows(old.scope) {
                     return Err(crate::StoreError::Invalid("memory layer is off".into()));
                 }
@@ -223,7 +227,7 @@ impl MemoryProvider for StoreMemoryProvider {
         let scope = self
             .store
             .call(move |store| {
-                let old = visible_record(store, &project, &id)?;
+                let old = visible_record(store, project.as_ref(), &id)?;
                 if !layers.allows(old.scope) {
                     return Err(crate::StoreError::Invalid("memory layer is off".into()));
                 }
@@ -247,7 +251,7 @@ impl MemoryProvider for StoreMemoryProvider {
         let records = self
             .store
             .call(move |store| {
-                OwnerMemoryRepository::new(&store.conn).list_visible(&project, scope, include_pending, limit)
+                OwnerMemoryRepository::new(&store.conn).list_visible(project.as_ref(), scope, include_pending, limit)
             })
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
@@ -256,7 +260,11 @@ impl MemoryProvider for StoreMemoryProvider {
 }
 
 fn ensure_layer(ctx: &MemoryContext, scope: MemoryScope) -> Result<(), PluginError> {
-    if ctx.layers.allows(scope) { Ok(()) } else { Err(PluginError::Other("memory layer is off".into())) }
+    if ctx.layers.allows(scope) && (scope == MemoryScope::Global || ctx.project.is_some()) {
+        Ok(())
+    } else {
+        Err(PluginError::Other("memory layer is off".into()))
+    }
 }
 
 fn visible_to_layers(records: Vec<MemoryRecord>, layers: kith_protocol::memory::MemoryLayers) -> Vec<MemoryRecord> {
@@ -567,7 +575,8 @@ impl Tool for MemoryRememberTool {
     }
 
     fn assess(&self, input: &Value, _ctx: &ToolContext) -> Result<ActionAssessment, ToolError> {
-        let scope = parse_scope(input.get("scope").and_then(Value::as_str))?;
+        let scope =
+            parse_scope(input.get("scope").and_then(Value::as_str).or(self.ctx.project.is_none().then_some("global")))?;
         let risk = Risk::Exec;
         let scope_name = match scope {
             MemoryScope::Project => "project",
@@ -587,7 +596,8 @@ impl Tool for MemoryRememberTool {
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::InvalidInput("missing string field `content`".into()))?
             .to_owned();
-        let scope = parse_scope(input.get("scope").and_then(Value::as_str))?;
+        let scope =
+            parse_scope(input.get("scope").and_then(Value::as_str).or(self.ctx.project.is_none().then_some("global")))?;
         let tags = parse_tags(&input);
         match self.provider.remember(&self.ctx, scope, content, tags).await {
             Ok(item) => {

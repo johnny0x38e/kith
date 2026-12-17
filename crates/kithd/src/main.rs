@@ -305,7 +305,7 @@ mod tests {
         OwnerAuditRepository::new(&store.conn)
             .begin(&ToolCallRecord {
                 id: "tc-orphan".into(),
-                project_id: ProjectId::new("p"),
+                project_id: Some(ProjectId::new("p")),
                 session_id: SessionId::new("s-run"),
                 subagent: None,
                 tool_call_id: ToolCallId::new("c1"),

@@ -161,10 +161,10 @@ impl HttpSseTransport {
 
     /// Register a project directory on the kithd machine (`POST /v1/projects`). An already
     /// registered root returns the existing project.
-    pub async fn add_project(&self, path: &str, mode: crate::WorkMode) -> Result<Project, ClientError> {
+    pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url("/v1/projects")))
-            .json(&json!({ "path": path, "work_mode": mode }))
+            .json(&json!({ "path": path }))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
@@ -759,7 +759,7 @@ impl HttpSseTransport {
     }
 
     /// List plugins with their toggle layers and the effective state for `project` in `mode`
-    /// (mode defaults to the project's default, then coding).
+    /// (mode defaults to coding).
     pub async fn list_plugins_for(
         &self,
         project: Option<&ProjectId>,
@@ -819,11 +819,6 @@ impl HttpSseTransport {
     /// Switch a session's work mode; the next turn uses it.
     pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
         self.put_json(&format!("/v1/sessions/{session}/work-mode"), json!({ "work_mode": mode })).await
-    }
-
-    /// Change the work mode new sessions in a project start in.
-    pub async fn set_project_work_mode(&self, project: &ProjectId, mode: WorkMode) -> Result<Project, ClientError> {
-        self.patch_project(project, json!({ "default_work_mode": mode })).await
     }
 
     /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.

@@ -5,7 +5,7 @@
 
 ## 1. 项目简介
 
-Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件兼顾。纯 Rust + GPUI Kit，不用 Node，不用 Python；core 作为独立服务 `kithd`，命令行是 `kith`，客户端是桌面端和 Web。数据模型是单一 owner → 项目 → 会话，记忆分全局和项目两层。
+Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件兼顾。纯 Rust + GPUI Kit，不用 Node，不用 Python；core 作为独立服务 `kithd`，命令行是 `kith`，客户端是桌面端和 Web。数据模型是单一 owner → 会话（项目可选），记忆分全局和项目两层。
 
 产品目标和已决定的事项见 [`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md) §0 和 §2，数据模型见 [`docs/data-model.md`](docs/data-model.md)，架构见 [`docs/architecture.md`](docs/architecture.md)。
 

@@ -44,12 +44,12 @@ fn search_limits_after_project_priority_and_hides_other_projects_and_pending() {
         repo.insert(&record).unwrap();
     }
     let project = ProjectId::new("p1");
-    let found = repo.search(&project, "周五晚饭", 10).unwrap();
+    let found = repo.search(Some(&project), "周五晚饭", 10).unwrap();
     assert_eq!(found.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["project", "global"]);
-    assert_eq!(repo.search(&project, "周五晚饭", 1).unwrap()[0].id, "project");
-    assert_eq!(repo.search(&project, "晚饭", 1).unwrap()[0].id, "project");
-    assert!(repo.search(&project, "%", 10).unwrap().is_empty());
-    assert!(repo.search(&project, "\" OR *", 10).unwrap().is_empty());
+    assert_eq!(repo.search(Some(&project), "周五晚饭", 1).unwrap()[0].id, "project");
+    assert_eq!(repo.search(Some(&project), "晚饭", 1).unwrap()[0].id, "project");
+    assert!(repo.search(Some(&project), "%", 10).unwrap().is_empty());
+    assert!(repo.search(Some(&project), "\" OR *", 10).unwrap().is_empty());
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn confirmation_update_and_archival_preserve_scope_and_source() {
     let project = ProjectId::new("p1");
     let original = memory("m", MemoryScope::Project, Some("p1"), "original text", MemoryStatus::PendingReview);
     repo.insert(&original).unwrap();
-    assert!(repo.search(&project, "original", 10).unwrap().is_empty());
+    assert!(repo.search(Some(&project), "original", 10).unwrap().is_empty());
     assert_eq!(
         repo.list_scope(MemoryScope::Project, Some(&project)).unwrap().as_slice(),
         std::slice::from_ref(&original)
@@ -73,11 +73,11 @@ fn confirmation_update_and_archival_preserve_scope_and_source() {
     assert_eq!(saved.source_session_id, original.source_session_id);
     assert_eq!(saved.source_note, original.source_note);
     assert_eq!(saved.confirmed_at, Some(10));
-    assert_eq!(repo.search(&project, "updated", 10).unwrap()[0].id, "m");
-    assert!(repo.search(&project, "original", 10).unwrap().is_empty());
+    assert_eq!(repo.search(Some(&project), "updated", 10).unwrap()[0].id, "m");
+    assert!(repo.search(Some(&project), "original", 10).unwrap().is_empty());
     repo.archive("m", 13).unwrap();
     assert!(repo.update("m", "x", &[], 14).is_err());
-    assert!(repo.search(&project, "updated", 10).unwrap().is_empty());
+    assert!(repo.search(Some(&project), "updated", 10).unwrap().is_empty());
     assert!(repo.list_scope(MemoryScope::Project, Some(&project)).unwrap().is_empty());
 }
 
@@ -105,8 +105,8 @@ fn visible_list_applies_scope_status_and_project_before_limit() {
     }
     let project = ProjectId::new("p1");
     let ids = |records: Vec<MemoryRecord>| records.into_iter().map(|m| m.id).collect::<Vec<_>>();
-    assert_eq!(ids(repo.list_visible(&project, None, false, 10).unwrap()), ["project", "global"]);
-    assert_eq!(ids(repo.list_visible(&project, None, true, 10).unwrap()), ["pending", "project", "global"]);
-    assert_eq!(ids(repo.list_visible(&project, Some(MemoryScope::Global), true, 10).unwrap()), ["global"]);
-    assert_eq!(ids(repo.list_visible(&project, Some(MemoryScope::Project), true, 1).unwrap()), ["pending"]);
+    assert_eq!(ids(repo.list_visible(Some(&project), None, false, 10).unwrap()), ["project", "global"]);
+    assert_eq!(ids(repo.list_visible(Some(&project), None, true, 10).unwrap()), ["pending", "project", "global"]);
+    assert_eq!(ids(repo.list_visible(Some(&project), Some(MemoryScope::Global), true, 10).unwrap()), ["global"]);
+    assert_eq!(ids(repo.list_visible(Some(&project), Some(MemoryScope::Project), true, 1).unwrap()), ["pending"]);
 }

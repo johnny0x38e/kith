@@ -138,36 +138,16 @@ async fn session_work_mode_switch_records_entry_event_prompt_and_note() {
 }
 
 #[tokio::test]
-async fn project_default_work_mode_applies_to_new_sessions() {
+async fn sessions_share_a_project_across_work_modes() {
     let env = env(Arc::new(FakeProvider::new(vec![])));
     let app = app(&env);
-    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({}))).await;
-    let first: CreateSessionResponse = serde_json::from_value(body).unwrap();
-
-    let (status, body) = send_json(
-        &app,
-        Method::PATCH,
-        &format!("/v1/projects/{}", first.project_id),
-        Some(json!({ "default_work_mode": "office" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let project: Project = serde_json::from_value(body).unwrap();
-    assert_eq!(project.default_work_mode, WorkMode::Office);
-
-    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({}))).await;
-    let second: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(second.work_mode, WorkMode::Office);
-    let (_, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({ "work_mode": "coding" }))).await;
-    let third: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert_eq!(third.work_mode, WorkMode::Coding);
-
-    let (status, _) =
-        send_json(&app, Method::PATCH, "/v1/projects/missing", Some(json!({ "default_work_mode": "office" }))).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) =
-        send_json(&app, Method::PATCH, &format!("/v1/projects/{}", first.project_id), Some(json!({}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let cwd = env._tmp.path();
+    let (_, first) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":cwd,"work_mode":"office"}))).await;
+    let (_, second) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":cwd}))).await;
+    assert!(first["project_id"].is_string());
+    assert_eq!(first["project_id"], second["project_id"]);
+    assert_eq!(first["work_mode"], "office");
+    assert_eq!(second["work_mode"], "coding");
 }
 
 #[tokio::test]
@@ -179,14 +159,14 @@ async fn fresh_config_enables_sandbox_and_project_override_round_trips() {
     assert_eq!(body["sandbox"]["enabled"], json!(true));
     assert_eq!(body["sandbox"]["network"], json!("enabled"));
 
-    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({}))).await;
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":env._tmp.path()}))).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
 
     let (status, body) = send_json(
         &app,
         Method::PATCH,
-        &format!("/v1/projects/{}", created.project_id),
+        &format!("/v1/projects/{}", created.project_id.as_ref().unwrap()),
         Some(json!({ "sandbox": "off" })),
     )
     .await;
@@ -197,7 +177,7 @@ async fn fresh_config_enables_sandbox_and_project_override_round_trips() {
     let (status, body) = send_json(
         &app,
         Method::PATCH,
-        &format!("/v1/projects/{}", created.project_id),
+        &format!("/v1/projects/{}", created.project_id.as_ref().unwrap()),
         Some(json!({ "sandbox": "inherit" })),
     )
     .await;

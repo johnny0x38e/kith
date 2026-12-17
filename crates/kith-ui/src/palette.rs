@@ -18,7 +18,7 @@ struct RegisteredCommand {
 }
 
 const COMMANDS: &[RegisteredCommand] = &[
-    RegisteredCommand { label: "sidebar-new-session", run: |view, window, cx| view.start_session(window, cx) },
+    RegisteredCommand { label: "sidebar-new-session", run: |view, _, cx| view.new_session(cx) },
     RegisteredCommand { label: "sidebar-settings", run: AppView::show_settings },
     RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
     RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
@@ -151,7 +151,7 @@ mod tests {
                 for id in ["one", "two"] {
                     view.sessions.push(SessionSummary {
                         id: SessionId::new(id),
-                        project_id: ProjectId::new("project"),
+                        project_id: Some(ProjectId::new("project")),
                         title: Some("Review".into()),
                         archived_at: None,
                         cwd: None,

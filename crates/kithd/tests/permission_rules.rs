@@ -45,7 +45,11 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let store = open_and_reconcile_store(temp.path()).unwrap();
     let write = || FakeOutcome::tool("write-1", "write", json!({"path":"note.txt","content":"ok"}));
     let first_manager = manager(store.clone(), &work, temp.path(), vec![write(), FakeOutcome::text("done")]);
-    let ask = || CreateSessionParams { permission_mode: Some(PermissionMode::Ask), ..Default::default() };
+    let ask = || CreateSessionParams {
+        cwd: Some(work.clone()),
+        permission_mode: Some(PermissionMode::Ask),
+        ..Default::default()
+    };
     let first = first_manager.create_session(ask()).await.unwrap();
     first_manager.send_message(&first.id, "write".into()).await.unwrap();
     let request = wait_for_permission(&first_manager, &first.id).await;
@@ -61,7 +65,7 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let rules = store.call(|s| PermissionRuleRepository::new(&s.conn).list_all()).await.unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].scope, RuleScope::Project);
-    assert_eq!(rules[0].owner_id.as_deref(), Some(first.project_id.as_str()));
+    assert_eq!(rules[0].owner_id.as_deref(), Some(first.project_id.as_ref().unwrap().as_str()));
     assert_eq!(rules[0].action, request.action);
     assert_eq!(rules[0].resource, "*");
     drop(first_manager);

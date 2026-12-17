@@ -476,7 +476,7 @@ mod tests {
         let project_id = ProjectId::new("p-picker");
         let summary = SessionSummary {
             id: session_id.clone(),
-            project_id: project_id.clone(),
+            project_id: Some(project_id.clone()),
             title: Some("Picker".into()),
             archived_at: None,
             cwd: None,
@@ -490,7 +490,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: session_id.clone(),
-            project_id,
+            project_id: Some(project_id),
             title: Some("Picker".into()),
             cwd: None,
             model: Some("deepseek/model-1".into()),

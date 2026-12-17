@@ -119,7 +119,7 @@ mod tests {
     fn summary(id: &str, title: &str, status: &str) -> SessionSummary {
         SessionSummary {
             id: SessionId::new(id),
-            project_id: ProjectId::new("p-notify"),
+            project_id: Some(ProjectId::new("p-notify")),
             title: Some(title.into()),
             archived_at: None,
             cwd: None,
@@ -136,7 +136,7 @@ mod tests {
     fn snapshot(id: &str, title: &str, status: &str) -> SessionSnapshot {
         SessionSnapshot {
             id: SessionId::new(id),
-            project_id: ProjectId::new("p-notify"),
+            project_id: Some(ProjectId::new("p-notify")),
             title: Some(title.into()),
             cwd: None,
             model: None,

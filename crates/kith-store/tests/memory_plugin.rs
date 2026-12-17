@@ -112,7 +112,7 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
         .await
         .unwrap();
 
-    let user_md_path = memory_markdown_path(&env.layout, &env.mem_ctx.project, MemoryScope::Global).unwrap();
+    let user_md_path = memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Global).unwrap();
     assert!(std::fs::read_to_string(&user_md_path).unwrap().contains("平时习惯简洁回复"));
 
     let fake = Arc::new(FakeProvider::new(vec![FakeOutcome::text("first"), FakeOutcome::text("second")]));
@@ -120,7 +120,7 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
     agent.memory = Some(provider);
 
     let mut session = SessionState::new("s-mem", env._tmp.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
-    session.project_id = Some(env.mem_ctx.project.clone());
+    session.project_id = env.mem_ctx.project.clone();
     session.owner_config.memory.auto_adopt = true;
 
     agent.run_turn(&mut session, "hi".into(), CancellationToken::new()).await.unwrap();
@@ -216,7 +216,7 @@ async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors(
     let project = env.mem_ctx.project.clone();
     let records = env
         .handle
-        .call(move |s| OwnerMemoryRepository::new(&s.conn).list_visible(&project, None, true, 20))
+        .call(move |s| OwnerMemoryRepository::new(&s.conn).list_visible(project.as_ref(), None, true, 20))
         .await
         .unwrap();
     // 1 pre-seeded + 2 new unique candidates.
@@ -231,9 +231,10 @@ async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors(
     assert_eq!(ws_rec.status, MemoryStatus::PendingReview);
 
     // Mirrored to Profile MEMORY.md under Pending Review.
-    let prof_md =
-        std::fs::read_to_string(memory_markdown_path(&env.layout, &env.mem_ctx.project, MemoryScope::Project).unwrap())
-            .unwrap();
+    let prof_md = std::fs::read_to_string(
+        memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap(),
+    )
+    .unwrap();
     assert!(prof_md.contains("## Pending Review"));
     assert!(prof_md.contains("Repository uses Rust 1.100.1"));
 
@@ -254,7 +255,7 @@ async fn project_memory_is_isolated_and_manual_global_confirmation_is_synced() {
     let project =
         provider.remember(&env.mem_ctx, MemoryScope::Project, "private project note".into(), vec![]).await.unwrap();
     assert_eq!(pending.status, MemoryStatus::PendingReview);
-    let path = memory_markdown_path(&env.layout, &env.mem_ctx.project, MemoryScope::Global).unwrap();
+    let path = memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Global).unwrap();
     let edited = std::fs::read_to_string(&path).unwrap().replace("## Pending Review", "## Active");
     std::fs::write(path, edited).unwrap();
     assert_eq!(provider.recall(&env.mem_ctx, Some("shared preference"), 10).await.unwrap()[0].id, pending.id);
@@ -273,7 +274,7 @@ async fn project_memory_is_isolated_and_manual_global_confirmation_is_synced() {
     assert!(provider.forget(&other, &project.id).await.is_err());
     assert!(provider.recall(&other, Some("private project note"), 10).await.unwrap().is_empty());
     assert_eq!(provider.recall(&other, Some("shared preference"), 10).await.unwrap()[0].id, pending.id);
-    let project_path = memory_markdown_path(&env.layout, &env.mem_ctx.project, MemoryScope::Project).unwrap();
+    let project_path = memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap();
     let edited = std::fs::read_to_string(&project_path)
         .unwrap()
         .replace("## Pending Review", "## Active")
@@ -289,7 +290,7 @@ async fn a_disabled_layer_is_hidden_and_rejects_writes() {
     let provider = env.plugin.provider();
     provider.remember(&env.mem_ctx, MemoryScope::Project, "project fact".into(), vec![]).await.unwrap();
     provider.remember(&env.mem_ctx, MemoryScope::Global, "global fact".into(), vec![]).await.unwrap();
-    let mut global_off = MemoryContext::new(env.mem_ctx.project.clone(), true);
+    let mut global_off = MemoryContext::new(env.mem_ctx.project.clone().unwrap(), true);
     global_off.layers.global = false;
     let recalled = provider.recall(&global_off, None, 20).await.unwrap();
     assert!(recalled.iter().all(|item| item.scope == MemoryScope::Project));

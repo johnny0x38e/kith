@@ -66,7 +66,7 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
-    /// Defaults to the project's default work mode (K-158).
+    /// Defaults to Coding.
     #[serde(default)]
     pub work_mode: Option<WorkMode>,
 }
@@ -75,7 +75,7 @@ pub struct CreateSessionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateSessionResponse {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
@@ -192,16 +192,12 @@ pub struct SetWorkModeResponse {
 /// Request body for `POST /v1/projects` (K-170): a directory on the kithd machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AddProjectRequest {
-    #[serde(default)]
-    pub work_mode: Option<WorkMode>,
     pub path: String,
 }
 
 /// Request body for `PATCH /v1/projects/{id}` (K-158).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateProjectRequest {
-    #[serde(default)]
-    pub default_work_mode: Option<WorkMode>,
     /// `inherit` clears the project override. Absent leaves it unchanged.
     #[serde(default)]
     pub sandbox: Option<kith_protocol::owner::ProjectSandboxSetting>,
@@ -238,7 +234,7 @@ pub struct UpdateSessionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub title: Option<String>,
     pub archived_at: Option<i64>,
     pub cwd: Option<String>,
@@ -284,7 +280,7 @@ pub struct ListPluginsResponse {
 }
 
 /// Query for `GET /v1/plugins`: effective state is computed for this project and work mode
-/// (work mode defaults to the project's default, then `coding`).
+/// (work mode defaults to `coding`).
 #[derive(Debug, Default, Deserialize)]
 pub struct ListPluginsQuery {
     #[serde(default)]
@@ -542,7 +538,7 @@ async fn add_project(
     State(state): State<AppState>,
     Json(req): Json<AddProjectRequest>,
 ) -> Result<(StatusCode, Json<Project>), ApiError> {
-    let (project, created) = state.sessions.add_project(&req.path, req.work_mode).await?;
+    let (project, created) = state.sessions.add_project(&req.path).await?;
     Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(project)))
 }
 
@@ -552,17 +548,10 @@ async fn update_project(
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<Project>, ApiError> {
     let project_id = ProjectId::new(id);
-    if req.default_work_mode.is_none()
-        && req.sandbox.is_none()
-        && req.memory_enabled.is_none()
-        && req.use_global_memory.is_none()
-    {
+    if req.sandbox.is_none() && req.memory_enabled.is_none() && req.use_global_memory.is_none() {
         return Err(ApiError::BadRequest("nothing to update".into()));
     }
     let mut project = None;
-    if let Some(mode) = req.default_work_mode {
-        project = Some(state.sessions.set_project_work_mode(&project_id, mode).await?);
-    }
     if let Some(setting) = req.sandbox {
         project = Some(state.sessions.set_project_sandbox(&project_id, setting).await?);
     }
@@ -653,7 +642,10 @@ async fn pending_memories(
             .call(move |store| kith_store::owner_session_repo::OwnerSessionRepository::new(&store.conn).get(&session))
             .await?
             .ok_or_else(|| ApiError::NotFound("session".into()))?;
-        Some(meta.project_id)
+        if meta.project_id.is_none() && !meta.memory_global {
+            return Ok(Json(MemoryListResponse { memories: Vec::new() }));
+        }
+        meta.project_id
     } else {
         None
     };
@@ -1201,7 +1193,7 @@ async fn list_plugins(
     if let Some(project) = &project {
         state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     }
-    let mode = query.work_mode.or(project.as_ref().map(|p| p.default_work_mode)).unwrap_or_default();
+    let mode = query.work_mode.unwrap_or_default();
     let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
     if let Some(memory) = plugins.iter_mut().find(|plugin| plugin.summary.id.as_str() == kith_protocol::plugins::MEMORY)
     {
@@ -1242,7 +1234,7 @@ async fn toggle_state_of(
     project: Option<&Project>,
     id: &PluginId,
 ) -> Result<Json<PluginToggleState>, ApiError> {
-    let mode = project.map(|p| p.default_work_mode).unwrap_or_default();
+    let mode = WorkMode::default();
     state
         .sessions
         .plugins()
@@ -1267,7 +1259,7 @@ async fn set_plugin_global(
     toggle_state_of(&state, None, &pid).await
 }
 
-/// Set or clear a project override; effective state is reported for the project's default mode.
+/// Set or clear a project override; effective state is reported for Coding.
 async fn set_project_plugin(
     State(state): State<AppState>,
     Path((project_id, id)): Path<(String, String)>,

@@ -44,6 +44,7 @@ pub struct RunOptions {
     pub locale: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
+    pub no_project: bool,
     pub mode: Option<PermissionMode>,
     /// Work mode for a new session, or a switch applied before sending to an existing one.
     pub work_mode: Option<WorkMode>,
@@ -124,6 +125,7 @@ enum PromptOutcome<T> {
 
 async fn prompt_for_approval<R: LineInput, WErr: Write>(
     req: &PermissionRequest,
+    has_project: bool,
     locale: &str,
     input: &mut R,
     err: &mut WErr,
@@ -154,7 +156,11 @@ async fn prompt_for_approval<R: LineInput, WErr: Write>(
             i18n.t_args(locale, "cli-permission-subagent", &[("name", FluentValue::from(sub.as_str()))])
         )?;
     }
-    write!(err, "{} ", i18n.t(locale, "cli-permission-prompt"))?;
+    write!(
+        err,
+        "{} ",
+        i18n.t(locale, if has_project { "cli-permission-prompt" } else { "cli-permission-no-project" })
+    )?;
     err.flush()?;
 
     let mut line = String::new();
@@ -166,7 +172,11 @@ async fn prompt_for_approval<R: LineInput, WErr: Write>(
     if n == 0 {
         return Ok(PromptOutcome::Eof);
     }
-    Ok(PromptOutcome::Value(parse_approval_input(&line, &req.resource)))
+    let reply = parse_approval_input(&line, &req.resource);
+    if !has_project && matches!(reply, PermissionReply::AllowAlways { rule_scope: RuleScope::Project, .. }) {
+        return Ok(PromptOutcome::Value(PermissionReply::Deny { reason: None }));
+    }
+    Ok(PromptOutcome::Value(reply))
 }
 
 /// Parse one line of terminal input for an [`UserQuestion`] (`ask_user`).
@@ -255,6 +265,7 @@ pub(crate) async fn wait_for_interrupt(rx: &mut Option<&mut mpsc::UnboundedRecei
 pub(crate) async fn drive_turn<R, WOut, WErr>(
     client: &HttpSseTransport,
     session_id: &SessionId,
+    has_project: bool,
     stream: &mut EventStream,
     last_seq: &mut u64,
     locale: &str,
@@ -343,7 +354,7 @@ where
                             out.flush()?;
                             last_char_newline = true;
                         }
-                        match prompt_for_approval(&request, locale, input, err, &mut interrupt_rx).await? {
+                        match prompt_for_approval(&request, has_project, locale, input, err, &mut interrupt_rx).await? {
                             PromptOutcome::Value(reply) => {
                                 match client.resolve_permission(session_id, &request.id, reply).await {
                                     Ok(()) | Err(ClientError::NotFound(_)) => {}
@@ -489,13 +500,15 @@ where
     WOut: Write,
     WErr: Write,
 {
-    let cwd = crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some()).await?;
-    let session_id = match opts.session {
+    let cwd =
+        crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some(), opts.no_project).await?;
+    let (session_id, has_project) = match opts.session {
         Some(id) => {
             if let Some(mode) = opts.work_mode {
                 client.set_work_mode(&id, mode).await?;
             }
-            id
+            let has_project = client.get_session(&id).await?.project_id.is_some();
+            (id, has_project)
         }
         None => {
             let created = client
@@ -509,7 +522,7 @@ where
                 })
                 .await?;
             crate::check_session_project(opts.project.as_ref(), &created)?;
-            created.id
+            (created.id, created.project_id.is_some())
         }
     };
 
@@ -519,7 +532,8 @@ where
     let mut last_seq = 0u64;
     let mut lines = SyncLines(input);
     let reason =
-        drive_turn(client, &session_id, &mut stream, &mut last_seq, locale, &mut lines, out, err, None).await?;
+        drive_turn(client, &session_id, has_project, &mut stream, &mut last_seq, locale, &mut lines, out, err, None)
+            .await?;
     Ok(exit_code_for_stop(reason))
 }
 

@@ -36,7 +36,7 @@ fn schema_has_no_legacy_identity_tables_or_columns() {
 fn scope_constraints_and_project_references_are_enforced() {
     let conn = database();
     conn.execute_batch(
-        "INSERT INTO projects VALUES ('p','/repo','repo','coding',NULL,1,NULL,0,0);
+        "INSERT INTO projects VALUES ('p','/repo','repo',NULL,1,NULL,0,0);
         INSERT INTO sessions(id,project_id,created_at,updated_at) VALUES ('s','p',0,0);",
     )
     .unwrap();
@@ -105,7 +105,7 @@ fn tool_call_records_are_completed_once_and_cannot_be_deleted() {
 fn plugin_overrides_and_credentials_enforce_constraints() {
     let conn = database();
     conn.execute_batch(
-        "INSERT INTO projects VALUES ('p','/repo','repo','coding',NULL,1,NULL,0,0);
+        "INSERT INTO projects VALUES ('p','/repo','repo',NULL,1,NULL,0,0);
         INSERT INTO plugins(id,version,manifest_json,installed_at) VALUES ('plugin','1','{}',0);
         INSERT INTO project_plugin_overrides VALUES ('p','plugin',0);",
     )

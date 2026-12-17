@@ -29,7 +29,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
             ProjectRepository::new(&store.conn).create(&project_for_create, "/repo", "repo", 1)?;
             OwnerSessionRepository::new(&store.conn).create(NewOwnerSession {
                 id: &session_for_create,
-                project_id: &project_for_create,
+                project_id: Some(&project_for_create),
                 parent_session_id: None,
                 subagent: None,
                 cwd: Some("/repo"),
@@ -68,7 +68,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
             let audit = OwnerAuditRepository::new(&store.conn);
             audit.begin(&ToolCallRecord {
                 id: "audit".into(),
-                project_id: project_for_record.clone(),
+                project_id: Some(project_for_record.clone()),
                 session_id: session_for_record.clone(),
                 subagent: None,
                 tool_call_id: ToolCallId::new("call"),
@@ -95,7 +95,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
     let (memory, audit) = handle
         .call(move |store| {
             Ok((
-                OwnerMemoryRepository::new(&store.conn).search(&project_for_read, "project", 10)?,
+                OwnerMemoryRepository::new(&store.conn).search(Some(&project_for_read), "project", 10)?,
                 OwnerAuditRepository::new(&store.conn).list_session(&session_for_read, 10)?,
             ))
         })

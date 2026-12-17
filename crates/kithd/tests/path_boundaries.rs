@@ -49,7 +49,8 @@ async fn reads_outside_the_git_root_require_approval_but_project_files_do_not() 
     config.default_cwd = nested.clone();
     config.data_layout = Some(DataLayout::new(temp.path()));
     let manager = SessionManager::new(store.clone(), config);
-    let session = manager.create_session(CreateSessionParams::default()).await.unwrap();
+    let session =
+        manager.create_session(CreateSessionParams { cwd: Some(nested), ..Default::default() }).await.unwrap();
     manager.send_message(&session.id, "read inside".into()).await.unwrap();
     manager.wait_idle(&session.id).await;
     assert!(manager.snapshot(&session.id).await.unwrap().pending_permissions.is_empty());

@@ -52,7 +52,12 @@ pub fn plan_shell(
         }
     };
     let writable = writable_roots(project_root, cwd);
-    let masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
+    let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
+    if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
+        && crate::is_workspace(&home, project_root)
+    {
+        masks.push(home);
+    }
     let policy = HelperPolicy {
         backend,
         stage: HelperStage::Outer,

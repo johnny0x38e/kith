@@ -302,25 +302,19 @@ impl AppView {
     }
 
     pub(super) fn usage_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
-        vec![settings_card(
-            theme,
-            kit,
-            t("settings-usage"),
-            vec![
-                settings_row(
-                    theme,
-                    t("cli-usage-session"),
-                    Some(super::settings::usage_line(t("cli-usage-session").as_str(), &self.current_usage)),
-                    div().into_any_element(),
-                ),
-                settings_row(
-                    theme,
-                    t("cli-usage-project"),
-                    Some(super::settings::usage_line(t("cli-usage-project").as_str(), &self.current_project_usage)),
-                    div().into_any_element(),
-                ),
-            ],
-        )]
+        let row = |key, usage| {
+            settings_row(
+                theme,
+                t(key),
+                Some(super::settings::usage_line(t(key).as_str(), usage)),
+                div().into_any_element(),
+            )
+        };
+        let mut rows = vec![row("cli-usage-session", &self.current_usage)];
+        if self.has_project {
+            rows.push(row("cli-usage-project", &self.current_project_usage));
+        }
+        vec![settings_card(theme, kit, t("settings-usage"), rows)]
     }
 
     fn settings_model_picker(

@@ -108,7 +108,7 @@ async fn bearer_token_authenticates_owner_and_rejects_invalid_credentials() {
     let (status, _, body) = env.call(req).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
-    assert!(!created.project_id.as_str().is_empty());
+    assert!(created.project_id.is_none());
 
     // Send a message with the same token.
     let req = Request::builder()

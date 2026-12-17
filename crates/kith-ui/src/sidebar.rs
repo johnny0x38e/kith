@@ -37,13 +37,14 @@ pub(super) fn session_badge(session: &SessionSummary) -> Option<SessionBadge> {
 
 /// Counts shown on a collapsed project row: (running, waiting for approval).
 pub(super) fn project_badges(sessions: &[SessionSummary], project: &ProjectId) -> (usize, usize) {
-    sessions.iter().filter(|session| &session.project_id == project).fold((0, 0), |(run, wait), session| {
-        match session_badge(session) {
+    sessions.iter().filter(|session| session.project_id.as_ref() == Some(project)).fold(
+        (0, 0),
+        |(run, wait), session| match session_badge(session) {
             Some(SessionBadge::Running) => (run + 1, wait),
             Some(SessionBadge::WaitingApproval) => (run, wait + 1),
             None => (run, wait),
-        }
-    })
+        },
+    )
 }
 
 /// Compact status icon matching the run-status line: spinner while running, alert while waiting.
@@ -294,19 +295,15 @@ impl AppView {
                 None
             } else {
                 let mut menu = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
-                for session in self.sessions.iter().filter(|session| session.project_id == project.id) {
+                for session in self.sessions.iter().filter(|session| session.project_id.as_ref() == Some(&project.id)) {
                     menu = menu.child(self.session_item(session, &view, cx));
                 }
                 Some(menu)
             };
             sections.push(SidebarSection { header: Some((actions_group, header)), sessions });
         }
-        let orphans: Vec<SessionSummary> = self
-            .sessions
-            .iter()
-            .filter(|session| !self.projects.iter().any(|p| p.id == session.project_id))
-            .cloned()
-            .collect();
+        let unassigned: Vec<SessionSummary> =
+            self.sessions.iter().filter(|session| session.project_id.is_none()).cloned().collect();
         let add_project_view = view.clone();
         let mut groups = vec![
             SidebarSectionGroup::new(
@@ -325,13 +322,13 @@ impl AppView {
                     })
             }),
         ];
-        if !orphans.is_empty() {
+        if !unassigned.is_empty() {
             let mut unlisted = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
-            for session in &orphans {
+            for session in &unassigned {
                 unlisted = unlisted.child(self.session_item(session, &view, cx));
             }
             groups.push(SidebarSectionGroup::new(
-                t("sidebar-sessions"),
+                t("sidebar-no-project"),
                 SidebarBlocks {
                     sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }],
                     gap: tokens::SIDEBAR_PROJECT_GAP,
@@ -456,7 +453,7 @@ impl AppView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
             .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
-            .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
             .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(t("sidebar-new-session"));
         Sidebar::new("sidebar")
@@ -523,15 +520,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// Desktop picks a folder with the system dialog; the browser types a path on the kithd machine.
-    pub(super) fn start_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.projects.is_empty() {
-            self.add_project(window, cx);
-        } else {
-            self.new_session(cx);
-        }
-    }
-
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "gpui")]
         if self.server.remote {
@@ -587,7 +575,7 @@ impl AppView {
     }
 
     pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.cmd_tx.unbounded_send(UiCmd::AddProject(path, self.workspace)).is_err() {
+        if self.cmd_tx.unbounded_send(UiCmd::AddProject(path)).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
         cx.notify();
@@ -854,7 +842,6 @@ mod tests {
                     id: ProjectId::new(mode.as_str()),
                     name: mode.to_string(),
                     root_path: format!("/{mode}"),
-                    default_work_mode: mode,
                     sandbox: None,
                     memory_enabled: true,
                     use_global_memory: None,
@@ -865,7 +852,7 @@ mod tests {
                 let office = project(WorkMode::Office);
                 let session = SessionSummary {
                     id: SessionId::new("code"),
-                    project_id: coding.id.clone(),
+                    project_id: Some(coding.id.clone()),
                     title: None,
                     archived_at: None,
                     cwd: None,
@@ -879,12 +866,12 @@ mod tests {
                 };
                 view.apply_update(0, UiUpdate::Projects(vec![office.clone(), coding.clone()]), window, cx);
                 view.apply_update(0, UiUpdate::Sessions(vec![session.clone()]), window, cx);
-                assert_eq!(view.projects, vec![coding.clone()]);
+                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
                 view.prefill_composer("code draft".into(), window, cx);
                 view.switch_workspace(WorkMode::Office, window, cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(1))));
                 assert!(view.sessions.is_empty() && view.current.is_none() && view.other_waiting());
-                assert_eq!(view.projects, vec![office.clone()]);
+                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
                 assert!(view.composer.read(cx).value().is_empty());
                 view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
                 view.send_text("wrong workspace".into(), cx);
@@ -893,18 +880,21 @@ mod tests {
                 view.switch_workspace(WorkMode::Coding, window, cx);
                 assert!(matches!(commands.try_recv(),Ok(UiCmd::Open{id,..}) if id == session.id));
                 assert_eq!(view.composer.read(cx).value().to_string(), "code draft");
-                assert_eq!(view.projects, vec![coding]);
+                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
                 view.switch_workspace(WorkMode::Office, window, cx);
                 assert_eq!(view.composer.read(cx).value().to_string(), "office draft");
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
                 view.new_session(cx);
-                assert!(matches!(commands.try_recv(),Ok(UiCmd::NewSession{project:Some(p),..}) if p == office));
+                assert!(matches!(
+                    commands.try_recv(),
+                    Ok(UiCmd::NewSession { project: None, mode: WorkMode::Office, .. })
+                ));
             })
         });
     }
 
     #[gpui::test]
-    fn new_session_uses_selected_project_and_current_session_project(cx: &mut TestAppContext) {
+    fn new_session_only_uses_an_explicitly_selected_project(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (tx, mut commands) = unbounded();
         let (_updates, rx) = unbounded();
@@ -919,7 +909,6 @@ mod tests {
             id: ProjectId::new("project-a"),
             root_path: "/repo/a".into(),
             name: "a".into(),
-            default_work_mode: Default::default(),
             sandbox: None,
             memory_enabled: true,
             use_global_memory: None,
@@ -931,7 +920,7 @@ mod tests {
                 view.projects.push(project.clone());
                 view.sessions.push(SessionSummary {
                     id: SessionId::new("session-a"),
-                    project_id: project.id.clone(),
+                    project_id: Some(project.id.clone()),
                     title: None,
                     archived_at: None,
                     cwd: Some(project.root_path.clone()),
@@ -947,7 +936,10 @@ mod tests {
                 view.new_session(cx);
             });
         });
-        assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCmd::NewSession { project: None, mode: kith_client::WorkMode::Coding, .. })
+        ));
         cx.update(|_, cx| app.update(cx, |view, cx| view.new_session_for_project(Some(project.clone()), cx)));
         assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
     }

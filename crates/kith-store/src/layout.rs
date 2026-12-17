@@ -41,6 +41,26 @@ impl DataLayout {
         &self.home
     }
 
+    pub fn workspace_dir(&self, mode: kith_protocol::work_mode::WorkMode) -> PathBuf {
+        self.home.join("workspaces").join(mode.as_str())
+    }
+
+    pub fn ensure_workspace_dir(&self, mode: kith_protocol::work_mode::WorkMode) -> Result<PathBuf, LayoutError> {
+        let home = self.home.canonicalize()?;
+        let mut path = home.clone();
+        for component in ["workspaces", mode.as_str()] {
+            path.push(component);
+            if path.is_symlink() {
+                return Err(LayoutError::UnsafeSegment(component.into()));
+            }
+            create_private_dir(&path)?;
+            if path.canonicalize()? != path {
+                return Err(LayoutError::UnsafeSegment(component.into()));
+            }
+        }
+        Ok(path)
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.home.join("kith.db")
     }

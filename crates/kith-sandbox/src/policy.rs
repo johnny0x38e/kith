@@ -67,6 +67,7 @@ impl SandboxRuntime {
         helper: Option<PathBuf>,
         kith_home: Option<PathBuf>,
     ) -> Self {
+        let kith_home = kith_home.map(|path| path.canonicalize().unwrap_or(path));
         Self { enabled: project_override.unwrap_or(prefs.enabled), network: prefs.network, helper, kith_home }
     }
 }
@@ -121,6 +122,11 @@ pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
         roots.push(PathBuf::from("/private/var/folders"));
     }
     dedup_paths(roots)
+}
+
+/// Only the two managed directories may be exposed inside the private data directory.
+pub fn is_workspace(home: &Path, root: &Path) -> bool {
+    kith_protocol::work_mode::WorkMode::ALL.iter().any(|mode| root == home.join("workspaces").join(mode.as_str()))
 }
 
 /// Paths the sandbox should hide when the backend can deny reads.

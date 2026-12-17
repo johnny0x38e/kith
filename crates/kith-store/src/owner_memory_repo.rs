@@ -88,7 +88,7 @@ impl<'a> OwnerMemoryRepository<'a> {
     /// List memories visible to a project, with the project layer first.
     pub fn list_visible(
         &self,
-        project: &ProjectId,
+        project: Option<&ProjectId>,
         scope: Option<MemoryScope>,
         include_pending: bool,
         limit: usize,
@@ -98,8 +98,10 @@ impl<'a> OwnerMemoryRepository<'a> {
             "SELECT {COLUMNS} FROM memories m WHERE (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?1)) AND (?2 IS NULL OR m.scope = ?2) AND (m.status = 'active' OR (?3 AND m.status = 'pending_review')) ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, m.updated_at DESC, m.id LIMIT ?4"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows =
-            stmt.query_map(params![project.as_str(), scope, include_pending, limit.clamp(1, 500) as i64], record_row)?;
+        let rows = stmt.query_map(
+            params![project.map(ProjectId::as_str), scope, include_pending, limit.clamp(1, 500) as i64],
+            record_row,
+        )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -114,7 +116,12 @@ impl<'a> OwnerMemoryRepository<'a> {
     }
 
     /// Search active project and global memories, with project results first.
-    pub fn search(&self, project: &ProjectId, query: &str, limit: usize) -> Result<Vec<MemoryRecord>, StoreError> {
+    pub fn search(
+        &self,
+        project: Option<&ProjectId>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, StoreError> {
         let (pattern, source, matcher, rank) = if query.chars().count() < 3 {
             let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             (
@@ -135,7 +142,8 @@ impl<'a> OwnerMemoryRepository<'a> {
             "SELECT {COLUMNS} FROM {source} WHERE {matcher} AND m.status = 'active' AND (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?2)) ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, {rank}, m.id LIMIT ?3"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![pattern, project.as_str(), limit.clamp(1, 500) as i64], record_row)?;
+        let rows =
+            stmt.query_map(params![pattern, project.map(ProjectId::as_str), limit.clamp(1, 500) as i64], record_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }

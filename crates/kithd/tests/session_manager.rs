@@ -124,7 +124,10 @@ async fn collect_until_turn_finished(sub: &mut EventSubscription) -> Vec<EventEn
 async fn create_session_applies_owner_defaults_and_registers_project() {
     let env = TestEnv::new();
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![])));
-    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let meta = mgr
+        .create_session(CreateSessionParams { cwd: Some(env.work_dir.clone()), ..Default::default() })
+        .await
+        .unwrap();
     assert_eq!(meta.status, SessionStatus::Idle);
     assert_eq!(meta.permission_mode, PermissionMode::Auto);
     assert_eq!(mgr.snapshot(&meta.id).await.unwrap().project_id, meta.project_id);
@@ -564,7 +567,7 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
                 kith_store::owner_session_repo::OwnerSessionRepository::new(&store.conn).create(
                     kith_store::owner_session_repo::NewOwnerSession {
                         id: &sid,
-                        project_id: &project,
+                        project_id: Some(&project),
                         parent_session_id: None,
                         subagent: None,
                         cwd: None,
@@ -600,23 +603,34 @@ async fn owner_memory_setting_controls_tools_and_prompt_injection() {
     let env = TestEnv::new();
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("on"), FakeOutcome::text("off")]));
     let mgr = env.manager(provider.clone());
-    let on = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let on = mgr
+        .create_session(CreateSessionParams { cwd: Some(env.work_dir.clone()), ..Default::default() })
+        .await
+        .unwrap();
     let plugin =
         BuiltinMemoryPlugin::new(env.store.clone(), Some(kith_store::layout::DataLayout::new(env._tmp.path())));
     plugin
         .provider()
-        .remember(&MemoryContext::new(on.project_id.clone(), true), MemoryScope::Global, "喜欢简洁回答".into(), vec![])
+        .remember(
+            &MemoryContext::new(on.project_id.clone().unwrap(), true),
+            MemoryScope::Global,
+            "喜欢简洁回答".into(),
+            vec![],
+        )
         .await
         .unwrap();
     mgr.send_message(&on.id, "hi".into()).await.unwrap();
     mgr.wait_idle(&on.id).await;
-    let project = on.project_id.clone();
+    let project = on.project_id.clone().unwrap();
     env.store
         .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).set_memory_enabled(&project, false))
         .await
         .unwrap();
     std::fs::write(env._tmp.path().join("config.toml"), "[memory]\nglobal = false\n").unwrap();
-    let off = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let off = mgr
+        .create_session(CreateSessionParams { cwd: Some(env.work_dir.clone()), ..Default::default() })
+        .await
+        .unwrap();
     mgr.send_message(&off.id, "hi".into()).await.unwrap();
     mgr.wait_idle(&off.id).await;
     let requests = provider.requests();
@@ -682,7 +696,8 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
             ""
         };
         std::fs::write(env._tmp.path().join("config.toml"), config).unwrap();
-        let outside = env._tmp.path().join("result.txt");
+        let external = tempfile::tempdir().unwrap();
+        let outside = external.path().join("result.txt");
         let mut main_script = vec![FakeOutcome::tool("c1", "write", json!({"path": outside, "content":"ok"}))];
         if !independent {
             main_script.push(FakeOutcome::text("ALLOW"));
@@ -700,7 +715,7 @@ async fn auto_classifier_uses_configured_provider_or_session_model() {
             .await
             .unwrap();
         manager.send_message(&session.id, "write result.txt".into()).await.unwrap();
-        manager.wait_idle(&session.id).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), manager.wait_idle(&session.id)).await.unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "ok");
         if independent {
             assert_eq!(cheap.requests().len(), 1);
@@ -759,7 +774,10 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     let mgr = SessionManager::new(store.clone(), cfg);
 
     // Session 1: memory enabled + compaction_model = cheap/mini-1.
-    let meta = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let meta = mgr
+        .create_session(CreateSessionParams { cwd: Some(tmp.path().to_path_buf()), ..Default::default() })
+        .await
+        .unwrap();
     let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
     mgr.send_message(&meta.id, "alpha ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub).await;
@@ -772,10 +790,15 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     );
 
     // Candidate memory written by PreCompact hook as pending_review with session provenance.
-    let project = meta.project_id.clone();
+    let project = meta.project_id.clone().unwrap();
     let memories = store
         .call(move |s| {
-            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(&project, None, true, 20)
+            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(
+                Some(&project),
+                None,
+                true,
+                20,
+            )
         })
         .await
         .unwrap();
@@ -787,12 +810,13 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     assert_eq!(memories[0].source_session_id.as_ref(), Some(&meta.id));
     assert_eq!(memories[0].source_note.as_deref(), Some("pre_compact"));
 
-    let md = std::fs::read_to_string(memory_markdown_path(&layout, &meta.project_id, MemoryScope::Project).unwrap())
-        .unwrap();
+    let md =
+        std::fs::read_to_string(memory_markdown_path(&layout, meta.project_id.as_ref(), MemoryScope::Project).unwrap())
+            .unwrap();
     assert!(md.contains("Always run just ci before pushing"));
 
     // Session 2: both memory layers off -> compaction still summarizes and skips extraction.
-    let project = meta.project_id.clone();
+    let project = meta.project_id.clone().unwrap();
     store
         .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).set_memory_enabled(&project, false))
         .await
@@ -802,7 +826,10 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
         "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\n",
     )
     .unwrap();
-    let meta2 = mgr.create_session(CreateSessionParams::default()).await.unwrap();
+    let meta2 = mgr
+        .create_session(CreateSessionParams { cwd: Some(tmp.path().to_path_buf()), ..Default::default() })
+        .await
+        .unwrap();
     let mut sub2 = mgr.subscribe(&meta2.id, None).await.unwrap();
     mgr.send_message(&meta2.id, "beta ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub2).await;

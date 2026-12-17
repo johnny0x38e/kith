@@ -49,7 +49,6 @@ impl AppView {
             if let Some(link) = self.link_notice(cx) {
                 column = column.child(link);
             }
-            let empty = self.projects.is_empty();
             return column.child(
                 v_flex()
                     .flex_1()
@@ -72,8 +71,8 @@ impl AppView {
                         Button::new("workspace-start")
                             .ghost()
                             .icon(IconName::Plus)
-                            .label(t(if empty { "sidebar-add-project" } else { "sidebar-new-session" }))
-                            .on_click(cx.listener(|this, _, window, cx| this.start_session(window, cx))),
+                            .label(t("sidebar-new-session"))
+                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
                     ),
             );
         }
@@ -1557,7 +1556,7 @@ mod tests {
         let call = ToolCallId::new("call-shell");
         let summary = SessionSummary {
             id: SessionId::new("s1"),
-            project_id: ProjectId::new("p1"),
+            project_id: Some(ProjectId::new("p1")),
             title: None,
             archived_at: None,
             cwd: None,
@@ -1571,7 +1570,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: SessionId::new("s1"),
-            project_id: ProjectId::new("p1"),
+            project_id: Some(ProjectId::new("p1")),
             title: None,
             cwd: None,
             model: None,
@@ -1627,7 +1626,7 @@ mod tests {
         let app = app.unwrap();
         let summary = SessionSummary {
             id: SessionId::new("s-placeholder"),
-            project_id: ProjectId::new("p-placeholder"),
+            project_id: Some(ProjectId::new("p-placeholder")),
             title: None,
             archived_at: None,
             cwd: None,
@@ -1641,7 +1640,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: SessionId::new("s-placeholder"),
-            project_id: ProjectId::new("p-placeholder"),
+            project_id: Some(ProjectId::new("p-placeholder")),
             title: None,
             cwd: None,
             model: None,
@@ -1709,7 +1708,7 @@ mod tests {
         let project_id = ProjectId::new("p-effort");
         let summary = SessionSummary {
             id: session_id.clone(),
-            project_id: project_id.clone(),
+            project_id: Some(project_id.clone()),
             title: Some("Effort".into()),
             archived_at: None,
             cwd: None,
@@ -1723,7 +1722,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: session_id,
-            project_id,
+            project_id: Some(project_id),
             title: Some("Effort".into()),
             cwd: None,
             model: Some("deepseek/r1".into()),
@@ -1833,7 +1832,7 @@ mod tests {
         let project_id = ProjectId::new("p-image");
         let summary = SessionSummary {
             id: session_id.clone(),
-            project_id: project_id.clone(),
+            project_id: Some(project_id.clone()),
             title: Some("Image".into()),
             archived_at: None,
             cwd: None,
@@ -1847,7 +1846,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: session_id.clone(),
-            project_id,
+            project_id: Some(project_id),
             title: Some("Image".into()),
             cwd: None,
             model: Some("deepseek/vision".into()),
@@ -1981,7 +1980,7 @@ mod tests {
         let project_id = ProjectId::new("p-paste");
         let summary = SessionSummary {
             id: session_id.clone(),
-            project_id: project_id.clone(),
+            project_id: Some(project_id.clone()),
             title: Some("Paste".into()),
             archived_at: None,
             cwd: None,
@@ -1995,7 +1994,7 @@ mod tests {
         };
         let snapshot = SessionSnapshot {
             id: session_id,
-            project_id,
+            project_id: Some(project_id),
             title: Some("Paste".into()),
             cwd: None,
             model: Some("deepseek/vision".into()),

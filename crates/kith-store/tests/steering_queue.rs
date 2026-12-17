@@ -36,7 +36,7 @@ fn seed_store(store: &Store) -> SessionId {
     OwnerSessionRepository::new(&store.conn)
         .create(NewOwnerSession {
             id: &sid,
-            project_id: &project,
+            project_id: Some(&project),
             parent_session_id: None,
             subagent: None,
             cwd: Some("/tmp"),

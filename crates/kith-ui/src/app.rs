@@ -38,7 +38,6 @@ pub(super) struct CachedToolDiff {
 
 #[derive(Default)]
 struct InactiveWorkspace {
-    projects: Vec<Project>,
     sessions: Vec<SessionSummary>,
     current: Option<SessionId>,
     draft: String,
@@ -116,6 +115,7 @@ pub struct AppView {
     pub(super) question: Option<Entity<QuestionForm>>,
     /// Status line above the composer (K-174).
     pub(super) run_status: super::run_status::RunStatus,
+    pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     git_pending: bool,
     run_ticker: Option<Task<()>>,
@@ -287,6 +287,7 @@ impl AppView {
             approval: None,
             question: None,
             run_status: Default::default(),
+            has_project: false,
             git_status: None,
             git_pending: false,
             run_ticker: None,
@@ -403,7 +404,6 @@ impl AppView {
         self.workspace = mode;
         self.initialized = true;
         let previous = &mut self.inactive;
-        std::mem::swap(&mut self.projects, &mut previous.projects);
         std::mem::swap(&mut self.sessions, &mut previous.sessions);
         std::mem::swap(&mut self.drawer_open, &mut previous.drawer_open);
         std::mem::swap(&mut self.drawer_tab, &mut previous.drawer_tab);
@@ -451,7 +451,7 @@ impl AppView {
 
     pub(super) fn plugin_scope(&self) -> (Option<kith_protocol::ids::ProjectId>, Option<kith_client::WorkMode>) {
         match self.current_session() {
-            Some(session) => (Some(session.project_id.clone()), Some(session.work_mode)),
+            Some(session) => (session.project_id.clone(), Some(session.work_mode)),
             None => (None, Some(self.workspace)),
         }
     }
@@ -556,31 +556,22 @@ impl AppView {
     }
 
     pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
-        let project = self
-            .current_session()
-            .and_then(|session| self.projects.iter().find(|p| p.id == session.project_id))
-            .or_else(|| self.projects.first())
-            .cloned();
-        self.new_session_for_project(project, cx);
+        self.new_session_for_project(None, cx);
     }
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
-        if project.as_ref().is_none_or(|p| p.default_work_mode != self.workspace) {
-            self.link = t("sidebar-add-project").to_string();
-            cx.notify();
-            return;
-        }
         self.settings = None;
         self.session_actions = None;
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
         self.file_tree.set_root(None);
-        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch, project });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch, project, mode: self.workspace });
         cx.notify();
     }
 
     fn reset_transcript(&mut self, cx: &mut Context<Self>) {
+        self.has_project = false;
         self.git_status = None;
         self.git_pending = false;
         self.transcript = Transcript::default();
@@ -661,6 +652,7 @@ impl AppView {
                 ApprovalForm::new(
                     request,
                     session,
+                    self.has_project,
                     approval_diff,
                     diff_changes,
                     self.cmd_tx.clone(),
@@ -848,8 +840,7 @@ impl AppView {
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Projects(projects) => {
-                (self.projects, self.inactive.projects) =
-                    projects.into_iter().partition(|p| p.default_work_mode == self.workspace);
+                self.projects = projects;
                 if let Some(page) = &mut self.settings
                     && let Some(selected) = page.project_id.as_ref()
                     && !self.projects.iter().any(|project| &project.id == selected)
@@ -1105,7 +1096,6 @@ impl AppView {
                     self.current = Some(first.id.clone());
                     if first.work_mode != self.workspace {
                         self.workspace = first.work_mode;
-                        std::mem::swap(&mut self.projects, &mut self.inactive.projects);
                     }
                 }
                 #[cfg(feature = "gpui")]
@@ -1135,6 +1125,7 @@ impl AppView {
                     return;
                 }
                 self.current = Some(snap.id.clone());
+                self.has_project = snap.project_id.is_some();
                 if let Some(row) = self.sessions.iter_mut().find(|session| session.id == snap.id) {
                     row.model.clone_from(&snap.model);
                     row.title.clone_from(&snap.title);

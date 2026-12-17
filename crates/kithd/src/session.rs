@@ -74,7 +74,7 @@ pub struct CreateSessionParams {
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub permission_mode: Option<PermissionMode>,
-    /// Work mode for the new session; defaults to the project's default work mode (K-158).
+    /// Work mode for the new session; defaults to Coding.
     pub work_mode: Option<WorkMode>,
 }
 
@@ -108,7 +108,7 @@ pub struct CompactOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
@@ -454,7 +454,7 @@ struct TurnAgent {
 
 struct LiveSession {
     id: SessionId,
-    project_id: ProjectId,
+    project_id: Option<ProjectId>,
     project_root: PathBuf,
     kith_home: Option<PathBuf>,
     store: StoreHandle,
@@ -499,6 +499,7 @@ impl LiveSession {
         let Ok(project_override) = self
             .store
             .call(move |store| {
+                let Some(project_id) = project_id else { return Ok(None) };
                 Ok(ProjectRepository::new(&store.conn).get(&project_id)?.and_then(|project| project.sandbox))
             })
             .await
@@ -842,7 +843,7 @@ impl SessionManager {
                         OwnerSessionRepository::new(&store.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))
                     })
                     .await?;
-                Some(meta.project_id)
+                meta.project_id
             }
             (None, project_id) => project_id,
         };
@@ -961,12 +962,26 @@ impl SessionManager {
     /// Create and persist a session, then register its live runtime state.
     pub async fn create_session(&self, params: CreateSessionParams) -> Result<SessionMeta, SessionError> {
         let session_id = Self::next_session_id()?;
-        let cwd = params.cwd.unwrap_or_else(|| self.inner.config.default_cwd.clone());
-        let cwd_for_root = cwd.clone();
+        let work_mode = params.work_mode.unwrap_or_default();
+        let assigned = params.cwd.is_some();
+        let layout = self.inner.config.data_layout.clone();
+        let fallback = self.inner.config.default_cwd.clone();
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
         let (root, cwd, mut config) = tokio::task::spawn_blocking(move || {
-            let cwd = cwd_for_root.canonicalize().map_err(|err| SessionError::Invalid(err.to_string()))?;
-            let root = crate::project::project_root(&cwd).map_err(|err| SessionError::Invalid(err.to_string()))?;
+            let cwd = match (params.cwd, layout) {
+                (Some(path), _) => path,
+                (None, Some(layout)) => {
+                    layout.ensure_workspace_dir(work_mode).map_err(|err| SessionError::Invalid(err.to_string()))?
+                }
+                (None, None) => fallback,
+            }
+            .canonicalize()
+            .map_err(|err| SessionError::Invalid(err.to_string()))?;
+            let root = if assigned {
+                crate::project::project_root(&cwd).map_err(|err| SessionError::Invalid(err.to_string()))?
+            } else {
+                cwd.clone()
+            };
             let config = match home {
                 Some(home) => crate::load_owner_config(&home).map_err(|err| SessionError::Invalid(err.to_string()))?,
                 None => OwnerConfig::default(),
@@ -994,7 +1009,6 @@ impl SessionManager {
         let project_id = kith_protocol::ids::ProjectId::new(format!("p-{}", session_id.as_str()));
         let sid_create = session_id.clone();
         let expected_project_id = params.expected_project_id;
-        let requested_work_mode = params.work_mode;
         let session_config = config.clone();
         let now = now_ms();
         let (meta, sandbox_override, memory_layers) = self
@@ -1002,9 +1016,11 @@ impl SessionManager {
             .store
             .call(move |s| {
                 let tx = s.conn.unchecked_transaction()?;
-                let project = ProjectRepository::new(&tx).register(&project_id, &root_str, &project_name, now)?;
+                let project = assigned
+                    .then(|| ProjectRepository::new(&tx).register(&project_id, &root_str, &project_name, now))
+                    .transpose()?;
                 if let Some(expected) = expected_project_id
-                    && project.id != expected
+                    && project.as_ref().map(|p| &p.id) != Some(&expected)
                 {
                     return Err(StoreError::Invalid(format!(
                         "project root now belongs to a different project: {expected}"
@@ -1013,13 +1029,13 @@ impl SessionManager {
                 let repo = OwnerSessionRepository::new(&tx);
                 repo.create(NewOwnerSession {
                     id: &sid_create,
-                    project_id: &project.id,
+                    project_id: project.as_ref().map(|p| &p.id),
                     parent_session_id: None,
                     subagent: None,
                     cwd: Some(&cwd_str),
                     model: Some(&canonical_model),
                     permission_mode,
-                    work_mode: requested_work_mode.unwrap_or(project.default_work_mode),
+                    work_mode,
                     owner_config: session_config,
                     created_at: now,
                 })?;
@@ -1027,11 +1043,11 @@ impl SessionManager {
                 tx.commit()?;
                 let layers =
                     kith_protocol::memory::MemoryLayers { project: meta.memory_project, global: meta.memory_global };
-                Ok((meta, project.sandbox, layers))
+                Ok((meta, project.and_then(|p| p.sandbox), layers))
             })
             .await?;
 
-        let rules = self.load_rules(&meta.project_id, &meta.id).await?;
+        let rules = self.load_rules(meta.project_id.as_ref(), &meta.id).await?;
         let live = self.build_live_session(
             &config,
             &meta,
@@ -1057,11 +1073,7 @@ impl SessionManager {
     /// The path must be absolute (a leading `~` expands to the home directory) and an existing
     /// directory. A Git subdirectory or linked worktree registers its main worktree, the same rule
     /// as session creation. Returns the project and whether it was newly registered.
-    pub async fn add_project(
-        &self,
-        path: &str,
-        mode: Option<WorkMode>,
-    ) -> Result<(kith_protocol::model::Project, bool), SessionError> {
+    pub async fn add_project(&self, path: &str) -> Result<(kith_protocol::model::Project, bool), SessionError> {
         let raw = path.trim();
         if raw.is_empty() {
             return Err(SessionError::Invalid("project path is empty".into()));
@@ -1088,7 +1100,7 @@ impl SessionManager {
                 if let Some(existing) = repo.get_by_root(&root_str)? {
                     return Ok((existing, false));
                 }
-                repo.create_in_mode(&id, &root_str, &name, mode.unwrap_or_default(), now)?;
+                repo.create(&id, &root_str, &name, now)?;
                 let project = repo.get(&id)?.ok_or(StoreError::NotFound("project"))?;
                 Ok((project, true))
             })
@@ -1168,8 +1180,12 @@ impl SessionManager {
                     None => (Vec::new(), Vec::new()),
                 };
                 let usage = kith_store::usage_repo::UsageRepository::new(&s.conn).session_summary(&sid, 0)?;
-                let project_usage =
-                    kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(&meta.project_id, 0)?;
+                let project_usage = meta
+                    .project_id
+                    .as_ref()
+                    .map(|id| kith_store::usage_repo::UsageRepository::new(&s.conn).project_summary(id, 0))
+                    .transpose()?
+                    .unwrap_or_default();
                 Ok((meta, messages, entries, usage, project_usage, resolved_prompts))
             })
             .await?;
@@ -1268,17 +1284,14 @@ impl SessionManager {
             .store
             .call(move |s| {
                 let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
-                let root = ProjectRepository::new(&s.conn)
-                    .get(&meta.project_id)?
-                    .map(|p| PathBuf::from(p.root_path))
-                    .or_else(|| meta.cwd.map(PathBuf::from));
+                let Some(id) = meta.project_id else { return Ok(None) };
+                let root = ProjectRepository::new(&s.conn).get(&id)?.map(|p| PathBuf::from(p.root_path));
                 Ok(root)
             })
-            .await?
-            .unwrap_or_else(|| self.inner.config.default_cwd.clone());
+            .await?;
         let kith_home = self.home();
         tokio::task::spawn_blocking(move || {
-            ExtensionRegistry::discover(kith_home.as_deref(), Some(&project_root)).summary()
+            ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref()).summary()
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))
@@ -1289,10 +1302,10 @@ impl SessionManager {
             return text;
         }
         let kith_home = self.home();
-        let project_root = live.project_root.clone();
+        let project_root = live.project_id.as_ref().map(|_| live.project_root.clone());
         let input = text.clone();
         tokio::task::spawn_blocking(move || {
-            let reg = ExtensionRegistry::discover(kith_home.as_deref(), Some(&project_root));
+            let reg = ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref());
             reg.expand_slash_command(&input).map(|expanded| expanded.prompt).unwrap_or(input)
         })
         .await
@@ -1447,13 +1460,13 @@ impl SessionManager {
         Ok(false)
     }
 
-    async fn load_rules(&self, project: &ProjectId, session: &SessionId) -> Result<Vec<Rule>, SessionError> {
-        let project = project.clone();
+    async fn load_rules(&self, project: Option<&ProjectId>, session: &SessionId) -> Result<Vec<Rule>, SessionError> {
+        let project = project.cloned();
         let session = session.clone();
         let rules = self
             .inner
             .store
-            .call(move |store| PermissionRuleRepository::new(&store.conn).list_for_session(&project, &session))
+            .call(move |store| PermissionRuleRepository::new(&store.conn).list_for_session(project.as_ref(), &session))
             .await?;
         Ok(rules.into_iter().map(|rule| Rule::new(rule.effect, rule.scope, &rule.action, &rule.resource)).collect())
     }
@@ -1564,7 +1577,15 @@ impl SessionManager {
                 .await?;
             let (scope, owner_id) = match rule_scope {
                 RuleScope::Global => (RuleScope::Global, None),
-                RuleScope::Project => (RuleScope::Project, Some(meta.project_id.as_str().to_owned())),
+                RuleScope::Project => (
+                    RuleScope::Project,
+                    Some(
+                        meta.project_id
+                            .ok_or_else(|| SessionError::Invalid("session has no project".into()))?
+                            .as_str()
+                            .to_owned(),
+                    ),
+                ),
                 RuleScope::Session => (RuleScope::Session, Some(session_id.as_str().to_owned())),
             };
             let id = Self::next_rule_id()?;
@@ -1824,27 +1845,6 @@ impl SessionManager {
         live.hub.emit(AgentEvent::WorkModeChanged { mode });
         record_mode_entry(&live, EntryKind::WorkModeChange(mode)).await?;
         Ok(mode)
-    }
-
-    /// Set the default work mode for new sessions in a project (K-158).
-    pub async fn set_project_work_mode(
-        &self,
-        project_id: &ProjectId,
-        mode: WorkMode,
-    ) -> Result<kith_protocol::model::Project, SessionError> {
-        let pid = project_id.clone();
-        let project = self
-            .inner
-            .store
-            .call(move |s| {
-                let repo = ProjectRepository::new(&s.conn);
-                if !repo.set_default_work_mode(&pid, mode)? {
-                    return Err(StoreError::NotFound("project"));
-                }
-                repo.get(&pid)?.ok_or(StoreError::NotFound("project"))
-            })
-            .await?;
-        Ok(project)
     }
 
     /// Set or clear a project's sandbox override. `Inherit` follows the global switch.
@@ -2121,19 +2121,22 @@ impl SessionManager {
         let (provider, bare_model, _) =
             self.providers().resolve(meta.model.as_deref()).map_err(|e| SessionError::Invalid(e.to_string()))?;
         let resumed = meta.leaf_entry_id.is_some();
-        let rules = self.load_rules(&meta.project_id, &meta.id).await?;
+        let rules = self.load_rules(meta.project_id.as_ref(), &meta.id).await?;
         let project_id = meta.project_id.clone();
         let memory_layers =
             kith_protocol::memory::MemoryLayers { project: meta.memory_project, global: meta.memory_global };
-        let (project_root, sandbox_override) = self
-            .inner
-            .store
-            .call(move |store| {
-                let project =
-                    ProjectRepository::new(&store.conn).get(&project_id)?.ok_or(StoreError::NotFound("project"))?;
-                Ok((PathBuf::from(project.root_path), project.sandbox))
-            })
-            .await?;
+        let (project_root, sandbox_override) = if let Some(project_id) = project_id {
+            self.inner
+                .store
+                .call(move |store| {
+                    let project =
+                        ProjectRepository::new(&store.conn).get(&project_id)?.ok_or(StoreError::NotFound("project"))?;
+                    Ok((PathBuf::from(project.root_path), project.sandbox))
+                })
+                .await?
+        } else {
+            (PathBuf::from(meta.cwd.as_deref().ok_or(SessionError::NotFound("working directory"))?), None)
+        };
         let candidate = self.build_live_session(
             &config,
             &meta,
@@ -2330,8 +2333,8 @@ impl SessionManager {
         let mode_slot = engine.mode_slot();
         let mut state = SessionState::new(meta.id.as_str(), cwd, engine);
         state.work_mode = meta.work_mode;
-        state.project_id = Some(meta.project_id.clone());
-        state.project_root = Some(project_root.clone());
+        state.project_id = meta.project_id.clone();
+        state.project_root = meta.project_id.as_ref().map(|_| project_root.clone());
         state.kith_home = self.home();
         state.owner_config = config.clone();
         state.messages = messages;

@@ -32,7 +32,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
         OwnerSessionRepository::new(&store.conn)
             .create(NewOwnerSession {
                 id: &session,
-                project_id: &ProjectId::new("project-1"),
+                project_id: Some(&ProjectId::new("project-1")),
                 parent_session_id: None,
                 subagent: None,
                 cwd: Some("/repo"),

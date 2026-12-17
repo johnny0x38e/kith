@@ -122,7 +122,7 @@ pub struct CreateSessionOpts {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
-    /// Work mode for the new session; defaults to the project's default (K-158).
+    /// Work mode for the new session; defaults to Coding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_mode: Option<WorkMode>,
 }
@@ -131,7 +131,7 @@ pub struct CreateSessionOpts {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatedSession {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
@@ -154,7 +154,7 @@ pub enum MemoryUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub title: Option<String>,
     #[serde(default)]
     pub archived_at: Option<i64>,
@@ -191,7 +191,7 @@ pub struct CompactResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub id: SessionId,
-    pub project_id: ProjectId,
+    pub project_id: Option<ProjectId>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     #[serde(with = "kith_protocol::provider::identity")]
