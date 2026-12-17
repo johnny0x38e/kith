@@ -30,14 +30,17 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
-        for invalid in
-            ["http://192.168.1.4:19495", "https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"]
-        {
+        for invalid in ["https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"] {
             assert!(HttpSseTransport::server_origin(invalid).is_none());
         }
-        for valid in [&remote.url[..], "https://kith.example.com:9495", "http://[::1]:17433"] {
+        for valid in
+            [&remote.url[..], "https://kith.example.com:9495", "http://[::1]:17433", "http://192.168.1.4:19495"]
+        {
             assert_eq!(HttpSseTransport::server_origin(valid).as_deref(), Some(valid));
         }
+        assert!(HttpSseTransport::insecure_server("http://192.168.1.4:19495"));
+        assert!(!HttpSseTransport::insecure_server("http://127.0.0.1:19495"));
+        assert!(!HttpSseTransport::insecure_server("https://192.168.1.4:19495"));
     }
 }
 static START_LOCAL: OnceLock<fn()> = OnceLock::new();
@@ -281,6 +284,16 @@ impl AppView {
                 Some(t("server-hint")),
                 Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
             ));
+            if HttpSseTransport::insecure_server(&form.url.read(cx).value()) {
+                rows.push(
+                    div()
+                        .py(px(tokens::SPACE_2))
+                        .text_ui_small()
+                        .text_color(theme.danger_foreground)
+                        .child(t("server-insecure"))
+                        .into_any_element(),
+                );
+            }
         }
         if std::env::var_os("KITH_URL").is_some() {
             rows.push(

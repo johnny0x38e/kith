@@ -61,6 +61,22 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn git_diff(
+        &self,
+        session: &SessionId,
+        file_path: &str,
+        staged: bool,
+    ) -> Result<Option<kith_protocol::files::GitDiff>, ClientError> {
+        let path = format!("/v1/sessions/{session}/git-diff");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .query(&[("path", file_path), ("staged", if staged { "true" } else { "false" })])
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub fn desktop(endpoint: Endpoint) -> Result<Self, ClientError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -73,10 +89,8 @@ impl HttpSseTransport {
 
     pub fn server_origin(raw: &str) -> Option<String> {
         let url = reqwest::Url::parse(raw.trim()).ok()?;
-        let host = url.host_str()?;
-        let local = host == "localhost"
-            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        if !(url.scheme() == "https" || local && url.scheme() == "http")
+        url.host_str()?;
+        if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -86,6 +100,15 @@ impl HttpSseTransport {
             return None;
         }
         Some(url.origin().ascii_serialization())
+    }
+
+    /// Whether this server origin uses plaintext HTTP outside loopback, so credentials cross the network unencrypted.
+    pub fn insecure_server(raw: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
+        let Some(host) = url.host_str() else { return false };
+        let local = host == "localhost"
+            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        url.scheme() == "http" && !local
     }
 
     pub fn new(endpoint: Endpoint) -> Self {

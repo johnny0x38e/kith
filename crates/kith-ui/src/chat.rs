@@ -378,7 +378,8 @@ impl AppView {
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let rows: Vec<(Role, String, String, Vec<ToolCallId>, Vec<usize>)> = self
+        type MessageRow = (Role, String, String, Vec<ToolCallId>, Vec<usize>);
+        let rows: Vec<MessageRow> = self
             .transcript
             .messages
             .iter()
@@ -654,16 +655,15 @@ impl AppView {
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     let view = view.clone();
                     let id = session_id.clone();
-                    let on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
-                        Rc::new(move |mode, _, _, cx| {
-                            let id = id.clone();
-                            let _ = view.update(cx, |view, cx| {
-                                if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
-                                    view.link = t("settings-link-closed").to_string();
-                                    cx.notify();
-                                }
-                            });
+                    let on_select: PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
+                        let id = id.clone();
+                        let _ = view.update(cx, |view, cx| {
+                            if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
+                                view.link = t("settings-link-closed").to_string();
+                                cx.notify();
+                            }
                         });
+                    });
                     permission_mode_menu(menu, current, on_select)
                 })
                 .into_any_element(),
@@ -1439,11 +1439,14 @@ pub(super) fn mode_desc_key(mode: PermissionMode) -> &'static str {
     }
 }
 
+/// Callback invoked when a permission mode item is selected from the dropdown menu.
+pub(super) type PermissionModeSelectHandler = Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>;
+
 /// Standard permission-mode dropdown shared by the composer pill and settings.
 pub(super) fn permission_mode_menu(
     mut menu: PopupMenu,
     current: PermissionMode,
-    on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
+    on_select: PermissionModeSelectHandler,
 ) -> PopupMenu {
     menu = menu.min_w(px(tokens::PERMISSION_MENU_WIDTH)).check_side(gpui_kit::component::Side::Right);
     for mode in PERMISSION_MODES {

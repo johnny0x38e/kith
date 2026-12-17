@@ -8,13 +8,16 @@
 //!   POST /v1/sessions/{id}/interrupt
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
-use kithd::auth::{AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, TlsConfigPaths, load_or_create_token};
+use kithd::auth::{
+    AuthConfig, DEFAULT_LISTEN_ADDR, DEFAULT_REMOTE_LISTEN_ADDR, ListenConfig, load_or_create_token,
+    normalize_allowed_host, resolve_tls_paths,
+};
 use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
 use kithd::tls::{load_tls_acceptor, serve_tls};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::ffi::OsStr;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 fn packaged_web_dir_for(exe: &Path) -> Option<PathBuf> {
@@ -38,6 +41,24 @@ fn packaged_web_dir_for(exe: &Path) -> Option<PathBuf> {
 
 fn packaged_web_dir() -> Option<PathBuf> {
     packaged_web_dir_for(&std::env::current_exe().ok()?)
+}
+
+/// Find the Web assets in a source checkout so `just kithd` and `kith service run` work without
+/// passing `--web-dir` once `just web-build` has populated `crates/kith-web/www`.
+fn source_web_dir_from(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find_map(|dir| {
+        let candidate = dir.join("crates/kith-web/www");
+        candidate.join("index.html").is_file().then_some(candidate)
+    })
+}
+
+fn source_web_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    exe.as_deref()
+        .and_then(Path::parent)
+        .and_then(source_web_dir_from)
+        .or_else(|| cwd.as_deref().and_then(source_web_dir_from))
 }
 
 fn default_home() -> PathBuf {
@@ -65,6 +86,7 @@ struct CliOverrides {
     listen: Option<String>,
     web_dir: Option<PathBuf>,
     allow_remote: bool,
+    allow_insecure_http: bool,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     allowed_hosts: Vec<String>,
@@ -89,6 +111,9 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
             }
             "--allow-remote" => {
                 out.allow_remote = true;
+            }
+            "--allow-insecure-http" => {
+                out.allow_insecure_http = true;
             }
             "--tls-cert" => {
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--tls-cert requires a PEM file path"))?;
@@ -152,25 +177,28 @@ async fn main() -> anyhow::Result<()> {
         "loaded provider registry"
     );
 
-    // Loopback only by default; remote exposure requires explicit opt-in + TLS + authentication (K-145).
-    let addr: SocketAddr = cli
-        .listen
-        .or_else(|| std::env::var("KITHD_LISTEN").ok())
-        .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.into())
-        .parse()?;
+    // Loopback only by default; remote exposure requires explicit opt-in, authentication, and TLS
+    // (explicit paths or `<home>/tls/{cert,key}.pem`) unless plaintext HTTP is explicitly allowed.
     let allow_remote =
         cli.allow_remote || matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
+    let allow_insecure_http = cli.allow_insecure_http
+        || matches!(std::env::var("KITHD_ALLOW_INSECURE_HTTP").as_deref(), Ok("1" | "true" | "yes"));
+    let default_listen = if allow_remote { DEFAULT_REMOTE_LISTEN_ADDR } else { DEFAULT_LISTEN_ADDR };
+    let addr: SocketAddr =
+        cli.listen.or_else(|| std::env::var("KITHD_LISTEN").ok()).unwrap_or_else(|| default_listen.into()).parse()?;
     let tls_cert = cli.tls_cert.or_else(|| std::env::var_os("KITHD_TLS_CERT").map(PathBuf::from));
     let tls_key = cli.tls_key.or_else(|| std::env::var_os("KITHD_TLS_KEY").map(PathBuf::from));
-    let tls = match (tls_cert, tls_key) {
-        (Some(cert_path), Some(key_path)) => Some(TlsConfigPaths { cert_path, key_path }),
-        (None, None) => None,
-        _ => return Err(anyhow::anyhow!("both --tls-cert and --tls-key must be set together")),
-    };
+    let use_default_tls = !addr.ip().is_loopback() && !allow_insecure_http;
+    let tls = resolve_tls_paths(&home, tls_cert, tls_key, use_default_tls).map_err(anyhow::Error::msg)?;
     let has_auth = !token.trim().is_empty();
-    ListenConfig { addr, allow_remote, tls: tls.clone(), has_auth }.validate().map_err(anyhow::Error::msg)?;
+    ListenConfig { addr, allow_remote, tls: tls.clone(), allow_insecure_http, has_auth }
+        .validate()
+        .map_err(anyhow::Error::msg)?;
     let tls_acceptor = match &tls {
-        Some(paths) => Some(load_tls_acceptor(&paths.cert_path, &paths.key_path).map_err(anyhow::Error::msg)?),
+        Some(paths) => {
+            tracing::info!(cert = %paths.cert_path.display(), "loaded TLS certificate");
+            Some(load_tls_acceptor(&paths.cert_path, &paths.key_path).map_err(anyhow::Error::msg)?)
+        }
         None => None,
     };
 
@@ -181,21 +209,55 @@ async fn main() -> anyhow::Result<()> {
         .web_dir
         .or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from))
         .or_else(packaged_web_dir)
+        .or_else(source_web_dir)
         .unwrap_or_else(|| home.join("web"));
     let mut auth = AuthConfig::with_store(token, store);
     auth.set_tls_enabled(tls_acceptor.is_some());
-    let mut allowed_hosts = cli.allowed_hosts;
-    if let Ok(env_hosts) = std::env::var("KITHD_ALLOWED_HOSTS") {
-        allowed_hosts.extend(env_hosts.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+    auth.set_allow_ip_hosts(allow_remote && !addr.ip().is_loopback());
+    let mut allowed_hosts = Vec::new();
+    for raw in cli
+        .allowed_hosts
+        .into_iter()
+        .chain(std::env::var("KITHD_ALLOWED_HOSTS").unwrap_or_default().split(',').map(str::to_owned))
+    {
+        if let Some(host) = normalize_allowed_host(&raw)
+            && !allowed_hosts.contains(&host)
+        {
+            allowed_hosts.push(host);
+        }
+    }
+    let mut origins: Vec<String> = std::env::var("KITHD_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if !addr.ip().is_loopback() && !addr.ip().is_unspecified() {
+        let host = match addr.ip() {
+            IpAddr::V6(ip) => format!("[{ip}]"),
+            IpAddr::V4(ip) => ip.to_string(),
+        };
+        if !allowed_hosts.iter().any(|value| value.eq_ignore_ascii_case(&host)) {
+            allowed_hosts.push(host);
+        }
+        if addr.port() != 0 {
+            let scheme = if tls_acceptor.is_some() { "https" } else { "http" };
+            let origin = format!("{scheme}://{addr}");
+            if !origins.iter().any(|value| value.eq_ignore_ascii_case(&origin)) {
+                origins.push(origin);
+            }
+        }
     }
     auth.allowed_hosts = allowed_hosts;
-    let origins = std::env::var("KITHD_CORS_ORIGINS").unwrap_or_default();
-    let origins = origins.split(',').map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect();
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
     let app = api_router_with_web(AppState::new(sessions.clone()), auth, web_dir);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
+    if !addr.ip().is_loopback() && tls_acceptor.is_none() {
+        tracing::warn!(%addr, "serving plaintext HTTP; tokens and conversation content can be read on the network");
+    }
     let serve_res = if let Some(acceptor) = tls_acceptor {
         tracing::info!(%addr, pid = std::process::id(), tls = true, "kithd listening");
         serve_tls(listener, acceptor, app, shutdown()).await
@@ -265,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn source_web_dir_is_found_from_target_build_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let web = root.join("crates/kith-web/www");
+        let bin_dir = root.join("target/debug");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(source_web_dir_from(&bin_dir), Some(web.clone()));
+        assert_eq!(source_web_dir_from(&bin_dir.join("nested")), Some(web));
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(source_web_dir_from(outside.path()), None);
+    }
+
+    #[test]
     fn parse_cli_args_accepts_home_and_listen_flags() {
         let parsed = parse_cli_args([
             "kithd".into(),
@@ -274,6 +351,7 @@ mod tests {
             "--web-dir".into(),
             "/tmp/kith-web".into(),
             "--allow-remote".into(),
+            "--allow-insecure-http".into(),
             "--tls-cert=/tmp/cert.pem".into(),
             "--tls-key".into(),
             "/tmp/key.pem".into(),
@@ -284,6 +362,7 @@ mod tests {
         assert_eq!(parsed.listen.as_deref(), Some("127.0.0.1:7999"));
         assert_eq!(parsed.web_dir, Some(PathBuf::from("/tmp/kith-web")));
         assert!(parsed.allow_remote);
+        assert!(parsed.allow_insecure_http);
         assert_eq!(parsed.tls_cert, Some(PathBuf::from("/tmp/cert.pem")));
         assert_eq!(parsed.tls_key, Some(PathBuf::from("/tmp/key.pem")));
         assert_eq!(parsed.allowed_hosts, vec!["kith.example.com", "dev.example.com"]);

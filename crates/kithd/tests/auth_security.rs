@@ -153,6 +153,72 @@ async fn host_header_blocks_dns_rebinding_and_allows_loopback_variants() {
 }
 
 #[tokio::test]
+async fn remote_mode_allows_ip_hosts_and_blocks_unlisted_domains() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    cfg.default_cwd = tmp.path().to_path_buf();
+    let sessions = SessionManager::new(store, cfg);
+    let mut auth = AuthConfig::local("remote-token");
+    auth.set_allow_ip_hosts(true);
+    auth.allowed_hosts = vec!["https://kith.lan:9495".into()];
+    let app = api_router_with_auth(AppState::new(sessions), auth);
+
+    let call = |req: Request<Body>| {
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let json = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+            (status, json)
+        }
+    };
+
+    for (host, origin) in [
+        ("192.168.1.109:9495", None),
+        ("192.168.1.109:9495", Some("http://192.168.1.109:9495")),
+        ("[2001:db8::1]:9495", None),
+        ("kith.lan:9495", Some("http://kith.lan:9495")),
+    ] {
+        let mut builder = Request::builder().method(Method::GET).uri("/v1/version").header(header::HOST, host);
+        if let Some(origin) = origin {
+            builder = builder.header(header::ORIGIN, origin);
+        }
+        let (status, _) = call(builder.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "expected host {host} (origin {origin:?}) to be allowed");
+    }
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/version")
+        .header(header::HOST, "evil.example:9495")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "forbidden");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("evil.example"), "expected rejected host in error message: {message}");
+    assert!(message.contains("--allowed-hosts"), "expected flag hint in error message: {message}");
+
+    // Cross-origin browser requests to an IP literal are still blocked by Origin validation.
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/version")
+        .header(header::HOST, "192.168.1.109:9495")
+        .header(header::ORIGIN, "http://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn origin_header_blocks_cross_origin_browser_requests() {
     let env = AuthTestEnv::new(vec![]).await;
 

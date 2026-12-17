@@ -51,38 +51,47 @@
 | `POST /v1/sessions/{id}/permissions/{pid}`                      | 回应一次权限请求                                                                                                                                                                                                                                                                                                 |
 | `POST /v1/sessions/{id}/questions/{qid}`                        | 回答 agent 的提问                                                                                                                                                                                                                                                                                                |
 | `GET /v1/sessions/{id}/git-status`                              | 需要鉴权。按会话工作目录返回 `{branch, changes: [{path, status}]}`。路径相对会话目录，`status` 为 Git porcelain v2 的暂存区和工作区两列，未跟踪文件为 `??`。分离 HEAD 显示 `HEAD@短提交号`。无工作目录、非仓库或 Git 不可用时返回 `null`。                                                                       |
+| `GET /v1/sessions/{id}/git-diff?path=<相对路径>&staged=<bool>`  | 需要鉴权。按会话工作目录返回指定文件的 `{path, staged, patch, additions, deletions, binary}`。`staged=true` 读取暂存区差异，`staged=false` 读取工作区或未跟踪新文件差异；无工作目录、非法路径或非仓库时返回 `null`。                                                                                             |
 | `PUT /v1/sessions/{id}/mode`、`PUT /v1/sessions/{id}/work-mode` | 切换权限模式（`mode` 为 `ask`、`auto`、`beast`）/ 工作模式                                                                                                                                                                                                                                                       |
 | `GET /v1/sessions/{id}/context`                                 | 下一个 turn 的工具、提示词段、skills、插件和粗略 token 数                                                                                                                                                                                                                                                        |
 
 ## 2. kithd 启动参数
 
-| 参数                      | 作用                                                                    |
-| ------------------------- | ----------------------------------------------------------------------- |
-| `--home <目录>`           | 数据目录，默认 `~/.kith`                                                |
-| `--listen <host:port>`    | 监听地址，默认 `127.0.0.1:9495`                                         |
-| `--allow-remote`          | 允许监听非回环地址，必须同时给 TLS 证书、私钥并有有效鉴权，否则启动失败 |
-| `--tls-cert`、`--tls-key` | PEM 证书和私钥，必须成对给出                                            |
-| `--allowed-hosts <a,b>`   | 允许的 `Host` 主机名，逗号分隔，可重复                                  |
-| `--web-dir <目录>`        | Web 静态资源目录，默认查找顺序见 [Web 部署](web.md)                     |
+| 参数                      | 作用                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--home <目录>`           | 数据目录，默认 `~/.kith`                                                                                                                                                   |
+| `--listen <host:port>`    | 监听地址，默认 `127.0.0.1:9495`；指定 `--allow-remote` 时默认 `0.0.0.0:9495`                                                                                               |
+| `--allow-remote`          | 允许监听非回环地址（未指定 `--listen` 时默认 `0.0.0.0:9495`）；须有有效鉴权，并配置 TLS（默认读 `<KITH_HOME>/tls/cert.pem` 和 `key.pem`）或显式允许明文 HTTP，否则启动失败 |
+| `--allow-insecure-http`   | 允许非回环地址使用明文 HTTP，须同时给 `--allow-remote` 和有效鉴权；令牌与对话内容会明文传输                                                                                |
+| `--tls-cert`、`--tls-key` | PEM 证书链和私钥，必须成对给出；远程模式未指定时默认读取 `<KITH_HOME>/tls/cert.pem` 和 `key.pem`                                                                           |
+| `--allowed-hosts <a,b>`   | 额外允许的服务端 HTTP `Host` 主机名（逗号分隔，可重复；用于域名访问或反代，非客户端 IP 白名单；远程监听时直接用 IP 访问默认放行）                                          |
+| `--web-dir <目录>`        | Web 静态资源目录，默认查找顺序见 [Web 部署](web.md)                                                                                                                        |
 
 ## 3. 命令行 `kith`
 
 全局选项（也可用对应环境变量）：`--url`（`KITH_URL`，默认 `http://127.0.0.1:9495`）、`--token`（`KITH_TOKEN`，默认读 `<数据目录>/token`）、`--home`（`KITH_HOME`）、`--locale`（`KITH_LOCALE`，`en` 或 `zh-CN`）。
 
-| 命令                                                                      | 作用                                                                                  |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `run <提示词>`                                                            | 单次运行：流式输出，审批在终端里问                                                    |
-| `chat`                                                                    | 终端里的交互式对话                                                                    |
-| `session list` / `rename` / `archive` / `unarchive` / `delete`            | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                |
-| `usage`                                                                   | token 与费用汇总，可加 `--session`、`--project`                                       |
-| `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                      |
-| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱                                                                |
-| `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                           |
-| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目        |
-| `auth login [--no-browser]` / `logout`                                    | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示       |
-| `auth set-password` / `clear-password` / `device create\|list\|revoke`    | owner 口令和设备令牌                                                                  |
-| `daemon start` / `stop` / `status` / `install` / `uninstall`              | 启停 `kithd`；`install` 把它装成用户级系统服务（launchd / systemd --user / 计划任务） |
-| `doctor [--json]`                                                         | 检查 kithd、端口、令牌、API key 和数据库                                              |
+| 命令                                                                      | 作用                                                                                                  |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `run <提示词>`                                                            | 单次运行：流式输出，审批在终端里问                                                                    |
+| `chat`                                                                    | 终端里的交互式对话                                                                                    |
+| `session list` / `rename` / `archive` / `unarchive` / `delete`            | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                                |
+| `usage`                                                                   | token 与费用汇总，可加 `--session`、`--project`                                                       |
+| `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                                      |
+| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱                                                                                |
+| `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                           |
+| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目                        |
+| `auth login [--no-browser]` / `logout`                                    | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示                       |
+| `auth set-password` / `clear-password` / `device create\|list\|revoke`    | owner 口令和设备令牌                                                                                  |
+| `service run`                                                             | 前台运行 `kithd`，日志输出到终端，Ctrl-C 退出                                                         |
+| `service start`                                                           | 写入并启动用户级系统服务（launchd / systemd --user / Windows 计划任务），后台常驻、登录自启、失败重启 |
+| `service stop`                                                            | 停止后台服务，并禁止下次登录自启                                                                      |
+| `service restart`                                                         | 重启后台服务；不带选项时沿用已安装的服务定义，带选项时更新定义                                        |
+| `service status`                                                          | 检查 `kithd` 是否在运行                                                                               |
+| `service uninstall`                                                       | 停止并删除用户级系统服务                                                                              |
+| `doctor [--json]`                                                         | 检查 kithd、端口、令牌、API key 和数据库                                                              |
+
+`service run`、`start`、`restart` 接受 `kithd` 的远程与 Web 选项：`--listen <host:port>`（默认取全局 `--url` 的主机和端口；加 `--allow-remote` 且 `--url` 为回环地址时默认 `0.0.0.0:<端口>`）、`--allow-remote`、`--allow-insecure-http`、`--tls-cert <PEM>`、`--tls-key <PEM>`、`--allowed-hosts <a,b>`、`--web-dir <目录>`，以及选择可执行文件的 `--bin <kithd>`。这些参数直接传给 `kithd`，含义见 §2；`--home` 使用全局选项。
 
 交互对话用 `/mode` 查看当前权限模式，用 `/mode ask`、`/mode auto` 或 `/mode beast` 切换。
 
@@ -102,9 +111,10 @@
 | `KITH_SPIKE`                                 | 桌面端              | 非 `0` / `false` 时显示渲染 spike 而不是正式界面                                                 |
 | `KITHD_LISTEN`                               | kithd               | 监听地址，`--listen` 优先                                                                        |
 | `KITHD_ALLOW_REMOTE`                         | kithd               | `1` / `true` / `yes` 等同 `--allow-remote`                                                       |
+| `KITHD_ALLOW_INSECURE_HTTP`                  | kithd               | `1` / `true` / `yes` 等同 `--allow-insecure-http`                                                |
 | `KITHD_TLS_CERT`、`KITHD_TLS_KEY`            | kithd               | 同 `--tls-cert`、`--tls-key`                                                                     |
-| `KITHD_ALLOWED_HOSTS`                        | kithd               | 逗号分隔的允许主机名，与 `--allowed-hosts` 合并                                                  |
-| `KITHD_CORS_ORIGINS`                         | kithd               | 逗号分隔的跨域来源白名单；默认不返回 CORS 授权，见 [`web.md`](web.md)                            |
+| `KITHD_ALLOWED_HOSTS`                        | kithd               | 逗号分隔的额外允许服务端 `Host` 主机名，与 `--allowed-hosts` 合并                                |
+| `KITHD_CORS_ORIGINS`                         | kithd               | 逗号分隔的跨域来源白名单；同源浏览器请求自动放行，只有跨域需要此白名单，见 [`web.md`](web.md)    |
 | `KITH_WEB_DIR`                               | kithd               | Web 静态资源目录，`--web-dir` 优先                                                               |
 | `KITHD_LOG`                                  | kithd               | 日志过滤，缺省读 `RUST_LOG`，再缺省为 `info`                                                     |
 | `KITHD_LOG_MAX_BYTES`、`KITHD_LOG_MAX_FILES` | kithd               | 单个日志文件上限（不小于 1024 字节）和保留的轮转文件数；文件在 `<数据目录>/logs/`                |

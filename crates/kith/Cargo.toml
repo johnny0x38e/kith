@@ -1,6 +1,6 @@
 [package]
 name = "kith"
-description = "Kith CLI: a thin client of kithd (plus daemon lifecycle helpers)."
+description = "Kith CLI: a thin client of kithd (plus service lifecycle helpers)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

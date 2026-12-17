@@ -1,6 +1,14 @@
-use kith_protocol::files::{GitChange, GitStatus};
-use std::{path::Path, process::Stdio, time::Duration};
+use kith_protocol::files::{GitChange, GitDiff, GitStatus};
+use std::{
+    fmt::Write as _,
+    path::{Component, Path},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, process::Command};
+
+const MAX_DIFF_BYTES: usize = 1024 * 1024;
+const MAX_UNTRACKED_DIFF_BYTES: u64 = 512 * 1024;
 
 async fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     const LIMIT: u64 = 8 * 1024 * 1024;
@@ -106,6 +114,157 @@ fn parse(raw: &[u8], prefix: &[u8]) -> Option<GitStatus> {
     Some(GitStatus { branch, changes })
 }
 
+fn is_safe_rel_path(rel_path: &str) -> bool {
+    if rel_path.is_empty() || rel_path.contains('\0') {
+        return false;
+    }
+    let mut has_normal = false;
+    for component in Path::new(rel_path).components() {
+        match component {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_normal
+}
+
+fn count_diff_lines(patch: &str) -> (usize, usize) {
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    let mut in_hunk = false;
+    for line in patch.lines() {
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if in_hunk {
+            if line.starts_with('+') {
+                additions += 1;
+            } else if line.starts_with('-') {
+                deletions += 1;
+            }
+        }
+    }
+    (additions, deletions)
+}
+
+fn is_binary_diff(patch: &str) -> bool {
+    patch
+        .lines()
+        .any(|line| (line.starts_with("Binary files ") && line.ends_with(" differ")) || line == "GIT binary patch")
+}
+
+fn build_untracked_patch(rel_path: &str, text: &str) -> (String, usize) {
+    if text.is_empty() {
+        return (String::new(), 0);
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let count = lines.len();
+    let mut patch = String::with_capacity(text.len() + 160);
+    let _ = writeln!(patch, "diff --git a/{rel_path} b/{rel_path}");
+    let _ = writeln!(patch, "new file mode 100644");
+    let _ = writeln!(patch, "--- /dev/null");
+    let _ = writeln!(patch, "+++ b/{rel_path}");
+    let _ = writeln!(patch, "@@ -0,0 +1,{count} @@");
+    for line in lines {
+        let stripped = line.strip_suffix('\n').unwrap_or(line);
+        let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
+        let _ = writeln!(patch, "+{stripped}");
+    }
+    if !text.ends_with('\n') {
+        let _ = writeln!(patch, "\\ No newline at end of file");
+    }
+    (patch, count)
+}
+
+pub(crate) async fn diff(cwd: &Path, rel_path: &str, staged: bool) -> Option<GitDiff> {
+    if !is_safe_rel_path(rel_path) || !cwd.ancestors().any(|dir| dir.join(".git").exists()) {
+        return None;
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let args: &[&str] = if staged {
+            &["diff", "--cached", "--no-color", "--no-ext-diff", "-M", "--", rel_path]
+        } else {
+            &["diff", "--no-color", "--no-ext-diff", "-M", "--", rel_path]
+        };
+        let raw = git(cwd, args).await?;
+        if !raw.is_empty() {
+            if raw.len() > MAX_DIFF_BYTES {
+                return None;
+            }
+            let patch = String::from_utf8_lossy(&raw).into_owned();
+            if is_binary_diff(&patch) {
+                return Some(GitDiff {
+                    path: rel_path.to_owned(),
+                    staged,
+                    patch: String::new(),
+                    additions: 0,
+                    deletions: 0,
+                    binary: true,
+                });
+            }
+            let (additions, deletions) = count_diff_lines(&patch);
+            return Some(GitDiff { path: rel_path.to_owned(), staged, patch, additions, deletions, binary: false });
+        }
+
+        if staged {
+            return Some(GitDiff {
+                path: rel_path.to_owned(),
+                staged: true,
+                patch: String::new(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+            });
+        }
+
+        // Untracked files produce empty `git diff` output; synthesize a standard new-file patch.
+        let listed = git(cwd, &["ls-files", "--others", "--exclude-standard", "--", rel_path]).await?;
+        if listed.is_empty() {
+            return Some(GitDiff {
+                path: rel_path.to_owned(),
+                staged: false,
+                patch: String::new(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+            });
+        }
+        let full = cwd.join(rel_path);
+        let meta = tokio::fs::metadata(&full).await.ok()?;
+        if !meta.is_file() || meta.len() > MAX_UNTRACKED_DIFF_BYTES {
+            return None;
+        }
+        let bytes = tokio::fs::read(&full).await.ok()?;
+        if bytes.contains(&0) {
+            return Some(GitDiff {
+                path: rel_path.to_owned(),
+                staged: false,
+                patch: String::new(),
+                additions: 0,
+                deletions: 0,
+                binary: true,
+            });
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Some(GitDiff {
+                path: rel_path.to_owned(),
+                staged: false,
+                patch: String::new(),
+                additions: 0,
+                deletions: 0,
+                binary: true,
+            });
+        };
+        let (patch, additions) = build_untracked_patch(rel_path, &text);
+        Some(GitDiff { path: rel_path.to_owned(), staged: false, patch, additions, deletions: 0, binary: false })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +329,73 @@ mod tests {
                 GitChange { path: "third".into(), status: "??".into() },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn git_diff_covers_staged_unstaged_untracked_deleted_and_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-b", "main"]).await.unwrap();
+        std::fs::write(root.join("note.txt"), "line1\nline2\n").unwrap();
+        std::fs::write(root.join("gone.txt"), "bye\n").unwrap();
+        git(root, &["add", "."]).await.unwrap();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-m",
+                "initial",
+            ],
+        )
+        .await
+        .unwrap();
+
+        // Stage one edit and make a further unstaged edit on the same file.
+        std::fs::write(root.join("note.txt"), "line1\nstaged\n").unwrap();
+        git(root, &["add", "note.txt"]).await.unwrap();
+        std::fs::write(root.join("note.txt"), "line1\nstaged\nunstaged\n").unwrap();
+
+        let staged = diff(root, "note.txt", true).await.unwrap();
+        assert!(staged.staged);
+        assert!(!staged.binary);
+        assert_eq!((staged.additions, staged.deletions), (1, 1));
+        assert!(staged.patch.contains("+staged"));
+        assert!(staged.patch.contains("-line2"));
+
+        let unstaged = diff(root, "note.txt", false).await.unwrap();
+        assert!(!unstaged.staged);
+        assert_eq!((unstaged.additions, unstaged.deletions), (1, 0));
+        assert!(unstaged.patch.contains("+unstaged"));
+
+        // Deleted file shows removed lines.
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        let deleted = diff(root, "gone.txt", false).await.unwrap();
+        assert_eq!((deleted.additions, deleted.deletions), (0, 1));
+        assert!(deleted.patch.contains("-bye"));
+
+        // Untracked text file synthesizes a new-file unified diff; binary sets binary = true.
+        std::fs::write(root.join("fresh.txt"), "hello\nworld\n").unwrap();
+        let untracked = diff(root, "fresh.txt", false).await.unwrap();
+        assert!(!untracked.binary);
+        assert_eq!((untracked.additions, untracked.deletions), (2, 0));
+        assert!(untracked.patch.contains("+hello"));
+        assert!(untracked.patch.contains("+world"));
+
+        std::fs::write(root.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+        let binary = diff(root, "blob.bin", false).await.unwrap();
+        assert!(binary.binary);
+        assert!(binary.patch.is_empty());
+
+        // Traversal paths are rejected.
+        assert!(diff(root, "../outside", false).await.is_none());
+        assert!(diff(root, "/etc/passwd", false).await.is_none());
     }
 }

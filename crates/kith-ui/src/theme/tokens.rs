@@ -83,6 +83,8 @@ pub const KEYCAP_SIZE: f32 = 20.;
 pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
+pub const GIT_ROW_HEIGHT: f32 = 26.;
+pub const GIT_STATUS_WIDTH: f32 = 16.;
 
 pub const COMPOSER_RADIUS: f32 = 20.;
 pub const COMPOSER_MAX_HEIGHT: f32 = 180.;

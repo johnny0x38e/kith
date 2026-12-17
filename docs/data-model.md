@@ -83,6 +83,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   memory/MEMORY.md  项目记忆镜像
   sessions/<session_id>/  预留，暂未使用
   plugins/<plugin_id>/plugin.toml  插件目录
+  tls/  内置 TLS 默认证书目录（可选：cert.pem、key.pem，支持软链接，仅远程模式自动加载）
   web/  Web 静态资源（可选）
 ```
 

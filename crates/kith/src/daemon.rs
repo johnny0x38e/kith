@@ -1,4 +1,4 @@
-//! `kith daemon start|stop|status`: PID-file + health-probe lifecycle management for `kithd`.
+//! PID-file and health-probe helpers for `kithd` (used by service status and lifecycle tests).
 
 use kith_client::{Endpoint, HttpSseTransport};
 use std::path::{Path, PathBuf};

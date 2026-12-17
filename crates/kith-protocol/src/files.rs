@@ -36,3 +36,15 @@ pub struct GitChange {
     /// Index and worktree columns from Git's porcelain v2 format.
     pub status: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiff {
+    pub path: String,
+    pub staged: bool,
+    /// Unified diff patch consumable by a diff viewer (empty when binary or unchanged).
+    pub patch: String,
+    pub additions: usize,
+    pub deletions: usize,
+    #[serde(default)]
+    pub binary: bool,
+}

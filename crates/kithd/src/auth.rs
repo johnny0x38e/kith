@@ -24,7 +24,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -167,6 +167,57 @@ pub struct TlsConfigPaths {
 
 /// Default loopback listen address for `kithd`.
 pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:9495";
+/// Default remote listen address when `--allow-remote` is set without `--listen`.
+pub const DEFAULT_REMOTE_LISTEN_ADDR: &str = "0.0.0.0:9495";
+/// Default subdirectory under `$KITH_HOME` holding built-in TLS files (`cert.pem` and `key.pem`).
+pub const DEFAULT_TLS_DIR: &str = "tls";
+/// Default PEM certificate chain file name under `$KITH_HOME/tls/`.
+pub const DEFAULT_TLS_CERT_FILE: &str = "cert.pem";
+/// Default PEM private key file name under `$KITH_HOME/tls/`.
+pub const DEFAULT_TLS_KEY_FILE: &str = "key.pem";
+
+impl TlsConfigPaths {
+    /// Default TLS certificate and private key paths under `<home>/tls/`.
+    pub fn default_in(home: &Path) -> Self {
+        let dir = home.join(DEFAULT_TLS_DIR);
+        Self { cert_path: dir.join(DEFAULT_TLS_CERT_FILE), key_path: dir.join(DEFAULT_TLS_KEY_FILE) }
+    }
+}
+
+/// Resolve TLS certificate and key paths from explicit overrides or `<home>/tls/{cert,key}.pem`.
+///
+/// Explicit `--tls-cert` / `--tls-key` (or env vars) must always be paired. When neither is set
+/// and `allow_default` is `true` (remote non-loopback listener without `--allow-insecure-http`),
+/// `<home>/tls/cert.pem` and `<home>/tls/key.pem` are loaded if both exist.
+pub fn resolve_tls_paths(
+    home: &Path,
+    explicit_cert: Option<PathBuf>,
+    explicit_key: Option<PathBuf>,
+    allow_default: bool,
+) -> Result<Option<TlsConfigPaths>, String> {
+    match (explicit_cert, explicit_key) {
+        (Some(cert_path), Some(key_path)) => Ok(Some(TlsConfigPaths { cert_path, key_path })),
+        (Some(_), None) | (None, Some(_)) => Err("both --tls-cert and --tls-key must be set together".into()),
+        (None, None) if !allow_default => Ok(None),
+        (None, None) => {
+            let default_paths = TlsConfigPaths::default_in(home);
+            match (default_paths.cert_path.is_file(), default_paths.key_path.is_file()) {
+                (true, true) => Ok(Some(default_paths)),
+                (true, false) => Err(format!(
+                    "found default TLS certificate {} without matching private key {}",
+                    default_paths.cert_path.display(),
+                    default_paths.key_path.display()
+                )),
+                (false, true) => Err(format!(
+                    "found default TLS private key {} without matching certificate {}",
+                    default_paths.key_path.display(),
+                    default_paths.cert_path.display()
+                )),
+                (false, false) => Ok(None),
+            }
+        }
+    }
+}
 
 /// Token file name under `$KITH_HOME` (default `~/.kith/token`).
 pub const TOKEN_FILE_NAME: &str = "token";
@@ -177,18 +228,20 @@ pub struct ListenConfig {
     pub addr: SocketAddr,
     /// When `false` (default), binding any non-loopback address fails immediately.
     pub allow_remote: bool,
-    /// Optional TLS certificate/key pair. Required when binding any non-loopback address (K-145).
+    /// Optional TLS certificate/key pair. Required for non-loopback addresses unless plaintext HTTP is explicitly allowed (K-145).
     pub tls: Option<TlsConfigPaths>,
+    /// Allow plaintext HTTP on a non-loopback address. Requires `allow_remote` and authentication.
+    pub allow_insecure_http: bool,
     /// Whether owner authentication is configured (required for non-loopback binds).
     pub has_auth: bool,
 }
 
 impl ListenConfig {
     pub fn loopback(addr: SocketAddr) -> Self {
-        Self { addr, allow_remote: false, tls: None, has_auth: true }
+        Self { addr, allow_remote: false, tls: None, allow_insecure_http: false, has_auth: true }
     }
 
-    /// Reject non-loopback addresses unless `allow_remote`, TLS, and authentication are all configured.
+    /// Reject non-loopback addresses unless `allow_remote`, authentication, and TLS (or an explicit plaintext opt-in) are configured.
     pub fn validate(&self) -> Result<(), String> {
         if !self.addr.ip().is_loopback() {
             if !self.allow_remote {
@@ -197,9 +250,9 @@ impl ListenConfig {
                     self.addr
                 ));
             }
-            if self.tls.is_none() {
+            if self.tls.is_none() && !self.allow_insecure_http {
                 return Err(format!(
-                    "refusing to bind non-loopback address {} without TLS (`--tls-cert` and `--tls-key`, or `KITHD_TLS_CERT` and `KITHD_TLS_KEY`)",
+                    "refusing to bind non-loopback address {} without TLS (place `tls/{DEFAULT_TLS_CERT_FILE}` and `tls/{DEFAULT_TLS_KEY_FILE}` in `$KITH_HOME`, pass `--tls-cert` and `--tls-key`, or pass `--allow-insecure-http` / `KITHD_ALLOW_INSECURE_HTTP=1`)",
                     self.addr
                 ));
             }
@@ -221,6 +274,9 @@ pub struct AuthConfig {
     pub local_token: String,
     /// Extra allowed `Host` names (lowercase, without port) in addition to loopback hosts.
     pub allowed_hosts: Vec<String>,
+    /// When `true`, accept any IPv4 or bracketed IPv6 literal in the `Host` header (remote mode).
+    /// Domain names still require explicit entries in `allowed_hosts` to block DNS rebinding.
+    allow_ip_hosts: bool,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
     allowed_origins: Vec<String>,
     /// When `true`, `kithd` is serving over TLS and all session cookies include `; Secure`.
@@ -236,6 +292,7 @@ impl AuthConfig {
         Self {
             local_token: token.into(),
             allowed_hosts: Vec::new(),
+            allow_ip_hosts: false,
             allowed_origins: Vec::new(),
             tls_enabled: false,
             store: None,
@@ -252,6 +309,13 @@ impl AuthConfig {
 
     pub fn set_tls_enabled(&mut self, enabled: bool) {
         self.tls_enabled = enabled;
+    }
+
+    /// Allow raw IPv4 and bracketed IPv6 literals in the `Host` header without listing them in
+    /// `allowed_hosts`. Only enable this when `kithd` is explicitly serving on a non-loopback
+    /// address; domain names still require `allowed_hosts` to prevent DNS rebinding.
+    pub fn set_allow_ip_hosts(&mut self, allow: bool) {
+        self.allow_ip_hosts = allow;
     }
 
     pub fn with_rate_limit(mut self, max_failures: u32, window: Duration) -> Self {
@@ -433,7 +497,9 @@ fn enforce_owner_only_file(path: &Path) -> std::io::Result<()> {
 
 /// Validate the origin and host of requests for public web assets.
 pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request<Body>, next: Next) -> Response {
-    if let Err(resp) = validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts) {
+    if let Err(resp) =
+        validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts, cfg.allow_ip_hosts)
+    {
         return resp;
     }
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
@@ -448,7 +514,9 @@ pub async fn security_and_auth_middleware(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let Err(resp) = validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts) {
+    if let Err(resp) =
+        validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts, cfg.allow_ip_hosts)
+    {
         return resp;
     }
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
@@ -490,7 +558,12 @@ pub async fn security_and_auth_middleware(
     response
 }
 
-fn validate_host(headers: &HeaderMap, authority: Option<&str>, extra_hosts: &[String]) -> Result<(), Response> {
+fn validate_host(
+    headers: &HeaderMap,
+    authority: Option<&str>,
+    extra_hosts: &[String],
+    allow_ip_hosts: bool,
+) -> Result<(), Response> {
     let raw = match headers.get(header::HOST) {
         Some(v) => match v.to_str() {
             Ok(s) => Some(s.trim()),
@@ -501,11 +574,25 @@ fn validate_host(headers: &HeaderMap, authority: Option<&str>, extra_hosts: &[St
     let Some(raw) = raw else {
         return Ok(());
     };
-    let host = strip_port(raw).to_ascii_lowercase();
-    if is_loopback_host(&host) || extra_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+    let host = canonical_host(raw);
+    if is_loopback_host(&host)
+        || (allow_ip_hosts && is_ip_literal_host(&host))
+        || extra_hosts.iter().any(|h| normalize_allowed_host(h).is_some_and(|allowed| allowed == host))
+    {
         Ok(())
     } else {
-        Err(error_response(StatusCode::FORBIDDEN, "forbidden", "disallowed Host header"))
+        tracing::warn!(
+            host = %raw,
+            allow_ip_hosts,
+            allowed_hosts = ?extra_hosts,
+            "rejected request with disallowed Host header"
+        );
+        let message = if !host.is_empty() && host.len() <= 128 && host.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+            format!("disallowed Host header `{host}`; add this server host to --allowed-hosts")
+        } else {
+            "disallowed Host header; add the server host to --allowed-hosts".to_owned()
+        };
+        Err(error_response(StatusCode::FORBIDDEN, "forbidden", &message))
     }
 }
 
@@ -525,6 +612,13 @@ fn validate_origin(headers: &HeaderMap, extra_origins: &[String]) -> Result<(), 
     };
     if rest.contains('/') {
         return Err(error_response(StatusCode::FORBIDDEN, "forbidden", "malformed Origin header"));
+    }
+    if headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|host| rest.eq_ignore_ascii_case(host.trim()))
+    {
+        return Ok(());
     }
     let host = strip_port(rest).to_ascii_lowercase();
     if is_loopback_host(&host) {
@@ -940,10 +1034,56 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     if scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty() { Some(token.trim()) } else { None }
 }
 
+/// Normalize an `--allowed-hosts` / `KITHD_ALLOWED_HOSTS` entry to the canonical host form used by
+/// `validate_host` (lowercase, no scheme or port, canonical bracketed IPv6).
+pub fn normalize_allowed_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else {
+        trimmed
+    };
+    let host_port = without_scheme.trim_end_matches('/');
+    if host_port.is_empty() || host_port.contains('/') {
+        return None;
+    }
+    if let Ok(ip) = host_port.parse::<Ipv6Addr>() {
+        return Some(format!("[{ip}]"));
+    }
+    let host = canonical_host(host_port);
+    (!host.is_empty()).then_some(host)
+}
+
+fn canonical_host(host_port: &str) -> String {
+    let stripped = strip_port(host_port).to_ascii_lowercase();
+    if let Some(v6) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Ok(ip) = v6.parse::<Ipv6Addr>()
+    {
+        return format!("[{ip}]");
+    }
+    stripped
+}
+
+fn is_ip_literal_host(host: &str) -> bool {
+    if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        v6.parse::<Ipv6Addr>().is_ok()
+    } else {
+        host.parse::<Ipv4Addr>().is_ok()
+    }
+}
+
 fn strip_port(host_port: &str) -> &str {
     if let Some(bracketed) = host_port.strip_prefix('[') {
         if let Some(end) = bracketed.find(']') {
-            return &host_port[..=end + 1];
+            let suffix = &bracketed[end + 1..];
+            if suffix.is_empty() || suffix.starts_with(':') {
+                return &host_port[..=end + 1];
+            }
         }
         return host_port;
     }
@@ -991,7 +1131,7 @@ fn rate_limited_response(retry_after_secs: u64) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::IpAddr;
 
     #[test]
     fn listen_config_allows_loopback_and_rejects_remote_by_default() {
@@ -1003,12 +1143,78 @@ mod tests {
         assert!(ListenConfig::loopback(v4_lo).validate().is_ok());
         assert!(ListenConfig::loopback(v6_lo).validate().is_ok());
         assert!(ListenConfig::loopback(any).validate().is_err());
-        // Remote without TLS must fail.
-        assert!(ListenConfig { addr: any, allow_remote: true, tls: None, has_auth: true }.validate().is_err());
+        // Remote without TLS must fail unless plaintext HTTP is explicitly allowed.
+        assert!(
+            ListenConfig { addr: any, allow_remote: true, tls: None, allow_insecure_http: false, has_auth: true }
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ListenConfig { addr: any, allow_remote: true, tls: None, allow_insecure_http: true, has_auth: true }
+                .validate()
+                .is_ok()
+        );
+        // Plaintext still needs remote exposure and authentication.
+        assert!(
+            ListenConfig { addr: any, allow_remote: false, tls: None, allow_insecure_http: true, has_auth: true }
+                .validate()
+                .is_err()
+        );
         // Remote without authentication must fail.
-        assert!(ListenConfig { addr: any, allow_remote: true, tls: tls.clone(), has_auth: false }.validate().is_err());
+        assert!(
+            ListenConfig {
+                addr: any,
+                allow_remote: true,
+                tls: tls.clone(),
+                allow_insecure_http: false,
+                has_auth: false
+            }
+            .validate()
+            .is_err()
+        );
         // Remote with explicit opt-in, TLS, and authentication succeeds.
-        assert!(ListenConfig { addr: any, allow_remote: true, tls, has_auth: true }.validate().is_ok());
+        assert!(
+            ListenConfig { addr: any, allow_remote: true, tls, allow_insecure_http: false, has_auth: true }
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn resolve_tls_paths_uses_default_dir_when_remote_and_respects_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let expected = TlsConfigPaths::default_in(home);
+
+        // No files yet: allowed to return None so ListenConfig::validate reports missing TLS.
+        assert_eq!(resolve_tls_paths(home, None, None, true).unwrap(), None);
+        assert_eq!(resolve_tls_paths(home, None, None, false).unwrap(), None);
+
+        // Unpaired explicit flags always error.
+        assert!(resolve_tls_paths(home, Some(PathBuf::from("a.pem")), None, true).is_err());
+        assert!(resolve_tls_paths(home, None, Some(PathBuf::from("b.pem")), false).is_err());
+
+        // Only cert.pem present in default dir: error when default TLS is enabled, ignored otherwise.
+        std::fs::create_dir_all(home.join(DEFAULT_TLS_DIR)).unwrap();
+        std::fs::write(&expected.cert_path, "cert").unwrap();
+        assert!(resolve_tls_paths(home, None, None, true).is_err());
+        assert_eq!(resolve_tls_paths(home, None, None, false).unwrap(), None);
+
+        // Both default files present: auto-loaded when allow_default = true, ignored when false.
+        std::fs::write(&expected.key_path, "key").unwrap();
+        assert_eq!(resolve_tls_paths(home, None, None, true).unwrap(), Some(expected.clone()));
+        assert_eq!(resolve_tls_paths(home, None, None, false).unwrap(), None);
+
+        // Explicit pair overrides default files.
+        let explicit = TlsConfigPaths { cert_path: PathBuf::from("/etc/c.pem"), key_path: PathBuf::from("/etc/k.pem") };
+        assert_eq!(
+            resolve_tls_paths(home, Some(explicit.cert_path.clone()), Some(explicit.key_path.clone()), true).unwrap(),
+            Some(explicit)
+        );
+
+        // Only key.pem present: error when default TLS is enabled.
+        std::fs::remove_file(&expected.cert_path).unwrap();
+        assert!(resolve_tls_paths(home, None, None, true).is_err());
     }
 
     #[test]
@@ -1058,6 +1264,76 @@ mod tests {
         assert!(
             auth.set_allowed_origins(vec!["https://app.example.com".into(), "http://localhost:3000".into()]).is_ok()
         );
+    }
+
+    #[test]
+    fn origin_validation_allows_same_host_on_remote_names() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("kith.lan:9495"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static("http://kith.lan:9495"));
+        assert!(validate_origin(&headers, &[]).is_ok());
+
+        headers.insert(header::ORIGIN, HeaderValue::from_static("https://KITH.LAN:9495"));
+        assert!(validate_origin(&headers, &[]).is_ok());
+
+        headers.insert(header::ORIGIN, HeaderValue::from_static("http://kith.lan:9496"));
+        assert!(validate_origin(&headers, &[]).is_err());
+
+        headers.insert(header::ORIGIN, HeaderValue::from_static("http://evil.example"));
+        assert!(validate_origin(&headers, &[]).is_err());
+        assert!(validate_origin(&headers, &["http://evil.example".into()]).is_ok());
+    }
+
+    #[test]
+    fn normalize_allowed_host_handles_schemes_ports_and_ipv6() {
+        assert_eq!(normalize_allowed_host("kith.example.com").as_deref(), Some("kith.example.com"));
+        assert_eq!(normalize_allowed_host(" KITH.LAN:9495 ").as_deref(), Some("kith.lan"));
+        assert_eq!(normalize_allowed_host("http://192.168.1.4:9495/").as_deref(), Some("192.168.1.4"));
+        assert_eq!(normalize_allowed_host("https://Kith.Example.com:8443").as_deref(), Some("kith.example.com"));
+        assert_eq!(normalize_allowed_host("2001:0DB8::1").as_deref(), Some("[2001:db8::1]"));
+        assert_eq!(normalize_allowed_host("[2001:db8::1]:9495").as_deref(), Some("[2001:db8::1]"));
+        assert_eq!(normalize_allowed_host("http://[2001:0db8::1]:9495/").as_deref(), Some("[2001:db8::1]"));
+        assert_eq!(normalize_allowed_host(""), None);
+        assert_eq!(normalize_allowed_host("   "), None);
+        assert_eq!(normalize_allowed_host("http://"), None);
+        assert_eq!(normalize_allowed_host("http://evil.example/path"), None);
+    }
+
+    #[test]
+    fn host_validation_allows_ip_literals_only_when_remote_enabled() {
+        let host_headers = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(value));
+            headers
+        };
+
+        // Loopback-only mode rejects non-loopback IPs and domains.
+        assert!(validate_host(&host_headers("127.0.0.1:9495"), None, &[], false).is_ok());
+        assert!(validate_host(&host_headers("[::1]:9495"), None, &[], false).is_ok());
+        assert!(validate_host(&host_headers("192.168.1.109:9495"), None, &[], false).is_err());
+        assert!(validate_host(&host_headers("[2001:db8::1]:9495"), None, &[], false).is_err());
+        assert!(validate_host(&host_headers("[::1]evil.example"), None, &[], false).is_err());
+
+        // Remote mode accepts IPv4 and bracketed IPv6 literals without --allowed-hosts.
+        for ip_host in ["192.168.1.109:9495", "192.168.1.109", "203.0.113.10:80", "[2001:db8::1]:9495", "[fe80::1]"] {
+            assert!(validate_host(&host_headers(ip_host), None, &[], true).is_ok(), "{ip_host}");
+        }
+
+        // Remote mode still blocks unlisted domains and malformed hosts against DNS rebinding.
+        for bad in [
+            "evil.example:9495",
+            "192.168.1.109.nip.io:9495",
+            "[192.168.1.109]:9495",
+            "[::1]evil.example",
+            "2001:db8::1",
+        ] {
+            assert!(validate_host(&host_headers(bad), None, &[], true).is_err(), "{bad}");
+        }
+
+        // Configured --allowed-hosts values with scheme, port, or unbracketed IPv6 still match.
+        let extra = vec!["https://kith.lan:9495".into(), "2001:0db8::1".into()];
+        assert!(validate_host(&host_headers("kith.lan:9495"), None, &extra, false).is_ok());
+        assert!(validate_host(&host_headers("[2001:db8::1]:9495"), None, &extra, false).is_ok());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! kith: CLI front end for `kithd`.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use kith::{default_home, resolve_cli_locale, resolve_token};
 use kith_client::{Endpoint, HttpSseTransport, WorkMode};
 use kith_protocol::ids::{ProjectId, SessionId};
@@ -120,10 +120,10 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<SandboxCmd>,
     },
-    /// Daemon lifecycle (`start` / `stop` / `status`).
-    Daemon {
+    /// Manage the user-level kithd service (`run` / `start` / `stop` / `restart` / `status` / `uninstall`).
+    Service {
         #[command(subcommand)]
-        action: DaemonCmd,
+        action: ServiceCmd,
     },
     /// Turn global memory on or off. `--project` changes the project for this directory.
     Memory {
@@ -149,22 +149,69 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum DaemonCmd {
-    Start {
-        /// Optional path to the `kithd` executable.
-        #[arg(long)]
-        bin: Option<PathBuf>,
-    },
+enum ServiceCmd {
+    /// Run kithd in the foreground, logging to the terminal.
+    Run(ServiceArgs),
+    /// Install or update kithd as a user-level OS service and start it in the background.
+    Start(ServiceArgs),
+    /// Stop the background service and prevent it from starting at login.
     Stop,
+    /// Restart the background service, optionally updating its options.
+    Restart(ServiceArgs),
+    /// Show whether kithd is running.
     Status,
-    /// Install and start `kithd` as a user-level OS service (launchd / systemd --user / Windows Task Scheduler).
-    Install {
-        /// Optional path to the `kithd` executable.
-        #[arg(long)]
-        bin: Option<PathBuf>,
-    },
-    /// Stop and remove the user-level OS service for `kithd`.
+    /// Stop and remove the user-level OS service.
     Uninstall,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct ServiceArgs {
+    #[command(flatten)]
+    options: ServiceOptionsArgs,
+    /// Optional path to the `kithd` executable.
+    #[arg(long)]
+    bin: Option<PathBuf>,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct ServiceOptionsArgs {
+    /// Address to listen on (defaults to 0.0.0.0:9495 with --allow-remote, otherwise --url).
+    #[arg(long)]
+    listen: Option<String>,
+    /// Allow binding a non-loopback address (defaults --listen to 0.0.0.0:9495 and loads
+    /// <home>/tls/cert.pem + key.pem when present).
+    #[arg(long)]
+    allow_remote: bool,
+    /// Allow plaintext HTTP on a non-loopback address.
+    #[arg(long)]
+    allow_insecure_http: bool,
+    /// PEM certificate chain for built-in TLS (default: <home>/tls/cert.pem in remote mode).
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+    /// PEM private key for built-in TLS (default: <home>/tls/key.pem in remote mode).
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
+    /// Extra server hostnames accepted in the HTTP Host header (comma-separated, repeatable;
+    /// IP access is allowed automatically with --allow-remote).
+    #[arg(long, value_delimiter = ',')]
+    allowed_hosts: Vec<String>,
+    /// Directory containing the Web client assets.
+    #[arg(long)]
+    web_dir: Option<PathBuf>,
+}
+
+impl ServiceOptionsArgs {
+    fn into_service_options(self) -> kith::service::ServiceOptions {
+        kith::service::ServiceOptions {
+            listen: self.listen,
+            allow_remote: self.allow_remote,
+            allow_insecure_http: self.allow_insecure_http,
+            tls_cert: self.tls_cert,
+            tls_key: self.tls_key,
+            allowed_hosts: self.allowed_hosts,
+            web_dir: self.web_dir,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -354,7 +401,7 @@ async fn main() -> ExitCode {
     let token = resolve_token(cli.token, &home);
     let ep = Endpoint { base_url: cli.url, token };
     let owner_locale = if cli.locale.as_deref().and_then(kith_protocol::locale::normalize_locale).is_none()
-        && !matches!(&cli.cmd, Cmd::Daemon { .. } | Cmd::Doctor { .. })
+        && !matches!(&cli.cmd, Cmd::Service { .. } | Cmd::Doctor { .. })
     {
         HttpSseTransport::new(ep.clone()).owner_config().await.ok().and_then(|config| config.locale)
     } else {
@@ -599,7 +646,7 @@ async fn main() -> ExitCode {
             }
         }
         Cmd::Sandbox { action } => handle_sandbox(action, &home, &ep, locale).await,
-        Cmd::Daemon { action } => handle_daemon(action, &home, &ep, locale).await,
+        Cmd::Service { action } => handle_service(action, &home, &ep, locale).await,
         Cmd::Memory { action } => {
             let client = HttpSseTransport::new(ep);
             let (enabled, project) = match action {
@@ -937,64 +984,87 @@ async fn save_sandbox(
     }
 }
 
-async fn handle_daemon(action: DaemonCmd, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
-    use kith::daemon::{DaemonStatus, StartOutcome, StopOutcome, daemon_start, daemon_status, daemon_stop};
+async fn handle_service(action: ServiceCmd, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
+    use kith::daemon::{DaemonStatus, daemon_status};
+    use kith::service::{ServiceStopOutcome, restart_user_service, run_foreground, start_user_service};
     use kith_i18n::{FluentValue, I18n};
-    use std::time::Duration;
 
     let i18n = I18n::global();
+    let print_error = |err: anyhow::Error| {
+        eprintln!("{}", i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))]));
+        ExitCode::from(1)
+    };
     match action {
-        DaemonCmd::Start { bin } => match daemon_start(home, ep, bin.as_deref(), Duration::from_secs(5)).await {
-            Ok(StartOutcome::Started { pid, url }) => {
+        ServiceCmd::Run(args) => {
+            let options = args.options.into_service_options();
+            match run_foreground(home, ep, args.bin.as_deref(), &options).await {
+                Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+                Err(err) => print_error(err),
+            }
+        }
+        ServiceCmd::Start(args) => {
+            let options = args.options.into_service_options();
+            match start_user_service(home, ep, args.bin.as_deref(), &options) {
+                Ok(outcome) => {
+                    let path = outcome.path.to_string_lossy();
+                    println!(
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-service-started",
+                            &[
+                                ("backend", FluentValue::from(outcome.backend)),
+                                ("path", FluentValue::from(path.as_ref())),
+                            ],
+                        )
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => print_error(err),
+            }
+        }
+        ServiceCmd::Stop => match kith::service::stop_user_service(home) {
+            Ok(ServiceStopOutcome::Stopped { backend }) => {
                 println!(
                     "{}",
-                    i18n.t_args(
-                        locale,
-                        "cli-daemon-started",
-                        &[("pid", FluentValue::from(pid)), ("url", FluentValue::from(url.as_str()))],
-                    )
+                    i18n.t_args(locale, "cli-service-stopped-ok", &[("backend", FluentValue::from(backend))])
                 );
                 ExitCode::SUCCESS
             }
-            Ok(StartOutcome::AlreadyRunning { url }) => {
-                println!(
-                    "{}",
-                    i18n.t_args(locale, "cli-daemon-already-running", &[("url", FluentValue::from(url.as_str()))])
-                );
+            Ok(ServiceStopOutcome::NotRunning) => {
+                println!("{}", i18n.t(locale, "cli-service-not-running"));
                 ExitCode::SUCCESS
             }
-            Err(err) => {
-                eprintln!(
-                    "{}",
-                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
-                );
-                ExitCode::from(1)
-            }
+            Err(err) => print_error(err),
         },
-        DaemonCmd::Stop => match daemon_stop(home, Duration::from_secs(5)).await {
-            Ok(StopOutcome::Stopped { pid }) => {
-                println!("{}", i18n.t_args(locale, "cli-daemon-stopped-ok", &[("pid", FluentValue::from(pid))]));
-                ExitCode::SUCCESS
+        ServiceCmd::Restart(args) => {
+            let options = args.options.into_service_options();
+            match restart_user_service(home, ep, args.bin.as_deref(), &options) {
+                Ok(outcome) => {
+                    let path = outcome.path.to_string_lossy();
+                    println!(
+                        "{}",
+                        i18n.t_args(
+                            locale,
+                            "cli-service-restarted",
+                            &[
+                                ("backend", FluentValue::from(outcome.backend)),
+                                ("path", FluentValue::from(path.as_ref())),
+                            ],
+                        )
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => print_error(err),
             }
-            Ok(StopOutcome::NotRunning) => {
-                println!("{}", i18n.t(locale, "cli-daemon-not-running"));
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!(
-                    "{}",
-                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
-                );
-                ExitCode::from(1)
-            }
-        },
-        DaemonCmd::Status => match daemon_status(home, ep).await {
+        }
+        ServiceCmd::Status => match daemon_status(home, ep).await {
             DaemonStatus::Running { pid: Some(pid), version, url } => {
                 println!(
                     "{}",
                     i18n.t_args(
                         locale,
-                        "cli-daemon-running",
+                        "cli-service-running",
                         &[
                             ("pid", FluentValue::from(pid)),
                             ("version", FluentValue::from(version.as_str())),
@@ -1009,54 +1079,27 @@ async fn handle_daemon(action: DaemonCmd, home: &std::path::Path, ep: &Endpoint,
                     "{}",
                     i18n.t_args(
                         locale,
-                        "cli-daemon-running-no-pid",
+                        "cli-service-running-no-pid",
                         &[("version", FluentValue::from(version.as_str())), ("url", FluentValue::from(url.as_str()))],
                     )
                 );
                 ExitCode::SUCCESS
             }
             DaemonStatus::Stopped { url, .. } => {
-                println!("{}", i18n.t_args(locale, "cli-daemon-stopped", &[("url", FluentValue::from(url.as_str()))]));
+                println!("{}", i18n.t_args(locale, "cli-service-stopped", &[("url", FluentValue::from(url.as_str()))]));
                 ExitCode::from(1)
             }
         },
-        DaemonCmd::Install { bin } => match kith::service::install_user_service(home, ep, bin.as_deref()) {
-            Ok(outcome) => {
-                let path = outcome.path.to_string_lossy();
-                println!(
-                    "{}",
-                    i18n.t_args(
-                        locale,
-                        "cli-daemon-installed",
-                        &[("backend", FluentValue::from(outcome.backend)), ("path", FluentValue::from(path.as_ref()))],
-                    )
-                );
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!(
-                    "{}",
-                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
-                );
-                ExitCode::from(1)
-            }
-        },
-        DaemonCmd::Uninstall => match kith::service::uninstall_user_service(home) {
+        ServiceCmd::Uninstall => match kith::service::uninstall_user_service(home) {
             Ok(path) => {
                 let path_str = path.to_string_lossy();
                 println!(
                     "{}",
-                    i18n.t_args(locale, "cli-daemon-uninstalled", &[("path", FluentValue::from(path_str.as_ref()))])
+                    i18n.t_args(locale, "cli-service-uninstalled", &[("path", FluentValue::from(path_str.as_ref()))])
                 );
                 ExitCode::SUCCESS
             }
-            Err(err) => {
-                eprintln!(
-                    "{}",
-                    i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))])
-                );
-                ExitCode::from(1)
-            }
+            Err(err) => print_error(err),
         },
     }
 }

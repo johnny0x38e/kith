@@ -50,6 +50,20 @@ impl FetchSse {
         self.json("GET", &path, None).await
     }
 
+    pub async fn git_diff(
+        &self,
+        session: &SessionId,
+        file_path: &str,
+        staged: bool,
+    ) -> Result<Option<kith_protocol::files::GitDiff>, ClientError> {
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        params.append("path", file_path);
+        params.append("staged", if staged { "true" } else { "false" });
+        let query: String = params.to_string().into();
+        let path = format!("/v1/sessions/{session}/git-diff?{query}");
+        self.json("GET", &path, None).await
+    }
+
     pub fn new(endpoint: Endpoint) -> Self {
         Self { endpoint }
     }

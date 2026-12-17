@@ -35,20 +35,21 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 
 工具链固定为 Rust 1.100.1（`rust-toolchain.toml`），命令统一走 [just](https://github.com/casey/just)，在仓库根目录跑 `just` 列出全部命令。
 
-| 命令                              | 作用                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------ |
-| `just fmt`                        | 格式化（`cargo fmt --all` + `oxfmt`，配置见 `rustfmt.toml`、`.oxfmtrc.json`）  |
-| `just fmt-check`                  | 只检查格式（Rust + `oxfmt`）                                                   |
-| `just lint`                       | clippy，警告当错误                                                             |
-| `just test [过滤词]`              | 跑全部测试，例如 `just test retry`                                             |
-| `just check`                      | 快速类型检查（不含桌面 UI）                                                    |
-| `just check-desktop`              | 检查桌面端，开 `gpui` feature                                                  |
-| `just check-wasm`                 | 检查能编成 wasm32 的 crate                                                     |
-| `just kithd` / `just kith <参数>` | 运行服务 / CLI                                                                 |
-| `just desktop`                    | 启动桌面端（`gpui` feature，连本机 kithd）                                     |
-| `just web-build`                  | release 构建浏览器资源，输出到 `crates/kith-web/www/pkg`，步骤见 `docs/web.md` |
-| `just web-spike-build`            | debug 构建同一份浏览器资源                                                     |
-| `just ci`                         | 提交前全套检查 = fmt-check + lint + test + check-desktop + check-wasm          |
+| 命令                              | 作用                                                                                                                                                                                           |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just fmt`                        | 格式化（`cargo fmt --all` + `oxfmt`，配置见 `rustfmt.toml`、`.oxfmtrc.json`）                                                                                                                  |
+| `just fmt-check`                  | 只检查格式（Rust + `oxfmt`）                                                                                                                                                                   |
+| `just lint`                       | clippy，警告当错误                                                                                                                                                                             |
+| `just test [过滤词]`              | 跑全部测试，例如 `just test retry`                                                                                                                                                             |
+| `just check`                      | 快速类型检查（不含桌面 UI）                                                                                                                                                                    |
+| `just check-desktop`              | 检查桌面端，开 `gpui` feature                                                                                                                                                                  |
+| `just check-wasm`                 | 检查能编成 wasm32 的 crate                                                                                                                                                                     |
+| `just kithd` / `just kith <参数>` | 运行服务 / CLI                                                                                                                                                                                 |
+| `just desktop`                    | 启动桌面端（`gpui` feature，连本机 kithd）                                                                                                                                                     |
+| `just web-build`                  | release 构建浏览器资源，输出到 `crates/kith-web/www/pkg`，步骤见 `docs/web.md`                                                                                                                 |
+| `just dist [平台]`                | 本地构建并打包当前平台发行包到 `dist/`，或指定 `macos-arm64` / `macos-x86_64` / `linux-x86_64` / `windows-x86_64`；另有 `just dist-<平台>` 快捷命令，`just verify-dist` 校验 `dist/SHA256SUMS` |
+| `just web-spike-build`            | debug 构建同一份浏览器资源                                                                                                                                                                     |
+| `just ci`                         | 提交前全套检查 = fmt-check + lint + test + check-desktop + check-wasm                                                                                                                          |
 
 - **`just ci` 必须通过才能提交。**
 - 桌面端要开 `gpui` feature（`cargo check -p kith-desktop --features gpui`）；Linux 还需要图形系统库，清单见 [`README.md`](README.md)。

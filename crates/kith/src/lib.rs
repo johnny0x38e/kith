@@ -1,4 +1,4 @@
-//! Kith CLI library: `kith run`, `kith chat`, `kith daemon`, and shared endpoint/locale helpers.
+//! Kith CLI library: `kith run`, `kith chat`, `kith service`, and shared endpoint/locale helpers.
 
 pub mod chat;
 pub mod daemon;

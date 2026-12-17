@@ -11,31 +11,42 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 
 ## 远程部署
 
-`kithd` 默认只监听 `127.0.0.1:9495`。监听非回环地址时，必须同时启用远程监听、TLS 证书与私钥以及有效鉴权，否则启动直接失败。
+`kithd` 默认只监听 `127.0.0.1:9495`。监听非回环地址时，默认必须同时启用远程监听、TLS 证书与私钥以及有效鉴权，否则启动直接失败。受信任的局域网内可以显式改用明文 HTTP，见下面的「方式三」。
 
-### 方式一：`kithd` 内置 TLS（`rustls`）
+推荐用 `kith service start` 管理后台常驻服务：它把参数写进用户级系统服务（launchd / systemd --user / Windows 计划任务），登录自启，失败时自动重启。调试时用参数相同的 `kith service run` 在前台运行。也可以直接运行 `kithd`，参数见 [`reference.md`](reference.md) §2 和 §3。
+
+### 方式一：内置 TLS（`rustls`）
+
+将 PEM 证书链和私钥放到数据目录的默认路径 `<KITH_HOME>/tls/cert.pem` 和 `<KITH_HOME>/tls/key.pem`（默认是 `~/.kith/tls/`，支持软链接，例如指向 `mkcert`、Tailscale 或 Let's Encrypt 证书），然后直接启动：
 
 ```sh
 # 1. 可选：设置 owner 登录口令与远程设备令牌
 kith auth set-password
 kith auth device create "MacBook" --expires-days 90
 
-# 2. 启动带 TLS 的 kithd（这些参数也可用环境变量，见 reference.md §2、§4）
-kithd \
-  --listen 0.0.0.0:9495 \
-  --allow-remote \
-  --tls-cert /path/to/fullchain.pem \
-  --tls-key /path/to/privkey.pem \
-  --allowed-hosts kith.example.com \
-  --web-dir /path/to/web
+# 2. 启动带 TLS 的 kithd（未传 --listen 时自动监听 0.0.0.0:9495；参数也可用于 `kith service run`）
+#    直接通过服务器 IP 访问不需要 --allowed-hosts；通过域名访问时加上 --allowed-hosts
+kith service start --allow-remote --allowed-hosts kith.example.com
 ```
 
-- 打开 `https://kith.example.com:9495/`，用 owner 口令或设备令牌登录；会话 Cookie 自动带 `HttpOnly; SameSite=Strict; Secure`。
+也可以用 `--tls-cert /path/to/fullchain.pem --tls-key /path/to/privkey.pem`（或 `KITHD_TLS_CERT` / `KITHD_TLS_KEY`）覆盖默认证书路径，用 `--listen <host:port>` 指定监听地址或端口。
+
+- 打开 `https://kith.example.com:9495/`（或 `https://<服务器 IP>:9495/`），用 owner 口令或设备令牌登录；会话 Cookie 自动带 `HttpOnly; SameSite=Strict; Secure`。
 - 远程 CLI 用 `kith --url https://kith.example.com:9495 --token kith_dev_... chat`。桌面端见[从另一台电脑连接](../README.md#从另一台电脑连接)。
 
 ### 方式二：反向代理终止 TLS（Caddy / Nginx）
 
-保持 `kithd` 仅监听本机回环地址 `127.0.0.1:9495`，由同机反向代理处理 HTTPS 证书与端口暴露，并透传 `Host` 与 `Origin` 头，同时给 `kithd` 配置 `--allowed-hosts kith.example.com`（若使用 SSE，需关闭代理响应缓冲，例如 Nginx 的 `proxy_buffering off`）。
+保持 `kithd` 仅监听本机回环地址 `127.0.0.1:9495`，由同机反向代理处理 HTTPS 证书与端口暴露，并透传 `Host` 与 `Origin` 头，同时给 `kithd` 配置 `--allowed-hosts kith.example.com`。可以用 `kith service start --allowed-hosts kith.example.com` 启动；若使用 SSE，需关闭代理响应缓冲，例如 Nginx 的 `proxy_buffering off`。
+
+### 方式三：受信任局域网内的明文 HTTP
+
+只有在你可以接受设备令牌和对话内容在本地网络中以明文传输时才使用：
+
+```sh
+kith service start --allow-remote --allow-insecure-http
+```
+
+未传 `--listen` 时默认监听 `0.0.0.0:9495`。启动时会输出明文警告。仍需配置有效的 owner 鉴权（token、口令或设备令牌）。浏览器、桌面端和手机直接用 `http://<服务器 IP>:9495` 连接即可；监听非回环地址并开启 `--allow-remote` 时，纯 IP（IPv4 和 IPv6）访问自动放行，不需要填 `--allowed-hosts`。如果改用自定义主机名或域名访问（例如 `http://kith.lan:9495`），再通过 `--allowed-hosts kith.lan` 添加服务端的 `Host` 名称（它校验的是请求里的 `Host` 头，用于防 DNS 重绑定，不是客户端来源 IP 白名单）。浏览器同源请求的 `Origin` 与 `Host` 一致时自动放行，不需要配置 `KITHD_CORS_ORIGINS`。HTTPS 或 SSH 隧道仍然更安全；不要把明文 HTTP 暴露到不可信网络。
 
 ## 本地运行
 
@@ -43,24 +54,26 @@ kithd \
 
 ```sh
 just web-build
-just kithd --web-dir crates/kith-web/www
+just kithd
 ```
+
+也可以用 `just web-dev` 先构建 debug Web 资源再前台启动 `kithd`。
 
 打开 `http://127.0.0.1:9495/`，输入数据目录中 `token` 文件的内容。数据目录优先使用 `--home`，其次使用 `KITH_HOME`，默认是 `~/.kith`。刷新后可继续使用；设置页可以退出登录。会话最多保持 12 小时，`kithd` 重启后需重新登录。
 
-`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序旁的 `web`（macOS Desktop 为 `Contents/Resources/web`）和 `<数据目录>/web`。
+`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<数据目录>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。
 
 手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 
 ## 跨域访问
 
-默认不为跨域请求返回 CORS 授权。需要跨域时，用 `KITHD_CORS_ORIGINS` 配置逗号分隔的完整来源，例如：
+默认不为跨域请求返回 CORS 授权。浏览器同源请求（`Origin` 与 `Host` 一致）自动通过，不需要配置；只有真正需要跨域时才用 `KITHD_CORS_ORIGINS` 配置逗号分隔的完整来源，例如：
 
 ```sh
 KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 ```
 
-来源必须包含 `http` 或 `https`、主机名和可选端口；不接受通配符、路径或 `null`。只有白名单中的来源收到 CORS 授权。Cookie 仍受浏览器的 `SameSite=Strict` 限制，允许跨域不代表跨站请求也会携带 Cookie；CLI 和其他客户端仍可使用 Bearer token。远程访问必须使用 TLS。
+来源必须包含 `http` 或 `https`、主机名和可选端口；不接受通配符、路径或 `null`。只有白名单中的来源收到 CORS 授权。Cookie 仍受浏览器的 `SameSite=Strict` 限制，允许跨域不代表跨站请求也会携带 Cookie；CLI 和其他客户端仍可使用 Bearer token。远程访问默认要求 TLS；受信任局域网内的明文 HTTP 仅在显式开启时可用。
 
 ## 当前限制
 

@@ -35,18 +35,19 @@ pub(super) struct ApprovalForm {
     error: Option<String>,
 }
 
+pub(super) struct ApprovalFormParams {
+    pub request: PermissionRequest,
+    pub session: SessionId,
+    pub has_project: bool,
+    pub diff: Option<ApprovalDiff>,
+    pub diff_changes: DiffChangeStyle,
+    pub tx: UnboundedSender<UiCmd>,
+    pub take_focus: bool,
+}
+
 impl ApprovalForm {
-    pub fn new(
-        request: PermissionRequest,
-        session: SessionId,
-        has_project: bool,
-        diff: Option<ApprovalDiff>,
-        diff_changes: DiffChangeStyle,
-        tx: UnboundedSender<UiCmd>,
-        take_focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(super) fn new(params: ApprovalFormParams, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let ApprovalFormParams { request, session, has_project, diff, diff_changes, tx, take_focus } = params;
         let reason = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 3).placeholder(t("approval-reason")));
         let focus_handle = cx.focus_handle();
         let form = Self {

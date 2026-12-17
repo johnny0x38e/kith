@@ -182,6 +182,7 @@ jobs:
             test -s "dist/$file"
           done
           (cd dist && sha256sum Kith-* > SHA256SUMS)
+          cp packaging/VERIFY.md dist/VERIFY.md
           awk -v tag="[$TAG]" '$1=="##" { if (found) exit; found=($2==tag); next } found' CHANGELOG.md > notes.md
           test -s notes.md
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" | jq -e --arg tag "refs/tags/$TAG" 'all(.[]; .ref != $tag)'

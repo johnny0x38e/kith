@@ -1,4 +1,4 @@
-use super::approval::{ApprovalDiff, ApprovalForm};
+use super::approval::{ApprovalDiff, ApprovalForm, ApprovalFormParams};
 use super::diff;
 use super::file_tree::FileTree;
 use super::i18n::{t, t_args};
@@ -8,7 +8,7 @@ use super::transcript::Transcript;
 use crate::theme::tokens;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
-use gpui_kit::component::diff::{DiffFile, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
@@ -34,6 +34,15 @@ pub(super) struct CachedToolDiff {
     pub additions: usize,
     pub deletions: usize,
     pub line_count: usize,
+}
+
+#[derive(Clone)]
+pub(super) enum CachedGitDiff {
+    Loading,
+    Ready(CachedToolDiff),
+    Binary,
+    Empty,
+    Unavailable,
 }
 
 #[derive(Default)]
@@ -117,6 +126,8 @@ pub struct AppView {
     pub(super) run_status: super::run_status::RunStatus,
     pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
+    pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
+    pub(super) diff_mode: DiffMode,
     git_pending: bool,
     run_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
@@ -289,6 +300,8 @@ impl AppView {
             run_status: Default::default(),
             has_project: false,
             git_status: None,
+            git_diffs: HashMap::new(),
+            diff_mode: DiffMode::Unified,
             git_pending: false,
             run_ticker: None,
             thinking_open: HashSet::new(),
@@ -573,6 +586,7 @@ impl AppView {
     fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.has_project = false;
         self.git_status = None;
+        self.git_diffs.clear();
         self.git_pending = false;
         self.transcript = Transcript::default();
         self.tool_diffs.clear();
@@ -600,7 +614,12 @@ impl AppView {
         let tool_diff = diff::build_tool_diff(&line.name, &line.input, cwd, line.before.as_deref(), read_disk)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
         let line_count = tool_diff.patch.lines().count();
-        let state = cx.new(|cx| DiffState::new(files, cx));
+        let mode = self.diff_mode;
+        let state = cx.new(|cx| {
+            let mut state = DiffState::new(files, cx);
+            state.set_mode(mode, cx);
+            state
+        });
         let cached =
             CachedToolDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions, line_count };
         self.tool_diffs.insert(id.clone(), cached.clone());
@@ -650,13 +669,15 @@ impl AppView {
             let take_focus = self.settings.is_none() && self.session_actions.is_none();
             self.approval = Some(cx.new(|cx| {
                 ApprovalForm::new(
-                    request,
-                    session,
-                    self.has_project,
-                    approval_diff,
-                    diff_changes,
-                    self.cmd_tx.clone(),
-                    take_focus,
+                    ApprovalFormParams {
+                        request,
+                        session,
+                        has_project: self.has_project,
+                        diff: approval_diff,
+                        diff_changes,
+                        tx: self.cmd_tx.clone(),
+                        take_focus,
+                    },
                     window,
                     cx,
                 )
@@ -688,12 +709,20 @@ impl AppView {
         }
     }
 
-    fn refresh_git(&mut self) {
+    pub(super) fn refresh_git(&mut self) {
         if !self.git_pending
             && let Some(id) = self.current.clone()
             && self.file_tree.root().is_some()
         {
             self.git_pending = self.cmd_tx.unbounded_send(UiCmd::GitStatus(id)).is_ok();
+        }
+    }
+
+    pub(super) fn request_git_diff(&mut self, rel_path: &str, staged: bool) {
+        let key = (rel_path.to_owned(), staged);
+        self.git_diffs.entry(key).or_insert(CachedGitDiff::Loading);
+        if let Some(id) = self.current.clone() {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::GitDiff { id, path: rel_path.to_owned(), staged });
         }
     }
 
@@ -820,9 +849,46 @@ impl AppView {
                     self.git_pending = false;
                     if self.git_status != status {
                         self.git_status = status;
+                        self.git_diffs.clear();
+                        if let Some(super::tabs::TabKind::GitDiff { rel_path, staged }) =
+                            self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned()
+                        {
+                            self.request_git_diff(&rel_path, staged);
+                        }
                         cx.notify();
                     }
                 }
+                return;
+            }
+            UiUpdate::GitDiff { session, path, staged, diff } => {
+                if self.current.as_ref() != Some(&session) {
+                    return;
+                }
+                let entry = match diff {
+                    Some(diff) if diff.binary => CachedGitDiff::Binary,
+                    Some(diff) if diff.patch.trim().is_empty() => CachedGitDiff::Empty,
+                    Some(diff) => match DiffFile::parse(&diff.patch) {
+                        Ok(files) if !files.is_empty() => {
+                            let mode = self.diff_mode;
+                            let line_count = diff.patch.lines().count();
+                            let state = cx.new(|cx| {
+                                let mut state = DiffState::new(files, cx);
+                                state.set_mode(mode, cx);
+                                state
+                            });
+                            CachedGitDiff::Ready(CachedToolDiff {
+                                state,
+                                additions: diff.additions,
+                                deletions: diff.deletions,
+                                line_count,
+                            })
+                        }
+                        _ => CachedGitDiff::Unavailable,
+                    },
+                    None => CachedGitDiff::Unavailable,
+                };
+                self.git_diffs.insert((path, staged), entry);
+                cx.notify();
                 return;
             }
             UiUpdate::Mode(result) => {
@@ -1285,6 +1351,95 @@ impl Render for AppView {
         if let Some(page) = self.settings.as_ref() {
             root = root.child(self.render_settings_modal(page, window, cx));
         }
+        #[cfg(target_family = "wasm")]
+        {
+            root = root.child(web_ime_anchor());
+        }
         root
     }
+}
+
+#[cfg(target_family = "wasm")]
+fn web_ime_anchor() -> Deferred {
+    deferred(canvas(|_, window, cx| sync_web_ime_position(window, cx), |_, (), _, _| {}).absolute().size_0())
+        .with_priority(100)
+}
+
+#[cfg(target_family = "wasm")]
+fn sync_web_ime_position(window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::input::{AnyInputState, PrepaintCaretGeometry};
+    use std::cell::Cell;
+    use wasm_bindgen::JsCast as _;
+
+    thread_local! {
+        static LAST_IME_RECT: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
+    }
+
+    fn caret_rect(geometry: Option<PrepaintCaretGeometry>, input_bounds: Bounds<Pixels>) -> Option<(i32, i32, i32)> {
+        if let Some(geo) = geometry {
+            let cursor = geo.cursor_bounds();
+            let box_bounds = geo.input_bounds();
+            let left = f32::from(box_bounds.left());
+            let right = f32::from(box_bounds.right()).max(left);
+            let top = f32::from(box_bounds.top());
+            let bottom = f32::from(box_bounds.bottom()).max(top);
+            let raw_x = f32::from(cursor.origin.x);
+            let raw_y = f32::from(cursor.origin.y + geo.scroll_offset().y);
+            let raw_h = f32::from(geo.line_height());
+            if [left, right, top, bottom, raw_x, raw_y, raw_h].into_iter().all(f32::is_finite) {
+                let x = raw_x.clamp(left, right);
+                let y = raw_y.clamp(top, bottom);
+                let h = raw_h.clamp(16.0, 48.0);
+                return Some((x.round().max(0.0) as i32, y.round().max(0.0) as i32, h.round() as i32));
+            }
+        }
+        let x = f32::from(input_bounds.origin.x);
+        let y = f32::from(input_bounds.origin.y);
+        if x.is_finite() && y.is_finite() {
+            Some((x.round().max(0.0) as i32, y.round().max(0.0) as i32, 20))
+        } else {
+            None
+        }
+    }
+
+    let Some(focused) = window.focused_input(cx) else {
+        return;
+    };
+    let rect = match &focused {
+        AnyInputState::Input(state) => {
+            let state = state.read(cx);
+            caret_rect(state.prepaint_caret_geometry(), state.input_bounds())
+        }
+        AnyInputState::Textarea(state) => {
+            let state = state.read(cx);
+            caret_rect(state.prepaint_caret_geometry(), state.input_bounds())
+        }
+        AnyInputState::Editor(state) => {
+            let state = state.read(cx);
+            caret_rect(state.prepaint_caret_geometry(), state.input_bounds())
+        }
+        AnyInputState::Otp(_) => None,
+    };
+    let Some(rect) = rect else {
+        return;
+    };
+
+    if LAST_IME_RECT.with(|cell| cell.get() == Some(rect)) {
+        return;
+    }
+    let Some(element) = web_sys::window()
+        .and_then(|win| win.document())
+        .and_then(|doc| doc.query_selector("body > textarea").ok().flatten())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let (x, y, h) = rect;
+    let style = element.style();
+    let _ = style.set_property("left", &format!("{x}px"));
+    let _ = style.set_property("top", &format!("{y}px"));
+    let _ = style.set_property("height", &format!("{h}px"));
+    let _ = style.set_property("pointer-events", "none");
+    LAST_IME_RECT.with(|cell| cell.set(Some(rect)));
 }

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Build Kith Desktop/Server packages from prebuilt binaries and Web assets.
+# Each package's smoke() runs the staged kith/kithd from a temporary KITH_HOME on
+# localhost port 19495, checks health, version, CLI auth and Web assets,
+# then kills the process and removes the temporary directory. It does not install
+# or modify a system service or the user's real ~/.kith.
 set -euo pipefail
 
 platform=${1:?platform required}
@@ -29,7 +34,25 @@ smoke() (
     "$bin/kithd$ext" --home "$home" --listen "127.0.0.1:$port" &
     local pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
-    curl --retry 6 --retry-connrefused --retry-delay 1 --max-time 20 -fsS "$url/healthz"
+
+    local deadline=$((SECONDS + 20))
+    local ready=0
+    while (( SECONDS < deadline )); do
+        if curl -fsS --max-time 1 "$url/healthz" >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "kithd exited before becoming ready at $url" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    if (( ready != 1 )); then
+        echo "timed out waiting for kithd at $url" >&2
+        exit 1
+    fi
+    curl -fsS "$url/healthz"
     kill -0 "$pid"
     "$bin/kith$ext" --url "$url" --home "$home" project list
     curl -fsS "$url/v1/version" | grep -F "\"version\":\"$version\""
@@ -53,12 +76,13 @@ package_server() {
     copy_web "$root/web"
     cp "$native/kith$ext" "$native/kithd$ext" "$root/"
     if [[ -n $ext ]]; then
-        cp packaging/install.ps1 "$root/"
+        cp packaging/install.ps1 packaging/uninstall.ps1 "$root/"
     else
-        cp packaging/install.sh "$root/"
-        chmod +x "$root/install.sh" "$root/kith" "$root/kithd"
+        cp packaging/install.sh packaging/uninstall.sh "$root/"
+        chmod +x "$root/install.sh" "$root/uninstall.sh" "$root/kith" "$root/kithd"
     fi
-    smoke "$root" 17434
+    echo "==> Smoke test $name (temporary kithd on 127.0.0.1:19495)"
+    smoke "$root" 19495
     case $platform in
         windows-*) (cd "$temp" && 7z a -tzip "$dest/$name.zip" "$name" >/dev/null) ;;
         macos-*) ditto -c -k --keepParent "$root" "$dest/$name.zip" ;;
@@ -97,7 +121,8 @@ package_desktop_macos() {
     codesign --force --sign - "$app"
     codesign --verify --deep --strict "$app"
 
-    smoke "$bin" 17435
+    echo "==> Smoke test $name (temporary kithd on 127.0.0.1:19495)"
+    smoke "$bin" 19495
 
     local dmg_root=$temp/dmg
     mkdir -p "$dmg_root"
@@ -115,7 +140,8 @@ package_desktop_windows() {
     copy_web "$root/web"
     cp "$native/kith.exe" "$native/kithd.exe" "$native/kith-desktop.exe" "$root/"
 
-    smoke "$root" 17435
+    echo "==> Smoke test $name (temporary kithd on 127.0.0.1:19495)"
+    smoke "$root" 19495
 
     local iscc=""
     if command -v iscc >/dev/null 2>&1; then
@@ -159,7 +185,8 @@ package_desktop_linux() {
     chmod +x "$stage/bin/kith" "$stage/bin/kithd" "$stage/bin/kith-desktop"
     copy_web "$stage/share/kith/web"
 
-    smoke "$stage/bin" 17435
+    echo "==> Smoke test $name (temporary kithd on 127.0.0.1:19495)"
+    smoke "$stage/bin" 19495
 
     sed \
         -e "s|@VERSION@|$version|g" \

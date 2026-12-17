@@ -13,6 +13,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Improved the Git Changes drawer and diff preview on Desktop and Web: made change rows more compact (26 px), added an Added / Modified / Deleted summary bar with a refresh button, grouped entries into Staged and Unstaged sections, and opened clicked files in a real Git diff tab (`GET /v1/sessions/{id}/git-diff`) with diff markers and a persistent Unified / Split mode toggle (including staged, unstaged, untracked, and deleted files).
+- Fixed mixed CJK font weights and Chinese IME issues in the Web client: removed the tiny spike CJK font subset so all Chinese glyphs render uniformly through the browser's native CJK font fallback, blocked stray `keyCode === 229` and mid-composition `keydown` events from duplicating leading Pinyin letters or triggering shortcuts, and synced the hidden IME textarea to the active input's caret so the OS candidate window follows the cursor.
+- Simplified remote `kithd` startup: `--allow-remote` now defaults `--listen` to `0.0.0.0:9495`, automatically loads `<KITH_HOME>/tls/cert.pem` and `key.pem` for built-in TLS when explicit paths are omitted, and accepts direct IPv4/IPv6 `Host` headers without listing server IPs in `--allowed-hosts`. Domain names still require `--allowed-hosts` to block DNS rebinding; `--allowed-hosts` also normalizes accidental schemes, ports, or unbracketed IPv6 entries, and rejected `Host` responses include the rejected host name.
+- Reset the client protocol version to 1 as the pre-release baseline.
+- Add local packaging entry points: `just dist` and `just dist-<platform>` build Web assets, native binaries and Desktop/Server packages into `dist/` without GitHub Actions (`packaging/dist.sh`). Packaging writes `dist/SHA256SUMS` and `dist/VERIFY.md`, and `just verify-dist` checks it. Server archives now include `uninstall.sh` / `uninstall.ps1`; `--purge` / `-Purge` also removes the data directory. `install.sh` links `kith` and `kithd` into `~/.local/bin` and updates shell PATH when needed; `install.ps1` adds the install directory to the user PATH.
+- Replace `kith daemon` with `kith service`. `kith service run` starts `kithd` in the foreground; `kith service start` installs and starts the user-level background service with remote and TLS options; `stop`, `restart`, `status` and `uninstall` manage it. Same-origin browser requests no longer need `KITHD_CORS_ORIGINS`, and source runs find the Web assets in `crates/kith-web/www` after `just web-build` without `--web-dir`.
+- Connect to `kithd` over plain HTTP on the local network from Desktop and the browser. Plaintext requires `--allow-remote --allow-insecure-http`, logs a startup warning, and still requires a device token or password. HTTPS or an SSH tunnel remains the safer choice.
 - Start a session without a project, or use the same project in Coding and Office. The CLI accepts `--no-project` for `run` and `chat`. Projectless sessions use global memory only when enabled. This alpha changes the database schema. Use a fresh data directory.
 - Desktop and Web show the Git branch and number of changed files next to the session title. The Changes panel includes edits from the shell and other applications. Sandboxed shell commands can now switch branches, stage files and commit.
 - Hover over a tick on the left of a conversation to preview a question and its reply. Click to jump to the question.
@@ -32,6 +39,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 优化桌面和 Web 端右侧「变更」面板与 Git 差异预览：收紧每行高度（26 px），顶部增加新增 / 修改 / 删除统计栏与刷新按钮，列表按「已暂存」「未暂存」分组；点击变更文件改为打开真正的 Git 差异标签页（新增 `GET /v1/sessions/{id}/git-diff`），支持桌面与 Web 端的差异标记、已暂存/未暂存/未跟踪/已删除文件查看以及合并 / 分栏（Unified / Split）切换。
+- 修复 Web 端中文字体粗细混杂和中文输入法问题：移除早期遗留的 41 KB 中文字体子集，让所有中文统一走浏览器原生系统 CJK 字体；在捕获阶段屏蔽输入法组字期间及 `keyCode === 229` 的 `keydown` 冒泡，解决拼音首字母残留和组字按键串味；在渲染时将隐藏 IME `<textarea>` 同步到当前聚焦输入框的光标坐标，使候选框跟随光标显示。
+- 简化远程 `kithd` 启动：指定 `--allow-remote` 且未传 `--listen` 时默认监听 `0.0.0.0:9495`；未显式指定 `--tls-cert` / `--tls-key` 且未开启明文 HTTP 时，默认读取 `<KITH_HOME>/tls/cert.pem` 和 `key.pem`；非回环远程监听默认放行 IPv4 / IPv6 字面量的 `Host` 请求头，直接通过服务器 IP 访问不再需要 `--allowed-hosts`（域名仍须配置以防 DNS 重绑定）。`--allowed-hosts` 同时兼容误带协议头、端口或未加方括号的 IPv6，拒绝请求时会在错误信息里指明被拒的 `Host`。
+- 预发布基线把客户端协议版本重置为 1。
+- 新增本地打包入口：`just dist` 和 `just dist-<平台>` 不依赖 GitHub Actions，通过 `packaging/dist.sh` 构建 Web 资源、原生程序并生成 Desktop / Server 安装包到 `dist/`。打包后生成 `dist/SHA256SUMS` 和 `dist/VERIFY.md`，可用 `just verify-dist` 校验。Server 压缩包新增 `uninstall.sh` / `uninstall.ps1`，加 `--purge` / `-Purge` 可同时删除数据目录。`install.sh` 会把 `kith`、`kithd` 链接到 `~/.local/bin` 并在需要时更新 shell PATH；`install.ps1` 会把安装目录加入用户 PATH。
+- `kith daemon` 改为 `kith service`：`kith service run` 前台启动 `kithd`；`kith service start` 写入并启动用户级后台服务，支持远程和 TLS 选项；`stop`、`restart`、`status`、`uninstall` 管理该服务。浏览器同源请求不再需要 `KITHD_CORS_ORIGINS`；源码运行执行过 `just web-build` 后会自动找到 `crates/kith-web/www`，不用传 `--web-dir`。
+- 桌面端和浏览器可以经局域网明文 HTTP 连接 `kithd`。监听非回环地址并允许明文时须同时给出 `--allow-remote --allow-insecure-http`，启动时会输出警告，仍需设备令牌或口令。HTTPS 或 SSH 隧道仍然更安全。
 - 现在可以直接新建无项目会话，也可以在 Coding 和 Office 中使用同一个项目。`kith run` 和 `kith chat` 新增 `--no-project`。无项目会话只在全局记忆开启时使用全局记忆。本次修改了数据库表结构，试用时请使用新的数据目录。
 - 桌面和 Web 在会话标题旁显示 Git 分支和未提交的文件数。右侧「变更」也列出通过命令行和其他应用修改的文件。沙箱内的 shell 支持切换分支、暂存和提交。
 - 悬停在对话左侧的短线上可预览提问和回复，点击可跳转到对应提问。

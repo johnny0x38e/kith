@@ -31,6 +31,11 @@ pub(super) enum UiCmd {
     },
     Logout,
     GitStatus(SessionId),
+    GitDiff {
+        id: SessionId,
+        path: String,
+        staged: bool,
+    },
     SetMode {
         id: SessionId,
         mode: kith_protocol::permission::PermissionMode,
@@ -151,6 +156,7 @@ pub(super) enum UiUpdate {
     QuestionResult { id: QuestionId, result: Result<(), String> },
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
+    GitDiff { session: SessionId, path: String, staged: bool, diff: Option<kith_protocol::files::GitDiff> },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
     Project(Project),
@@ -380,6 +386,15 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             wasm_bindgen_futures::spawn_local(async move {
                 let status = client.git_status(&id).await.unwrap_or_default();
                 reply.send(UiUpdate::GitStatus(id, status));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::GitDiff { id, path, staged } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let diff = client.git_diff(&id, &path, staged).await.unwrap_or_default();
+                reply.send(UiUpdate::GitDiff { session: id, path, staged, diff });
             });
             CmdEffect::Stay
         }

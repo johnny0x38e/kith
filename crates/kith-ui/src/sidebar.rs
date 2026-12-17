@@ -143,11 +143,13 @@ impl SidebarItem for SidebarBlocks {
     }
 }
 
+type SectionSuffix = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
+
 /// Sidebar section with a compact header so New session sits closer to Projects.
 #[derive(Clone)]
 struct SidebarSectionGroup {
     label: SharedString,
-    suffix: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
+    suffix: Option<SectionSuffix>,
     collapsed: bool,
     blocks: SidebarBlocks,
 }

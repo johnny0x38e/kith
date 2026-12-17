@@ -1,5 +1,5 @@
 use super::app::AppView;
-use super::i18n::t;
+use super::i18n::{t, t_args};
 use super::tabs::TabKind;
 use crate::theme::{KithTextStyle as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
@@ -10,7 +10,66 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_protocol::files::GitChange;
 use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GitSummary {
+    added: usize,
+    modified: usize,
+    deleted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitRow {
+    Header { staged: bool, count: usize },
+    File { file_index: usize, path: String, code: char, staged: bool },
+}
+
+fn partition_git_changes(changes: &[GitChange]) -> (GitSummary, Vec<GitRow>) {
+    let mut summary = GitSummary { added: 0, modified: 0, deleted: 0 };
+    let mut staged_files = Vec::new();
+    let mut unstaged_files = Vec::new();
+
+    for change in changes {
+        let mut chars = change.status.chars();
+        let x = chars.next().unwrap_or('.');
+        let y = chars.next().unwrap_or('.');
+
+        if x == 'A' || change.status == "??" {
+            summary.added += 1;
+        } else if x == 'D' || y == 'D' {
+            summary.deleted += 1;
+        } else {
+            summary.modified += 1;
+        }
+
+        if x != '.' && x != '?' {
+            staged_files.push((change.path.clone(), x));
+        }
+        if y != '.' {
+            unstaged_files.push((change.path.clone(), y));
+        }
+    }
+
+    let mut rows = Vec::with_capacity(staged_files.len() + unstaged_files.len() + 2);
+    let mut file_index = 0usize;
+    if !staged_files.is_empty() {
+        rows.push(GitRow::Header { staged: true, count: staged_files.len() });
+        for (path, code) in staged_files {
+            rows.push(GitRow::File { file_index, path, code, staged: true });
+            file_index += 1;
+        }
+    }
+    if !unstaged_files.is_empty() {
+        rows.push(GitRow::Header { staged: false, count: unstaged_files.len() });
+        for (path, code) in unstaged_files {
+            rows.push(GitRow::File { file_index, path, code, staged: false });
+            file_index += 1;
+        }
+    }
+    (summary, rows)
+}
 
 /// Right-click menu on a file row: reference it in the composer, or open it outside Kith.
 fn file_menu(menu: PopupMenu, view: &WeakEntity<AppView>, rel_path: &str, remote: bool) -> PopupMenu {
@@ -60,9 +119,10 @@ impl AppView {
         let theme = cx.theme().clone();
         let tab = self.drawer_tab;
         let content = if tab == CHANGES
-            && let Some(status) = &self.git_status
+            && let Some(status) = self.git_status.as_ref()
         {
-            self.git_changes(status.changes.len(), cx)
+            let changes = status.changes.clone();
+            self.git_changes(&changes, cx)
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
@@ -85,71 +145,190 @@ impl AppView {
             .child(content)
     }
 
-    fn git_changes(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        if count == 0 {
-            div()
-                .p_3()
-                .text_ui()
-                .text_color(cx.theme().muted_foreground)
-                .child(t("drawer-git-clean"))
-                .into_any_element()
-        } else {
-            uniform_list(
-                "git-changes",
-                count,
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    let Some(status) = &this.git_status else { return Vec::new() };
-                    let theme = cx.theme().clone();
-                    range
-                        .filter_map(|index| {
-                            let change = status.changes.get(index)?;
-                            let path = change.path.clone();
-                            let color = if change.status.contains(['D', 'U']) {
-                                theme.danger_foreground
-                            } else if change.status.contains(['A', '?']) {
-                                theme.success_foreground
-                            } else {
-                                theme.primary
-                            };
+    fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (summary, rows) = partition_git_changes(changes);
+        if rows.is_empty() {
+            return h_flex()
+                .w_full()
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_2))
+                .items_center()
+                .justify_between()
+                .child(div().text_ui().text_color(theme.muted_foreground).child(t("drawer-git-clean")))
+                .child(
+                    Button::new("git-changes-refresh")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(t("drawer-git-refresh"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_git();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        }
+        let row_count = rows.len();
+        let summary_bar = h_flex()
+            .id("git-changes-summary")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_3))
+            .pb(px(tokens::SPACE_1_5))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(if summary.added > 0 { theme.success_foreground } else { theme.muted_foreground })
+                    .child(t_args("drawer-git-stat-added", &[("count", summary.added.to_string())])),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(if summary.modified > 0 { theme.warning_foreground } else { theme.muted_foreground })
+                    .child(t_args("drawer-git-stat-modified", &[("count", summary.modified.to_string())])),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(if summary.deleted > 0 { theme.danger_foreground } else { theme.muted_foreground })
+                    .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.to_string())])),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("git-changes-refresh")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(t("drawer-git-refresh"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_git();
+                        cx.notify();
+                    })),
+            );
+
+        let list = uniform_list(
+            "git-changes",
+            row_count,
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                let theme = cx.theme().clone();
+                let active_git = match this.current_tabs().and_then(|tabs| tabs.active_tab()) {
+                    Some(TabKind::GitDiff { rel_path, staged }) => Some((rel_path.as_str(), *staged)),
+                    _ => None,
+                };
+                let remote = this.file_tree.remote;
+                let menu_view = cx.entity().downgrade();
+                range
+                    .filter_map(|index| match rows.get(index)? {
+                        GitRow::Header { staged, count } => {
+                            let label = if *staged { t("drawer-git-staged") } else { t("drawer-git-unstaged") };
                             Some(
                                 h_flex()
-                                    .id(("git-file", index))
+                                    .id(("git-group", usize::from(*staged)))
                                     .test_support()
                                     .w_full()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .p_2()
-                                    .rounded(px(tokens::RADIUS_MD))
+                                    .h(px(tokens::GIT_ROW_HEIGHT))
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_1_5))
+                                    .px(px(tokens::SPACE_1_5))
                                     .child(
                                         div()
-                                            .flex_none()
-                                            .w(px(24.))
                                             .text_ui_small()
-                                            .text_color(color)
-                                            .child(change.status.clone()),
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.muted_foreground)
+                                            .child(label),
                                     )
-                                    .child(div().flex_1().min_w_0().truncate().text_ui().child(path.clone()))
-                                    .when(
-                                        !cfg!(target_family = "wasm")
-                                            && !change.status.ends_with('D')
-                                            && change.status != "D.",
-                                        |row| {
-                                            row.cursor_pointer().hover(|style| style.bg(theme.sidebar_accent)).on_click(
-                                                cx.listener(move |this, _, _, cx| this.open_file_tab(&path, cx)),
-                                            )
-                                        },
+                                    .child(
+                                        div()
+                                            .text_caption()
+                                            .text_color(theme.muted_foreground)
+                                            .child(count.to_string()),
                                     )
                                     .into_any_element(),
                             )
-                        })
-                        .collect()
-                }),
-            )
-            .flex_1()
-            .min_h_0()
-            .px(px(tokens::SPACE_3))
-            .into_any_element()
-        }
+                        }
+                        GitRow::File { file_index, path, code, staged } => {
+                            let color = match code {
+                                'D' | 'U' => theme.danger_foreground,
+                                'A' | '?' => theme.success_foreground,
+                                _ => theme.warning_foreground,
+                            };
+                            let selected = active_git == Some((path.as_str(), *staged));
+                            let click_path = path.clone();
+                            let staged_flag = *staged;
+                            let (dir, name) = match path.rsplit_once('/') {
+                                Some((dir, name)) => (Some(dir.to_owned()), name.to_owned()),
+                                None => (None, path.clone()),
+                            };
+                            let mut row = h_flex()
+                                .id(("git-file", *file_index))
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .h(px(tokens::GIT_ROW_HEIGHT))
+                                .items_center()
+                                .gap(px(tokens::SPACE_1_5))
+                                .px(px(tokens::SPACE_1_5))
+                                .rounded(px(tokens::RADIUS_SM))
+                                .cursor_pointer()
+                                .when(selected, |row| row.bg(theme.sidebar_accent))
+                                .hover(|style| style.bg(theme.sidebar_accent))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_git_diff_tab(&click_path, staged_flag, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(tokens::GIT_STATUS_WIDTH))
+                                        .text_ui_small()
+                                        .text_color(color)
+                                        .child(code.to_string()),
+                                )
+                                .child(div().min_w_0().truncate().text_ui_small().child(name));
+                            if let Some(dir) = dir {
+                                row = row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_caption()
+                                        .text_color(theme.muted_foreground)
+                                        .child(dir),
+                                );
+                            }
+                            if *code == 'D' {
+                                Some(row.into_any_element())
+                            } else {
+                                let menu_view = menu_view.clone();
+                                let menu_path = path.clone();
+                                Some(
+                                    div()
+                                        .id(("git-file-menu", *file_index))
+                                        .child(row)
+                                        .context_menu(move |menu, _, _| file_menu(menu, &menu_view, &menu_path, remote))
+                                        .into_any_element(),
+                                )
+                            }
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .px(px(tokens::SPACE_2))
+        .pt(px(tokens::SPACE_1));
+
+        v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(list).into_any_element()
     }
 
     pub(super) fn task_detail(&self, kind: &TabKind) -> Option<(&str, &'static str, Option<&str>)> {
@@ -631,6 +810,32 @@ mod tests {
     }
 
     #[test]
+    fn partition_git_changes_groups_staged_unstaged_and_counts_stats() {
+        use kith_protocol::files::GitChange;
+
+        let changes = vec![
+            GitChange { path: "added.rs".into(), status: "A.".into() },
+            GitChange { path: "both.rs".into(), status: "MM".into() },
+            GitChange { path: "gone.rs".into(), status: ".D".into() },
+            GitChange { path: "untracked.md".into(), status: "??".into() },
+        ];
+        let (summary, rows) = super::partition_git_changes(&changes);
+        assert_eq!(summary, super::GitSummary { added: 2, modified: 1, deleted: 1 });
+        assert_eq!(
+            rows,
+            vec![
+                super::GitRow::Header { staged: true, count: 2 },
+                super::GitRow::File { file_index: 0, path: "added.rs".into(), code: 'A', staged: true },
+                super::GitRow::File { file_index: 1, path: "both.rs".into(), code: 'M', staged: true },
+                super::GitRow::Header { staged: false, count: 3 },
+                super::GitRow::File { file_index: 2, path: "both.rs".into(), code: 'M', staged: false },
+                super::GitRow::File { file_index: 3, path: "gone.rs".into(), code: 'D', staged: false },
+                super::GitRow::File { file_index: 4, path: "untracked.md".into(), code: '?', staged: false },
+            ]
+        );
+    }
+
+    #[test]
     fn drawer_tab_order_puts_changes_first_files_second_and_artifacts_last() {
         assert_eq!(
             (super::CHANGES, super::DRAWER_TAB_FILES, super::TASKS, super::TERMINAL, super::ARTIFACTS),
@@ -685,10 +890,41 @@ mod tests {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), Some(git)),window,cx);
             });
             window.render_frame(cx);
+            assert!(window.try_find("git-changes-summary").is_some());
+            assert!(window.try_find(("git-group", 0usize)).is_some());
             assert!(window.try_find(("git-file",0usize)).is_some());
             assert!(window.try_find(("panel-file",1usize)).is_none());
             window.click(("git-file",0usize),cx);
-            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::File{rel_path}) if rel_path=="report.md"));
+            assert!(matches!(
+                app.read(cx).current_tabs().unwrap().active_tab(),
+                Some(TabKind::GitDiff { rel_path, staged: false }) if rel_path == "report.md"
+            ));
+            use kith_protocol::files::GitDiff;
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::GitDiff {
+                        session: SessionId::new("s1"),
+                        path: "report.md".into(),
+                        staged: false,
+                        diff: Some(GitDiff {
+                            path: "report.md".into(),
+                            staged: false,
+                            patch: "diff --git a/report.md b/report.md\nnew file mode 100644\n--- /dev/null\n+++ b/report.md\n@@ -0,0 +1,1 @@\n+result\n".into(),
+                            additions: 1,
+                            deletions: 0,
+                            binary: false,
+                        }),
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("tab-diff-unified").is_some());
+            assert!(window.try_find("tab-diff-split").is_some());
+            window.click("tab-diff-split", cx);
+            assert_eq!(app.read(cx).diff_mode, gpui_kit::component::diff::DiffMode::Split);
             app.update(cx, |view,cx| {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), None),window,cx);
             });

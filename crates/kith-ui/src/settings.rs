@@ -861,14 +861,13 @@ impl AppView {
 
     fn permission_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
-        let default_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)> =
-            Rc::new(move |mode, _, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.owner_config.permissions.mode = mode;
-                    this.save_owner_config(false, cx);
-                    cx.notify();
-                });
+        let default_select: super::chat::PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.owner_config.permissions.mode = mode;
+                this.save_owner_config(false, cx);
+                cx.notify();
             });
+        });
         let beast = self.owner_config.permissions.mode == PermissionMode::Beast;
         let networks = vec![
             choice(
@@ -1694,7 +1693,7 @@ pub(super) fn settings_choice_button(
 fn settings_mode_row(
     theme: &Theme,
     current: PermissionMode,
-    on_select: Rc<dyn Fn(PermissionMode, &ClickEvent, &mut Window, &mut App)>,
+    on_select: super::chat::PermissionModeSelectHandler,
 ) -> AnyElement {
     let label = h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-default-mode")).child(
         h_flex()

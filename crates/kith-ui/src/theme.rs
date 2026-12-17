@@ -430,7 +430,7 @@ pub fn init(cx: &mut App) {
     install_theme(cx);
 }
 
-/// Register the fonts both clients ship. Web keeps its CJK subset registration separate.
+/// Register the fonts both clients ship. Web renders CJK glyphs uniformly via Canvas fallback.
 pub fn register_fonts(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!("../assets/fonts/InterVariable.ttf")),

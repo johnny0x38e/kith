@@ -12,6 +12,11 @@
         "args": ["fmt"]
     },
     {
+        "label": "just fmt-check",
+        "command": "just",
+        "args": ["fmt-check"]
+    },
+    {
         "label": "just lint",
         "command": "just",
         "args": ["lint"]
@@ -44,10 +49,99 @@
         "allow_concurrent_runs": false
     },
     {
+        "label": "just service run",
+        "command": "just",
+        "args": ["service", "run"],
+        "use_new_terminal": true,
+        "allow_concurrent_runs": false
+    },
+    {
+        "label": "just service start",
+        "command": "just",
+        "args": ["service", "start"]
+    },
+    {
+        "label": "just service stop",
+        "command": "just",
+        "args": ["service", "stop"]
+    },
+    {
+        "label": "just service restart",
+        "command": "just",
+        "args": ["service", "restart"]
+    },
+    {
+        "label": "just service status",
+        "command": "just",
+        "args": ["service", "status"]
+    },
+    {
+        "label": "just service uninstall",
+        "command": "just",
+        "args": ["service", "uninstall"]
+    },
+    {
         "label": "just desktop",
         "command": "just",
         "args": ["desktop"],
         "use_new_terminal": true,
         "allow_concurrent_runs": false
+    },
+    {
+        "label": "just web-build",
+        "command": "just",
+        "args": ["web-build"]
+    },
+    {
+        "label": "just web-spike-build",
+        "command": "just",
+        "args": ["web-spike-build"]
+    },
+    {
+        "label": "just web-dev",
+        "command": "just",
+        "args": ["web-dev"],
+        "use_new_terminal": true,
+        "allow_concurrent_runs": false
+    },
+    {
+        "label": "just web-icons",
+        "command": "just",
+        "args": ["web-icons"]
+    },
+    {
+        "label": "just dist",
+        "command": "just",
+        "args": ["dist"]
+    },
+    {
+        "label": "just dist-macos-arm64",
+        "command": "just",
+        "args": ["dist-macos-arm64"]
+    },
+    {
+        "label": "just dist-macos-x86_64",
+        "command": "just",
+        "args": ["dist-macos-x86_64"]
+    },
+    {
+        "label": "just dist-linux-x86_64",
+        "command": "just",
+        "args": ["dist-linux-x86_64"]
+    },
+    {
+        "label": "just dist-windows-x86_64",
+        "command": "just",
+        "args": ["dist-windows-x86_64"]
+    },
+    {
+        "label": "just verify-dist",
+        "command": "just",
+        "args": ["verify-dist"]
+    },
+    {
+        "label": "just xtask catalog sync",
+        "command": "just",
+        "args": ["xtask", "catalog", "sync"]
     }
 ]

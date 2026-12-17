@@ -1,7 +1,7 @@
-use super::app::AppView;
+use super::app::{AppView, CachedGitDiff, CachedToolDiff};
 use super::i18n::t;
 use super::tabs::{SessionTabs, TabKind, preview_language};
-use crate::theme::{KithTextStyle as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
@@ -78,6 +78,12 @@ impl AppView {
         self.open_content(TabKind::Diff { tool: tool.clone(), path }, cx);
     }
 
+    /// Open (or jump to) the Git diff tab for a staged or unstaged file in the session repo.
+    pub(super) fn open_git_diff_tab(&mut self, rel_path: &str, staged: bool, cx: &mut Context<Self>) {
+        self.open_content(TabKind::GitDiff { rel_path: rel_path.to_owned(), staged }, cx);
+        self.request_git_diff(rel_path, staged);
+    }
+
     /// Open (or jump to) a read-only preview of `rel_path` under the session's working directory.
     pub(super) fn open_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         self.open_content(TabKind::File { rel_path: rel_path.to_owned() }, cx);
@@ -88,6 +94,12 @@ impl AppView {
             tabs.select(index);
         }
         self.reveal_tab();
+        if let Some(TabKind::GitDiff { rel_path, staged }) =
+            self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned()
+            && !self.git_diffs.contains_key(&(rel_path.clone(), staged))
+        {
+            self.request_git_diff(&rel_path, staged);
+        }
         #[cfg(feature = "gpui")]
         self.refresh_preview();
         cx.notify();
@@ -177,73 +189,25 @@ impl AppView {
                     )
                     .into_any_element()
             }
-            TabKind::Diff { tool, .. } => {
+            TabKind::Diff { tool, path } => {
                 let Some(diff) = self.tool_diff(tool, cx) else {
                     return unavailable(cx);
                 };
-                let mode = diff.state.read(cx).mode();
-                let unified = diff.state.clone();
-                let split = diff.state.clone();
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .p(px(tokens::SPACE_3))
-                    .gap(px(tokens::SPACE_2))
-                    .child(
-                        h_flex()
-                            .gap(px(tokens::SPACE_2))
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_ui_small()
-                                    .text_color(theme.success_foreground)
-                                    .child(format!("+{}", diff.additions)),
-                            )
-                            .child(
-                                div()
-                                    .text_ui_small()
-                                    .text_color(theme.danger_foreground)
-                                    .child(format!("-{}", diff.deletions)),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("tab-diff-unified")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(mode == DiffMode::Unified)
-                                    .label(t("diff-mode-unified"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("tab-diff-split")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(mode == DiffMode::Split)
-                                    .label(t("diff-mode-split"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .rounded(px(tokens::RADIUS_LG))
-                            .border_1()
-                            .border_color(theme.border)
-                            .overflow_hidden()
-                            .child(
-                                styled_diff(&diff.state, self.owner_config.display.diff_changes)
-                                    .soft_wrap(true)
-                                    .size_full(),
-                            ),
-                    )
-                    .into_any_element()
+                self.render_diff_pane(path, None, &diff, cx)
+            }
+            TabKind::GitDiff { rel_path, staged } => {
+                let key = (rel_path.clone(), *staged);
+                match self.git_diffs.get(&key).cloned() {
+                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, Some(*staged), &diff, cx),
+                    Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
+                    Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
+                    Some(CachedGitDiff::Empty) => diff_status_message("diff-empty", cx),
+                    Some(CachedGitDiff::Unavailable) => unavailable(cx),
+                    None => {
+                        self.request_git_diff(rel_path, *staged);
+                        diff_status_message("diff-loading", cx)
+                    }
+                }
             }
             TabKind::File { rel_path } => {
                 let Some(state) = self.file_preview(rel_path, window, cx) else {
@@ -302,13 +266,108 @@ impl AppView {
         self.file_previews.insert(key, state.clone());
         Some(state)
     }
+    fn render_diff_pane(
+        &self,
+        path: &str,
+        staged: Option<bool>,
+        diff: &CachedToolDiff,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let mode = diff.state.read(cx).mode();
+        let unified = diff.state.clone();
+        let split = diff.state.clone();
+        let mut header = h_flex().w_full().min_w_0().gap(px(tokens::SPACE_2)).items_center();
+        if let Some(staged) = staged {
+            let badge_key = if staged { "drawer-git-staged" } else { "drawer-git-unstaged" };
+            let badge_color = if staged { theme.success_foreground } else { theme.warning_foreground };
+            header = header.child(
+                div()
+                    .flex_none()
+                    .px(px(tokens::SPACE_1_5))
+                    .py(px(1.))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .bg(kit.layer_01)
+                    .text_caption()
+                    .text_color(badge_color)
+                    .child(t(badge_key)),
+            );
+        }
+        header = header
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ui_small()
+                    .text_color(theme.muted_foreground)
+                    .child(path.to_owned()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(theme.success_foreground)
+                    .child(format!("+{}", diff.additions)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(theme.danger_foreground)
+                    .child(format!("-{}", diff.deletions)),
+            )
+            .child(
+                Button::new("tab-diff-unified")
+                    .ghost()
+                    .xsmall()
+                    .selected(mode == DiffMode::Unified)
+                    .label(t("diff-mode-unified"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.diff_mode = DiffMode::Unified;
+                        unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("tab-diff-split")
+                    .ghost()
+                    .xsmall()
+                    .selected(mode == DiffMode::Split)
+                    .label(t("diff-mode-split"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.diff_mode = DiffMode::Split;
+                        split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                        cx.notify();
+                    })),
+            );
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .p(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_2))
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded(px(tokens::RADIUS_LG))
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .child(
+                        styled_diff(&diff.state, self.owner_config.display.diff_changes).soft_wrap(true).size_full(),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 fn unavailable(cx: &mut Context<AppView>) -> AnyElement {
-    div()
-        .p(px(tokens::SPACE_4))
-        .text_ui()
-        .text_color(cx.theme().muted_foreground)
-        .child(t("files-preview-unavailable"))
-        .into_any_element()
+    diff_status_message("files-preview-unavailable", cx)
+}
+
+fn diff_status_message(key: &str, cx: &mut Context<AppView>) -> AnyElement {
+    div().p(px(tokens::SPACE_4)).text_ui().text_color(cx.theme().muted_foreground).child(t(key)).into_any_element()
 }

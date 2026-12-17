@@ -19,6 +19,9 @@
                 width: 100%;
                 height: 100%;
             }
+            body > textarea {
+                pointer-events: none;
+            }
             #login {
                 display: grid;
                 place-content: center;
@@ -112,6 +115,47 @@
             setMode("token");
 
             const spike = new URLSearchParams(location.search).has("spike");
+            // Keep IME composition keystrokes (including the leading keydown with keyCode 229
+            // before compositionstart) on the hidden textarea so gpui-pre-web does not insert
+            // literal first letters or fire shortcuts mid-composition.
+            let imeComposing = false;
+            let imeEndAt = 0;
+            document.addEventListener(
+                "compositionstart",
+                (event) => {
+                    if (event.target instanceof HTMLTextAreaElement) {
+                        imeComposing = true;
+                    }
+                },
+                true,
+            );
+            document.addEventListener(
+                "compositionend",
+                (event) => {
+                    if (event.target instanceof HTMLTextAreaElement) {
+                        imeComposing = false;
+                        imeEndAt = performance.now();
+                    }
+                },
+                true,
+            );
+            window.addEventListener("blur", () => {
+                imeComposing = false;
+            });
+            document.addEventListener(
+                "keydown",
+                (event) => {
+                    if (!(event.target instanceof HTMLTextAreaElement)) return;
+                    const isImeKey =
+                        event.isComposing || imeComposing || event.keyCode === 229 || event.key === "Process";
+                    const postCompositionEnter = event.key === "Enter" && performance.now() - imeEndAt < 50;
+                    if (isImeKey || postCompositionEnter) {
+                        event.stopPropagation();
+                    }
+                },
+                true,
+            );
+
             const ready = init();
             ready.catch(() => {});
             async function start() {

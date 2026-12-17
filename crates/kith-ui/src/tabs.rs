@@ -12,6 +12,11 @@ pub(super) enum TabKind {
         tool: ToolCallId,
         path: String,
     },
+    /// The Git diff of one staged or unstaged file in the session's repository.
+    GitDiff {
+        rel_path: String,
+        staged: bool,
+    },
     /// Read-only preview of a file, by path relative to the session's working directory.
     File {
         rel_path: String,
@@ -28,14 +33,14 @@ impl TabKind {
     pub(super) fn title(&self) -> String {
         let path = match self {
             Self::Diff { path, .. } => path,
-            Self::File { rel_path } | Self::Artifact { rel_path } => rel_path,
+            Self::GitDiff { rel_path, .. } | Self::File { rel_path } | Self::Artifact { rel_path } => rel_path,
             Self::Task(id) => return id.as_str().to_owned(),
             Self::Todo(id) => return id.clone(),
             Self::Terminal => return String::new(),
         };
         let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path);
         match self {
-            Self::Diff { .. } => format!("Δ {name}"),
+            Self::Diff { .. } | Self::GitDiff { .. } => format!("Δ {name}"),
             _ => name.to_owned(),
         }
     }
