@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Desktop and Web show the Git branch and number of changed files next to the session title. The Changes panel includes edits from the shell and other applications. Sandboxed shell commands can now switch branches, stage files and commit.
 - Hover over a tick on the left of a conversation to preview a question and its reply. Click to jump to the question.
 - Messages sent during a turn now steer it by default. Choose Queue or Send now in Settings → General. Edit, withdraw, switch delivery mode or send pending messages immediately above the composer.
 - Fixed duplicate user messages during a turn and after reconnecting.
@@ -30,6 +31,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 桌面和 Web 在会话标题旁显示 Git 分支和未提交的文件数。右侧「变更」也列出通过命令行和其他应用修改的文件。沙箱内的 shell 支持切换分支、暂存和提交。
 - 悬停在对话左侧的短线上可预览提问和回复，点击可跳转到对应提问。
 - 模型工作时发送的消息默认在下一步引导当前回合，可在「设置 → 通用」改为排队或立即发送。输入框上方的待处理消息可编辑、撤回、切换类型或立即发送。
 - 修复了运行中发消息和断线重连后用户消息重复显示的问题。

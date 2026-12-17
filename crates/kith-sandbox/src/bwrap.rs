@@ -95,7 +95,7 @@ mod tests {
             cwd: PathBuf::from("/work/proj"),
             project_root: PathBuf::from("/work/proj"),
             writable_roots: vec![PathBuf::from("/work/proj")],
-            read_only_subpaths: vec![PathBuf::from("/work/proj/.git")],
+            read_only_subpaths: Vec::new(),
             mask_paths: vec![PathBuf::from("/home/user/.ssh")],
             network_restricted: true,
         }
@@ -106,12 +106,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("proj");
         let git = project.join(".git");
-        std::fs::create_dir_all(&git).unwrap();
+        std::fs::create_dir_all(git.join("hooks")).unwrap();
+        std::fs::write(git.join("config"), "").unwrap();
         let mut policy = policy();
         policy.cwd = project.clone();
         policy.project_root = project.clone();
         policy.writable_roots = vec![project.clone()];
-        policy.read_only_subpaths = vec![git.clone()];
+        policy.read_only_subpaths = crate::policy::read_only_subpaths(&project);
         let args = bwrap_command(Path::new("/usr/bin/bwrap"), Path::new("/usr/bin/kithd"), &policy);
         let text: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(text[0], "/usr/bin/bwrap");
@@ -120,7 +121,10 @@ mod tests {
         let project_text = project.display().to_string();
         assert!(text.windows(3).any(|triple| triple[0] == "--bind" && triple[1] == project_text));
         let git_text = git.display().to_string();
-        assert!(text.windows(3).any(|triple| triple[0] == "--ro-bind" && triple[1] == git_text));
+        assert!(!text.windows(3).any(|triple| triple[0] == "--ro-bind" && triple[1] == git_text));
+        for protected in [git.join("hooks"), git.join("config")] {
+            assert!(args.windows(3).any(|triple| triple[0] == "--ro-bind" && triple[1] == protected));
+        }
         let policy_json = text.iter().find(|arg| arg.contains("\"stage\"")).expect("inner policy");
         assert!(policy_json.contains("\"inner\""));
         assert!(policy_json.contains("\"landlock\""));

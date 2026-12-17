@@ -30,6 +30,7 @@ pub(super) enum UiCmd {
         id: SessionId,
     },
     Logout,
+    GitStatus(SessionId),
     SetMode {
         id: SessionId,
         mode: kith_protocol::permission::PermissionMode,
@@ -147,6 +148,8 @@ pub(super) enum UiCmd {
 pub(super) enum UiUpdate {
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
+    RefreshGit,
+    GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     Mode(kith_client::SetModeResult),
     Created(SessionId),
     Project(Project),
@@ -365,6 +368,15 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                 Ok(()) | Err(ClientError::Unauthorized) => reload_login(),
                 Err(err) => report_error(out, err),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::GitStatus(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let status = client.git_status(&id).await.unwrap_or_default();
+                reply.send(UiUpdate::GitStatus(id, status));
+            });
             CmdEffect::Stay
         }
         UiCmd::SetMode { id, mode } => {
@@ -916,6 +928,7 @@ async fn follow(
         loop {
             futures::select! {
                 _ = status_tick => {
+                    out.send(UiUpdate::RefreshGit);
                     publish_queue(client, &subscribed, out).await;
                     if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
                         out.send(UiUpdate::Sessions(sessions));

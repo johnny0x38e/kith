@@ -48,6 +48,19 @@ struct ListRulesBody {
 }
 
 impl HttpSseTransport {
+    pub async fn git_status(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
+        let path = format!("/v1/sessions/{session}/git-status");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub fn desktop(endpoint: Endpoint) -> Result<Self, ClientError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

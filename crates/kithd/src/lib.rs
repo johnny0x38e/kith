@@ -2,6 +2,7 @@
 
 pub mod auth;
 mod files;
+mod git;
 pub mod logging;
 mod oauth;
 pub mod plugins;

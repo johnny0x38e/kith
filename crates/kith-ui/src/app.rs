@@ -116,6 +116,8 @@ pub struct AppView {
     pub(super) question: Option<Entity<QuestionForm>>,
     /// Status line above the composer (K-174).
     pub(super) run_status: super::run_status::RunStatus,
+    pub(super) git_status: Option<kith_protocol::files::GitStatus>,
+    git_pending: bool,
     run_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
     pub(super) thinking_open: HashSet<usize>,
@@ -285,6 +287,8 @@ impl AppView {
             approval: None,
             question: None,
             run_status: Default::default(),
+            git_status: None,
+            git_pending: false,
             run_ticker: None,
             thinking_open: HashSet::new(),
             resolved_prompts_open: HashSet::new(),
@@ -577,6 +581,8 @@ impl AppView {
     }
 
     fn reset_transcript(&mut self, cx: &mut Context<Self>) {
+        self.git_status = None;
+        self.git_pending = false;
         self.transcript = Transcript::default();
         self.tool_diffs.clear();
         self.history = Default::default();
@@ -687,6 +693,15 @@ impl AppView {
             let take_focus = self.settings.is_none() && self.session_actions.is_none();
             self.question =
                 Some(cx.new(|cx| QuestionForm::new(question, session, self.cmd_tx.clone(), take_focus, window, cx)));
+        }
+    }
+
+    fn refresh_git(&mut self) {
+        if !self.git_pending
+            && let Some(id) = self.current.clone()
+            && self.file_tree.root().is_some()
+        {
+            self.git_pending = self.cmd_tx.unbounded_send(UiCmd::GitStatus(id)).is_ok();
         }
     }
 
@@ -804,6 +819,20 @@ impl AppView {
                     }
                 }
             },
+            UiUpdate::RefreshGit => {
+                self.refresh_git();
+                return;
+            }
+            UiUpdate::GitStatus(id, status) => {
+                if self.current.as_ref() == Some(&id) {
+                    self.git_pending = false;
+                    if self.git_status != status {
+                        self.git_status = status;
+                        cx.notify();
+                    }
+                }
+                return;
+            }
             UiUpdate::Mode(result) => {
                 if let Some(row) = self.sessions.iter_mut().find(|row| row.id == result.session_id) {
                     row.permission_mode = result.permission_mode;
@@ -1117,6 +1146,7 @@ impl AppView {
                 self.current_usage = snap.usage.clone();
                 self.current_project_usage = snap.project_usage.clone();
                 self.set_file_tree_cwd(snap.cwd.as_deref());
+                self.refresh_git();
                 self.history = Default::default();
                 self.queued.clear();
                 self.queue_editor = None;
@@ -1148,6 +1178,9 @@ impl AppView {
                 }
                 self.transcript.apply_event(&env);
                 self.run_status.apply(&env.event);
+                if matches!(env.event, kith_protocol::event::AgentEvent::TurnFinished { .. }) {
+                    self.refresh_git();
+                }
                 if let kith_protocol::event::AgentEvent::ItemCompleted {
                     item: kith_protocol::event::ItemDone::Message { message, .. },
                     ..

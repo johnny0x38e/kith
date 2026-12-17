@@ -431,6 +431,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/extensions", get(session_extensions))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
+        .route("/v1/sessions/{id}/git-status", get(git_status))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
         .route("/v1/sessions/{id}/work-mode", put(set_session_work_mode))
         .route("/v1/sessions/{id}/context", get(session_context))
@@ -1324,6 +1325,24 @@ async fn reload_plugin(State(state): State<AppState>, Path(id): Path<String>) ->
         .await
         .ok_or_else(|| ApiError::NotFound(format!("plugin `{pid}` not found")))?;
     Ok(Json(summary))
+}
+
+async fn git_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<kith_protocol::files::GitStatus>>, ApiError> {
+    let session = SessionId::new(id);
+    let cwd = state
+        .sessions
+        .store()
+        .call(move |s| {
+            Ok(kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn)
+                .get(&session)?
+                .and_then(|row| row.cwd))
+        })
+        .await?;
+    let Some(cwd) = cwd else { return Ok(Json(None)) };
+    Ok(Json(crate::git::status(std::path::Path::new(&cwd)).await))
 }
 
 #[cfg(test)]

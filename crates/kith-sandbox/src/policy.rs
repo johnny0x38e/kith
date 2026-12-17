@@ -144,7 +144,7 @@ pub fn masks_that_keep_writable(masks: &[PathBuf], writable: &[PathBuf]) -> Vec<
 
 pub fn read_only_subpaths(project_root: &Path) -> Vec<PathBuf> {
     let git = project_root.join(".git");
-    if git.is_dir() { vec![git] } else { Vec::new() }
+    vec![git.join("hooks"), git.join("config")]
 }
 
 fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {

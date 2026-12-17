@@ -152,3 +152,27 @@ fn restricted_token_blocks_writes_outside_the_project() {
 fn shell_quote(path: &std::path::Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn git_status_seatbelt_allows_commits_but_protects_config_and_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    assert!(Command::new("git").current_dir(&root).arg("init").status().unwrap().success());
+    let mut runtime = kith_sandbox::SandboxRuntime::off();
+    runtime.enabled = true;
+    runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
+    let script = r#"set -e
+git checkout -b feature
+echo ok > file
+git add file
+git -c user.name=Test -c user.email=test@example.org -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m initial
+if echo bad >> .git/config; then exit 1; fi
+if echo bad > .git/hooks/pre-commit; then exit 1; fi
+"#;
+    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]);
+    assert_eq!(plan.program, runtime.helper.unwrap());
+    let output = Command::new(plan.program).args(plan.args).current_dir(&root).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(root.join(".git/refs/heads/feature").is_file());
+}

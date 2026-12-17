@@ -37,6 +37,7 @@ pub(super) enum UiCmd {
     Interrupt {
         id: SessionId,
     },
+    GitStatus(SessionId),
     SetMode {
         id: SessionId,
         mode: kith_protocol::permission::PermissionMode,
@@ -155,6 +156,8 @@ pub(super) enum UiUpdate {
     Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
+    RefreshGit,
+    GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     Mode(kith_client::SetModeResult),
     Created(SessionId),
     Project(Project),
@@ -394,6 +397,15 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 let result = client.browse(&req).await.map_err(|err| super::i18n::localize_client_error(&err));
                 reply.send(UiUpdate::Browsed(req, tool, result));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::GitStatus(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let status = client.git_status(&id).await.unwrap_or_default();
+                reply.send(UiUpdate::GitStatus(id, status));
             });
             CmdEffect::Stay
         }
@@ -933,6 +945,7 @@ async fn follow(
                     }
                 }
                 _ = status_tick.tick() => {
+                    out.send(UiUpdate::RefreshGit);
                     publish_queue(client, &subscribed, out).await;
                     if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
                         out.send(UiUpdate::Sessions(sessions));

@@ -62,7 +62,7 @@ mod tests {
             cwd: PathBuf::from("/work/proj"),
             project_root: PathBuf::from("/work/proj"),
             writable_roots: vec![PathBuf::from("/work/proj"), PathBuf::from("/tmp")],
-            read_only_subpaths: vec![PathBuf::from("/work/proj/.git")],
+            read_only_subpaths: crate::policy::read_only_subpaths(Path::new("/work/proj")),
             mask_paths: vec![PathBuf::from("/Users/me/.ssh")],
             network_restricted: true,
         };
@@ -71,7 +71,7 @@ mod tests {
         let read_at = text.find("(allow file-read*)").expect("read allow");
         let write_at = text.find("(subpath \"/work/proj\")").expect("project write");
         let deny_ssh = text.find("(deny file-read* file-write*").expect("ssh deny");
-        let deny_git = text.rfind("(deny file-write* (subpath \"/work/proj/.git\")").expect("git deny");
+        let deny_git = text.rfind("(deny file-write* (subpath \"/work/proj/.git/config\")").expect("git deny");
         assert!(read_at < write_at && write_at < deny_ssh && deny_ssh < deny_git);
         assert!(text.contains("(deny network*)"));
         assert!(!text.contains("(allow network*)\n"));

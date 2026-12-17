@@ -42,6 +42,14 @@ fn js_error(error: JsValue) -> ClientError {
 }
 
 impl FetchSse {
+    pub async fn git_status(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
+        let path = format!("/v1/sessions/{session}/git-status");
+        self.json("GET", &path, None).await
+    }
+
     pub fn new(endpoint: Endpoint) -> Self {
         Self { endpoint }
     }

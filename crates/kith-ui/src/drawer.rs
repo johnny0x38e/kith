@@ -59,7 +59,11 @@ impl AppView {
     pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tab = self.drawer_tab;
-        let content = if tab == DRAWER_TAB_FILES {
+        let content = if tab == CHANGES
+            && let Some(status) = &self.git_status
+        {
+            self.git_changes(status.changes.len(), cx)
+        } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
             div()
@@ -79,6 +83,73 @@ impl AppView {
             .child(self.drawer_bar(window, cx))
             .child(div().h(px(tokens::SPACE_2)).flex_none())
             .child(content)
+    }
+
+    fn git_changes(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        if count == 0 {
+            div()
+                .p_3()
+                .text_ui()
+                .text_color(cx.theme().muted_foreground)
+                .child(t("drawer-git-clean"))
+                .into_any_element()
+        } else {
+            uniform_list(
+                "git-changes",
+                count,
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    let Some(status) = &this.git_status else { return Vec::new() };
+                    let theme = cx.theme().clone();
+                    range
+                        .filter_map(|index| {
+                            let change = status.changes.get(index)?;
+                            let path = change.path.clone();
+                            let color = if change.status.contains(['D', 'U']) {
+                                theme.danger_foreground
+                            } else if change.status.contains(['A', '?']) {
+                                theme.success_foreground
+                            } else {
+                                theme.primary
+                            };
+                            Some(
+                                h_flex()
+                                    .id(("git-file", index))
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .p_2()
+                                    .rounded(px(tokens::RADIUS_MD))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(24.))
+                                            .text_ui_small()
+                                            .text_color(color)
+                                            .child(change.status.clone()),
+                                    )
+                                    .child(div().flex_1().min_w_0().truncate().text_ui().child(path.clone()))
+                                    .when(
+                                        !cfg!(target_family = "wasm")
+                                            && !change.status.ends_with('D')
+                                            && change.status != "D.",
+                                        |row| {
+                                            row.cursor_pointer().hover(|style| style.bg(theme.sidebar_accent)).on_click(
+                                                cx.listener(move |this, _, _, cx| this.open_file_tab(&path, cx)),
+                                            )
+                                        },
+                                    )
+                                    .into_any_element(),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .px(px(tokens::SPACE_3))
+            .into_any_element()
+        }
     }
 
     pub(super) fn task_detail(&self, kind: &TabKind) -> Option<(&str, &'static str, Option<&str>)> {
@@ -604,6 +675,25 @@ mod tests {
             assert!(window.try_find(("panel-file",4usize)).is_some());
             window.click(("panel-file",1usize),cx);
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::Diff{..})));
+            use kith_protocol::files::{GitChange, GitStatus};
+            let git = GitStatus {
+                branch: "main".into(), changes: vec![GitChange { path: "report.md".into(), status: "??".into() }],
+            };
+            app.update(cx, |view,cx| {
+                view.apply_update(0, UiUpdate::GitStatus(SessionId::new("other"), Some(git.clone())),window,cx);
+                assert!(view.git_status.is_none());
+                view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), Some(git)),window,cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("git-file",0usize)).is_some());
+            assert!(window.try_find(("panel-file",1usize)).is_none());
+            window.click(("git-file",0usize),cx);
+            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::File{rel_path}) if rel_path=="report.md"));
+            app.update(cx, |view,cx| {
+                view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), None),window,cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("panel-file",1usize)).is_some());
             for tab in [super::TASKS,super::TERMINAL,super::ARTIFACTS] {
                 app.update(cx,|view,cx| {view.drawer_tab=tab;cx.notify();});
                 window.render_frame(cx);

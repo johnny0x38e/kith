@@ -255,6 +255,7 @@ drawer-tab-changes = Changes
 drawer-tab-tasks = Tasks
 drawer-tab-terminal = Terminal
 drawer-tab-artifacts = Artifacts
+drawer-git-clean = No uncommitted changes.
 drawer-changes-empty = No files changed in this session.
 drawer-tasks-empty = No tasks in this session.
 drawer-terminal-empty = The terminal is not available yet.

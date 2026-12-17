@@ -2021,6 +2021,25 @@ async fn remote_diff_uses_content_captured_before_overwrite() {
 }
 
 #[tokio::test]
+async fn git_status_uses_the_authenticated_sessions_worktree() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let repo = env.work.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let (_, session) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"cwd":repo})), None).await;
+    let url = format!("/v1/sessions/{}/git-status", session["id"].as_str().unwrap());
+    assert_eq!(send_json(&app, Method::GET, &url, None, Some(false)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(send_json(&app, Method::GET, &url, None, None).await, (StatusCode::OK, Value::Null));
+    assert!(
+        std::process::Command::new("git").current_dir(&repo).args(["init", "-b", "topic"]).status().unwrap().success()
+    );
+    std::fs::write(repo.join("测试 file"), "new").unwrap();
+    let (status, body) = send_json(&app, Method::GET, &url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"branch":"topic","changes":[{"path":"测试 file","status":"??"}]}));
+}
+
+#[tokio::test]
 async fn desktop_browses_authenticated_server_files_within_session() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();

@@ -249,6 +249,7 @@ drawer-tab-changes = 变更
 drawer-tab-tasks = 任务
 drawer-tab-terminal = 终端
 drawer-tab-artifacts = Artifacts
+drawer-git-clean = 没有未提交的改动。
 drawer-changes-empty = 本次会话尚未修改文件。
 drawer-tasks-empty = 本次会话暂无任务。
 drawer-terminal-empty = 终端功能暂未开放。

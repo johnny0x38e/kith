@@ -23,3 +23,16 @@ pub struct FileEntry {
     pub name: String,
     pub is_dir: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStatus {
+    pub branch: String,
+    pub changes: Vec<GitChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitChange {
+    pub path: String,
+    /// Index and worktree columns from Git's porcelain v2 format.
+    pub status: String,
+}

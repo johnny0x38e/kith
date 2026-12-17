@@ -167,6 +167,27 @@ impl AppView {
         (label, icon)
     }
 
+    fn git_label(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let status = self.git_status.as_ref()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .text_ui_small()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(gpui_kit::assets::IconName::GitBranch).size(px(13.)))
+                .child(div().max_w(px(112.)).truncate().child(status.branch.clone()))
+                .child(
+                    div()
+                        .px_1()
+                        .rounded(px(4.))
+                        .bg(theme.sidebar_accent)
+                        .text_color(theme.foreground)
+                        .child(status.changes.len().to_string()),
+                ),
+        )
+    }
+
     fn session_title_tab(
         &self,
         theme: &Theme,
@@ -178,9 +199,10 @@ impl AppView {
         tab(h_flex().id("session-title"), !visible, theme)
             .test_support()
             .flex_shrink_1()
-            .max_w(px(if has_tabs { 154. } else { 240. }))
+            .max_w(px(if has_tabs { 154. } else { 240. } + if self.git_status.is_some() { 160. } else { 0. }))
             .child(icon)
             .child(div().min_w_0().truncate().child(label))
+            .children(self.git_label(theme))
             .on_click(cx.listener(|this, _, _, cx| this.show_conversation(cx)))
     }
 
@@ -199,6 +221,7 @@ impl AppView {
             .text_color(theme.foreground)
             .child(icon)
             .child(div().min_w_0().truncate().child(label))
+            .children(self.git_label(theme))
     }
 
     fn layout_toggle(&self, cx: &mut Context<Self>) -> Button {
