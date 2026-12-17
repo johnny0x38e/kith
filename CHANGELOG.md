@@ -11,8 +11,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.7] - 2026-12-18
+
 ### English
 
+- Download Desktop for the full app (`.dmg` on macOS, `-setup.exe` on Windows, `.deb` / `.rpm` on Linux) or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. These builds lack publisher signatures and macOS notarization. Pre-release data is not migrated; use a fresh `KITH_HOME` for this release.
 - Fixed existing sessions ignoring changes to the Auto permission classifier model. Changes take effect on the next turn, including switches of the main model when the classifier follows it.
 - Fixed disabling reasoning (`ReasoningEffort::None`) on Command Code `/chat/completions` models (including the Auto permission classifier): Command Code expects `"reasoning_effort": "off"` rather than `"none"`. Configured `chat_quirks` on `ProviderPreset` (`COMMANDCODE`) and added `compatibility.reasoning_effort_none` support on per-model overrides for custom OpenAI-compatible gateways.
 - Enabled `reqwest` `system-proxy` and `socks` support so providers, MCP HTTP servers, `web_search`, and `web_fetch` follow OS system proxies by default (while loopback `kithd` client connections bypass proxies). Fixed `web_search` and `web_fetch` under TUN Fake-IP proxies (`198.18.0.0/15`): `TavilyBackend` connects to its fixed endpoint directly with redirects disabled, and `web_fetch` allows `198.18.0.0/15` resolved from public domain names while still blocking literal `198.18.x.x` IPs and all loopback, private, and metadata targets.
@@ -52,6 +55,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Desktop 提供各平台原生安装包（macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm`），Server 提供适合无图形环境的压缩包。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请换用新的 `KITH_HOME`。
 - 修复已有会话一直用旧模型复核权限的问题。更改 Auto 权限分类器后，下一回合生效。选择「跟随当前会话模型」时，分类器也会随主模型切换。
 - 修复 Command Code `/chat/completions` 模型关闭思考（含 Auto 权限分类器）报 HTTP 400 的问题：在 `ProviderPreset`（`COMMANDCODE`）通过 `chat_quirks` 将 `ReasoningEffort::None` 映射为 `"reasoning_effort": "off"`（OpenAI 保持 `"none"`），并在 `ModelOverride.compatibility` 支持 `reasoning_effort_none` 供自定义网关覆盖。
 - 为 `reqwest` 启用 `system-proxy` 与 `socks`，模型 provider、MCP HTTP、`web_search` 和 `web_fetch` 默认跟随系统代理（连本机环回 `kithd` 除外）。修复 TUN Fake-IP 代理（`198.18.0.0/15`）下 `web_search` 与 `web_fetch` 被拦截的问题：`TavilyBackend` 直接请求固定搜索端点（保留禁重定向与 2 MiB 上限），`web_fetch` 放行公网域名解析出的 `198.18.0.0/15` 地址，同时继续拦截直接 IP 字面量及环回/私网/云元数据地址。

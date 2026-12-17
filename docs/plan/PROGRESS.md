@@ -8,7 +8,7 @@
 **在哪里**
 
 - 方向（2026-12-09 定，不再改变）和里程碑见 [ROADMAP](ROADMAP.md)，任务数和状态见 [TASKS](TASKS.md) 的统计表，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M0–M3.5 已完成（M3 剩 K-061、K-070），M4 进行中。
-- 最新预发布版是 [v0.1.0-alpha.6](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.6)。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
+- 最新预发布版是 [v0.1.0-alpha.7](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.7)（网络搜索、系统代理与 TUN Fake-IP、Command Code 关闭思考参数、长思考停止修复、todo 恢复与 Auto 分类器按回合选模型）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`（中英都写）；预发布数据约定见 [AGENTS.md](../../AGENTS.md) §3。
 
 **下一步**（顺序见 [TASKS 的执行顺序](TASKS.md#任务统计与执行顺序)）
 
@@ -20,6 +20,11 @@
 ---
 
 ## 2026-12-18
+
+### 发布 v0.1.0-alpha.7
+
+- 版本 0.1.0-alpha.7；`CHANGELOG.md` 把 `## [Unreleased]` 的内容移入 `## [v0.1.0-alpha.7] - 2026-12-18`，并写入各平台 Desktop 与 Server 安装包说明。
+- 包含 `web_search`（K-178）、系统代理与 TUN Fake-IP 兼容、Command Code 关闭思考参数映射、长思考 `max_tokens` 停止修复、todo 清单恢复与 Auto 分类器可见性，以及 Auto 权限分类器按回合选模型（K-215）。
 
 ### K-215 Auto 权限分类器按回合选择模型
 
