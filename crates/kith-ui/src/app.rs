@@ -152,6 +152,30 @@ pub struct AppView {
     _subscriptions: Vec<Subscription>,
 }
 
+// Global shortcuts outlive a closed window. Keep only a weak reference to the current view.
+struct ShortcutTarget {
+    handle: AnyWindowHandle,
+    view: WeakEntity<AppView>,
+}
+
+impl Global for ShortcutTarget {}
+
+impl ShortcutTarget {
+    fn dispatch(cx: &mut App, run: fn(&mut AppView, &mut Window, &mut Context<AppView>)) {
+        let target = cx.global::<Self>();
+        let handle = target.handle;
+        if cx.active_window() != Some(handle) {
+            return;
+        }
+        let view = target.view.clone();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |this, cx| run(this, window, cx));
+            });
+        });
+    }
+}
+
 impl AppView {
     pub(super) fn new(link: live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::init_view(link, true, window, cx)
@@ -172,29 +196,17 @@ impl AppView {
             InputEvent::Focus | InputEvent::Blur => this.sync_composer_placeholder(window, cx),
             _ => {}
         });
-        let handle = window.window_handle();
-        let view = cx.weak_entity();
-        let drawer_view = view.clone();
         if first {
-            App::on_action(cx, move |_: &super::palette::OpenPalette, cx| {
-                if cx.active_window() == Some(handle) {
-                    let view = view.clone();
-                    cx.defer(move |cx| {
-                        let _ = handle
-                            .update(cx, |_, window, cx| view.update(cx, |view, cx| view.open_palette(window, cx)));
-                    });
-                }
-            });
-            App::on_action(cx, move |_: &super::palette::ToggleDrawer, cx| {
-                if cx.active_window() == Some(handle) {
-                    let view = drawer_view.clone();
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| view.toggle_drawer(cx));
-                        });
-                    });
-                }
-            });
+            if !cx.has_global::<ShortcutTarget>() {
+                App::on_action(cx, |_: &super::palette::OpenPalette, cx| {
+                    ShortcutTarget::dispatch(cx, Self::open_palette);
+                });
+                App::on_action(cx, |_: &super::palette::ToggleDrawer, cx| {
+                    ShortcutTarget::dispatch(cx, |this, _, cx| this.toggle_drawer(cx));
+                });
+            }
+            let view = cx.weak_entity();
+            cx.set_global(ShortcutTarget { handle: window.window_handle(), view });
         }
         let theme_env = super::theme_env_override();
         super::app_icon::apply(Default::default(), window);
@@ -1393,6 +1405,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         let drawer_open = self.drawer_open;
         let split_preview = self.split_preview();
         let navigation = self.navigation_bar(window, cx);
@@ -1402,6 +1415,10 @@ impl Render for AppView {
             .id("app-root")
             .relative()
             .size_full()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .bg(theme.background)
             .text_sm()
             .text_color(theme.foreground)
@@ -1414,41 +1431,58 @@ impl Render for AppView {
                         cx.notify();
                     }
                 }),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("main-split")
-                        .child(
-                            resizable_panel()
-                                .size(px(tokens::SIDEBAR_WIDTH))
-                                .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
-                                .fixed()
-                                .visible(self.sidebar_open)
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .bg(theme.sidebar)
-                                        .child(navigation)
-                                        .child(div().flex_1().min_h_0().child(self.render_sidebar(cx))),
-                                ),
-                        )
-                        .child(resizable_panel().size_range(px(420.)..px(4000.)).child({
-                            let mut workspace = v_flex().size_full().min_w_0();
-                            if let Some(toolbar) = toolbar {
-                                workspace = workspace.child(toolbar);
-                            }
-                            workspace.child(div().flex_1().min_h_0().min_w_0().child(center))
-                        }))
-                        .child(
-                            resizable_panel()
-                                .size(px(tokens::DRAWER_WIDTH))
-                                .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
-                                .fixed()
-                                .visible(drawer_open)
-                                .child(self.render_drawer(window, cx)),
-                        ),
-                ),
             );
+        #[cfg(feature = "gpui")]
+        if super::chrome::SEPARATE_BAR {
+            root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
+        }
+        root = root.child(
+            div().flex_1().min_h_0().child(
+                h_resizable("main-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(tokens::SIDEBAR_WIDTH))
+                            .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
+                            .fixed()
+                            .visible(self.sidebar_open)
+                            .child(
+                                v_flex()
+                                    .size_full()
+                                    .rounded_bl(radii.bottom_left)
+                                    .bg(theme.sidebar)
+                                    .child(navigation)
+                                    .child(div().flex_1().min_h_0().child(self.render_sidebar(window, cx))),
+                            ),
+                    )
+                    .child(resizable_panel().size_range(px(420.)..px(4000.)).child({
+                        let mut workspace = v_flex().size_full().min_w_0();
+                        if !self.sidebar_open {
+                            workspace = workspace.rounded_bl(radii.bottom_left);
+                        }
+                        if !drawer_open {
+                            workspace = workspace.rounded_br(radii.bottom_right);
+                        }
+                        if super::chrome::SEPARATE_BAR {
+                            workspace = workspace.bg(theme.background);
+                            if self.sidebar_open {
+                                workspace = workspace.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
+                            }
+                        }
+                        if let Some(toolbar) = toolbar {
+                            workspace = workspace.child(toolbar);
+                        }
+                        workspace.child(div().flex_1().min_h_0().min_w_0().child(center))
+                    }))
+                    .child(
+                        resizable_panel()
+                            .size(px(tokens::DRAWER_WIDTH))
+                            .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
+                            .fixed()
+                            .visible(drawer_open)
+                            .child(self.render_drawer(window, cx)),
+                    ),
+            ),
+        );
         if let Some(page) = self.settings.as_ref() {
             root = root.child(self.render_settings_modal(page, window, cx));
         }

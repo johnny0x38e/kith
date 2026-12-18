@@ -6,7 +6,7 @@ usage() {
 Usage: sh uninstall.sh [--purge]
 
 Stops and removes the Kith user service, then deletes this Server installation.
-The data directory (default ~/.kith) is kept unless --purge is passed.
+Both user and application data directories are kept unless --purge is passed.
 EOF
 }
 
@@ -57,29 +57,37 @@ if [ -n "${HOME:-}" ]; then
     done
 fi
 
-if [ -n "${KITH_HOME:-}" ]; then
-    data_dir=$KITH_HOME
-elif [ -n "${HOME:-}" ]; then
-    data_dir=$HOME/.kith
-else
-    data_dir=
+paths=$("$dest/kith" paths)
+user_dir=$(printf '%s\n' "$paths" | sed -n 's/^home: //p')
+data_dir=$(printf '%s\n' "$paths" | sed -n 's/^data: //p')
+
+if [ "$purge" -eq 1 ]; then
+    for dir in "$user_dir" "$data_dir"; do
+        case "$dir" in
+            /*) ;;
+            *) echo "Refusing to purge an invalid directory" >&2; exit 1 ;;
+        esac
+        [ -d "$dir" ] || continue
+        resolved=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+        if [ -L "$dir" ] || [ "$resolved" = / ] || [ "$resolved" = "${HOME:-}" ] ||
+            { [ ! -f "$dir/credentials/token" ] && [ ! -f "$dir/database/kith.db" ] &&
+              [ ! -f "$dir/state/desktop/window.json" ] && [ ! -f "$dir/credentials/remote/desktop.json" ]; }; then
+            echo "Refusing to purge an unrecognized Kith directory: $dir" >&2
+            exit 1
+        fi
+    done
 fi
 
 cd /
 rm -rf "$dest"
 printf 'Removed %s\n' "$dest"
-
 if [ "$purge" -eq 1 ]; then
-    if [ -z "$data_dir" ] || [ "$data_dir" = "/" ] || [ "$data_dir" = "${HOME:-}" ]; then
-        echo "Refusing to remove data directory: $data_dir" >&2
-        exit 1
-    fi
-    if [ -d "$data_dir" ]; then
-        rm -rf "$data_dir"
-        printf 'Removed data directory %s\n' "$data_dir"
-    else
-        printf 'Data directory %s does not exist\n' "$data_dir"
-    fi
+    for dir in "$data_dir" "$user_dir"; do
+        if [ -d "$dir" ]; then
+            rm -rf "$dir"
+            printf 'Removed %s\n' "$dir"
+        fi
+    done
 else
-    printf 'Data directory left in place: %s (pass --purge to remove it)\n' "$data_dir"
+    printf 'Kept user directory %s and application data %s\n' "$user_dir" "$data_dir"
 fi

@@ -9,6 +9,11 @@ use gpui_kit::{App, FontWeight, Hsla, Styled, rems};
 
 // MARK: Layout metrics
 
+pub const WINDOW_BAR_HEIGHT: f32 = 36.;
+pub const WINDOW_SEARCH_HEIGHT: f32 = 26.;
+pub const WINDOW_SEARCH_WIDTH: f32 = 280.;
+pub const WINDOW_RADIUS: f32 = RADIUS_XL;
+pub const WORKSPACE_RADIUS: f32 = RADIUS_XL;
 pub const TAB_HEIGHT: f32 = 30.;
 pub const TITLE_BAR_TOP_PADDING: f32 = 8.;
 pub const TITLE_BAR_HEIGHT: f32 = TAB_HEIGHT + TITLE_BAR_TOP_PADDING * 2.;

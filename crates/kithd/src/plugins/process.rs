@@ -430,7 +430,6 @@ pub(super) fn mcp_tool_result(value: Value) -> Result<ToolOutput, String> {
 pub struct ProcessPlugin {
     manifest: PluginManifest,
     plugin_dir: PathBuf,
-    working_dir: Option<PathBuf>,
     data_home: Option<PathBuf>,
     rpc_timeout: Duration,
     drain_timeout: Duration,
@@ -451,7 +450,6 @@ impl ProcessPlugin {
         Ok(Self {
             manifest,
             plugin_dir: plugin_dir.into(),
-            working_dir: None,
             data_home: None,
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
@@ -471,30 +469,6 @@ impl ProcessPlugin {
         self
     }
 
-    pub(crate) fn from_project_manifest_file(
-        path: &Path,
-        project: &kith_protocol::ids::ProjectId,
-    ) -> Result<Self, PluginError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| PluginError::Manifest(format!("cannot read {}: {e}", path.display())))?;
-        let mut manifest: PluginManifest = toml::from_str(&text)
-            .map_err(|e| PluginError::Manifest(format!("invalid TOML in {}: {e}", path.display())))?;
-        manifest.validate()?;
-        if !matches!(manifest.runtime, PluginRuntime::McpStdio { .. } | PluginRuntime::McpHttp { .. }) {
-            return Err(PluginError::Manifest("project MCP declarations must use an MCP runtime".into()));
-        }
-        manifest.id = PluginId::new(format!("project_mcp.{}.{}", project.as_str(), manifest.id.as_str()));
-        let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let root = dir
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .ok_or_else(|| PluginError::Manifest("project MCP manifest has no project root".into()))?;
-        let mut plugin = Self::new(manifest, dir)?;
-        plugin.working_dir = Some(root.to_path_buf());
-        Ok(plugin)
-    }
-
     pub fn with_drain_timeout(mut self, timeout: Duration) -> Self {
         self.drain_timeout = timeout;
         self
@@ -511,6 +485,9 @@ impl ProcessPlugin {
             .map_err(|e| PluginError::Manifest(format!("cannot read {}: {e}", path.display())))?;
         let manifest: PluginManifest = toml::from_str(&text)
             .map_err(|e| PluginError::Manifest(format!("invalid TOML in {}: {e}", path.display())))?;
+        if super::mcp_config::is_mcp(&manifest) {
+            return Err(PluginError::Manifest("declare MCP servers in mcp.json".into()));
+        }
         let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         Self::new(manifest, dir)
     }
@@ -558,7 +535,7 @@ impl Plugin for ProcessPlugin {
         }
         let mut child = command_builder
             .args(args)
-            .current_dir(self.working_dir.as_deref().unwrap_or(&self.plugin_dir))
+            .current_dir(&self.plugin_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

@@ -294,10 +294,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .and_then(|home| home.canonicalize().ok().or(Some(home)))
+    std::env::home_dir().and_then(|home| home.canonicalize().ok().or(Some(home)))
 }
 
 pub fn is_protected_path(path: &Path) -> bool {
@@ -309,10 +306,33 @@ fn workspace_file(ctx: &ToolContext, path: &Path) -> bool {
         && ctx.sandbox.kith_home.as_deref().is_some_and(|home| kith_sandbox::is_workspace(home, &ctx.project_root))
 }
 
+fn instance_private(ctx: &ToolContext, path: &Path) -> bool {
+    ctx.sandbox
+        .kith_home
+        .as_deref()
+        .is_some_and(|home| path.starts_with(home) || path.starts_with(canonicalize_nearest(&kith_paths::data(home))))
+}
+
+/// A recursive search approved for a parent must not implicitly search credentials or app data.
+pub(crate) fn search_exclusions(ctx: &ToolContext, root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = &ctx.sandbox.kith_home {
+        dirs.push(kith_paths::credentials(home));
+        dirs.push(kith_paths::data(home));
+    }
+    if let Some(profile) = home_dir() {
+        dirs.push(profile.join(".kith/credentials"));
+    }
+    dirs.push(kith_paths::default_data_home());
+    dirs.into_iter()
+        .map(|path| canonicalize_nearest(&path))
+        .filter(|path| path != root && path.starts_with(root))
+        .collect()
+}
+
 fn protected_target(ctx: &ToolContext, path: &Path) -> bool {
     let workspace = workspace_file(ctx, path);
-    protected_location(path, workspace)
-        || (!workspace && ctx.sandbox.kith_home.as_ref().is_some_and(|home| path.starts_with(home)))
+    protected_location(path, workspace) || (!workspace && instance_private(ctx, path))
 }
 
 fn protected_location(path: &Path, workspace: bool) -> bool {
@@ -321,6 +341,9 @@ fn protected_location(path: &Path, workspace: bool) -> bool {
     }
     if let Some(home) = home_dir() {
         if path.starts_with(home.join(".ssh")) || (!workspace && path.starts_with(home.join(".kith"))) {
+            return true;
+        }
+        if !workspace && path.starts_with(canonicalize_nearest(&kith_paths::default_data_home())) {
             return true;
         }
         if path.starts_with(home.join(".config").join("fish"))
@@ -338,9 +361,15 @@ fn protected_location(path: &Path, workspace: bool) -> bool {
 /// hold secrets (K-143). Template files such as `.env.example` are excluded.
 pub(crate) fn is_sensitive_secret_file(ctx: &ToolContext, path: &Path) -> bool {
     let workspace = workspace_file(ctx, path);
+    if !workspace && instance_private(ctx, path) {
+        return true;
+    }
     if let Some(home) = home_dir()
         && (path.starts_with(home.join(".ssh")) || (!workspace && path.starts_with(home.join(".kith"))))
     {
+        return true;
+    }
+    if !workspace && path.starts_with(canonicalize_nearest(&kith_paths::default_data_home())) {
         return true;
     }
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -356,8 +385,7 @@ pub(crate) fn is_sensitive_secret_file(ctx: &ToolContext, path: &Path) -> bool {
             | "id_ed25519"
             | "id_ecdsa"
             | "id_dsa"
-            | "api_keys.toml"
-            | "openai-oauth.json"
+            | "api-keys.toml"
             | ".netrc"
             | ".npmrc"
             | ".pypirc"
@@ -451,6 +479,39 @@ mod path_tests {
     }
 
     #[test]
+    fn custom_credentials_are_sensitive_even_inside_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().canonicalize().unwrap();
+        let home = project.join("instance");
+        let mut ctx = ctx(&project);
+        ctx.sandbox.kith_home = Some(home.clone());
+        for path in [home.join("credentials/oauth/future.json"), home.join("data/database/kith.db")] {
+            assert_eq!(fs_risk(&ctx, &path, false), Risk::Exec);
+            assert_eq!(fs_risk(&ctx, &path, true), Risk::Critical);
+            assert!(search_exclusions(&ctx, &project).iter().any(|dir| path.starts_with(dir)));
+            assert!(search_exclusions(&ctx, &path).is_empty());
+        }
+    }
+
+    #[test]
+    fn default_data_directory_is_private_without_an_instance_home() {
+        let Some(profile) = home_dir() else {
+            return;
+        };
+        let data = canonicalize_nearest(&kith_paths::default_data_home());
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = ctx(temp.path());
+        assert!(ctx.sandbox.kith_home.is_none());
+        assert_eq!(fs_risk(&ctx, &profile.join(".kith/config.toml"), true), Risk::Critical);
+        assert_eq!(fs_risk(&ctx, &data.join("database/kith.db"), false), Risk::Exec);
+        assert_eq!(fs_risk(&ctx, &data.join("database/kith.db"), true), Risk::Critical);
+        let Some(parent) = data.parent() else {
+            return;
+        };
+        assert!(search_exclusions(&ctx, parent).contains(&data));
+    }
+
+    #[test]
     fn workspace_writes_do_not_grant_access_to_other_data() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
@@ -459,7 +520,7 @@ mod path_tests {
         let mut ctx = ctx(&cwd);
         ctx.sandbox.kith_home = Some(home.clone());
         assert_eq!(fs_risk(&ctx, &cwd.join("report"), true), Risk::LocalWrite);
-        for path in [cwd.join(".git/config"), home.join("token"), home.join("workspaces/coding/report")] {
+        for path in [cwd.join(".git/config"), home.join(kith_paths::TOKEN), home.join("workspaces/coding/report")] {
             assert_eq!(fs_risk(&ctx, &path, true), Risk::Critical);
         }
     }

@@ -2267,7 +2267,7 @@ impl SessionManager {
     }
 
     /// Search API key for the `web_search` tool: `TAVILY_API_KEY` from the environment first, then
-    /// `api_keys.toml`. Missing or empty means the tool stays unregistered; the key never reaches
+    /// `api-keys.toml`. Missing or empty means the tool stays unregistered; the key never reaches
     /// logs or the model context.
     fn tavily_api_key(&self) -> Option<String> {
         fn non_empty(raw: String) -> Option<String> {

@@ -10,18 +10,24 @@ fn denied() -> io::Error {
 }
 
 pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io::Result<Contents> {
-    let private = home.map(Path::canonicalize).transpose()?;
-    let private = private.as_deref();
+    let mut private = Vec::new();
+    if let Some(home) = home {
+        private.push(home.canonicalize()?);
+        let data = kith_paths::data(home);
+        private.push(data.canonicalize().unwrap_or(data));
+    }
     if let Browse::Folders { path } = req {
         let dir = crate::session::expand_home(&path);
         if !dir.is_absolute() {
             return Err(denied());
         }
         let dir = dir.canonicalize()?;
-        return list(&dir, &dir, true, private);
+        return list(&dir, &dir, true, &private);
     }
     let root = Path::new(cwd.ok_or_else(denied)?).canonicalize()?;
-    let private = private.filter(|home| !kith_sandbox::is_workspace(home, &root));
+    if private.first().is_some_and(|home| kith_sandbox::is_workspace(home, &root)) {
+        private.remove(0);
+    }
     let (raw, preview) = match req {
         Browse::Tree { path, .. } => (path, false),
         Browse::Preview { path, .. } => (path, true),
@@ -39,7 +45,7 @@ pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io:
             return Err(denied());
         }
         target.push(name);
-        if private.is_some_and(|p| target.starts_with(p)) {
+        if private.iter().any(|p| target.starts_with(p)) {
             return Err(denied());
         }
         match target.symlink_metadata() {
@@ -54,7 +60,7 @@ pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io:
         return Err(denied());
     }
     if !preview {
-        return list(&root, &target, false, private);
+        return list(&root, &target, false, &private);
     }
     let meta = target.metadata()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
@@ -68,8 +74,8 @@ pub(crate) fn browse(req: Browse, cwd: Option<&str>, home: Option<&Path>) -> io:
     Ok(Contents::Text { text: Some(text) })
 }
 
-fn list(root: &Path, dir: &Path, folders: bool, private: Option<&Path>) -> io::Result<Contents> {
-    if !dir.is_dir() || private.is_some_and(|p| dir.starts_with(p)) {
+fn list(root: &Path, dir: &Path, folders: bool, private: &[std::path::PathBuf]) -> io::Result<Contents> {
+    if !dir.is_dir() || private.iter().any(|p| dir.starts_with(p)) {
         return Err(denied());
     }
     let mut entries = Vec::new();
@@ -86,7 +92,7 @@ fn list(root: &Path, dir: &Path, folders: bool, private: Option<&Path>) -> io::R
             break;
         }
         let entry = entry.map_err(io::Error::other)?;
-        if entry.depth() == 0 || entry.file_name() == ".git" || private.is_some_and(|p| entry.path().starts_with(p)) {
+        if entry.depth() == 0 || entry.file_name() == ".git" || private.iter().any(|p| entry.path().starts_with(p)) {
             continue;
         }
         let Some(kind) = entry.file_type() else { continue };

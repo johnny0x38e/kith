@@ -12,6 +12,7 @@
             "mono_font.size": 13,
             "radius": 8,
             "radius.lg": 12,
+            "window.radius": 12,
             "shadow": false,
             "colors": {
                 "background": "#f8f7f5",
@@ -205,6 +206,7 @@
             "mono_font.size": 13,
             "radius": 8,
             "radius.lg": 12,
+            "window.radius": 12,
             "shadow": false,
             "colors": {
                 "background": "#161617",

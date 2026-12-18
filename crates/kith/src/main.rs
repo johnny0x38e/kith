@@ -1,7 +1,12 @@
 //! kith: CLI front end for `kithd`.
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use kith::{default_home, resolve_cli_locale, resolve_token};
+mod device;
+mod help;
+mod status;
+
+use clap::{Args, Subcommand, ValueEnum};
+use device::DeviceCmd;
+use kith::{resolve_cli_locale, resolve_token};
 use kith_client::{Endpoint, HttpSseTransport, WorkMode};
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
@@ -26,20 +31,25 @@ impl From<CliMode> for PermissionMode {
     }
 }
 
-#[derive(Parser)]
-#[command(name = "kith", version, about = "Kith command line")]
+#[derive(clap::Parser)]
+#[command(
+    name = "kith",
+    version,
+    about = "Run coding tasks, manage sessions and connect to kithd",
+    arg_required_else_help = true
+)]
 struct Cli {
     /// kithd base URL.
-    #[arg(long, global = true, env = "KITH_URL", default_value = "http://127.0.0.1:9495")]
+    #[arg(long, global = true, hide_env_values = true, env = "KITH_URL", default_value = "http://127.0.0.1:9495")]
     url: String,
-    /// Bearer token (defaults to reading `$KITH_HOME/token`).
-    #[arg(long, global = true, env = "KITH_TOKEN")]
+    /// Bearer token (defaults to reading `$KITH_HOME/credentials/token`).
+    #[arg(long, global = true, hide_env_values = true, env = "KITH_TOKEN")]
     token: Option<String>,
-    /// Data directory containing `token` and `kith.db` (defaults to `~/.kith`).
-    #[arg(long, global = true, env = "KITH_HOME")]
+    /// User configuration and credentials directory (defaults to `~/.kith`).
+    #[arg(long, global = true, hide_env_values = true, env = "KITH_HOME")]
     home: Option<PathBuf>,
     /// UI language (`en` or `zh-CN`).
-    #[arg(long, global = true, env = "KITH_LOCALE")]
+    #[arg(long, global = true, hide_env_values = true, env = "KITH_LOCALE")]
     locale: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
@@ -47,7 +57,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// One-shot run: send PROMPT, stream the answer, handle approvals, exit.
+    /// Show daemon availability, model settings and local storage.
+    Status {
+        /// Print machine-readable status.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the installed CLI version without contacting kithd.
+    Version,
+    /// Run one prompt, stream the answer and exit.
     Run {
         prompt: String,
         /// Continue an existing session id instead of creating a new one.
@@ -120,7 +138,7 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<SandboxCmd>,
     },
-    /// Manage the user-level kithd service (`run` / `start` / `stop` / `restart` / `status` / `uninstall`).
+    /// Install, control and inspect the local user service.
     Service {
         #[command(subcommand)]
         action: ServiceCmd,
@@ -135,10 +153,26 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
-    /// Manage authentication credentials (owner password and device tokens).
+    /// Issue, list and revoke remote device tokens.
+    Device {
+        #[command(subcommand)]
+        action: DeviceCmd,
+    },
+    /// Set or clear the owner password for Web sign-in.
+    Password {
+        #[command(subcommand)]
+        action: PasswordCmd,
+    },
+    /// Manage the ChatGPT account connected to kithd.
     Auth {
         #[command(subcommand)]
         action: AuthCmd,
+    },
+    /// Print the resolved user and application directories without contacting kithd.
+    Paths {
+        /// Print the paths as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Check kithd, port, token, provider API key, and database health.
     Doctor {
@@ -150,17 +184,45 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ServiceCmd {
-    /// Run kithd in the foreground, logging to the terminal.
+    /// Install or update the service definition. Add --enable and --now to run at login and start now.
+    Install {
+        #[command(flatten)]
+        args: ServiceArgs,
+        /// Start automatically at login.
+        #[arg(long)]
+        enable: bool,
+        /// Start now, or restart after updating the definition.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Run kithd in the foreground without installing a service.
     Run(ServiceArgs),
-    /// Install or update kithd as a user-level OS service and start it in the background.
-    Start(ServiceArgs),
-    /// Stop the background service and prevent it from starting at login.
+    /// Start the installed service without changing login behavior.
+    Start,
+    /// Stop the service until its next start or login.
     Stop,
-    /// Restart the background service, optionally updating its options.
-    Restart(ServiceArgs),
-    /// Show whether kithd is running.
-    Status,
-    /// Stop and remove the user-level OS service.
+    /// Restart using the installed configuration.
+    Restart,
+    /// Start at future logins without starting now.
+    Enable,
+    /// Turn off login startup without stopping a running service.
+    Disable,
+    /// Inspect the local service manager, even if the API is unreachable.
+    Status {
+        /// Print machine-readable service status.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show recent kithd log lines and optionally follow new output.
+    Logs {
+        /// Print new lines as they are written.
+        #[arg(short, long)]
+        follow: bool,
+        /// Number of recent lines to print.
+        #[arg(short = 'n', long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(0..=10000))]
+        lines: u32,
+    },
+    /// Stop and remove the service. Keep user files and application data.
     Uninstall,
 }
 
@@ -259,9 +321,8 @@ enum PluginCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    Reload {
-        id: String,
-    },
+    /// Reload an installed plugin.
+    Reload { id: String },
 }
 
 #[derive(Subcommand)]
@@ -275,16 +336,13 @@ enum SessionCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    Rename {
-        id: String,
-        title: String,
-    },
-    Archive {
-        id: String,
-    },
-    Unarchive {
-        id: String,
-    },
+    /// Change a session title.
+    Rename { id: String, title: String },
+    /// Archive a session.
+    Archive { id: String },
+    /// Restore an archived session.
+    Unarchive { id: String },
+    /// Permanently delete a session.
     Delete {
         id: String,
         /// Confirm permanent deletion.
@@ -303,39 +361,25 @@ enum AuthCmd {
     },
     /// Revoke the ChatGPT session and clear local credentials.
     Logout,
-    /// Set or replace the owner login password (Argon2id).
-    SetPassword {
-        /// Read the password from standard input instead of prompting.
-        #[arg(long)]
-        password_stdin: bool,
-    },
-    /// Remove the owner login password (token login remains active).
-    ClearPassword,
-    /// Manage named remote device tokens.
-    Device {
-        #[command(subcommand)]
-        action: DeviceCmd,
-    },
+    /// Show ChatGPT sign-in status without printing credentials.
+    Status,
 }
 
 #[derive(Subcommand)]
-enum DeviceCmd {
-    /// Issue a new named device token (printed once).
-    Create {
-        /// Human-readable device name (e.g. "MacBook" or "iPhone").
-        label: String,
-        /// Optional lifetime in days.
+enum PasswordCmd {
+    /// Set or replace the owner password.
+    Set {
+        /// Read one line from standard input without a prompt.
         #[arg(long)]
-        expires_days: Option<u64>,
+        password_stdin: bool,
     },
-    /// List issued device tokens.
-    List,
-    /// Revoke a device token by ID.
-    Revoke { id: String },
+    /// Remove the owner password. Token login remains available.
+    Clear,
 }
 
 #[derive(Subcommand)]
 enum ProjectCmd {
+    /// List registered projects with their IDs and paths.
     List,
     /// Show or set this project's sandbox override.
     Sandbox {
@@ -396,12 +440,39 @@ async fn main() -> ExitCode {
     if kith_sandbox::args_request_helper() {
         std::process::exit(kith_sandbox::run_helper());
     }
-    let cli = Cli::parse();
-    let home = cli.home.unwrap_or_else(default_home);
+    let cli = help::parse();
+    if matches!(cli.cmd, Cmd::Version) {
+        println!("kith {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let roots = kith_paths::init(cli.home.filter(|path| !path.as_os_str().is_empty()), None);
+    let home = roots.home.clone();
+    if let Cmd::Paths { json } = &cli.cmd {
+        let paths = [
+            ("home", home.clone()),
+            ("data", roots.data.clone()),
+            ("credentials", kith_paths::credentials(&home)),
+            ("database", roots.data.join(kith_paths::DATABASE)),
+            ("state", roots.data.join("state")),
+            ("cache", roots.data.join("cache")),
+            ("logs", roots.data.join("logs")),
+            ("run", roots.data.join("run")),
+        ];
+        if *json {
+            let map: std::collections::BTreeMap<_, _> =
+                paths.iter().map(|(name, path)| (*name, path.to_string_lossy())).collect();
+            println!("{}", serde_json::json!(map));
+        } else {
+            for (name, path) in paths {
+                println!("{name}: {}", path.display());
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let token = resolve_token(cli.token, &home);
     let ep = Endpoint { base_url: cli.url, token };
     let owner_locale = if cli.locale.as_deref().and_then(kith_protocol::locale::normalize_locale).is_none()
-        && !matches!(&cli.cmd, Cmd::Service { .. } | Cmd::Doctor { .. })
+        && !matches!(&cli.cmd, Cmd::Service { .. } | Cmd::Doctor { .. } | Cmd::Status { .. })
     {
         HttpSseTransport::new(ep.clone()).owner_config().await.ok().and_then(|config| config.locale)
     } else {
@@ -696,11 +767,11 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Auth { action } => {
+        Cmd::Password { action } => {
             let client = HttpSseTransport::new(ep);
             let i18n = kith_i18n::I18n::global();
             match action {
-                AuthCmd::SetPassword { password_stdin } => {
+                PasswordCmd::Set { password_stdin } => {
                     use std::io::{BufRead, Write};
                     if !password_stdin {
                         eprint!("{} ", i18n.t(locale, "cli-auth-password-prompt"));
@@ -738,6 +809,30 @@ async fn main() -> ExitCode {
                         }
                     }
                 }
+                PasswordCmd::Clear => match client.clear_owner_password().await {
+                    Ok(()) => {
+                        println!("{}", i18n.t(locale, "cli-auth-password-cleared"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        let rendered = kith::localize_client_error(locale, &err);
+                        eprintln!(
+                            "{}",
+                            i18n.t_args(
+                                locale,
+                                "cli-error",
+                                &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                },
+            }
+        }
+        Cmd::Auth { action } => {
+            let client = HttpSseTransport::new(ep);
+            let i18n = kith_i18n::I18n::global();
+            match action {
                 AuthCmd::Login { no_browser } => {
                     let result = async {
                         let start = client.start_chatgpt_login().await?;
@@ -779,113 +874,13 @@ async fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                 },
-                AuthCmd::ClearPassword => match client.clear_owner_password().await {
-                    Ok(()) => {
-                        println!("{}", i18n.t(locale, "cli-auth-password-cleared"));
-                        ExitCode::SUCCESS
-                    }
-                    Err(err) => {
-                        let rendered = kith::localize_client_error(locale, &err);
-                        eprintln!(
-                            "{}",
-                            i18n.t_args(
-                                locale,
-                                "cli-error",
-                                &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
-                            )
-                        );
-                        ExitCode::from(1)
-                    }
-                },
-                AuthCmd::Device { action } => match action {
-                    DeviceCmd::Create { label, expires_days } => {
-                        match client.create_device(label, expires_days).await {
-                            Ok(issued) => {
-                                println!(
-                                    "{}",
-                                    i18n.t_args(
-                                        locale,
-                                        "cli-auth-device-created",
-                                        &[
-                                            ("id", kith_i18n::FluentValue::from(issued.device.id.as_str())),
-                                            ("label", kith_i18n::FluentValue::from(issued.device.label.as_str())),
-                                        ],
-                                    )
-                                );
-                                println!("{}", issued.token);
-                                ExitCode::SUCCESS
-                            }
-                            Err(err) => {
-                                let rendered = kith::localize_client_error(locale, &err);
-                                eprintln!(
-                                    "{}",
-                                    i18n.t_args(
-                                        locale,
-                                        "cli-error",
-                                        &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
-                                    )
-                                );
-                                ExitCode::from(1)
-                            }
-                        }
-                    }
-                    DeviceCmd::List => match client.list_devices().await {
-                        Ok(devices) if devices.is_empty() => {
-                            println!("{}", i18n.t(locale, "cli-auth-device-empty"));
-                            ExitCode::SUCCESS
-                        }
-                        Ok(devices) => {
-                            for dev in devices {
-                                let status = if dev.revoked_at.is_some() {
-                                    i18n.t(locale, "cli-auth-device-status-revoked")
-                                } else {
-                                    i18n.t(locale, "cli-auth-device-active")
-                                };
-                                println!("{}\t{}\t{status}", dev.id, dev.label);
-                            }
-                            ExitCode::SUCCESS
-                        }
-                        Err(err) => {
-                            let rendered = kith::localize_client_error(locale, &err);
-                            eprintln!(
-                                "{}",
-                                i18n.t_args(
-                                    locale,
-                                    "cli-error",
-                                    &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
-                                )
-                            );
-                            ExitCode::from(1)
-                        }
-                    },
-                    DeviceCmd::Revoke { id } => match client.revoke_device(&id).await {
-                        Ok(()) => {
-                            println!(
-                                "{}",
-                                i18n.t_args(
-                                    locale,
-                                    "cli-auth-device-revoked",
-                                    &[("id", kith_i18n::FluentValue::from(id.as_str()))],
-                                )
-                            );
-                            ExitCode::SUCCESS
-                        }
-                        Err(err) => {
-                            let rendered = kith::localize_client_error(locale, &err);
-                            eprintln!(
-                                "{}",
-                                i18n.t_args(
-                                    locale,
-                                    "cli-error",
-                                    &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
-                                )
-                            );
-                            ExitCode::from(1)
-                        }
-                    },
-                },
+                AuthCmd::Status => status::auth(&client, locale).await,
             }
         }
+        Cmd::Device { action } => device::execute(action, &HttpSseTransport::new(ep), locale).await,
+        Cmd::Status { json } => status::show(&home, &ep, json, locale).await,
+        Cmd::Version => ExitCode::SUCCESS,
+        Cmd::Paths { .. } => ExitCode::SUCCESS,
         Cmd::Doctor { json } => {
             let report = kith::doctor::run_doctor(&home, &ep).await;
             if json {
@@ -985,121 +980,30 @@ async fn save_sandbox(
 }
 
 async fn handle_service(action: ServiceCmd, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
-    use kith::daemon::{DaemonStatus, daemon_status};
-    use kith::service::{ServiceStopOutcome, restart_user_service, run_foreground, start_user_service};
-    use kith_i18n::{FluentValue, I18n};
-
-    let i18n = I18n::global();
-    let print_error = |err: anyhow::Error| {
-        eprintln!("{}", i18n.t_args(locale, "cli-error", &[("message", FluentValue::from(err.to_string().as_str()))]));
-        ExitCode::from(1)
-    };
-    match action {
+    use kith::service::{self, Operation};
+    let result = match action {
         ServiceCmd::Run(args) => {
             let options = args.options.into_service_options();
-            match run_foreground(home, ep, args.bin.as_deref(), &options).await {
-                Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
-                Err(err) => print_error(err),
-            }
+            service::run_foreground(home, ep, args.bin.as_deref(), &options)
+                .await
+                .map(|code| ExitCode::from(u8::try_from(code).unwrap_or(1)))
         }
-        ServiceCmd::Start(args) => {
+        ServiceCmd::Status { json } => status::service(home, json, locale),
+        ServiceCmd::Logs { follow, lines } => service::logs(home, lines as usize, follow).map(|()| ExitCode::SUCCESS),
+        ServiceCmd::Install { args, enable, now } => {
             let options = args.options.into_service_options();
-            match start_user_service(home, ep, args.bin.as_deref(), &options) {
-                Ok(outcome) => {
-                    let path = outcome.path.to_string_lossy();
-                    println!(
-                        "{}",
-                        i18n.t_args(
-                            locale,
-                            "cli-service-started",
-                            &[
-                                ("backend", FluentValue::from(outcome.backend)),
-                                ("path", FluentValue::from(path.as_ref())),
-                            ],
-                        )
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(err) => print_error(err),
-            }
+            service::install(home, ep, args.bin.as_deref(), &options, enable, now)
+                .map(|()| status::done("install", locale))
         }
-        ServiceCmd::Stop => match kith::service::stop_user_service(home) {
-            Ok(ServiceStopOutcome::Stopped { backend }) => {
-                println!(
-                    "{}",
-                    i18n.t_args(locale, "cli-service-stopped-ok", &[("backend", FluentValue::from(backend))])
-                );
-                ExitCode::SUCCESS
-            }
-            Ok(ServiceStopOutcome::NotRunning) => {
-                println!("{}", i18n.t(locale, "cli-service-not-running"));
-                ExitCode::SUCCESS
-            }
-            Err(err) => print_error(err),
-        },
-        ServiceCmd::Restart(args) => {
-            let options = args.options.into_service_options();
-            match restart_user_service(home, ep, args.bin.as_deref(), &options) {
-                Ok(outcome) => {
-                    let path = outcome.path.to_string_lossy();
-                    println!(
-                        "{}",
-                        i18n.t_args(
-                            locale,
-                            "cli-service-restarted",
-                            &[
-                                ("backend", FluentValue::from(outcome.backend)),
-                                ("path", FluentValue::from(path.as_ref())),
-                            ],
-                        )
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(err) => print_error(err),
-            }
-        }
-        ServiceCmd::Status => match daemon_status(home, ep).await {
-            DaemonStatus::Running { pid: Some(pid), version, url } => {
-                println!(
-                    "{}",
-                    i18n.t_args(
-                        locale,
-                        "cli-service-running",
-                        &[
-                            ("pid", FluentValue::from(pid)),
-                            ("version", FluentValue::from(version.as_str())),
-                            ("url", FluentValue::from(url.as_str())),
-                        ],
-                    )
-                );
-                ExitCode::SUCCESS
-            }
-            DaemonStatus::Running { pid: None, version, url } => {
-                println!(
-                    "{}",
-                    i18n.t_args(
-                        locale,
-                        "cli-service-running-no-pid",
-                        &[("version", FluentValue::from(version.as_str())), ("url", FluentValue::from(url.as_str()))],
-                    )
-                );
-                ExitCode::SUCCESS
-            }
-            DaemonStatus::Stopped { url, .. } => {
-                println!("{}", i18n.t_args(locale, "cli-service-stopped", &[("url", FluentValue::from(url.as_str()))]));
-                ExitCode::from(1)
-            }
-        },
-        ServiceCmd::Uninstall => match kith::service::uninstall_user_service(home) {
-            Ok(path) => {
-                let path_str = path.to_string_lossy();
-                println!(
-                    "{}",
-                    i18n.t_args(locale, "cli-service-uninstalled", &[("path", FluentValue::from(path_str.as_ref()))])
-                );
-                ExitCode::SUCCESS
-            }
-            Err(err) => print_error(err),
-        },
-    }
+        ServiceCmd::Uninstall => service::uninstall_user_service(home).map(|_| status::done("uninstall", locale)),
+        ServiceCmd::Start => service::control(home, Operation::Start).map(|()| status::done("start", locale)),
+        ServiceCmd::Stop => service::control(home, Operation::Stop).map(|()| status::done("stop", locale)),
+        ServiceCmd::Restart => service::control(home, Operation::Restart).map(|()| status::done("restart", locale)),
+        ServiceCmd::Enable => service::control(home, Operation::Enable).map(|()| status::done("enable", locale)),
+        ServiceCmd::Disable => service::control(home, Operation::Disable).map(|()| status::done("disable", locale)),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("{error}");
+        ExitCode::FAILURE
+    })
 }

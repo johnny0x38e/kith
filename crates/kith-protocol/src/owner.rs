@@ -365,7 +365,7 @@ impl WebSearchSettings {
     }
 }
 
-/// Save or clear the `web_search` API key in `api_keys.toml`.
+/// Save or clear the `web_search` API key in `api-keys.toml`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveWebSearchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const PID_FILE_NAME: &str = "kithd.pid";
-pub const LOG_FILE_NAME: &str = "kithd.log";
+pub const PID_FILE_NAME: &str = kith_paths::PID;
+pub const LOG_FILE_NAME: &str = kith_paths::BOOTSTRAP_LOG;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonStatus {
@@ -27,7 +27,7 @@ pub enum StopOutcome {
 }
 
 pub fn pid_file_path(home: &Path) -> PathBuf {
-    home.join(PID_FILE_NAME)
+    kith_paths::data(home).join(PID_FILE_NAME)
 }
 
 pub fn read_pid(home: &Path) -> Option<u32> {
@@ -131,7 +131,8 @@ pub async fn daemon_start(
     }
 
     std::fs::create_dir_all(home)?;
-    let log_path = home.join(LOG_FILE_NAME);
+    let log_path = kith_paths::data(home).join(LOG_FILE_NAME);
+    kith_paths::ensure_parent(&log_path)?;
     let log_out = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
     let log_err = log_out.try_clone()?;
 
@@ -139,6 +140,7 @@ pub async fn daemon_start(
     let listen = listen_addr_from_url(&endpoint.base_url);
     let mut child = Command::new(&bin)
         .env("KITH_HOME", home)
+        .env("KITH_DATA_HOME", kith_paths::data(home))
         .env("KITHD_LISTEN", &listen)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_out))
@@ -174,7 +176,7 @@ pub async fn daemon_start(
     }
 }
 
-/// Stop the running `kithd` process recorded in `<home>/kithd.pid` and wait up to `timeout` for
+/// Stop the running `kithd` process recorded in `<data>/run/kithd.pid` and wait up to `timeout` for
 /// exit. Cleans up stale PID files automatically.
 pub async fn daemon_stop(home: &Path, timeout: Duration) -> anyhow::Result<StopOutcome> {
     let Some(pid) = read_pid(home) else {

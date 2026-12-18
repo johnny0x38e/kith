@@ -14,12 +14,22 @@ try {
 } catch {
 }
 
-if ($env:KITH_HOME) {
-    $dataDir = $env:KITH_HOME
-} elseif ($env:USERPROFILE) {
-    $dataDir = Join-Path $env:USERPROFILE ".kith"
-} else {
-    $dataDir = $null
+$paths = & $kith paths --json | ConvertFrom-Json
+$roots = @($paths.data, $paths.home)
+if ($Purge) {
+    foreach ($dir in $roots) {
+        if (!$dir -or ![System.IO.Path]::IsPathRooted($dir)) {
+            throw "Refusing to purge an invalid directory."
+        }
+        if (!(Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $item = Get-Item -LiteralPath $dir -Force
+        $markers = @("credentials/token", "database/kith.db", "state/desktop/window.json", "credentials/remote/desktop.json")
+        $recognized = $markers | Where-Object { Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf }
+        if (!$recognized -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            !$item.Parent -or $item.FullName -eq $env:USERPROFILE) {
+            throw "Refusing to purge an unrecognized Kith directory: $dir"
+        }
+    }
 }
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -33,16 +43,13 @@ Set-Location ([System.IO.Path]::GetTempPath())
 Remove-Item -LiteralPath $dest -Recurse -Force
 Write-Output "Removed $dest"
 
-if ($Purge) {
-    if (!$dataDir -or $dataDir -eq [System.IO.Path]::GetPathRoot($dataDir) -or $dataDir -eq $env:USERPROFILE) {
-        throw "Refusing to remove data directory: $dataDir"
-    }
-    if (Test-Path -LiteralPath $dataDir) {
-        Remove-Item -LiteralPath $dataDir -Recurse -Force
-        Write-Output "Removed data directory $dataDir"
+foreach ($dir in $roots) {
+    if ($Purge) {
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            Remove-Item -LiteralPath $dir -Recurse -Force
+            Write-Output "Removed $dir"
+        }
     } else {
-        Write-Output "Data directory $dataDir does not exist"
+        Write-Output "Kept $dir"
     }
-} else {
-    Write-Output "Data directory left in place: $dataDir (pass -Purge to remove it)"
 }

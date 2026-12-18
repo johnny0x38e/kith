@@ -23,12 +23,12 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 没有用户表。一个请求要么带着 owner 的凭据，要么被拒绝。请求怎么校验见 architecture §13，操作步骤见 [`web.md`](web.md)。
 
-| 凭据                        | 用途                                   | 现状            |
-| --------------------------- | -------------------------------------- | --------------- |
-| `<KITH_HOME>/token`（0600） | 本机 CLI、桌面端的 Bearer token        | 已实现（K-041） |
-| 会话 Cookie                 | 浏览器用 token 换取，12 小时，重启失效 | 已实现（K-077） |
-| owner 口令（argon2id）      | Web 远程登录                           | 已实现（K-079） |
-| 设备令牌                    | 手机、笔记本等远程设备，可单独撤销     | 已实现（K-145） |
+| 凭据                                    | 用途                                   | 现状            |
+| --------------------------------------- | -------------------------------------- | --------------- |
+| `<KITH_HOME>/credentials/token`（0600） | 本机 CLI、桌面端的 Bearer token        | 已实现（K-041） |
+| 会话 Cookie                             | 浏览器用 token 换取，12 小时，重启失效 | 已实现（K-077） |
+| owner 口令（argon2id）                  | Web 远程登录                           | 已实现（K-079） |
+| 设备令牌                                | 手机、笔记本等远程设备，可单独撤销     | 已实现（K-145） |
 
 口令哈希（Argon2id）和设备令牌哈希（SHA-256）放在 `credentials` 表（`kind` 为 `password` 或 `device`），见 §8。
 
@@ -49,49 +49,72 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 **原则：所有「行」的事实来源是 SQLite；文件只放不适合进行的东西，以及可手改的配置和记忆镜像。**
 
-| 数据                                  | 存放                                                                                                            | 说明                                                                                                                                                             |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 项目                                  | SQLite `projects`                                                                                               | 按 Git 根登记，非 Git 目录按工作目录登记（K-128）                                                                                                                |
-| 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                          | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering；图片附件以 base64 写在消息的 `image` 内容块和队列的 `images` JSON 中，不单独落文件（K-150） |
-| 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                                  | 见 §6                                                                                                                                                            |
-| 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                                 | 唯一的行为记录                                                                                                                                                   |
-| 用量                                  | SQLite `usage_records`（追加式）                                                                                | 每次模型响应写入，含 token 与费用；支持会话 / 项目 / 总体汇总                                                                                                    |
-| 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                                    | 见 §5                                                                                                                                                            |
-| 插件                                  | SQLite `plugins`（manifest、已授予能力、全局开关）、`plugin_kv`、`project_plugin_overrides`（按项目的开关覆盖） | 开关见 §6.1                                                                                                                                                      |
-| **owner 配置**                        | **文件 `config.toml` 为准**                                                                                     | 见 §7                                                                                                                                                            |
-| provider 配置                         | `providers.toml`                                                                                                | 密钥不进 SQLite、不进配置文件；API key 存 `api_keys.toml`（0600）或环境变量（K-134），ChatGPT OAuth 注册与令牌存 `openai-oauth.json`（0600，K-182）              |
-| 附件、大输出、导出                    | 文件系统                                                                                                        | 目录见下；`projects/<id>/sessions/` 预留，目前没有代码往里写，超长工具输出落系统临时文件                                                                         |
+| 数据                                  | 存放                                                                                                            | 说明                                                                                                                                                                        |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 项目                                  | SQLite `projects`                                                                                               | 按 Git 根登记，非 Git 目录按工作目录登记（K-128）                                                                                                                           |
+| 会话、条目（entries）、事件、排队消息 | SQLite                                                                                                          | 追加式树；`session_events` 供 SSE 补发；`session_queue` 存 steering；图片附件以 base64 写在消息的 `image` 内容块和队列的 `images` JSON 中，不单独落文件（K-150）            |
+| 权限规则                              | SQLite `permission_rules`（scope：global / project / session）                                                  | 见 §6                                                                                                                                                                       |
+| 工具调用记录                          | SQLite `tool_calls`（追加式，完成一次后不可改）                                                                 | 唯一的行为记录                                                                                                                                                              |
+| 用量                                  | SQLite `usage_records`（追加式）                                                                                | 每次模型响应写入，含 token 与费用；支持会话 / 项目 / 总体汇总                                                                                                               |
+| 记忆                                  | SQLite `memories` + FTS5（`trigram`）+ 两份 `MEMORY.md` 镜像                                                    | 见 §5                                                                                                                                                                       |
+| 插件                                  | SQLite `plugins`（manifest、已授予能力、全局开关）、`plugin_kv`、`project_plugin_overrides`（按项目的开关覆盖） | 开关见 §6.1                                                                                                                                                                 |
+| **owner 配置**                        | **文件 `config.toml` 为准**                                                                                     | 见 §7                                                                                                                                                                       |
+| provider 配置                         | `providers.toml`                                                                                                | 密钥不进 SQLite、不进配置文件；API key 存 `credentials/api-keys.toml`（0600）或环境变量（K-134），ChatGPT OAuth 注册与令牌存 `credentials/oauth/openai.json`（0600，K-182） |
+| 附件、大输出、导出                    | 文件系统                                                                                                        | 目录见下；`projects/<id>/sessions/` 会创建，目前为空，没有代码往里写文件，超长工具输出落系统临时文件                                                                        |
 
 ### 目录布局
 
-```
-<KITH_HOME>/  默认 ~/.kith，可用 --home 或 KITH_HOME 覆盖
-  kith.db  SQLite（WAL）
-  token  本机 Bearer token（0600）
-  config.toml  owner 配置
-  providers.toml  provider 配置
-  api_keys.toml  API key（0600，不进版本控制）
-  openai-oauth.json  OpenAI ChatGPT OAuth 注册、令牌与订阅模型列表（0600，不进版本控制）
-  desktop-server.json  桌面端的连接模式、一个远程地址和设备令牌（明文，Unix 权限 0600，仅在客户端保存）
-  desktop-window.json  桌面端上次窗口位置、尺寸和窗口状态（普通 / 最大化 / 全屏，仅在客户端保存）
-  cache/models-<provider_id>.json  聚合 provider 模型列表缓存（K-161）
-  logs/  kithd 滚动日志
-  memory/MEMORY.md  全局记忆镜像
-  workspaces/coding/  无项目 Coding 会话的默认目录
-  workspaces/office/  无项目 Office 会话的默认目录
+运行 `kith paths` 查看当前实例的实际路径。CLI、桌面端和 kithd 通过 `kith-paths` 解析两个目录。用户目录默认是主目录下的 `.kith`。应用数据目录按平台选择。
+
+| 平台    | 默认应用数据目录                                                              |
+| ------- | ----------------------------------------------------------------------------- |
+| macOS   | `~/Library/Application Support/Kith/`                                         |
+| Linux   | `$XDG_DATA_HOME/kith/`，变量未设、为空或为相对路径时用 `~/.local/share/kith/` |
+| Windows | `%LOCALAPPDATA%\\Kith`，未设置时用 `%USERPROFILE%\\AppData\\Local\\Kith`      |
+
+用户目录优先取 `--home`，其次取 `KITH_HOME`。应用数据目录优先取 kithd 的 `--data-home`，其次取 `KITH_DATA_HOME`。只显式指定用户目录时，应用数据放在其下的 `data/`，即使指定的路径恰好是默认用户目录。安装用户服务时会把两条路径写入启动参数。
+
+```text
+<KITH_HOME>/
+  config.toml                     用户偏好
+  providers.toml                  服务商及模型配置
+  mcp.json                        全局 MCP 服务
+  credentials/
+    token                         本机 Bearer 令牌
+    api-keys.toml                 API key 和命名凭据
+    oauth/<provider_id>.json      OAuth 注册信息和令牌
+    remote/desktop.json           远程服务器地址及设备令牌
+  memory/MEMORY.md                全局记忆镜像
   projects/<project_id>/
-  memory/MEMORY.md  项目记忆镜像
-  sessions/<session_id>/  预留，暂未使用
-  plugins/<plugin_id>/plugin.toml  插件目录
-  tls/  内置 TLS 默认证书目录（可选：cert.pem、key.pem，支持软链接，仅远程模式自动加载）
-  web/  Web 静态资源（可选）
+    memory/MEMORY.md              项目记忆镜像
+    sessions/                     会创建，目前为空
+  workspaces/coding/              无项目编码会话工作目录
+  workspaces/office/              无项目办公会话工作目录
+  skills/                         全局技能
+  agents/                         自定义子 Agent
+  commands/                       自定义斜杠命令
+  plugins/<plugin_id>/plugin.toml 普通插件清单
+  tls/                            可选的 cert.pem、key.pem，支持软链接
+
+<KITH_DATA_HOME>/
+  database/kith.db                SQLite，WAL 和 SHM 文件与数据库同目录
+  state/desktop/window.json       窗口位置、尺寸、最大化和全屏状态
+  state/desktop/server.json       本机或远程模式及上次远程地址
+  state/service/com.github.johnny0x38e.kithd.plist  macOS 手动启动所用的服务定义
+  state/service/kithd-task.xml    Windows 计划任务定义
+  cache/models/<provider_id>.json 聚合和自定义服务商模型列表
+  cache/models/oauth/openai.json  ChatGPT 订阅模型列表
+  logs/kithd.log                  滚动日志
+  logs/bootstrap.log              后台启动输出
+  run/kithd.pid                   守护进程 PID
+  run/oauth/<provider_id>.lock    OAuth 并发刷新锁
+  web/                            可选的 Web 静态资源
 ```
 
-- `config.toml`、`providers.toml`、`api_keys.toml` 在设置页保存之后才出现；`openai-oauth.json` 在发起 ChatGPT 登录之后才出现。
-- `desktop-server.json` 只在「保存并连接」验证成功后写入。切回本机仍保留上次的远程地址和令牌。换地址要重新输入令牌。要删除保存的连接，退出桌面端后删除此文件。要让令牌失效，在服务端撤销对应设备。
-- `desktop-window.json` 在窗口位置、尺寸或最大化/全屏状态变化后写入。启动时读取上次值，把位置和尺寸夹到当前显示器可用区域内，并保证不小于 `960 × 600`；文件不存在或损坏时回到主屏居中的 `1280 × 800`。删除此文件可恢复默认窗口大小和位置。
-- 记忆镜像放在 `KITH_HOME` 下而不是代码仓库里，避免把记忆提交进别人的仓库。项目目录里不写 kith 的文件。
-- 目录名是**不可变 ID**，必须通过 `safe_segment` 校验（拒绝 `..`、分隔符、空串），改名不搬目录。
+- 各目录按需创建。凭据以明文保存在本机，Unix 目录权限为 0700，文件权限为 0600。Windows 在凭据目录移除继承的访问权限，并授予当前用户完全控制权。不要把凭据、TLS 私钥或工作区内容提交到版本库。
+- 桌面端验证远程连接成功后分别保存偏好和设备令牌。只在两份记录的地址相同时使用令牌。切回本机仍保留上次远程地址。退出桌面端后可删除这两份记录，撤销设备还需在服务端操作。
+- 删除窗口状态文件可恢复默认窗口大小和位置。备份会话历史要同时备份应用数据目录中的 SQLite 数据库，运行中不能只复制主数据库文件。
+- 项目级 MCP 声明由用户放在 `<project>/.kith/mcp.json`。全局与项目示例见[架构 §9.6](architecture.md#96-mcp)。项目记忆镜像保存在用户目录，不写进代码仓库。
 
 ## 5. 记忆：全局 + 项目
 
@@ -152,8 +175,8 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 - **文件为准**：手写、可进版本管理；kithd 在创建会话时读取并保存该会话的配置快照，改动对新会话生效；重启后恢复的会话仍使用原快照。设置页通过 `PUT /v1/config` 写回文件。每回合重新读取模型能力、思考设置和 `model.classifier_model`，包括恢复的会话。
 - 项目级配置（项目目录里的覆盖文件）本期不做。需要时再加，且只覆盖少数字段。
-- 内置编码工具（read / write / edit / glob / grep / shell）始终可用，由权限规则约束，不靠「插件开关」隐藏。`web_search`（K-178）的搜索 API key 与 provider key 同一机制：`api_keys.toml` 里的 `TAVILY_API_KEY`（0600）或同名环境变量；无 key 时该工具不注册，机制见 [architecture §8](architecture.md#8-工具接口)。
-- `providers.toml` 和 `api_keys.toml` 的作用见 §4；环境变量和 API key 的来源见 [`reference.md`](reference.md) §4。
+- 内置编码工具（read / write / edit / glob / grep / shell）始终可用，由权限规则约束，不靠「插件开关」隐藏。`web_search`（K-178）的搜索 API key 与 provider key 同一机制：`credentials/api-keys.toml` 里的 `TAVILY_API_KEY`（0600）或同名环境变量；无 key 时该工具不注册，机制见 [architecture §8](architecture.md#8-工具接口)。
+- `providers.toml` 和 `credentials/api-keys.toml` 的作用见 §4；环境变量和 API key 的来源见 [`reference.md`](reference.md) §4。
 
 ### 模型设置
 
@@ -215,6 +238,8 @@ compatibility = { max_tokens_field = "max_completion_tokens" }
 约定：时间戳 unix 毫秒；ID 为字符串；会话 ID 包含时间戳和随机数；会话文本以 JSON 存 `payload`。目前只有记忆有全文索引（`memories_fts`）；会话全文检索和 `VACUUM INTO` 备份（K-151，暂缓）还没有实现。
 
 ## 9. 决定记录
+
+- 2026-12-18（K-219）：用户文件与应用数据分开，见[目录布局](#目录布局)。预发布版不迁移数据，不回退读取旧路径。
 
 - 2026-12-09 的方向调整（以编程为核心、办公通过可开关的插件兼顾、单用户、两层记忆、两个工作模式）见 [`plan/ROADMAP.md`](plan/ROADMAP.md) §2.0。此前多用户模型下的决定（角色、共享记忆由管理员确认、Profile 配置库为准、一人多 workspace 等）整体作废；仍沿用的有：记忆 FTS 用 `trigram`、定时任务无头模式没有审批人时询问即拒绝（定时任务插件回来时沿用）。
 - 2026-12-17（K-211）：`sessions.project_id`、`tool_calls.project_id` 和 `usage_records.project_id` 允许为 `NULL`。无项目会话和它的子会话照常保存审计与用量，计入会话和总体统计。创建会话时 `memory_project` 为 `0`，`memory_global` 取 `[memory] global`。工作目录保存在 `cwd`，恢复会话或切换模式时保留原目录。

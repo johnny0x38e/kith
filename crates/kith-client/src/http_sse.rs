@@ -154,6 +154,10 @@ impl HttpSseTransport {
         Err(crate::parse_api_error(status.as_u16(), &body))
     }
 
+    pub fn is_local(&self) -> bool {
+        is_loopback_url(&self.endpoint.base_url)
+    }
+
     pub async fn healthz(&self) -> Result<(), ClientError> {
         let resp =
             self.client.get(self.url("/healthz")).send().await.map_err(|e| ClientError::Transport(e.to_string()))?;
@@ -537,7 +541,11 @@ impl HttpSseTransport {
         label: impl Into<String>,
         expires_in_days: Option<u64>,
     ) -> Result<IssuedDeviceToken, ClientError> {
-        let req = IssueDeviceTokenRequest { label: label.into(), expires_in_days };
+        self.issue_device(IssueDeviceTokenRequest { label: label.into(), expires_in_days, expires_in_hours: None })
+            .await
+    }
+
+    pub async fn issue_device(&self, req: IssueDeviceTokenRequest) -> Result<IssuedDeviceToken, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url("/v1/auth/devices")))
             .json(&req)

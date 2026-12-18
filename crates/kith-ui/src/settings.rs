@@ -261,15 +261,24 @@ impl AppView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let (width, height) = Self::settings_modal_size(window);
-        let backdrop =
-            div().id("settings-backdrop").test_support().absolute().inset_0().occlude().bg(theme.overlay).on_click(
-                cx.listener(|this, _, _, cx| {
-                    if this.settings.is_some() {
-                        this.settings = None;
-                        cx.notify();
-                    }
-                }),
-            );
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let backdrop = div()
+            .id("settings-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .occlude()
+            .bg(theme.overlay)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.settings.is_some() {
+                    this.settings = None;
+                    cx.notify();
+                }
+            }));
         let card = div()
             .id("settings-modal")
             .test_support()

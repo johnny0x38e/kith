@@ -4,29 +4,29 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 
 ## 鉴权（单 owner）
 
-- 本机：用数据目录中 `token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
-- 口令登录：通过 `kith auth set-password`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
-- 设备令牌：通过 `kith auth device create "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销，不影响本机 `token` 或其他设备。
+- 本机：用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
+- 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
+- 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销，不影响本机 `token` 或其他设备。
 - 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。
 
 ## 远程部署
 
 `kithd` 默认只监听 `127.0.0.1:9495`。监听非回环地址时，默认必须同时启用远程监听、TLS 证书与私钥以及有效鉴权，否则启动直接失败。受信任的局域网内可以显式改用明文 HTTP，见下面的「方式三」。
 
-推荐用 `kith service start` 管理后台常驻服务：它把参数写进用户级系统服务（launchd / systemd --user / Windows 计划任务），登录自启，失败时自动重启。调试时用参数相同的 `kith service run` 在前台运行。也可以直接运行 `kithd`，参数见 [`reference.md`](reference.md) §2 和 §3。
+推荐用 `kith service install --enable --now` 管理后台常驻服务：它把参数写进用户级系统服务（launchd / systemd --user / Windows 计划任务），登录自启，失败时自动重启。调试时用参数相同的 `kith service run` 在前台运行。也可以直接运行 `kithd`，参数见 [`reference.md`](reference.md) §2 和 §3。
 
 ### 方式一：内置 TLS（`rustls`）
 
 将 PEM 证书链和私钥放到数据目录的默认路径 `<KITH_HOME>/tls/cert.pem` 和 `<KITH_HOME>/tls/key.pem`（默认是 `~/.kith/tls/`，支持软链接，例如指向 `mkcert`、Tailscale 或 Let's Encrypt 证书），然后直接启动：
 
 ```sh
-# 1. 可选：设置 owner 登录口令与远程设备令牌
-kith auth set-password
-kith auth device create "MacBook" --expires-days 90
+# 1. 安装并启动用户服务。使用证书对应的域名
+kith service install --enable --now --allow-remote --allowed-hosts kith.example.com
 
-# 2. 启动带 TLS 的 kithd（未传 --listen 时自动监听 0.0.0.0:9495；参数也可用于 `kith service run`）
-#    直接通过服务器 IP 访问不需要 --allowed-hosts；通过域名访问时加上 --allowed-hosts
-kith service start --allow-remote --allowed-hosts kith.example.com
+# 2. 在服务器上确认服务可用，再按需设置口令和设备令牌
+kith --url https://kith.example.com:9495 status
+kith --url https://kith.example.com:9495 password set
+kith --url https://kith.example.com:9495 device add "MacBook" --expires-in 90d
 ```
 
 也可以用 `--tls-cert /path/to/fullchain.pem --tls-key /path/to/privkey.pem`（或 `KITHD_TLS_CERT` / `KITHD_TLS_KEY`）覆盖默认证书路径，用 `--listen <host:port>` 指定监听地址或端口。
@@ -36,14 +36,14 @@ kith service start --allow-remote --allowed-hosts kith.example.com
 
 ### 方式二：反向代理终止 TLS（Caddy / Nginx）
 
-保持 `kithd` 仅监听本机回环地址 `127.0.0.1:9495`，由同机反向代理处理 HTTPS 证书与端口暴露，并透传 `Host` 与 `Origin` 头，同时给 `kithd` 配置 `--allowed-hosts kith.example.com`。可以用 `kith service start --allowed-hosts kith.example.com` 启动；若使用 SSE，需关闭代理响应缓冲，例如 Nginx 的 `proxy_buffering off`。
+保持 `kithd` 仅监听本机回环地址 `127.0.0.1:9495`，由同机反向代理处理 HTTPS 证书与端口暴露，并透传 `Host` 与 `Origin` 头，同时给 `kithd` 配置 `--allowed-hosts kith.example.com`。可以用 `kith service install --enable --now --allowed-hosts kith.example.com` 启动；若使用 SSE，需关闭代理响应缓冲，例如 Nginx 的 `proxy_buffering off`。
 
 ### 方式三：受信任局域网内的明文 HTTP
 
 只有在你可以接受设备令牌和对话内容在本地网络中以明文传输时才使用：
 
 ```sh
-kith service start --allow-remote --allow-insecure-http
+kith service install --enable --now --allow-remote --allow-insecure-http
 ```
 
 未传 `--listen` 时默认监听 `0.0.0.0:9495`。启动时会输出明文警告。仍需配置有效的 owner 鉴权（token、口令或设备令牌）。浏览器、桌面端和手机直接用 `http://<服务器 IP>:9495` 连接即可；监听非回环地址并开启 `--allow-remote` 时，纯 IP（IPv4 和 IPv6）访问自动放行，不需要填 `--allowed-hosts`。如果改用自定义主机名或域名访问（例如 `http://kith.lan:9495`），再通过 `--allowed-hosts kith.lan` 添加服务端的 `Host` 名称（它校验的是请求里的 `Host` 头，用于防 DNS 重绑定，不是客户端来源 IP 白名单）。浏览器同源请求的 `Origin` 与 `Host` 一致时自动放行，不需要配置 `KITHD_CORS_ORIGINS`。HTTPS 或 SSH 隧道仍然更安全；不要把明文 HTTP 暴露到不可信网络。
@@ -59,9 +59,9 @@ just kithd
 
 也可以用 `just web-dev` 先构建 debug Web 资源再前台启动 `kithd`。
 
-打开 `http://127.0.0.1:9495/`，输入数据目录中 `token` 文件的内容。数据目录优先使用 `--home`，其次使用 `KITH_HOME`，默认是 `~/.kith`。刷新后可继续使用；设置页可以退出登录。会话最多保持 12 小时，`kithd` 重启后需重新登录。
+打开 `http://127.0.0.1:9495/`，输入用户目录中 `credentials/token` 文件的内容。用户目录优先使用 `--home`，其次使用 `KITH_HOME`，默认是 `~/.kith`。刷新后可继续使用；设置页可以退出登录。会话最多保持 12 小时，`kithd` 重启后需重新登录。
 
-`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<数据目录>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。
+`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。
 
 手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 

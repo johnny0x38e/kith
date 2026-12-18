@@ -22,7 +22,7 @@ struct ApiKeysFile {
     keys: BTreeMap<String, String>,
 }
 
-/// Read `<home>/api_keys.toml`; a missing file means no stored keys.
+/// Read `<home>/credentials/api-keys.toml`; a missing file means no stored keys.
 pub fn load_api_keys(home: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     match std::fs::read_to_string(home.join(API_KEYS_FILE)) {
         Ok(text) => Ok(toml::from_str::<ApiKeysFile>(&text)?.keys),
@@ -34,10 +34,11 @@ pub fn load_api_keys(home: &Path) -> anyhow::Result<BTreeMap<String, String>> {
 fn write_api_keys(home: &Path, keys: &BTreeMap<String, String>) -> anyhow::Result<()> {
     let file = ApiKeysFile { keys: keys.clone() };
     let text = toml::to_string_pretty(&file)?;
+    kith_paths::ensure_credentials(home, &home.join(API_KEYS_FILE))?;
     crate::write_private_file(&home.join(API_KEYS_FILE), &text)
 }
 
-/// Save or remove one entry in `<home>/api_keys.toml` (`0600`).
+/// Save or remove one entry in `<home>/credentials/api-keys.toml` (`0600`).
 pub fn set_api_key(home: &Path, name: &str, value: Option<&str>) -> anyhow::Result<()> {
     let mut keys = load_api_keys(home)?;
     match value {
@@ -136,8 +137,11 @@ fn models_for_entry(
     let mut base_ids = BTreeSet::new();
     let uses_discovery = kind == ProviderKind::Aggregator || (custom_provider && kind == ProviderKind::OpenaiCompat);
     if uses_discovery && is_valid_provider_id(id) {
-        let discovered =
-            aggregator::read_model_cache(&home.join("cache").join(format!("models-{id}.json"))).unwrap_or_default();
+        let discovered = aggregator::read_model_cache(&kith_paths::model_cache(
+            &kith_paths::data(home).join(kith_paths::MODELS),
+            id,
+        ))
+        .unwrap_or_default();
         for model in &discovered {
             base_ids.insert(model.id.clone());
             models.insert(model.id.clone(), aggregator::resolve_model(id, model));
@@ -383,7 +387,7 @@ async fn fetch_and_cache_models(home: &Path, id: &str, base_url: &str, api_key: 
     if fetched.is_empty() {
         anyhow::bail!("empty model list");
     }
-    let cache_path = home.join("cache").join(format!("models-{id}.json"));
+    let cache_path = kith_paths::model_cache(&kith_paths::data(home).join(kith_paths::MODELS), id);
     if let Some(parent) = cache_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -434,7 +438,7 @@ fn validate_model(model: &str) -> Result<(), String> {
 }
 
 /// Save provider settings, custom provider definitions, model additions/removals, or API keys.
-/// Keys go to `api_keys.toml`, never to `providers.toml` or SQLite.
+/// Keys go to `api-keys.toml`, never to `providers.toml` or SQLite.
 pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Result<ProviderSettings> {
     if !is_valid_provider_id(&request.provider) {
         anyhow::bail!("invalid provider id: {}", request.provider);
@@ -663,7 +667,7 @@ pub fn delete_provider(home: &Path, id: &str) -> anyhow::Result<ProviderSettings
         write_api_keys(home, &keys)?;
     }
 
-    let cache_path = home.join("cache").join(format!("models-{id}.json"));
+    let cache_path = kith_paths::model_cache(&kith_paths::data(home).join(kith_paths::MODELS), id);
     let _ = std::fs::remove_file(cache_path);
 
     let mut owner_cfg = crate::load_owner_config(home)?;
@@ -806,7 +810,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
             }
             std::env::var(name).ok().or_else(|| stored.get(name).cloned())
         },
-        Some(&home.join("cache")),
+        Some(&kith_paths::data(home).join(kith_paths::MODELS)),
     )
     .map_err(|err| err.to_string())?;
     let (provider, model, _) =
@@ -939,9 +943,9 @@ default_model = "test-model"
         use kith_protocol::reasoning::{Capability, ReasoningOverride, Source};
         let home = tempfile::tempdir().unwrap();
         let id = "claude-sonnet-4-6";
-        std::fs::create_dir(home.path().join("cache")).unwrap();
+        std::fs::create_dir_all(home.path().join("data/cache/models")).unwrap();
         std::fs::write(
-            home.path().join("cache/models-commandcode.json"),
+            home.path().join("data/cache/models/commandcode.json"),
             r#"{"data":[{"id":"claude-sonnet-4-6","context_length":12345,"capabilities":{"reasoning":false}}]}"#,
         )
         .unwrap();

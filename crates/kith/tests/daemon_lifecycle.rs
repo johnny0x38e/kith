@@ -50,6 +50,7 @@ async fn daemon_stop_terminates_process_and_cleans_stale_pid_file() {
         .spawn()
         .unwrap();
     let pid = child.id();
+    kith_paths::ensure_parent(&pid_file_path(dir.path())).unwrap();
     std::fs::write(pid_file_path(dir.path()), format!("{pid}\n")).unwrap();
     assert!(is_pid_alive(pid));
 

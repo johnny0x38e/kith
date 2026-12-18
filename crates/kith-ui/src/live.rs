@@ -230,22 +230,7 @@ pub(super) fn spawn_server(server: Server) -> DaemonLink {
 }
 
 pub(super) fn kith_home() -> PathBuf {
-    if let Ok(path) = std::env::var("KITH_HOME")
-        && !path.trim().is_empty()
-    {
-        return PathBuf::from(path);
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(".kith");
-    }
-    if let Ok(home) = std::env::var("USERPROFILE")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(".kith");
-    }
-    PathBuf::from(".kith")
+    kith_paths::home()
 }
 
 fn summary_from_created(created: CreatedSession) -> SessionSummary {

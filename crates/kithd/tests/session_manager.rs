@@ -840,6 +840,7 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
 
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
+    kith_paths::ensure_parent(&layout.db_path()).unwrap();
     let raw_store = Store::open(layout.db_path()).unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),

@@ -5,6 +5,7 @@
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
 mod mcp_bridge;
+mod mcp_config;
 mod mcp_http;
 mod mcp_sse;
 mod prefs;
@@ -454,6 +455,12 @@ impl PluginManager {
                     op_gen: 0,
                 });
             }
+            if let Some(home) = mcp_config::home(dir) {
+                match mcp_config::read(home, None) {
+                    Ok(servers) => self.inner.insert_servers(&mut guard, home, None, servers),
+                    Err(err) => tracing::warn!(error = %err, "invalid MCP configuration"),
+                }
+            }
         }
     }
 
@@ -465,90 +472,7 @@ impl PluginManager {
     /// Discover MCP manifests in this project without starting them.
     pub async fn discover_project(&self, project: &ProjectId, root: &Path) {
         let _operation = self.inner.project_ops.lock().await;
-        let directory = root.join(".kith").join("mcp");
-        let mut found = BTreeMap::new();
-        let mut duplicates = BTreeSet::new();
-        if let Ok(entries) = std::fs::read_dir(directory) {
-            for entry in entries.flatten() {
-                let dir = entry.path();
-                if !dir.is_dir() {
-                    continue;
-                }
-                match ProcessPlugin::from_project_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE), project) {
-                    Ok(plugin) => {
-                        let id = plugin.manifest().id.clone();
-                        if duplicates.contains(&id) {
-                            continue;
-                        }
-                        if found.insert(id.clone(), dir).is_some() {
-                            tracing::warn!(plugin = %id, "duplicate project MCP id; skipping it");
-                            found.remove(&id);
-                            duplicates.insert(id);
-                        }
-                    }
-                    Err(err) => tracing::warn!(error = %err, "skipping invalid project MCP manifest"),
-                }
-            }
-        }
-        let mut drain = Vec::new();
-        {
-            let mut guard = self.inner.entries.lock().await;
-            let existing: Vec<_> = guard
-                .iter()
-                .filter(|(_, entry)| entry.project_scope.as_ref() == Some(project))
-                .filter_map(|(id, entry)| {
-                    let unchanged = found.get(id).is_some_and(|dir| {
-                        entry.plugin_dir.as_ref() == Some(dir) && entry.last_fingerprint == compute_dir_fingerprint(dir)
-                    });
-                    (!unchanged).then(|| id.clone())
-                })
-                .collect();
-            for id in existing {
-                if let Some(mut entry) = guard.remove(&id) {
-                    entry.cancel_pending_restart();
-                    drain.push((entry.plugin, entry.lease_counter));
-                }
-            }
-            for (id, dir) in found {
-                if guard.contains_key(&id) {
-                    continue;
-                }
-                let instance_id = self.inner.alloc_instance_id();
-                let Ok((plugin, manifest)) = self.inner.build_process_candidate(&dir, instance_id, Some(project))
-                else {
-                    continue;
-                };
-                guard.insert(
-                    id,
-                    ManagedPlugin {
-                        manifest,
-                        plugin,
-                        plugin_dir: Some(dir.clone()),
-                        subdir_name: None,
-                        project_scope: Some(project.clone()),
-                        state: PluginState::Installed,
-                        contributions: None,
-                        last_error: None,
-                        instance_id: 0,
-                        lease_counter: None,
-                        last_fingerprint: compute_dir_fingerprint(&dir),
-                        activated_at: None,
-                        consecutive_restarts: 0,
-                        restart_cancel: None,
-                        op_gen: instance_id,
-                    },
-                );
-            }
-            if !drain.is_empty() {
-                self.inner.rebuild_snapshot(&guard);
-            }
-        }
-        for (plugin, lease) in drain {
-            let inner = Arc::clone(&self.inner);
-            tokio::spawn(async move {
-                inner.drain_and_deactivate(plugin, lease).await;
-            });
-        }
+        self.inner.refresh_servers(root, Some(project)).await;
         self.sync_registry().await;
     }
 
@@ -826,13 +750,13 @@ impl PluginManagerInner {
         &self,
         dir: &Path,
         instance_id: u64,
-        project: Option<&ProjectId>,
+        current: &PluginManifest,
     ) -> Result<(Arc<dyn Plugin>, PluginManifest), PluginError> {
-        let path = dir.join(PLUGIN_MANIFEST_FILE);
-        let plugin = match project {
-            Some(project) => ProcessPlugin::from_project_manifest_file(&path, project),
-            None => ProcessPlugin::from_manifest_file(&path),
-        }?
+        let plugin = if mcp_config::is_mcp(current) {
+            ProcessPlugin::new(current.clone(), dir)?
+        } else {
+            ProcessPlugin::from_manifest_file(&dir.join(PLUGIN_MANIFEST_FILE))?
+        }
         .with_data_home(self.plugins_dir.as_ref().and_then(|path| path.parent()).map(Path::to_path_buf))
         .with_timeout(self.config.rpc_timeout)
         .with_drain_timeout(self.config.drain_timeout)
@@ -841,10 +765,13 @@ impl PluginManagerInner {
         Ok((Arc::new(plugin), manifest))
     }
 
-    async fn refresh_from_dir(&self) {
+    async fn refresh_from_dir(self: &Arc<Self>) {
         let Some(dir) = self.plugins_dir.clone() else {
             return;
         };
+        if let Some(home) = mcp_config::home(&dir) {
+            self.refresh_servers(home, None).await;
+        }
         let discovered = scan_plugin_dir(&dir, &self.config);
         let mut newly_discovered = Vec::new();
         {
@@ -973,6 +900,9 @@ impl PluginManagerInner {
 
                 let action = {
                     let mut guard = self.entries.lock().await;
+                    if guard.get(&new_id).is_some_and(|entry| entry.subdir_name.is_none()) {
+                        return;
+                    }
                     let existing_id = guard
                         .iter()
                         .find(|(_, e)| e.subdir_name.as_deref() == Some(subdir))
@@ -1095,12 +1025,11 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) =
-                    self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref())?;
+                let (plugin, manifest) = self.build_process_candidate(dir, instance_id, &entry.manifest)?;
                 if manifest.id != *id {
                     return Err(PluginError::Manifest(format!("manifest id changed from `{id}` to `{}`", manifest.id)));
                 }
-                let fp = compute_dir_fingerprint(dir);
+                let fp = entry.subdir_name.as_ref().and_then(|_| compute_dir_fingerprint(dir));
                 (plugin, manifest, instance_id, fp, expected_op_gen)
             } else {
                 (
@@ -1194,17 +1123,16 @@ impl PluginManagerInner {
             let instance_id = self.alloc_instance_id();
 
             if let Some(dir) = &entry.plugin_dir {
-                let (plugin, manifest) =
-                    match self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref()) {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            entry.last_error = Some(err.to_string());
-                            let err_msg = err.to_string();
-                            drop(guard);
-                            self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
-                            return Err(err);
-                        }
-                    };
+                let (plugin, manifest) = match self.build_process_candidate(dir, instance_id, &entry.manifest) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        entry.last_error = Some(err.to_string());
+                        let err_msg = err.to_string();
+                        drop(guard);
+                        self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
+                        return Err(err);
+                    }
+                };
                 if manifest.id != *id {
                     let err = PluginError::Manifest(format!(
                         "manifest id changed from `{id}` to `{}` during reload",
@@ -1216,7 +1144,7 @@ impl PluginManagerInner {
                     self.emit_event(PluginLifecycleEvent::ReloadFailed { id: id.clone(), error: err_msg });
                     return Err(err);
                 }
-                let fp = compute_dir_fingerprint(dir);
+                let fp = entry.subdir_name.as_ref().and_then(|_| compute_dir_fingerprint(dir));
                 (plugin, manifest, instance_id, fp, expected_op_gen)
             } else {
                 (
@@ -1467,7 +1395,7 @@ impl PluginManagerInner {
             }
             let instance_id = self.alloc_instance_id();
             if let Some(dir) = &entry.plugin_dir {
-                match self.build_process_candidate(dir, instance_id, entry.project_scope.as_ref()) {
+                match self.build_process_candidate(dir, instance_id, &entry.manifest) {
                     Ok((plugin, manifest)) => {
                         if manifest.id != *id {
                             return RestartStep::RetryableError(format!(
@@ -1475,7 +1403,7 @@ impl PluginManagerInner {
                                 manifest.id
                             ));
                         }
-                        let fp = compute_dir_fingerprint(dir);
+                        let fp = entry.subdir_name.as_ref().and_then(|_| compute_dir_fingerprint(dir));
                         (plugin, manifest, instance_id, fp)
                     }
                     Err(err) => return RestartStep::RetryableError(err.to_string()),

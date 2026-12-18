@@ -58,9 +58,10 @@ impl Tool for GlobTool {
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(1, MAX_GLOB_RESULTS))
             .unwrap_or(MAX_GLOB_RESULTS);
+        let exclude = search_exclusions(ctx, &root);
         let cancel = ctx.cancel.clone();
 
-        tokio::task::spawn_blocking(move || run_glob(&root, &pattern, limit, &cancel))
+        tokio::task::spawn_blocking(move || run_glob(&root, &pattern, limit, &cancel, exclude))
             .await
             .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?
     }
@@ -70,7 +71,13 @@ fn pattern_wants_hidden(pattern: &str) -> bool {
     pattern.split('/').any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
 }
 
-fn run_glob(root: &Path, raw_pattern: &str, limit: usize, cancel: &CancellationToken) -> Result<ToolOutput, ToolError> {
+fn run_glob(
+    root: &Path,
+    raw_pattern: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+    exclude: Vec<PathBuf>,
+) -> Result<ToolOutput, ToolError> {
     let meta = match std::fs::metadata(root) {
         Ok(m) => m,
         Err(e) => return Ok(ToolOutput::err(format!("cannot access {}: {e}", root.display()))),
@@ -95,7 +102,10 @@ fn run_glob(root: &Path, raw_pattern: &str, limit: usize, cancel: &CancellationT
         .git_exclude(true)
         .ignore(true)
         .parents(true)
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
+            if exclude.iter().any(|path| entry.path().starts_with(path)) {
+                return false;
+            }
             // Never descend into `.git` even when the pattern explicitly targets hidden files.
             !(entry.depth() > 0 && entry.file_name() == ".git" && entry.file_type().is_some_and(|ft| ft.is_dir()))
         });

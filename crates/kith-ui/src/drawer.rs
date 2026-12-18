@@ -163,7 +163,14 @@ impl AppView {
         } else {
             self.session_panel(tab, cx).into_any_element()
         };
-        v_flex().size_full().min_w_0().bg(theme.background).child(self.drawer_bar(window, cx)).child(content)
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .rounded_br(radii.bottom_right)
+            .bg(theme.background)
+            .child(self.drawer_bar(window, cx))
+            .child(content)
     }
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {

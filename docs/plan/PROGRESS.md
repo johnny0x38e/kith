@@ -12,7 +12,7 @@
 
 **下一步**（顺序见 [TASKS 的执行顺序](TASKS.md#任务统计与执行顺序)）
 
-1. 合并 K-210、K-211 后做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
+1. 验收 K-216 至 K-220，再做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
 2. 在桌面端试用 K-154 完成通知（macOS 需从应用包运行），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录结果。沙箱后续 K-180、K-181。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
@@ -20,6 +20,26 @@
 ---
 
 ## 2026-12-18
+
+### CLI 分层帮助与服务管理（K-220）
+
+- 新增目标状态、设备令牌和口令命令。系统服务状态与 API 可用性分开查询。各级帮助支持中文、英文和示例，见[命令参考](../reference.md#3-命令行-kith)。
+- 待运行 CLI 帮助、设备接口和服务状态测试。三个平台分别验收安装后手动启动、登录自启切换、日志跟踪和卸载。
+
+### 用户文件与应用数据分开（K-219）
+
+- 新增 `kith-paths` 和 `kith paths`，目录规则见[数据模型](../data-model.md#目录布局)。MCP 全局和项目各用一份 `mcp.json`，不读取旧清单。权限模式和审批规则保持原样。
+- 待运行格式化、编译和测试。分别检查默认目录、只指定用户目录、同时指定两目录，以及后台服务重启和卸载。用临时目录验证，避免向个人目录写入测试数据。
+
+### macOS 从 Dock 重开窗口（K-218）
+
+- 首次启动与 Dock 重开共用窗口创建逻辑。快捷键只注册一次，重开后指向新窗口。新增窗口重开测试，待运行。
+- 用 macOS 应用包关闭窗口后连续点击 Dock 图标，确认只出现一个窗口。重复几次，再检查命令面板和右侧栏快捷键。
+
+### Windows 启动和桌面窗口栏（K-216、K-217）
+
+- Windows 桌面入口改用 GUI 子系统，启动计划任务时隐藏控制台。Windows 和 Linux 的应用菜单与分栏工具分行显示，见[窗口栏决定](ROADMAP.md#214-桌面窗口栏2026-12-18johnny-确认)。
+- 待编译和测试。Windows 10 用安装包分别在 kithd 已运行和未运行时从快捷方式启动，检查控制台、菜单、左右栏开关和搜索。两平台都要检查空白处拖动、双击最大化、窗口按钮和设置弹窗。Linux 还要检查系统绘制边框时是否重复显示窗口按钮。
 
 ### 发布 v0.1.0-alpha.7
 
@@ -56,7 +76,7 @@
 
 ### `web_search` 工具（K-178）
 
-- 新增内置 `web_search` 工具与 `SearchBackend` trait，第一版接入 Tavily（`TAVILY_API_KEY` 读环境变量或 `api_keys.toml`，无 key 不注册）。补充 `GET` / `PUT /v1/search/config` 与「设置 → 通用 → 网络搜索」密钥保存和清除入口（不返回明文）。复用 `web_fetch` 的 URL / SSRF 校验、域名白名单、DNS 固定、禁止重定向与 20,000 字符截断落盘，响应体限制 2 MiB；`tvly-` 前缀纳入全局脱敏并在后端错误和 `Debug` 中剥离 key；动作 `net.search` 经权限引擎，审批「总是允许」默认规则为 `*`。同步 [architecture](../architecture.md)、[data-model](../data-model.md)、[reference](../reference.md)、[ROADMAP](ROADMAP.md) 和中英 CHANGELOG。
+- 新增内置 `web_search` 工具与 `SearchBackend` trait，第一版接入 Tavily（`TAVILY_API_KEY` 读环境变量或 `api-keys.toml`，无 key 不注册）。补充 `GET` / `PUT /v1/search/config` 与「设置 → 通用 → 网络搜索」密钥保存和清除入口（不返回明文）。复用 `web_fetch` 的 URL / SSRF 校验、域名白名单、DNS 固定、禁止重定向与 20,000 字符截断落盘，响应体限制 2 MiB；`tvly-` 前缀纳入全局脱敏并在后端错误和 `Debug` 中剥离 key；动作 `net.search` 经权限引擎，审批「总是允许」默认规则为 `*`。同步 [architecture](../architecture.md)、[data-model](../data-model.md)、[reference](../reference.md)、[ROADMAP](ROADMAP.md) 和中英 CHANGELOG。
 
 ### 界面圆角
 

@@ -9,18 +9,18 @@
 | 路由                                                            | 作用                                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /healthz`                                                  | 公开。存活检查                                                                                                                                                                                                                                                                                                   |
-| `GET /v1/version`                                               | 公开。`{ protocol, plugin_api, version }`                                                                                                                                                                                                                                                                        |
+| `GET /v1/version`                                               | 公开。`{ protocol, plugin_api, version, uptime_seconds, device_expiry_hours }`                                                                                                                                                                                                                                   |
 | `GET /v1/auth/methods`                                          | 公开。可用的登录方式（令牌、口令）                                                                                                                                                                                                                                                                               |
 | `POST /v1/auth/session`                                         | 公开。用令牌或口令换会话 Cookie                                                                                                                                                                                                                                                                                  |
 | `GET` / `DELETE /v1/auth/session`                               | 查询 / 退出当前 Web 会话                                                                                                                                                                                                                                                                                         |
 | `PUT` / `DELETE /v1/auth/password`                              | 设置或替换 / 清除 owner 口令                                                                                                                                                                                                                                                                                     |
-| `GET` / `POST /v1/auth/devices`                                 | 列出 / 签发设备令牌                                                                                                                                                                                                                                                                                              |
+| `GET` / `POST /v1/auth/devices`                                 | 列出 / 签发设备令牌。签发时传 label，可选 expires_in_days 或 expires_in_hours，两者互斥，省略表示永不过期                                                                                                                                                                                                        |
 | `DELETE /v1/auth/devices/{id}`                                  | 撤销设备令牌                                                                                                                                                                                                                                                                                                     |
 | `GET` / `PUT /v1/config`                                        | 读取 / 保存 owner 配置（`config.toml`）                                                                                                                                                                                                                                                                          |
-| `GET` / `PUT /v1/search/config`                                 | 查询 / 保存或清除 `web_search` 的搜索 API key 状态（写入或移除 `api_keys.toml` 中的 `TAVILY_API_KEY`，不返回明文密钥）                                                                                                                                                                                           |
+| `GET` / `PUT /v1/search/config`                                 | 查询 / 保存或清除 `web_search` 的搜索 API key 状态（写入或移除 `credentials/api-keys.toml` 中的 `TAVILY_API_KEY`，不返回明文密钥）                                                                                                                                                                               |
 | `GET /v1/rules`、`DELETE /v1/rules/{id}`                        | 列表返回 `{rules: [...]}`。删除成功返回 204                                                                                                                                                                                                                                                                      |
 | `POST /v1/rules`、`PUT /v1/rules/{id}`                          | 新增或完整更新一条规则。必填 `effect`（`allow`、`ask`、`deny`）、`scope`（`global`、`project`、`session`）、非空 `action` 和 `resource`。项目和会话规则需传 `owner_id`，全局规则省略或传 null。成功返回规则，新增为 201，更新为 200。格式错误返回 400，对象或规则不存在返回 404，重复返回 409                    |
-| `GET` / `PUT /v1/providers`                                     | 读取 / 保存 provider 设置、自定义 provider 与模型（含 API key 写入或清除 `api_keys.toml`），保存后热重载注册表                                                                                                                                                                                                   |
+| `GET` / `PUT /v1/providers`                                     | 读取 / 保存 provider 设置、自定义 provider 与模型（含 API key 写入或清除 `credentials/api-keys.toml`），保存后热重载注册表                                                                                                                                                                                       |
 | `DELETE /v1/providers/{id}`                                     | 删除通过界面创建的自定义 provider 及其本地密钥和缓存                                                                                                                                                                                                                                                             |
 | `POST /v1/providers/test`                                       | 测试 provider 连接                                                                                                                                                                                                                                                                                               |
 | `POST /v1/providers/openai/login`、`finish`、`logout`           | 发起、等待完成和退出 OpenAI ChatGPT OAuth 登录（由 kithd 监听本机回调并保存令牌）                                                                                                                                                                                                                                |
@@ -60,7 +60,8 @@
 
 | 参数                      | 作用                                                                                                                                                                       |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--home <目录>`           | 数据目录，默认 `~/.kith`                                                                                                                                                   |
+| `--home <目录>`           | 用户目录，默认 `~/.kith`                                                                                                                                                   |
+| `--data-home <目录>`      | 应用数据目录，优先于 `KITH_DATA_HOME`，见[目录布局](data-model.md#目录布局)                                                                                                |
 | `--listen <host:port>`    | 监听地址，默认 `127.0.0.1:9495`；指定 `--allow-remote` 时默认 `0.0.0.0:9495`                                                                                               |
 | `--allow-remote`          | 允许监听非回环地址（未指定 `--listen` 时默认 `0.0.0.0:9495`）；须有有效鉴权，并配置 TLS（默认读 `<KITH_HOME>/tls/cert.pem` 和 `key.pem`）或显式允许明文 HTTP，否则启动失败 |
 | `--allow-insecure-http`   | 允许非回环地址使用明文 HTTP，须同时给 `--allow-remote` 和有效鉴权；令牌与对话内容会明文传输                                                                                |
@@ -70,29 +71,48 @@
 
 ## 3. 命令行 `kith`
 
-全局选项（也可用对应环境变量）：`--url`（`KITH_URL`，默认 `http://127.0.0.1:9495`）、`--token`（`KITH_TOKEN`，默认读 `<数据目录>/token`）、`--home`（`KITH_HOME`）、`--locale`（`KITH_LOCALE`，`en` 或 `zh-CN`）。
+逐层查看帮助可用 `kith --help`、`kith service --help`、`kith service install --help`。也可用 `kith help service install`。帮助在本机生成，语言取 `--locale`、`KITH_LOCALE` 或系统环境。命令输出重定向后关闭颜色，也可设置 `NO_COLOR`。
 
-| 命令                                                                      | 作用                                                                                                  |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `run <提示词>`                                                            | 单次运行：流式输出，审批在终端里问                                                                    |
-| `chat`                                                                    | 终端里的交互式对话                                                                                    |
-| `session list` / `rename` / `archive` / `unarchive` / `delete`            | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                                |
-| `usage`                                                                   | token 与费用汇总，可加 `--session`、`--project`                                                       |
-| `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                                      |
-| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱                                                                                |
-| `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                           |
-| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目                        |
-| `auth login [--no-browser]` / `logout`                                    | 连接或断开 OpenAI ChatGPT 订阅登录；`--no-browser` 只打印授权链接和端口转发提示                       |
-| `auth set-password` / `clear-password` / `device create\|list\|revoke`    | owner 口令和设备令牌                                                                                  |
-| `service run`                                                             | 前台运行 `kithd`，日志输出到终端，Ctrl-C 退出                                                         |
-| `service start`                                                           | 写入并启动用户级系统服务（launchd / systemd --user / Windows 计划任务），后台常驻、登录自启、失败重启 |
-| `service stop`                                                            | 停止后台服务，并禁止下次登录自启                                                                      |
-| `service restart`                                                         | 重启后台服务；不带选项时沿用已安装的服务定义，带选项时更新定义                                        |
-| `service status`                                                          | 检查 `kithd` 是否在运行                                                                               |
-| `service uninstall`                                                       | 停止并删除用户级系统服务                                                                              |
-| `doctor [--json]`                                                         | 检查 kithd、端口、令牌、API key 和数据库                                                              |
+全局选项（也可用对应环境变量）：`--url`（`KITH_URL`，默认 `http://127.0.0.1:9495`）、`--token`（`KITH_TOKEN`，默认读 `<KITH_HOME>/credentials/token`）、`--home`（`KITH_HOME`）、`--locale`（`KITH_LOCALE`，`en` 或 `zh-CN`）。
 
-`service run`、`start`、`restart` 接受 `kithd` 的远程与 Web 选项：`--listen <host:port>`（默认取全局 `--url` 的主机和端口；加 `--allow-remote` 且 `--url` 为回环地址时默认 `0.0.0.0:<端口>`）、`--allow-remote`、`--allow-insecure-http`、`--tls-cert <PEM>`、`--tls-key <PEM>`、`--allowed-hosts <a,b>`、`--web-dir <目录>`，以及选择可执行文件的 `--bin <kithd>`。这些参数直接传给 `kithd`，含义见 §2；`--home` 使用全局选项。
+| 命令                                                                      | 作用                                                                                                                   |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `status [--json]`                                                         | 查询目标 kithd 的连接、版本、运行时长、模型与权限配置，以及本机存储。目标不可达时退出码为 1                            |
+| `version` / `--version`                                                   | 离线显示 CLI 版本                                                                                                      |
+| `run <提示词>`                                                            | 单次运行：流式输出，审批在终端里问                                                                                     |
+| `chat`                                                                    | 终端里的交互式对话                                                                                                     |
+| `session list` / `rename` / `archive` / `unarchive` / `delete`            | 会话管理；`list` 可加 `--archived`、`--project`；`delete` 要加 `--yes`                                                 |
+| `usage`                                                                   | token 与费用汇总，可加 `--session`、`--project`                                                                        |
+| `project list` / `sandbox <项目 ID> [on\|off\|inherit]`                   | 项目列表，查看或设置项目沙箱覆盖                                                                                       |
+| `sandbox` / `sandbox set on\|off` / `sandbox network restricted\|enabled` | 查看或修改全局 OS 沙箱                                                                                                 |
+| `memory on\|off [--project]`                                              | 改全局记忆开关；加 `--project` 改当前目录所在项目的记忆开关                                                            |
+| `plugin list` / `enable` / `disable` / `reset` / `reload`                 | 插件管理；`enable`、`disable`、`reset` 加 `--project <项目 ID>` 只作用于该项目                                         |
+| `auth login [--no-browser]` / `logout` / `status`                         | 连接、断开或查询 ChatGPT 订阅登录                                                                                      |
+| `password set [--password-stdin]` / `password clear`                      | 设置或清除 Web 登录口令。清除后仍可用令牌登录                                                                          |
+| `device add <名称> [--expires-in 90d] [--quiet 或 --json]`                | 签发令牌。有效期为正整数加 h、d 或 y，1 年按 365 天计算。默认 never。--quiet 只打印令牌，--json 同时返回令牌和设备信息 |
+| `device list [--active] [--json]`                                         | 列出设备及有效、过期、已撤销状态。别名 ls。--active 只列出仍有效的设备，列表不返回令牌                                 |
+| `device revoke <ID或名称>`                                                | 优先匹配 ID，按名称匹配时重名须改用 ID                                                                                 |
+| `service run`                                                             | 前台运行，Ctrl-C 退出                                                                                                  |
+| `service install [--enable] [--now]`                                      | 写入或更新本机用户服务定义。--enable 开启登录自启，--now 立即启动或重启                                                |
+| `service start` / `stop` / `restart`                                      | 控制已安装服务的运行状态，保留登录自启设置                                                                             |
+| `service enable` / `disable`                                              | 开启或关闭登录自启，保留当前运行状态                                                                                   |
+| `service status [--json]`                                                 | 查询本机系统服务管理器，未运行时退出码为 1。Linux 对应 systemctl --user status kithd                                   |
+| `service logs [-n 行数] [-f]`                                             | 默认打印本机 kithd.log 末尾 50 行，最多 10000 行。-f 持续跟踪，Ctrl-C 退出                                             |
+| `service uninstall`                                                       | 停止并删除用户级系统服务                                                                                               |
+| `paths [--json]`                                                          | 离线显示用户、数据、凭据、数据库、状态、缓存、日志和运行路径                                                           |
+| `doctor [--json]`                                                         | 检查 kithd、端口、令牌、API key 和数据库                                                                               |
+
+`service run` 和 `service install` 接受 `kithd` 的远程与 Web 选项：`--listen <host:port>`（默认取全局 `--url` 的主机和端口；加 `--allow-remote` 且 `--url` 为回环地址时默认 `0.0.0.0:<端口>`）、`--allow-remote`、`--allow-insecure-http`、`--tls-cert <PEM>`、`--tls-key <PEM>`、`--allowed-hosts <a,b>`、`--web-dir <目录>`，以及选择可执行文件的 `--bin <kithd>`。这些参数直接传给 `kithd`，含义见 §2；`--home` 使用全局选项。
+
+已安装的服务会沿用原来的启动参数。升级到双目录版本或更改任一目录时，先在原环境执行 `kith service uninstall`，再在新环境执行 `kith service install --enable --now`。若原来设置过监听地址、TLS、远程访问或 Web 参数，重新安装时也要传入。只使用桌面端直接启动 kithd 的用户无需安装服务。
+
+各平台的用户服务定义文件：
+
+| 平台    | 服务定义文件                                                                                                                                                   |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS   | 登录自启：`~/Library/LaunchAgents/com.github.johnny0x38e.kithd.plist`；关闭自启时手动启动：`<KITH_DATA_HOME>/state/service/com.github.johnny0x38e.kithd.plist` |
+| Linux   | `$XDG_CONFIG_HOME/systemd/user/kithd.service`，`XDG_CONFIG_HOME` 未设置或为空时用 `~/.config/systemd/user/kithd.service`                                       |
+| Windows | 计划任务 `KithDaemon`，任务定义 `<KITH_DATA_HOME>/state/service/kithd-task.xml`                                                                                |
 
 交互对话用 `/mode` 查看当前权限模式，用 `/mode ask`、`/mode auto` 或 `/mode beast` 切换。
 
@@ -102,7 +122,8 @@
 
 | 变量                                         | 谁读                | 作用                                                                                             |
 | -------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
-| `KITH_HOME`                                  | kithd、kith、桌面端 | 数据目录，默认 `~/.kith`；`--home` 优先                                                          |
+| `KITH_HOME`                                  | kithd、kith、桌面端 | 用户目录，`--home` 优先                                                                          |
+| `KITH_DATA_HOME`                             | kithd、kith、桌面端 | 应用数据目录，默认值见[目录布局](data-model.md#目录布局)                                         |
 | `KITH_URL`                                   | kith、桌面端        | kithd 地址，默认 `http://127.0.0.1:9495`。桌面端启动时优先使用环境变量，其次用已保存的连接       |
 | `KITH_TOKEN`                                 | kith、桌面端        | Bearer 令牌。桌面端通过 `KITH_URL` 指定远程服务时须同时提供。远程服务不会使用本机的 `token` 文件 |
 | `KITH_LOCALE`                                | kith、桌面端        | 显式指定界面语言（`en` 或 `zh-CN`），优先于 `config.toml` 和系统语言                             |
@@ -124,7 +145,7 @@
 | `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`    | kithd               | Anthropic 的 key 与地址                                                                          |
 | `OPENAI_API_KEY`、`OPENAI_BASE_URL`          | kithd               | OpenAI 兼容服务的 key 与地址                                                                     |
 | `CMD_API_KEY`                                | kithd               | Command Code 的 key                                                                              |
-| `TAVILY_API_KEY`                             | kithd               | `web_search` 的 Tavily 搜索 key（也可写进 `api_keys.toml`），见 architecture §8                  |
+| `TAVILY_API_KEY`                             | kithd               | `web_search` 的 Tavily 搜索 key（也可写进 `credentials/api-keys.toml`），见 architecture §8      |
 | `KITH_SANDBOX_HELPER`                        | kithd、kith         | 指定沙箱 helper 可执行文件（开发和测试用）                                                       |
 
-API key 来自环境变量或 `api_keys.toml`（权限 0600），不进数据库，也不进 `config.toml`，见 architecture §10。没有 `providers.toml` 时，kithd 按 `ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY` 是否设置自动发现 provider；Command Code 要在设置页配置，规则见 `crates/kith-core/src/provider/registry.rs`。
+API key 来自环境变量或 `credentials/api-keys.toml`（权限 0600），不进数据库，也不进 `config.toml`，见 architecture §10。没有 `providers.toml` 时，kithd 按 `ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY` 是否设置自动发现 provider；Command Code 要在设置页配置，规则见 `crates/kith-core/src/provider/registry.rs`。

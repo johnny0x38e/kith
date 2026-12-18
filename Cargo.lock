@@ -4418,6 +4418,7 @@ dependencies = [
  "kith-client",
  "kith-core",
  "kith-i18n",
+ "kith-paths",
  "kith-protocol",
  "kith-sandbox",
  "kith-store",
@@ -4427,8 +4428,10 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tempfile",
+ "time",
  "tokio",
  "toml 0.8.23",
+ "unicode-width",
 ]
 
 [[package]]
@@ -4455,6 +4458,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "async-trait",
  "futures",
+ "kith-paths",
  "kith-plugin-api",
  "kith-protocol",
  "kith-tools",
@@ -4477,6 +4481,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "embed-resource",
  "image",
+ "kith-paths",
  "kith-ui",
  "resvg",
 ]
@@ -4490,6 +4495,10 @@ dependencies = [
  "kith-protocol",
  "unic-langid",
 ]
+
+[[package]]
+name = "kith-paths"
+version = "0.1.0-alpha.7"
 
 [[package]]
 name = "kith-plugin-api"
@@ -4515,6 +4524,7 @@ dependencies = [
 name = "kith-sandbox"
 version = "0.1.0-alpha.7"
 dependencies = [
+ "kith-paths",
  "kith-protocol",
  "landlock",
  "libc",
@@ -4531,6 +4541,7 @@ version = "0.1.0-alpha.7"
 dependencies = [
  "async-trait",
  "kith-core",
+ "kith-paths",
  "kith-plugin-api",
  "kith-protocol",
  "kith-tools",
@@ -4553,6 +4564,7 @@ dependencies = [
  "futures",
  "globset",
  "ignore",
+ "kith-paths",
  "kith-protocol",
  "kith-sandbox",
  "regex",
@@ -4579,6 +4591,7 @@ dependencies = [
  "js-sys",
  "kith-client",
  "kith-i18n",
+ "kith-paths",
  "kith-protocol",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4625,6 +4638,7 @@ dependencies = [
  "kith-client",
  "kith-core",
  "kith-i18n",
+ "kith-paths",
  "kith-plugin-api",
  "kith-protocol",
  "kith-sandbox",

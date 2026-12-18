@@ -459,8 +459,12 @@ impl FetchSse {
         label: impl Into<String>,
         expires_in_days: Option<u64>,
     ) -> Result<IssuedDeviceToken, ClientError> {
-        let body = serde_json::to_value(IssueDeviceTokenRequest { label: label.into(), expires_in_days })
-            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body = serde_json::to_value(IssueDeviceTokenRequest {
+            label: label.into(),
+            expires_in_days,
+            expires_in_hours: None,
+        })
+        .map_err(|err| ClientError::Transport(err.to_string()))?;
         self.json("POST", "/v1/auth/devices", Some(body)).await
     }
 

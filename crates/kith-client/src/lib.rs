@@ -270,6 +270,10 @@ pub struct AuthMethods {
 /// Response from `GET /v1/version`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonVersion {
+    #[serde(default)]
+    pub uptime_seconds: Option<u64>,
+    #[serde(default)]
+    pub device_expiry_hours: bool,
     pub name: String,
     pub version: String,
     pub protocol: u32,

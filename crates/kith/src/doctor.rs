@@ -156,7 +156,7 @@ fn sandbox_backend_name(backend: kith_sandbox::BackendChoice) -> &'static str {
 }
 
 fn read_pid_hint(home: &Path) -> String {
-    let pid_path = home.join("kithd.pid");
+    let pid_path = kith_paths::data(home).join(kith_paths::PID);
     match fs::read_to_string(&pid_path).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
         Some(pid) => format!("; pid file {} references pid {pid}", pid_path.display()),
         None => String::new(),
@@ -233,7 +233,7 @@ async fn check_token(
     client: &HttpSseTransport,
     daemon_up: bool,
 ) -> (bool, DoctorCheck) {
-    let token_path = home.join("token");
+    let token_path = home.join(kith_paths::TOKEN);
     if endpoint.token.as_deref().is_none_or(|t| t.trim().is_empty()) {
         return (
             false,
@@ -283,8 +283,8 @@ async fn check_token(
 }
 
 async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool) -> DoctorCheck {
-    let keys_path = home.join("api_keys.toml");
-    let oauth_path = home.join("openai-oauth.json");
+    let keys_path = home.join(kith_paths::API_KEYS);
+    let oauth_path = home.join(kith_paths::OPENAI);
     let mut perm_warns = Vec::new();
     for path in [&keys_path, &oauth_path] {
         if let Some(mode) = file_mode_too_open(path) {
@@ -333,7 +333,7 @@ async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool
         }
     }
 
-    // Offline fallback: check well-known env vars, `<home>/api_keys.toml`, and `<home>/openai-oauth.json`.
+    // Offline fallback: check well-known env vars, `<home>/credentials/api-keys.toml`, and `<home>/credentials/oauth/openai.json`.
     let mut found = Vec::new();
     for env_name in ["DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
         if std::env::var(env_name).ok().is_some_and(|v| !v.trim().is_empty()) {
@@ -380,7 +380,7 @@ async fn check_provider_key(home: &Path, client: &HttpSseTransport, authed: bool
 }
 
 async fn check_database(home: &Path, client: &HttpSseTransport, daemon_up: bool, authed: bool) -> DoctorCheck {
-    let db_path = home.join("kith.db");
+    let db_path = kith_paths::data(home).join(kith_paths::DATABASE);
     if !db_path.exists() {
         return DoctorCheck {
             name: "database",

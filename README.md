@@ -35,8 +35,9 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 - **Desktop（macOS）**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。
 - **Desktop（Windows）**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
+- Windows 和 Linux 桌面端可从「视图」菜单打开命令面板或切换左右侧栏。
 - **Desktop（Linux）**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
-- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。Unix 安装脚本会把 `kith`、`kithd` 链接到 `~/.local/bin` 并在需要时写入 shell 配置的 PATH（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"` 或开新终端）；Windows 会加入用户 PATH，需开新终端生效。卸载时在安装目录执行 `sh uninstall.sh` 或 `./uninstall.ps1`，会停止并删除用户服务、删除安装目录和命令链接；数据目录 `~/.kith` 默认保留，加 `--purge` / `-Purge` 才一并删除。浏览器访问 `http://127.0.0.1:9495`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。Unix 安装脚本会把 `kith`、`kithd` 链接到 `~/.local/bin` 并在需要时写入 shell 配置的 PATH（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"` 或开新终端）；Windows 会加入用户 PATH，需开新终端生效。卸载时在安装目录执行 `sh uninstall.sh` 或 `./uninstall.ps1`，会停止并删除用户服务、删除安装目录和命令链接；用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 才一并删除。浏览器访问 `http://127.0.0.1:9495`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
 
 ## 从源码运行 / Run from source
 
@@ -60,13 +61,13 @@ just kithd
 just desktop
 ```
 
-- 首次启动 `kithd` 会创建数据目录 `~/.kith`（用 `KITH_HOME` 环境变量或 `--home` 改位置）。目录里有什么见 [`docs/data-model.md`](docs/data-model.md) §4。
+- 用 `kith paths` 查看用户目录和应用数据目录。配置、凭据、扩展和工作区默认在 `~/.kith`，数据库和运行状态按平台存放，见[目录布局](docs/data-model.md#目录布局)。全局 MCP 服务统一写在 `~/.kith/mcp.json`。已安装后台服务的用户升级时请[重新安装服务](docs/reference.md#3-命令行-kith)，以便保存新的目录参数。
 - 桌面端连 `http://127.0.0.1:9495`（`KITH_URL` 可改）。如果没有先启动 `kithd`，它会尝试自动启动本机的 `kithd`（找同目录的 `kithd` 或 `PATH` 里的，或用 `KITHD_BIN` 指定；`KITH_NO_AUTOSTART=1` 关闭自动启动）。从源码运行时，先自己 `just kithd` 最省事。
 - 预发布阶段不提供旧数据库的迁移；数据库的表结构和当前 `kithd` 不一致时，`kithd` 会拒绝启动并给出提示。
 
 ### 从另一台电脑连接
 
-在运行 `kithd` 的 A 机上执行 `just kith auth device create MacBook`，保存只显示一次的设备令牌。B 机启动桌面端，进入「设置 → 服务器连接 → 远程服务」。
+在运行 `kithd` 的 A 机上执行 `just kith device add MacBook --expires-in 90d`，保存只显示一次的设备令牌。B 机启动桌面端，进入「设置 → 服务器连接 → 远程服务」。
 
 如果 A 机已经按[远程部署](docs/web.md#远程部署)启用 HTTPS，填写证书对应的服务器地址。如果 A 机使用默认监听地址，在 B 机打开 SSH 隧道并保持连接。将下面的用户名和地址换成 A 机的实际值。
 
@@ -82,20 +83,27 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19495:127.0.0.1:9495 user@192.16
 
 在「设置 → 模型」中可以为 [Auto 权限分类器](docs/architecture.md#74-自动审批auto-模式)单独选择模型。默认跟随当前会话模型。
 
-在桌面端或 Web 端的设置页选择服务提供方（DeepSeek、Anthropic、OpenAI、Command Code）和模型，填入 API key，点「保存提供方」，还可以「测试连接」。保存后立即生效，不用重启 `kithd`。key 写进 `~/.kith/api_keys.toml`，不进数据库，也不写进 `config.toml`。
+在桌面端或 Web 端的设置页选择服务提供方（DeepSeek、Anthropic、OpenAI、Command Code）和模型，填入 API key，点「保存提供方」，还可以「测试连接」。保存后立即生效，不用重启 `kithd`。key 写进 `~/.kith/credentials/api-keys.toml`，不进数据库，也不写进 `config.toml`。
 
 也可以在启动 `kithd` 时用环境变量提供，例如 `DEEPSEEK_API_KEY=... just kithd`；变量名见 [`docs/reference.md`](docs/reference.md) §4。`kith doctor` 可检查 kithd、令牌、API key 和数据库是否正常。
 
 ### 命令行 `kith`
 
-`kith` 从 `~/.kith/token` 读取令牌（或用 `KITH_TOKEN` / `--token`），连接 `kithd`：
+安装包用户直接运行 `kith`，从源码运行时在命令前加 `just`。用 `kith --help` 查看入口，`kith service --help` 查看服务操作，`kith service install --help` 查看安装选项。帮助无需连接后台服务，`kith --locale zh-CN --help` 可切到中文。
+
+如需后台常驻，在未启动其他 kithd 实例时执行 `kith service install --enable --now`。Linux 使用用户服务，登录同一账号后通过 `systemctl --user status kithd` 查询。桌面端直接启动的进程可以用 `kith status` 查询，系统服务列表中可能没有记录。
+
+`kith` 从 `~/.kith/credentials/token` 读取令牌（或用 `KITH_TOKEN` / `--token`），连接 `kithd`：
 
 ```sh
 just kith run "解释一下这个仓库的结构"   # 单次运行：流式输出，遇到审批在终端里问
 just kith chat                            # 交互式对话
 just kith project list                    # 已登记的项目
-just kith service status                  # 也有 service run / start / stop / restart / uninstall
+just kith status                          # 当前地址能否连接、默认模型和本机目录
+just kith service status                  # 只查本机用户服务
 just kith --help
+just kith service --help
+just kith service install --help
 ```
 
 新会话默认按当前工作目录登记项目，也可用 `--cwd` 指定目录，或用 `--project <项目 ID>` 在已登记项目的根目录建会话。全部子命令和选项见 [`docs/reference.md`](docs/reference.md) §3。
@@ -107,7 +115,7 @@ just web-build
 just kithd
 ```
 
-浏览器打开 `http://127.0.0.1:9495/`，用 `~/.kith/token` 里的令牌登录。源码运行时 `kithd` 会自动找到 `crates/kith-web/www`，不需要传 `--web-dir`。构建细节、远程访问（TLS、口令、设备令牌）见 [`docs/web.md`](docs/web.md)。
+浏览器打开 `http://127.0.0.1:9495/`，用 `~/.kith/credentials/token` 里的令牌登录。源码运行时 `kithd` 会自动找到 `crates/kith-web/www`，不需要传 `--web-dir`。构建细节、远程访问（TLS、口令、设备令牌）见 [`docs/web.md`](docs/web.md)。
 
 ### 本地构建与打包
 

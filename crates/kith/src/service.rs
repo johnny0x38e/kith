@@ -1,7 +1,7 @@
 //! User-level service management for `kithd`:
-//! - macOS: `launchd` LaunchAgent (`~/Library/LaunchAgents/io.kith.kithd.plist`)
+//! - macOS: `launchd` LaunchAgent (`~/Library/LaunchAgents/com.github.johnny0x38e.kithd.plist`)
 //! - Linux: `systemd --user` unit (`~/.config/systemd/user/kithd.service`)
-//! - Windows: Task Scheduler user-level logon task (`KithDaemon`, `<home>\kithd-task.xml`)
+//! - Windows: Task Scheduler user-level logon task (`KithDaemon`, `<data>/state/service/kithd-task.xml`)
 //!
 //! All three manifest renderers are compiled on every platform so unit tests validate every
 //! target's output regardless of host OS.
@@ -11,13 +11,13 @@ use kith_client::Endpoint;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 use std::process::Stdio;
 
-pub const LAUNCHD_LABEL: &str = "io.kith.kithd";
+pub const LAUNCHD_LABEL: &str = "com.github.johnny0x38e.kithd";
 pub const SYSTEMD_UNIT_NAME: &str = "kithd.service";
 pub const WINDOWS_TASK_NAME: &str = "KithDaemon";
-pub const WINDOWS_TASK_XML_FILE: &str = "kithd-task.xml";
+pub const WINDOWS_TASK_XML_FILE: &str = kith_paths::SERVICE;
 pub const DEFAULT_TLS_DIR: &str = "tls";
 pub const DEFAULT_TLS_CERT_FILE: &str = "cert.pem";
 pub const DEFAULT_TLS_KEY_FILE: &str = "key.pem";
@@ -28,7 +28,7 @@ pub fn default_tls_paths(home: &Path) -> (PathBuf, PathBuf) {
     (dir.join(DEFAULT_TLS_CERT_FILE), dir.join(DEFAULT_TLS_KEY_FILE))
 }
 
-/// Options passed from `kith service run/start/restart` to `kithd`.
+/// Options passed from `kith service run/install` to `kithd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceOptions {
     pub listen: Option<String>,
@@ -38,18 +38,6 @@ pub struct ServiceOptions {
     pub tls_key: Option<PathBuf>,
     pub allowed_hosts: Vec<String>,
     pub web_dir: Option<PathBuf>,
-}
-
-impl ServiceOptions {
-    pub fn is_default(&self) -> bool {
-        self.listen.is_none()
-            && !self.allow_remote
-            && !self.allow_insecure_http
-            && self.tls_cert.is_none()
-            && self.tls_key.is_none()
-            && self.allowed_hosts.is_empty()
-            && self.web_dir.is_none()
-    }
 }
 
 /// Platform-neutral parameters needed to start `kithd` and render a user-level service definition.
@@ -79,7 +67,7 @@ impl ServiceSpec {
         }
         let kithd_bin = resolve_absolute_bin(find_kithd_binary(explicit_bin));
         let abs_home = std::fs::canonicalize(home).unwrap_or_else(|_| absolute_path(home));
-        let log_path = abs_home.join(LOG_FILE_NAME);
+        let log_path = kith_paths::data(&abs_home).join(LOG_FILE_NAME);
         let listen_addr = options
             .listen
             .as_deref()
@@ -177,6 +165,8 @@ impl ServiceSpec {
             args.push("--web-dir".into());
             args.push(web_dir.to_string_lossy().into_owned());
         }
+        args.push("--data-home".into());
+        args.push(kith_paths::data(&self.home).to_string_lossy().into_owned());
         args
     }
 }
@@ -378,7 +368,7 @@ pub fn service_file_path(home: &Path) -> anyhow::Result<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        Ok(home.join(WINDOWS_TASK_XML_FILE))
+        Ok(kith_paths::data(home).join(WINDOWS_TASK_XML_FILE))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -387,17 +377,32 @@ pub fn service_file_path(home: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Outcome of installing or starting a user-level service.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceOutcome {
-    pub backend: &'static str,
-    pub path: PathBuf,
+mod logs;
+pub use logs::logs;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Start,
+    Stop,
+    Restart,
+    Enable,
+    Disable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServiceStopOutcome {
-    Stopped { backend: &'static str },
-    NotRunning,
+#[derive(Debug, serde::Serialize)]
+pub struct ServiceStatus {
+    pub manager: &'static str,
+    pub path: PathBuf,
+    pub installed: bool,
+    pub running: bool,
+    pub enabled: bool,
+    pub pid: Option<u32>,
+}
+
+fn checked(program: &str, args: &[&str]) -> anyhow::Result<String> {
+    let output = Command::new(program).args(args).output()?;
+    anyhow::ensure!(output.status.success(), "{program} failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -409,52 +414,201 @@ fn macos_uid() -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// Install or update the manifest, then start the user-level OS service.
-pub fn start_user_service(
+pub fn install(
     home: &Path,
     endpoint: &Endpoint,
-    explicit_bin: Option<&Path>,
+    bin: Option<&Path>,
     options: &ServiceOptions,
-) -> anyhow::Result<ServiceOutcome> {
+    enable: bool,
+    now: bool,
+) -> anyhow::Result<()> {
+    let spec = ServiceSpec::new(home, endpoint, bin, options)?;
     std::fs::create_dir_all(home)?;
-    let abs_home = std::fs::canonicalize(home).unwrap_or_else(|_| absolute_path(home));
-    let path = service_file_path(&abs_home)?;
-    let reuse_existing = path.is_file() && options.is_default() && explicit_bin.is_none();
-    if !reuse_existing {
-        let spec = ServiceSpec::new(&abs_home, endpoint, explicit_bin, options)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+    kith_paths::ensure_parent(&spec.log_path)?;
+    let path = service_file_path(home)?;
+    kith_paths::ensure_parent(&path)?;
+    #[cfg(target_os = "linux")]
+    {
         write_service_manifest(&path, &spec)?;
+        checked("systemctl", &["--user", "daemon-reload"])?;
     }
-    start_platform_service(&path, !reuse_existing)?;
-    Ok(ServiceOutcome { backend: platform_backend(), path })
-}
-
-/// Restart the user-level service, updating its manifest when new options are given.
-pub fn restart_user_service(
-    home: &Path,
-    endpoint: &Endpoint,
-    explicit_bin: Option<&Path>,
-    options: &ServiceOptions,
-) -> anyhow::Result<ServiceOutcome> {
-    let abs_home = std::fs::canonicalize(home).unwrap_or_else(|_| absolute_path(home));
-    let path = service_file_path(&abs_home)?;
-    if options.is_default() && explicit_bin.is_none() {
-        if !path.is_file() {
-            anyhow::bail!("kithd service is not installed; run `kith service start` first");
+    #[cfg(target_os = "macos")]
+    {
+        let manual = manual_plist(home);
+        kith_paths::ensure_parent(&manual)?;
+        write_service_manifest(&manual, &spec)?;
+        if path.is_file() {
+            write_service_manifest(&path, &spec)?;
         }
-        restart_platform_service(&path)?;
-        return Ok(ServiceOutcome { backend: platform_backend(), path });
+        checked("launchctl", &["enable", &format!("gui/{}/{LAUNCHD_LABEL}", macos_uid()?)])?;
     }
-    start_user_service(home, endpoint, explicit_bin, options)
+    #[cfg(windows)]
+    {
+        let at_login = enable || inspect(home)?.enabled;
+        write_task(&path, &spec, at_login)?;
+    }
+    if enable {
+        control(home, Operation::Enable)?;
+    }
+    if now {
+        control(home, Operation::Restart)?;
+    }
+    Ok(())
 }
 
-/// Stop the user-level OS service and disable it from starting again at login.
-pub fn stop_user_service(home: &Path) -> anyhow::Result<ServiceStopOutcome> {
-    let abs_home = std::fs::canonicalize(home).unwrap_or_else(|_| absolute_path(home));
-    let path = service_file_path(&abs_home)?;
-    stop_platform_service(&path)
+#[cfg(target_os = "macos")]
+fn manual_plist(home: &Path) -> PathBuf {
+    kith_paths::data(home).join("state/service/com.github.johnny0x38e.kithd.plist")
+}
+
+pub fn inspect(home: &Path) -> anyhow::Result<ServiceStatus> {
+    let path = service_file_path(home)?;
+    let mut status = ServiceStatus {
+        manager: platform_backend(),
+        installed: path.is_file(),
+        path,
+        running: false,
+        enabled: false,
+        pid: None,
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("systemctl")
+            .args(["--user", "show", SYSTEMD_UNIT_NAME, "--property=LoadState,ActiveState,UnitFileState,MainPID"])
+            .output()?;
+        let report = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() && !report.contains("LoadState=not-found") {
+            anyhow::bail!("systemctl --user: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        parse_systemd(&report, &mut status);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let domain = format!("gui/{}", macos_uid()?);
+        let target = format!("{domain}/{LAUNCHD_LABEL}");
+        let disabled = checked("launchctl", &["print-disabled", &domain])?;
+        status.enabled =
+            status.installed && !disabled.lines().any(|line| line.contains(LAUNCHD_LABEL) && line.contains("disabled"));
+        let manual = manual_plist(home);
+        if !status.installed && manual.is_file() {
+            status.installed = true;
+            status.path = manual;
+        }
+        let out = Command::new("launchctl").args(["print", &target]).output()?;
+        if out.status.success() {
+            let report = String::from_utf8_lossy(&out.stdout);
+            status.running = report.lines().any(|line| line.trim() == "state = running");
+            status.pid = report.lines().find_map(|line| line.trim().strip_prefix("pid = ")?.parse().ok());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let report = powershell(
+            r#"$t = Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -eq 'KithDaemon' }
+if ($t) { 'installed'; if ($t.State -eq 'Running') { 'running' }; if ($t.Settings.Enabled -and $t.Triggers[0].Enabled) { 'enabled' } }"#,
+        )?;
+        status.installed = report.lines().any(|s| s == "installed");
+        status.running = report.lines().any(|s| s == "running");
+        status.enabled = report.lines().any(|s| s == "enabled");
+        if status.running {
+            status.pid = crate::daemon::read_pid(home).filter(|&pid| crate::daemon::is_pid_alive(pid));
+        }
+    }
+    Ok(status)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_systemd(report: &str, status: &mut ServiceStatus) {
+    for line in report.lines() {
+        match line.split_once('=') {
+            Some(("LoadState", "loaded")) => status.installed = true,
+            Some(("ActiveState", state)) => status.running = state == "active",
+            Some(("UnitFileState", state)) => status.enabled = matches!(state, "enabled" | "enabled-runtime"),
+            Some(("MainPID", pid)) => status.pid = pid.parse().ok().filter(|&pid| pid != 0),
+            _ => {}
+        }
+    }
+}
+
+pub fn control(home: &Path, operation: Operation) -> anyhow::Result<()> {
+    let status = inspect(home)?;
+    anyhow::ensure!(status.installed, "No user service installed. Run 'kith service install' first.");
+    #[cfg(target_os = "linux")]
+    {
+        let verb = match operation {
+            Operation::Start => "start",
+            Operation::Stop => "stop",
+            Operation::Restart => "restart",
+            Operation::Enable => "enable",
+            Operation::Disable => "disable",
+        };
+        checked("systemctl", &["--user", verb, SYSTEMD_UNIT_NAME])?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let domain = format!("gui/{}", macos_uid()?);
+        let target = format!("{domain}/{LAUNCHD_LABEL}");
+        let login = service_file_path(home)?;
+        let manual = manual_plist(home);
+        let loaded = Command::new("launchctl").args(["print", &target]).output()?.status.success();
+        match operation {
+            Operation::Enable => {
+                kith_paths::ensure_parent(&login)?;
+                if manual.is_file() {
+                    std::fs::copy(&manual, &login)?;
+                }
+                checked("launchctl", &["enable", &target])?;
+            }
+            Operation::Disable => {
+                if login.is_file() {
+                    kith_paths::ensure_parent(&manual)?;
+                    std::fs::copy(&login, &manual)?;
+                    std::fs::remove_file(login)?;
+                }
+            }
+            Operation::Stop => {
+                if loaded {
+                    checked("launchctl", &["bootout", &target])?;
+                }
+            }
+            Operation::Start | Operation::Restart => {
+                if loaded && operation == Operation::Restart {
+                    checked("launchctl", &["bootout", &target])?;
+                } else if loaded {
+                    if !status.running {
+                        checked("launchctl", &["kickstart", &target])?;
+                    }
+                    return Ok(());
+                }
+                checked("launchctl", &["bootstrap", &domain, &status.path.to_string_lossy()])?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    match operation {
+        Operation::Start | Operation::Restart => {
+            if operation == Operation::Restart && status.running {
+                checked("schtasks", &["/End", "/TN", WINDOWS_TASK_NAME])?;
+            }
+            if !status.running || operation == Operation::Restart {
+                checked("schtasks", &["/Run", "/TN", WINDOWS_TASK_NAME])?;
+            }
+        }
+        Operation::Stop => {
+            if status.running {
+                checked("schtasks", &["/End", "/TN", WINDOWS_TASK_NAME])?;
+            }
+        }
+        Operation::Enable | Operation::Disable => {
+            let value = if operation == Operation::Enable { "$true" } else { "$false" };
+            powershell(&format!(
+                r#"$t = Get-ScheduledTask -TaskPath '\' -TaskName KithDaemon
+$t.Triggers[0].Enabled = {value}
+Set-ScheduledTask -TaskPath '\' -TaskName KithDaemon -Trigger $t.Triggers | Out-Null"#
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 fn platform_backend() -> &'static str {
@@ -488,246 +642,21 @@ fn write_service_manifest(path: &Path, spec: &ServiceSpec) -> anyhow::Result<()>
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-fn write_service_manifest(path: &Path, spec: &ServiceSpec) -> anyhow::Result<()> {
-    std::fs::write(path, render_windows_task_xml(spec))?;
+#[cfg(windows)]
+fn powershell(script: &str) -> anyhow::Result<String> {
+    let script = format!("$ErrorActionPreference = 'Stop'\n{script}");
+    checked("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
+}
+
+#[cfg(windows)]
+fn write_task(path: &Path, spec: &ServiceSpec, enable: bool) -> anyhow::Result<()> {
+    let mut xml = render_windows_task_xml(spec);
+    if !enable {
+        xml = xml.replacen("<Enabled>true</Enabled>", "<Enabled>false</Enabled>", 1);
+    }
+    std::fs::write(path, xml)?;
+    checked("schtasks", &["/Create", "/TN", WINDOWS_TASK_NAME, "/XML", &path.to_string_lossy(), "/F"])?;
     Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn write_service_manifest(_path: &Path, _spec: &ServiceSpec) -> anyhow::Result<()> {
-    Err(anyhow::anyhow!("user-level service installation is not supported on this OS"))
-}
-
-#[cfg(target_os = "macos")]
-fn start_platform_service(path: &Path, rewritten: bool) -> anyhow::Result<()> {
-    let domain = format!("gui/{}", macos_uid()?);
-    let target = format!("{domain}/{LAUNCHD_LABEL}");
-    let _ = Command::new("launchctl")
-        .args(["enable", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if rewritten {
-        let _ = Command::new("launchctl")
-            .args(["bootout", &target])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let status = Command::new("launchctl").args(["bootstrap", &domain, &path.to_string_lossy()]).status()?;
-        if !status.success() {
-            anyhow::bail!("launchctl bootstrap failed ({status})");
-        }
-        let _ = Command::new("launchctl").args(["kickstart", "-k", &target]).status();
-        return Ok(());
-    }
-    let loaded = Command::new("launchctl")
-        .args(["print", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !loaded {
-        let status = Command::new("launchctl").args(["bootstrap", &domain, &path.to_string_lossy()]).status()?;
-        if !status.success() {
-            anyhow::bail!("launchctl bootstrap failed ({status})");
-        }
-    } else {
-        let _ = Command::new("launchctl")
-            .args(["kickstart", &target])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn restart_platform_service(path: &Path) -> anyhow::Result<()> {
-    let domain = format!("gui/{}", macos_uid()?);
-    let target = format!("{domain}/{LAUNCHD_LABEL}");
-    let _ = Command::new("launchctl")
-        .args(["enable", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let loaded = Command::new("launchctl")
-        .args(["print", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !loaded {
-        let status = Command::new("launchctl").args(["bootstrap", &domain, &path.to_string_lossy()]).status()?;
-        if !status.success() {
-            anyhow::bail!("launchctl bootstrap failed ({status})");
-        }
-    }
-    let status = Command::new("launchctl").args(["kickstart", "-k", &target]).status()?;
-    if !status.success() {
-        anyhow::bail!("launchctl kickstart failed ({status})");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn stop_platform_service(path: &Path) -> anyhow::Result<ServiceStopOutcome> {
-    let domain = format!("gui/{}", macos_uid()?);
-    let target = format!("{domain}/{LAUNCHD_LABEL}");
-    let loaded = Command::new("launchctl")
-        .args(["print", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !loaded {
-        if path.exists() {
-            let _ = Command::new("launchctl")
-                .args(["disable", &target])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        return Ok(ServiceStopOutcome::NotRunning);
-    }
-    let _ = Command::new("launchctl")
-        .args(["bootout", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = Command::new("launchctl")
-        .args(["disable", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    Ok(ServiceStopOutcome::Stopped { backend: "launchd" })
-}
-
-#[cfg(target_os = "linux")]
-fn start_platform_service(path: &Path, rewritten: bool) -> anyhow::Result<()> {
-    let _ = path;
-    let reload = Command::new("systemctl").args(["--user", "daemon-reload"]).status()?;
-    if !reload.success() {
-        anyhow::bail!("systemctl --user daemon-reload failed ({reload})");
-    }
-    let enable = Command::new("systemctl").args(["--user", "enable", SYSTEMD_UNIT_NAME]).status()?;
-    if !enable.success() {
-        anyhow::bail!("systemctl --user enable failed ({enable})");
-    }
-    let action = if rewritten { "restart" } else { "start" };
-    let started = Command::new("systemctl").args(["--user", action, SYSTEMD_UNIT_NAME]).status()?;
-    if !started.success() {
-        anyhow::bail!("systemctl --user {action} failed ({started})");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn restart_platform_service(_path: &Path) -> anyhow::Result<()> {
-    let enable = Command::new("systemctl").args(["--user", "enable", SYSTEMD_UNIT_NAME]).status()?;
-    if !enable.success() {
-        anyhow::bail!("systemctl --user enable failed ({enable})");
-    }
-    let restarted = Command::new("systemctl").args(["--user", "restart", SYSTEMD_UNIT_NAME]).status()?;
-    if !restarted.success() {
-        anyhow::bail!("systemctl --user restart failed ({restarted})");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn stop_platform_service(_path: &Path) -> anyhow::Result<ServiceStopOutcome> {
-    let active = Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", SYSTEMD_UNIT_NAME])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", SYSTEMD_UNIT_NAME])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if active {
-        Ok(ServiceStopOutcome::Stopped { backend: "systemd --user" })
-    } else {
-        Ok(ServiceStopOutcome::NotRunning)
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn start_platform_service(path: &Path, rewritten: bool) -> anyhow::Result<()> {
-    if rewritten {
-        let _ = Command::new("schtasks").args(["/End", "/TN", WINDOWS_TASK_NAME]).status();
-        let create = Command::new("schtasks")
-            .args(["/Create", "/TN", WINDOWS_TASK_NAME, "/XML", &path.to_string_lossy(), "/F"])
-            .status()?;
-        if !create.success() {
-            anyhow::bail!("schtasks /Create failed ({create})");
-        }
-    }
-    let enable = Command::new("schtasks").args(["/Change", "/TN", WINDOWS_TASK_NAME, "/Enable"]).status()?;
-    if !enable.success() {
-        anyhow::bail!("schtasks /Change /Enable failed ({enable})");
-    }
-    let _ = Command::new("schtasks").args(["/Run", "/TN", WINDOWS_TASK_NAME]).status();
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn restart_platform_service(_path: &Path) -> anyhow::Result<()> {
-    let _ = Command::new("schtasks").args(["/End", "/TN", WINDOWS_TASK_NAME]).status();
-    let run = Command::new("schtasks").args(["/Run", "/TN", WINDOWS_TASK_NAME]).status()?;
-    if !run.success() {
-        anyhow::bail!("schtasks /Run failed ({run})");
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn stop_platform_service(path: &Path) -> anyhow::Result<ServiceStopOutcome> {
-    let exists = Command::new("schtasks")
-        .args(["/Query", "/TN", WINDOWS_TASK_NAME])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-        || path.exists();
-    let _ = Command::new("schtasks").args(["/End", "/TN", WINDOWS_TASK_NAME]).status();
-    let _ = Command::new("schtasks").args(["/Change", "/TN", WINDOWS_TASK_NAME, "/Disable"]).status();
-    if exists {
-        Ok(ServiceStopOutcome::Stopped { backend: "Windows Task Scheduler" })
-    } else {
-        Ok(ServiceStopOutcome::NotRunning)
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn start_platform_service(_path: &Path, _rewritten: bool) -> anyhow::Result<()> {
-    Err(anyhow::anyhow!("user-level service installation is not supported on this OS"))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn restart_platform_service(_path: &Path) -> anyhow::Result<()> {
-    Err(anyhow::anyhow!("user-level service management is not supported on this OS"))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn stop_platform_service(_path: &Path) -> anyhow::Result<ServiceStopOutcome> {
-    Err(anyhow::anyhow!("user-level service management is not supported on this OS"))
 }
 
 /// Run `kithd` in the foreground, inheriting stdio, and return its exit code.
@@ -773,51 +702,37 @@ pub fn uninstall_user_service(home: &Path) -> anyhow::Result<PathBuf> {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(uid) = macos_uid() {
-            let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
-            let _ = Command::new("launchctl")
-                .args(["bootout", &target])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = Command::new("launchctl")
-                .args(["disable", &target])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        let target = format!("gui/{}/{LAUNCHD_LABEL}", macos_uid()?);
+        if Command::new("launchctl").args(["print", &target]).output()?.status.success() {
+            checked("launchctl", &["bootout", &target])?;
         }
-        if path.exists() {
-            std::fs::remove_file(&path)?;
+        for file in [&path, &manual_plist(home)] {
+            if file.is_file() {
+                std::fs::remove_file(file)?;
+            }
         }
         Ok(path)
     }
 
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("systemctl")
-            .args(["--user", "disable", "--now", SYSTEMD_UNIT_NAME])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         if path.exists() {
+            checked("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT_NAME])?;
             std::fs::remove_file(&path)?;
+            checked("systemctl", &["--user", "daemon-reload"])?;
         }
-        let _ = Command::new("systemctl")
-            .args(["--user", "daemon-reload"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         Ok(path)
     }
 
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("schtasks").args(["/End", "/TN", WINDOWS_TASK_NAME]).status();
-        let _ = Command::new("schtasks").args(["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"]).status();
+        let status = inspect(home)?;
+        if status.running {
+            checked("schtasks", &["/End", "/TN", WINDOWS_TASK_NAME])?;
+        }
+        if status.installed {
+            checked("schtasks", &["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])?;
+        }
         if path.exists() {
             std::fs::remove_file(&path)?;
         }
@@ -833,6 +748,24 @@ pub fn uninstall_user_service(home: &Path) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_and_enabled_are_independent() {
+        let mut state = ServiceStatus {
+            manager: "systemd --user",
+            path: PathBuf::new(),
+            installed: false,
+            running: false,
+            enabled: false,
+            pid: None,
+        };
+        parse_systemd("LoadState=loaded\nActiveState=active\nUnitFileState=disabled\nMainPID=42", &mut state);
+        assert!(state.installed && state.running && !state.enabled);
+        assert_eq!(state.pid, Some(42));
+        parse_systemd("ActiveState=inactive\nUnitFileState=enabled\nMainPID=0", &mut state);
+        assert!(!state.running && state.enabled);
+        assert_eq!(state.pid, None);
+    }
+
     use super::*;
 
     fn sample_spec() -> ServiceSpec {
@@ -840,7 +773,7 @@ mod tests {
             kithd_bin: PathBuf::from("/opt/Kith App/bin/kithd"),
             home: PathBuf::from("/Users/johnny/.kith"),
             listen_addr: "127.0.0.1:9495".into(),
-            log_path: PathBuf::from("/Users/johnny/.kith/kithd.log"),
+            log_path: PathBuf::from("/Users/johnny/.kith/data/logs/bootstrap.log"),
             allow_remote: false,
             allow_insecure_http: false,
             tls_cert: None,
@@ -930,6 +863,7 @@ mod tests {
         let args = spec.kithd_args().join(" ");
         for expected in [
             "--home /Users/johnny/.kith",
+            "--data-home ",
             "--listen 127.0.0.1:9495",
             "--allow-remote",
             "--allow-insecure-http",
@@ -951,7 +885,7 @@ mod tests {
         spec.allow_insecure_http = true;
         spec.allowed_hosts = vec!["kith.lan".into()];
         let plist = render_launchd_plist(&spec);
-        assert!(plist.contains("<string>io.kith.kithd</string>"));
+        assert!(plist.contains("<string>com.github.johnny0x38e.kithd</string>"));
         assert!(plist.contains("<string>/Users/a&amp;b/.kith</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("<key>SuccessfulExit</key>"));
@@ -983,7 +917,7 @@ mod tests {
             kithd_bin: PathBuf::from(r"C:\Program Files\Kith\kithd.exe"),
             home: PathBuf::from(r"C:\Users\Johnny\.kith"),
             listen_addr: "0.0.0.0:9495".into(),
-            log_path: PathBuf::from(r"C:\Users\Johnny\.kith\kithd.log"),
+            log_path: PathBuf::from(r"C:\Users\Johnny\.kith\data\logs\bootstrap.log"),
             allow_remote: true,
             allow_insecure_http: true,
             tls_cert: None,

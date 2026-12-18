@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/kith-paths",
     "crates/kith-protocol",
     "crates/kith-sandbox",
     "crates/kith-tools",
@@ -25,6 +26,7 @@ publish = false
 
 [workspace.dependencies]
 # internal
+kith-paths = { path = "crates/kith-paths" }
 kith-protocol = { path = "crates/kith-protocol" }
 kith-sandbox = { path = "crates/kith-sandbox" }
 kith-tools = { path = "crates/kith-tools" }

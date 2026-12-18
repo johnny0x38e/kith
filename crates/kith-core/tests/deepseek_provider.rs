@@ -452,7 +452,7 @@ async fn aggregator_discovers_routes_caches_and_sends_bearer_auth() {
     ])
     .await;
     let tmp = tempfile::tempdir().unwrap();
-    let cache = tmp.path().join("models-commandcode.json");
+    let cache = tmp.path().join("commandcode.json");
     let p = Arc::new(
         AggregatorProvider::new(
             "commandcode".into(),

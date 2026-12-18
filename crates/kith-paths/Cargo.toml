@@ -1,0 +1,11 @@
+[package]
+name = "kith-paths"
+description = "Shared user and application data paths for Kith"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

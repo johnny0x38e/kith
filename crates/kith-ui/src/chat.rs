@@ -115,6 +115,7 @@ impl AppView {
         conversation =
             conversation.child(div().flex_1().min_h_0().min_w_0().child(self.render_chat_content(window, cx)));
         let theme = cx.theme().clone();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         let preview = v_flex()
             .id("preview-pane")
             .test_support()
@@ -122,6 +123,7 @@ impl AppView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .when(!drawer_open, |el| el.rounded_br(radii.bottom_right))
             .bg(theme.background)
             .child(self.preview_bar(window, drawer_open, cx))
             .child(div().flex_1().min_h_0().min_w_0().child(preview));
@@ -615,8 +617,6 @@ impl AppView {
                         .pt(px(tokens::SPACE_3))
                         .px(px(tokens::SPACE_2))
                         .pb(px(tokens::SPACE_2))
-                        .rounded(px(tokens::POPOVER_RADIUS))
-                        .bg(theme.background)
                         .block_mouse_except_scroll()
                         .child(indicator),
                 ),

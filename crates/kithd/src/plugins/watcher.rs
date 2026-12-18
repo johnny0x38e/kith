@@ -62,12 +62,17 @@ pub(crate) fn spawn_directory_watcher(
         cfg,
     )?;
     watcher.watch(&watch_root, RecursiveMode::Recursive)?;
+    let home = super::mcp_config::home(&plugins_dir).map(Path::to_owned);
+    if let Some(home) = &home {
+        watcher.watch(home, RecursiveMode::NonRecursive)?;
+    }
 
     tokio::spawn(async move {
         // Keep the OS watcher alive for the lifetime of this task.
         let _watcher = watcher;
         let mut pending_subdirs: BTreeSet<String> = BTreeSet::new();
         let mut full_rescan = false;
+        let mut mcp_changed = false;
         let mut deadline: Option<tokio::time::Instant> = None;
 
         loop {
@@ -84,10 +89,21 @@ pub(crate) fn spawn_directory_watcher(
                     let Some(ev) = maybe_ev else {
                         break;
                     };
+                    let mut relevant = ev.paths.is_empty();
                     if ev.paths.is_empty() {
                         full_rescan = true;
+                        mcp_changed = true;
                     } else {
                         for path in &ev.paths {
+                            if path.ends_with("mcp.json") && !roots.iter().any(|root| path.starts_with(root)) {
+                                relevant = true;
+                                mcp_changed = true;
+                                continue;
+                            }
+                            if !roots.iter().any(|root| path.starts_with(root)) {
+                                continue;
+                            }
+                            relevant = true;
                             match subdir_from_event_path(path, &roots) {
                                 Some(sub) => {
                                     pending_subdirs.insert(sub);
@@ -98,7 +114,9 @@ pub(crate) fn spawn_directory_watcher(
                             }
                         }
                     }
-                    deadline = Some(tokio::time::Instant::now() + debounce);
+                    if relevant {
+                        deadline = Some(tokio::time::Instant::now() + debounce);
+                    }
                 }
                 () = sleep_fut, if deadline.is_some() => {
                     deadline = None;
@@ -107,6 +125,9 @@ pub(crate) fn spawn_directory_watcher(
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };
+                    if std::mem::take(&mut mcp_changed) && let Some(home) = &home {
+                        inner.refresh_servers(home, None).await;
+                    }
                     if do_full {
                         inner.reconcile_all_dirs().await;
                     } else {

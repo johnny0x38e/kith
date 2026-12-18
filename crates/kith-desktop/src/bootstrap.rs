@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const DEFAULT_URL: &str = "http://127.0.0.1:9495";
-const LOG_FILE_NAME: &str = "kithd.log";
+const LOG_FILE_NAME: &str = kith_paths::BOOTSTRAP_LOG;
 
 #[derive(Debug, Clone)]
 pub struct BootstrapConfig {
@@ -57,22 +57,7 @@ pub enum BootstrapOutcome {
 }
 
 pub fn default_home() -> PathBuf {
-    if let Ok(p) = std::env::var("KITH_HOME")
-        && !p.trim().is_empty()
-    {
-        return PathBuf::from(p);
-    }
-    if let Ok(h) = std::env::var("HOME")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    if let Ok(h) = std::env::var("USERPROFILE")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    PathBuf::from(".kith")
+    kith_paths::home()
 }
 
 /// Extract `host:port` when `base_url` is a local loopback HTTP endpoint (`127.0.0.1`,
@@ -151,7 +136,7 @@ fn try_start_installed_user_service(home: &Path) -> bool {
         let Ok(user_home) = std::env::var("HOME") else {
             return false;
         };
-        let plist = PathBuf::from(user_home).join("Library/LaunchAgents/io.kith.kithd.plist");
+        let plist = PathBuf::from(user_home).join("Library/LaunchAgents/com.github.johnny0x38e.kithd.plist");
         if !plist.is_file() {
             return false;
         }
@@ -162,7 +147,8 @@ fn try_start_installed_user_service(home: &Path) -> bool {
             return false;
         }
         let uid = String::from_utf8_lossy(&uid_out.stdout).trim().to_owned();
-        let target = format!("gui/{uid}/io.kith.kithd");
+        let domain = format!("gui/{uid}");
+        let target = format!("{domain}/com.github.johnny0x38e.kithd");
         Command::new("launchctl")
             .args(["kickstart", &target])
             .stdin(Stdio::null())
@@ -170,6 +156,14 @@ fn try_start_installed_user_service(home: &Path) -> bool {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+            || Command::new("launchctl")
+                .args(["bootstrap", &domain])
+                .arg(plist)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
     }
     #[cfg(target_os = "linux")]
     {
@@ -193,10 +187,10 @@ fn try_start_installed_user_service(home: &Path) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        if !home.join("kithd-task.xml").is_file() {
+        if !kith_paths::data(home).join(kith_paths::SERVICE).is_file() {
             return false;
         }
-        Command::new("schtasks")
+        hidden_command("schtasks")
             .args(["/Run", "/TN", "KithDaemon"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -238,7 +232,11 @@ pub fn ensure_daemon_running(config: &BootstrapConfig) -> BootstrapOutcome {
     if let Err(err) = std::fs::create_dir_all(&config.home) {
         return BootstrapOutcome::Failed(format!("failed to create {}: {err}", config.home.display()));
     }
-    let log_path = config.home.join(LOG_FILE_NAME);
+    let data = kith_paths::data(&config.home);
+    let log_path = data.join(LOG_FILE_NAME);
+    if let Err(err) = kith_paths::ensure_parent(&log_path) {
+        return BootstrapOutcome::Failed(format!("failed to create log directory: {err}"));
+    }
     let log_out = match std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
         Ok(f) => f,
         Err(err) => return BootstrapOutcome::Failed(format!("failed to open {}: {err}", log_path.display())),
@@ -249,20 +247,17 @@ pub fn ensure_daemon_running(config: &BootstrapConfig) -> BootstrapOutcome {
     };
 
     let bin = find_kithd_binary(config.kithd_bin.as_deref());
+    #[cfg(windows)]
+    let mut cmd = hidden_command(&bin);
+    #[cfg(not(windows))]
     let mut cmd = Command::new(&bin);
     cmd.args(["--home", &config.home.to_string_lossy(), "--listen", &listen_addr])
         .env("KITH_HOME", &config.home)
+        .env("KITH_DATA_HOME", &data)
         .env("KITHD_LISTEN", &listen_addr)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_out))
         .stderr(Stdio::from(log_err));
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -299,6 +294,15 @@ pub fn ensure_daemon_running(config: &BootstrapConfig) -> BootstrapOutcome {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[cfg(windows)]
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 #[cfg(test)]
@@ -427,7 +431,7 @@ mod tests {
         #[cfg(unix)]
         let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
         #[cfg(windows)]
-        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
+        let _ = hidden_command("taskkill").args(["/PID", &pid.to_string(), "/F"]).status();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

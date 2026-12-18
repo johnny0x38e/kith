@@ -176,7 +176,8 @@ async fn test_mcp_legacy_sse_and_origin_validation() {
     });
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
-    std::fs::write(tmp.path().join("api_keys.toml"), "[keys]\n\"mcp.api_key\" = \"test-token\"\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("credentials")).unwrap();
+    std::fs::write(tmp.path().join(kith_paths::API_KEYS), "[keys]\n\"mcp.api_key\" = \"test-token\"\n").unwrap();
     let mut manifest = test_manifest("mcp.legacy", "unused", "", PluginLoad::Eager, "");
     manifest.runtime = PluginRuntime::McpHttp {
         url: format!("http://{addr}/events"),
@@ -185,7 +186,7 @@ async fn test_mcp_legacy_sse_and_origin_validation() {
         static_headers: Default::default(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
-    write_manifest_file(&layout.plugins_dir(), &manifest);
+    write_mcp(tmp.path(), &manifest);
     let mgr = PluginManager::with_config(
         Some(layout.plugins_dir()),
         PluginManagerConfig { watch_dir: false, ..Default::default() },
@@ -205,7 +206,7 @@ async fn test_mcp_legacy_sse_and_origin_validation() {
     if let PluginRuntime::McpHttp { url, .. } = &mut manifest.runtime {
         *url = format!("http://{addr}/hostile");
     }
-    write_manifest_file(&layout.plugins_dir(), &manifest);
+    write_mcp(tmp.path(), &manifest);
     assert!(mgr.ensure_active(&id).await.is_err());
     assert_eq!(stolen.load(std::sync::atomic::Ordering::SeqCst), 0);
     mgr.shutdown().await;
@@ -303,7 +304,8 @@ async fn test_mcp_http_lifecycle_and_headers() {
     });
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
-    std::fs::write(tmp.path().join("api_keys.toml"), "[keys]\n\"mcp.api_key\" = \"test-token\"\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("credentials")).unwrap();
+    std::fs::write(tmp.path().join(kith_paths::API_KEYS), "[keys]\n\"mcp.api_key\" = \"test-token\"\n").unwrap();
     let mut manifest = test_manifest("mcp.remote", "unused", "", PluginLoad::Eager, "");
     manifest.runtime = PluginRuntime::McpHttp {
         url: format!("http://{addr}/mcp"),
@@ -312,7 +314,7 @@ async fn test_mcp_http_lifecycle_and_headers() {
         static_headers: [("x-client".into(), "kith-test".into())].into(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
-    write_manifest_file(&layout.plugins_dir(), &manifest);
+    write_mcp(tmp.path(), &manifest);
     let mgr = PluginManager::with_config(
         Some(layout.plugins_dir()),
         PluginManagerConfig { watch_dir: false, ..Default::default() },
@@ -337,7 +339,7 @@ async fn test_mcp_http_lifecycle_and_headers() {
     if let PluginRuntime::McpHttp { url, .. } = &mut manifest.runtime {
         *url = format!("http://{addr}/redirect");
     }
-    write_manifest_file(&layout.plugins_dir(), &manifest);
+    write_mcp(tmp.path(), &manifest);
     assert!(mgr.ensure_active(&id).await.is_err());
     assert_eq!(stolen.load(std::sync::atomic::Ordering::SeqCst), 0);
     mgr.shutdown().await;
@@ -413,7 +415,7 @@ async fn test_project_mcp_requires_explicit_enable() {
         env: Default::default(),
     };
     manifest.capabilities = vec![Capability::ProvideTools];
-    write_manifest_file(&root.join(".kith").join("mcp"), &manifest);
+    write_mcp(&root.join(".kith"), &manifest);
     let store = open_and_reconcile_store(tmp.path()).unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
     let provider = Arc::new(FakeProvider::new(vec![
@@ -474,7 +476,7 @@ async fn test_project_mcp_requires_explicit_enable() {
     assert!(!marker.exists());
     assert!(!serde_json::to_string(&provider.requests()[2].tools).unwrap().contains(&plugin_id));
     manifest.id = PluginId::new("renamed");
-    std::fs::write(root.join(".kith/mcp/local/plugin.toml"), toml::to_string(&manifest).unwrap()).unwrap();
+    write_mcp(&root.join(".kith"), &manifest);
     let renamed_id = format!("project_mcp.{project}.renamed");
     let list = client.list_plugins_for(Some(&project), None).await.unwrap();
     assert!(!list.iter().any(|entry| entry.id == plugin_id));
@@ -494,9 +496,9 @@ async fn test_mcp_stdio_lifecycle_and_tools() {
     manifest.runtime =
         PluginRuntime::McpStdio { command: exe, args: vec!["--kith-test-mcp-server".into()], env: Default::default() };
     manifest.capabilities = vec![Capability::ProvideTools];
-    write_manifest_file(tmp.path(), &manifest);
+    write_mcp(tmp.path(), &manifest);
     let mgr = PluginManager::with_config(
-        Some(tmp.path().to_path_buf()),
+        Some(tmp.path().join("plugins")),
         PluginManagerConfig { watch_dir: false, ..Default::default() },
     );
     mgr.discover_sync();
@@ -733,6 +735,25 @@ fn write_plugin_manifest_with(
         prompt: String::new(),
     };
     write_manifest_file(plugins_dir, &manifest);
+}
+
+fn write_mcp(home: &Path, manifest: &PluginManifest) {
+    let mut entry = match &manifest.runtime {
+        PluginRuntime::McpStdio { command, args, env } => json!({"command": command, "args": args, "env": env}),
+        PluginRuntime::McpHttp { url, transport, headers, static_headers } => {
+            let kind = match transport {
+                kith_plugin_api::manifest::McpHttpTransport::Streamable => "http",
+                kith_plugin_api::manifest::McpHttpTransport::Sse => "sse",
+            };
+            json!({"type":kind, "url":url, "headers":headers, "staticHeaders":static_headers})
+        }
+        _ => panic!("expected an MCP server"),
+    };
+    entry["workModes"] = json!(manifest.work_modes);
+    entry["load"] = json!(manifest.load);
+    let config = json!({"mcpServers": {(manifest.id.as_str()): entry}});
+    std::fs::create_dir_all(home).unwrap();
+    std::fs::write(home.join("mcp.json"), serde_json::to_vec(&config).unwrap()).unwrap();
 }
 
 fn write_manifest_file(plugins_dir: &Path, manifest: &PluginManifest) {
@@ -1367,7 +1388,7 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
         };
         manifest.capabilities = vec![Capability::ProvideTools];
         manifest.work_modes = vec![WorkMode::Office];
-        write_manifest_file(&layout.plugins_dir(), &manifest);
+        write_mcp(tmp.path(), &manifest);
     } else {
         write_plugin_manifest_modes(
             &layout.plugins_dir(),

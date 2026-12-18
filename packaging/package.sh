@@ -30,6 +30,7 @@ smoke() (
     local bin=$1 port=$2
     local url=http://127.0.0.1:$port
     local home=$temp/home-$port
+    local -x KITH_DATA_HOME="$home/data"
     "$bin/kith$ext" --version | tr -d '\r' | grep -Fx "kith $version"
     "$bin/kithd$ext" --home "$home" --listen "127.0.0.1:$port" &
     local pid=$!

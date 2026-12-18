@@ -134,6 +134,7 @@ pub fn mask_paths(kith_home: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = kith_home {
         paths.push(home.to_path_buf());
+        paths.push(kith_paths::data(home));
     }
     if let Some(home) = user_home() {
         for rel in [".ssh", ".aws", ".azure", ".kube", ".config/gh", ".config/gcloud"] {

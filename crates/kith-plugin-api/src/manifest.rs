@@ -26,7 +26,7 @@ pub enum PluginRuntime {
         url: String,
         #[serde(default)]
         transport: McpHttpTransport,
-        /// HTTP header names mapped to credential names in the environment or api_keys.toml.
+        /// HTTP header names mapped to credential names in the environment or api-keys.toml.
         #[serde(default)]
         headers: std::collections::BTreeMap<String, String>,
         /// Non-secret fixed header values.

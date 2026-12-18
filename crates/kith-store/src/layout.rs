@@ -1,6 +1,6 @@
 //! On-disk layout under `$KITH_HOME` (default `~/.kith`).
 //!
-//! `<home>/kith.db` stores SQLite data. Global memory lives under `memory/`;
+//! `<data>/database/kith.db` stores SQLite data. Global memory lives under `memory/`;
 //! project memory and session files live under `projects/<project_id>/`.
 //!
 //! Directory names are the immutable ids (never display names), validated as safe path segments so a
@@ -62,12 +62,12 @@ impl DataLayout {
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.home.join("kith.db")
+        kith_paths::data(&self.home).join(kith_paths::DATABASE)
     }
 
-    /// Directory containing rotating daemon log files (`<home>/logs/kithd.log`).
+    /// Directory containing rotating daemon log files (`<data>/logs/kithd.log`).
     pub fn logs_dir(&self) -> PathBuf {
-        self.home.join("logs")
+        kith_paths::data(&self.home).join("logs")
     }
     /// Directory containing installed process/WASM plugins (`<home>/plugins/<id>/plugin.toml`).
     pub fn plugins_dir(&self) -> PathBuf {
@@ -117,13 +117,11 @@ impl DataLayout {
         if let Some(parent) = path.parent() {
             create_private_dir(parent)?;
         }
-        let tmp = path.with_extension("md.tmp");
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(markdown.as_bytes())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, path)?;
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(markdown.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|err| err.error)?;
         Ok(())
     }
 }

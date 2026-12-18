@@ -1,5 +1,7 @@
 //! Native window entry for Kith. The views live in `kith-ui`.
 
+#![cfg_attr(all(windows, feature = "gpui"), windows_subsystem = "windows")]
+
 #[cfg(any(feature = "gpui", test))]
 mod bootstrap;
 

@@ -22,7 +22,7 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
 
     // Write a private provider key file so the provider_key check succeeds.
     kithd::write_private_file(
-        &tmp.path().join("api_keys.toml"),
+        &tmp.path().join(kith_paths::API_KEYS),
         "[keys]\nDEEPSEEK_API_KEY = \"sk-test-doctor-key-123456\"\n",
     )
     .unwrap();
@@ -51,6 +51,7 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
     let home_clone = tmp.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_kith"))
+            .env_remove("KITH_DATA_HOME")
             .args([
                 "--home",
                 home_clone.to_str().unwrap(),
@@ -92,7 +93,8 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
 
     // 4. Stopped daemon + corrupted database file are diagnosed offline.
     let corrupt_dir = tempfile::tempdir().unwrap();
-    std::fs::write(corrupt_dir.path().join("kith.db"), b"not a sqlite database file").unwrap();
+    std::fs::create_dir_all(corrupt_dir.path().join("data/database")).unwrap();
+    std::fs::write(corrupt_dir.path().join("data/database/kith.db"), b"not a sqlite database file").unwrap();
     let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_addr = dead_listener.local_addr().unwrap();
     drop(dead_listener);
@@ -107,7 +109,7 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
     // 5. ChatGPT OAuth credentials satisfy provider_key without any API key file.
     let oauth_dir = tempfile::tempdir().unwrap();
     kithd::write_private_file(
-        &oauth_dir.path().join("openai-oauth.json"),
+        &oauth_dir.path().join(kith_paths::OPENAI),
         r#"{"use_plan":true,"registration":{"host":"urn:uuid:test","client_id":"cid","subject":"sub"},"email":"user@example.org","tokens":{"access_token":"a","refresh_token":"r","id_token":"i","scope":"openid chatgpt.tokens.use.direct","expires_at":4102444800},"models":[{"slug":"gpt-5.2","display_name":"GPT-5.2","visibility":"list"}]}"#,
     )
     .unwrap();

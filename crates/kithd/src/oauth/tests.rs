@@ -39,6 +39,12 @@ fn grant_validation_and_public_settings() {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(dir.path().join(FILE).metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
+    let saved = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+    assert!(!saved.contains("example/model"));
+    let cache = kith_paths::data(dir.path()).join(kith_paths::OPENAI_MODELS);
+    let list = std::fs::read_to_string(cache).unwrap();
+    assert!(list.contains("example/model"));
+    assert!(!list.contains("access-example"));
     let settings = crate::provider_config::provider_settings(dir.path()).unwrap();
     let serialized = serde_json::to_string(&settings).unwrap();
     for private in ["access-example", "refresh-example", "identity-example", "registered", "subject"] {
@@ -92,6 +98,17 @@ async fn refresh_rotates_once_across_callers_and_signout_revokes_latest() {
     assert!(access(home, &http, &endpoint).await.is_err());
     let text = std::fs::read_to_string(home.join(FILE)).unwrap();
     assert!(!text.contains("rotated") && !text.contains("identity-example"));
+}
+
+#[test]
+fn stale_model_cache_cannot_change_account_models() {
+    let home = tempdir().unwrap();
+    save(home.path(), &account()).unwrap();
+    let cache = kith_paths::data(home.path()).join(kith_paths::OPENAI_MODELS);
+    std::fs::write(cache, r#"[{"slug":"other","visibility":"list"}]"#).unwrap();
+    let restored = load(home.path()).unwrap().unwrap();
+    assert!(restored.models.is_empty());
+    assert!(restored.tokens.is_some());
 }
 
 #[tokio::test]

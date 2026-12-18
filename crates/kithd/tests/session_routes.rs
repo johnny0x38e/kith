@@ -1201,7 +1201,7 @@ async fn provider_settings_require_owner_and_store_the_key_outside_providers_tom
     assert!(body["providers"].as_array().unwrap().iter().any(|provider| provider["selected"] == true));
     let providers = std::fs::read_to_string(temp.path().join("providers.toml")).unwrap();
     assert!(!providers.contains("secret-key"));
-    let keys = std::fs::read_to_string(temp.path().join("api_keys.toml")).unwrap();
+    let keys = std::fs::read_to_string(temp.path().join(kith_paths::API_KEYS)).unwrap();
     assert!(keys.contains("secret-key"));
 
     // Create a custom provider without changing the default, then delete it.
@@ -2269,7 +2269,8 @@ async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
     std::fs::create_dir_all(&work).unwrap();
 
     let key = "tvly-test-key-0123456789abcdef";
-    std::fs::write(home.join("api_keys.toml"), format!("[keys]\nTAVILY_API_KEY = \"{key}\"\n")).unwrap();
+    std::fs::create_dir_all(home.join("credentials")).unwrap();
+    std::fs::write(home.join(kith_paths::API_KEYS), format!("[keys]\nTAVILY_API_KEY = \"{key}\"\n")).unwrap();
 
     // Default toolset includes `web_fetch`, so `web_search` is registered and the key stays out of context.
     let store = Store::open_in_memory().unwrap();
@@ -2312,7 +2313,8 @@ async fn web_search_registers_from_api_keys_toml_and_respects_toolset() {
 
     // Blank key leaves `web_search` unregistered when host env also has no `TAVILY_API_KEY`.
     if std::env::var("TAVILY_API_KEY").ok().is_none_or(|v| v.trim().is_empty()) {
-        std::fs::write(home.join("api_keys.toml"), "[keys]\nTAVILY_API_KEY = \"   \"\n").unwrap();
+        std::fs::create_dir_all(home.join("credentials")).unwrap();
+        std::fs::write(home.join(kith_paths::API_KEYS), "[keys]\nTAVILY_API_KEY = \"   \"\n").unwrap();
         let store = Store::open_in_memory().unwrap();
         let handle = StoreHandle::spawn(store).unwrap();
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
@@ -2362,13 +2364,13 @@ async fn web_search_config_routes_save_and_clear_key_without_returning_secret() 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["has_stored_key"], true);
     assert!(!body.to_string().contains(key), "response must never echo the API key");
-    let raw_keys = std::fs::read_to_string(home.join("api_keys.toml")).unwrap();
+    let raw_keys = std::fs::read_to_string(home.join(kith_paths::API_KEYS)).unwrap();
     assert!(raw_keys.contains("TAVILY_API_KEY"));
 
     let (status, body) =
         send_json(&app, Method::PUT, "/v1/search/config", Some(json!({"clear_api_key": true})), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["has_stored_key"], false);
-    let raw_keys = std::fs::read_to_string(home.join("api_keys.toml")).unwrap();
+    let raw_keys = std::fs::read_to_string(home.join(kith_paths::API_KEYS)).unwrap();
     assert!(!raw_keys.contains("TAVILY_API_KEY"));
 }

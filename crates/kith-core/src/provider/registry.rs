@@ -454,7 +454,7 @@ where
             }
             let base = base_url.unwrap_or_else(|| preset.base_url.into());
             let overrides = entry.models.iter().map(|(id, entry)| (id.clone(), entry.protocol)).collect();
-            let cache_path = cache.map(|path| path.join(format!("models-{name}.json")));
+            let cache_path = cache.map(|path| kith_paths::model_cache(path, name));
             let headers = preset.extra_headers.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
             Ok(Arc::new(
                 AggregatorProvider::new(name.into(), base, api_key.unwrap_or_default(), overrides, cache_path)

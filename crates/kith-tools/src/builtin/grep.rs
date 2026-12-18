@@ -71,10 +71,19 @@ impl Tool for GrepTool {
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(1, MAX_GREP_MATCHES))
             .unwrap_or(MAX_GREP_MATCHES);
+        let exclude = search_exclusions(ctx, &root);
         let cancel = ctx.cancel.clone();
 
         tokio::task::spawn_blocking(move || {
-            run_grep(&root, &pattern, glob.as_deref(), case_insensitive, limit, MAX_GREP_OUTPUT_CHARS, &cancel)
+            run_grep(
+                &root,
+                &pattern,
+                glob.as_deref(),
+                case_insensitive,
+                (limit, MAX_GREP_OUTPUT_CHARS),
+                &cancel,
+                exclude,
+            )
         })
         .await
         .map_err(|e| ToolError::Io(std::io::Error::other(e.to_string())))?
@@ -96,9 +105,9 @@ fn run_grep(
     pattern: &str,
     glob: Option<&str>,
     case_insensitive: bool,
-    max_matches: usize,
-    max_chars: usize,
+    (max_matches, max_chars): (usize, usize),
     cancel: &CancellationToken,
+    exclude: Vec<std::path::PathBuf>,
 ) -> Result<ToolOutput, ToolError> {
     let regex = match RegexBuilder::new(pattern).case_insensitive(case_insensitive).build() {
         Ok(r) => r,
@@ -139,6 +148,7 @@ fn run_grep(
         let mut builder = WalkBuilder::new(root);
         builder
             .hidden(true)
+            .filter_entry(move |entry| !exclude.iter().any(|path| entry.path().starts_with(path)))
             .require_git(false)
             .git_ignore(true)
             .git_global(true)
@@ -313,6 +323,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parent_search_skips_credentials_but_direct_search_uses_the_normal_assessment() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("instance");
+        let path = home.join("credentials/oauth/future.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "private-marker").unwrap();
+        std::fs::write(root.join("public.txt"), "public-marker").unwrap();
+        let mut context = ctx(&root);
+        context.sandbox.kith_home = Some(home);
+        let search = GrepTool.call(json!({"pattern":"marker"}), &context).await.unwrap();
+        assert!(search.content.contains("public-marker"));
+        assert!(!search.content.contains("private-marker"));
+        let input = json!({"path":path,"pattern":"marker"});
+        assert_eq!(GrepTool.assess(&input, &context).unwrap().risk, kith_protocol::permission::Risk::Exec);
+    }
+
+    #[tokio::test]
     async fn caps_matches_and_character_budget() {
         let dir = tempfile::tempdir().unwrap();
         let body: String = (1..=10).map(|i| format!("match line {i}\n")).collect();
@@ -325,7 +353,7 @@ mod tests {
         assert!(lines[3].contains("truncated at 3 matches"));
 
         // Character cap triggers truncation even below match limit
-        let capped = run_grep(dir.path(), "match", None, false, 100, 40, &CancellationToken::new()).unwrap();
+        let capped = run_grep(dir.path(), "match", None, false, (100, 40), &CancellationToken::new(), vec![]).unwrap();
         assert!(!capped.is_error);
         assert!(capped.content.contains("truncated at"), "got: {}", capped.content);
     }

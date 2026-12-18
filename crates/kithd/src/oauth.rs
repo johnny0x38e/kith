@@ -19,7 +19,7 @@ use std::{
 
 const AUTH: &str = "https://auth.openai.com";
 const RESOURCE: &str = "https://api.openai.com/v1";
-const FILE: &str = "openai-oauth.json";
+const FILE: &str = kith_paths::OPENAI;
 const DIRECT: &str = "chatgpt.tokens.use.direct";
 
 fn client() -> Result<Client> {
@@ -45,6 +45,7 @@ struct Account {
     registration: Registration,
     email: Option<String>,
     tokens: Option<Credentials>,
+    #[serde(skip)]
     models: Vec<PlanModel>,
 }
 
@@ -171,26 +172,60 @@ async fn token_request(http: &Client, url: &str, form: &[(&str, &str)]) -> Resul
     Ok(response.json().await?)
 }
 
+#[derive(Deserialize)]
+struct SavedAccount {
+    #[serde(flatten)]
+    account: Account,
+    models_digest: String,
+}
+
+fn model_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 fn load(home: &Path) -> Result<Option<Account>> {
-    match std::fs::read(home.join(FILE)) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+    let bytes = match std::fs::read(home.join(FILE)) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let SavedAccount { mut account, models_digest } = serde_json::from_slice(&bytes)?;
+    // A cache from another login or an interrupted write must never supply this account's model list.
+    if account.tokens.is_some()
+        && let Ok(bytes) = std::fs::read(kith_paths::data(home).join(kith_paths::OPENAI_MODELS))
+        && model_digest(&bytes) == models_digest
+    {
+        account.models = serde_json::from_slice(&bytes).unwrap_or_default();
     }
+    Ok(Some(account))
 }
 
 fn save(home: &Path, account: &Account) -> Result<()> {
-    std::fs::create_dir_all(home)?;
-    let mut file = tempfile::NamedTempFile::new_in(home)?;
-    serde_json::to_writer(&mut file, account)?;
-    file.as_file().sync_all()?;
-    file.persist(home.join(FILE))?;
+    let path = kith_paths::oauth(home, "openai")?;
+    kith_paths::ensure_credentials(home, &path)?;
+    let models = serde_json::to_string(&account.models)?;
+    let mut record = serde_json::to_value(account)?;
+    record["models_digest"] = serde_json::Value::String(model_digest(models.as_bytes()));
+    crate::write_private_file(&path, &serde_json::to_string(&record)?)?;
+    let cache = kith_paths::data(home).join(kith_paths::OPENAI_MODELS);
+    if account.tokens.is_none() {
+        let _ = std::fs::remove_file(cache);
+    } else if let Err(error) = crate::write_private_file(&cache, &models) {
+        tracing::warn!(%error, "cannot cache ChatGPT models");
+    }
     Ok(())
+}
+
+fn open_lock(home: &Path) -> Result<File> {
+    let path = kith_paths::oauth_lock(home, "openai")?;
+    kith_paths::ensure_parent(&path)?;
+    Ok(File::options().write(true).create(true).truncate(false).open(path)?)
 }
 
 async fn lock(home: &Path) -> Result<File> {
     std::fs::create_dir_all(home)?;
-    let file = File::options().write(true).create(true).truncate(false).open(home.join("openai-oauth.lock"))?;
+    let file = open_lock(home)?;
     for _ in 0..600 {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -400,7 +435,7 @@ pub(crate) fn check_selection(home: &Path, model: &str, key: bool) -> Result<()>
             "Model unavailable on this ChatGPT account"
         );
     } else {
-        let file = File::options().write(true).create(true).truncate(false).open(home.join("openai-oauth.lock"))?;
+        let file = open_lock(home)?;
         file.try_lock().map_err(|_| anyhow::anyhow!("ChatGPT credentials busy"))?;
         account = load(home)?.context("missing registration")?;
         ensure!(account.tokens.is_none(), "ChatGPT sign-in changed while saving");

@@ -44,13 +44,13 @@ where
 /// Name of the optional non-secret provider configuration file under `$KITH_HOME`.
 pub const PROVIDERS_CONFIG_FILE: &str = "providers.toml";
 
-/// Name of the private API key file under `$KITH_HOME`.
-pub const API_KEYS_FILE: &str = "api_keys.toml";
+/// Relative path of the private API key file under `$KITH_HOME` (`credentials/api-keys.toml`).
+pub const API_KEYS_FILE: &str = kith_paths::API_KEYS;
 
-/// Name of the daemon PID file under `$KITH_HOME`.
-pub const PID_FILE_NAME: &str = "kithd.pid";
+/// Name of the daemon PID file relative to the application data directory.
+pub const PID_FILE_NAME: &str = kith_paths::PID;
 
-/// RAII guard that writes `<home>/kithd.pid` on creation and removes it on drop (if it still
+/// RAII guard that writes `<data>/run/kithd.pid` on creation and removes it on drop (if it still
 /// belongs to this process).
 pub struct PidFileGuard {
     path: PathBuf,
@@ -60,7 +60,8 @@ pub struct PidFileGuard {
 impl PidFileGuard {
     pub fn acquire(home: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(home)?;
-        let path = home.join(PID_FILE_NAME);
+        let path = kith_paths::data(home).join(PID_FILE_NAME);
+        kith_paths::ensure_parent(&path)?;
         let pid = std::process::id();
         std::fs::write(&path, format!("{pid}\n"))?;
         Ok(Self { path, pid })
@@ -91,7 +92,7 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
     match ProviderRegistry::from_config_with_env_and_cache(
         &cfg,
         move |name| std::env::var(name).ok().or_else(|| keys.get(name).cloned()),
-        Some(&home.join("cache")),
+        Some(&kith_paths::data(home).join(kith_paths::MODELS)),
     ) {
         Ok(registry) => Ok(match plan {
             Some(p) => registry.with_provider("openai", p),
@@ -121,19 +122,11 @@ pub fn write_private_file(path: &Path, text: &str) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension("tmp");
-    std::fs::write(&temp, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    // Windows cannot rename over an existing file.
-    #[cfg(windows)]
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    std::fs::rename(temp, path)?;
+    use std::io::Write as _;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    temp.write_all(text.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
     Ok(())
 }
 
@@ -157,6 +150,7 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     std::fs::create_dir_all(home)?;
     let layout = DataLayout::new(home);
     let db_path = layout.db_path();
+    kith_paths::ensure_parent(&db_path)?;
     let store = Store::open(&db_path)?;
     if let Some(mismatch) = store.schema_mismatch()? {
         anyhow::bail!(
@@ -239,6 +233,7 @@ mod stale_schema_tests {
     fn startup_rejects_a_database_with_an_outdated_pre_release_schema() {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path());
+        kith_paths::ensure_parent(&layout.db_path()).unwrap();
         let db = layout.db_path();
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(

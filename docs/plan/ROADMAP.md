@@ -246,8 +246,20 @@ OpenRouter、OpenCode Zen / Go、办公插件和内置终端不影响 Beta 准�
 K-178 的设计确认，细节和验收见 [TASKS](TASKS.md) 与[已完成任务](archive/TASKS-done.md)，机制见 [architecture §8](../architecture.md#8-工具接口)。
 
 1. **搜索服务商先做 Tavily，以后再增加其他服务商**：第一版只有 Tavily 后端，代码里留 `SearchBackend` trait 作为扩展点，配置上不做可切换的多后端。
-2. **key 与隐私**：key 取 `TAVILY_API_KEY`（环境变量或 `api_keys.toml`），不进日志和上下文；无 key 时 `web_search` 不注册。
+2. **key 与隐私**：key 取 `TAVILY_API_KEY`（环境变量或 `api-keys.toml`），不进日志和上下文；无 key 时 `web_search` 不注册。
 3. **权限与防护**：经 `assess`（动作 `net.search`）与权限引擎（网络出站）；复用 `web_fetch` 的 SSRF 防护、域名白名单（过滤结果 URL）和输出截断落盘。
+
+### 2.14 桌面窗口栏（2026-12-18，Johnny 确认）
+
+Windows 和 Linux 共用独立窗口栏，放左侧栏开关和应用菜单。分栏工具放在下一行。macOS 继续把窗口控件和分栏工具放在同一行，Web 沿用浏览器窗口。尺寸见[设计规范](../design.md#窗口与标题栏)。
+
+### 2.15 用户目录、应用数据与 MCP（2026-12-18）
+
+目录决定见[数据模型 §9](../data-model.md#9-决定记录)。全局和项目各用一份 `mcp.json` 声明多个 MCP 服务。项目服务仍须显式开启。普通插件沿用 `plugin.toml`。
+
+### 2.16 命令行和用户服务（2026-12-18）
+
+CLI 分开管理用户服务、远程设备、Web 口令和 ChatGPT 登录。服务安装、当前启停与登录自启分别控制。保留 Linux 用户级 systemd 服务。各级命令提供离线帮助，命令清单见[参考 §3](../reference.md#3-命令行-kith)。
 
 ## 3. 里程碑
 

@@ -22,6 +22,9 @@ pub struct IssueDeviceTokenRequest {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in_days: Option<u64>,
+    /// Mutually exclusive with days. Omit both for a non-expiring token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_hours: Option<u64>,
 }
 
 /// One-time response body for `POST /v1/auth/devices` (`201 Created`).

@@ -219,8 +219,8 @@ pub fn resolve_tls_paths(
     }
 }
 
-/// Token file name under `$KITH_HOME` (default `~/.kith/token`).
-pub const TOKEN_FILE_NAME: &str = "token";
+/// Token file name under `$KITH_HOME` (default `~/.kith/credentials/token`).
+pub const TOKEN_FILE_NAME: &str = kith_paths::TOKEN;
 
 /// Configuration for the daemon TCP listener.
 #[derive(Debug, Clone)]
@@ -435,16 +435,17 @@ impl BrowserSession {
     }
 }
 
-/// Return the path to the local Bearer token file under `home` (`<home>/token`).
+/// Return the path to the local Bearer token file under `home` (`<home>/credentials/token`).
 pub fn token_path(home: &Path) -> PathBuf {
     home.join(TOKEN_FILE_NAME)
 }
 
-/// Load the local Bearer token from `<home>/token`, or generate a new 32-byte random hex token and
+/// Load the local Bearer token from `<home>/credentials/token`, or generate a new 32-byte random hex token and
 /// persist it atomically with `0600` permissions on Unix.
 pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
     std::fs::create_dir_all(home)?;
     let path = token_path(home);
+    kith_paths::ensure_credentials(home, &path)?;
     if path.exists() {
         let existing = std::fs::read_to_string(&path)?.trim().to_string();
         if !existing.is_empty() {
@@ -461,27 +462,13 @@ pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
         let _ = write!(&mut token, "{b:02x}");
     }
 
-    let tmp = home.join(format!("{TOKEN_FILE_NAME}.tmp.{}", std::process::id()));
-    {
-        let mut file = create_owner_only_file(&tmp)?;
-        file.write_all(token.as_bytes())?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, &path)?;
+    let mut temp = tempfile::NamedTempFile::new_in(kith_paths::credentials(home))?;
+    temp.write_all(token.as_bytes())?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist(&path)?;
     enforce_owner_only_file(&path)?;
     Ok(token)
-}
-
-fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
 }
 
 fn enforce_owner_only_file(path: &Path) -> std::io::Result<()> {
@@ -787,7 +774,7 @@ pub async fn issue_device(State(cfg): State<AuthConfig>, Json(req): Json<IssueDe
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
     };
     let label = req.label.trim().to_owned();
-    if label.is_empty() || label.chars().count() > 120 {
+    if label.is_empty() || label.chars().any(char::is_control) || label.chars().count() > 120 {
         return (
             StatusCode::BAD_REQUEST,
             Json(ErrorEnvelope {
@@ -797,21 +784,28 @@ pub async fn issue_device(State(cfg): State<AuthConfig>, Json(req): Json<IssueDe
             .into_response();
     }
     let now = now_ms();
-    let expires_at = match req.expires_in_days {
-        Some(0) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ErrorEnvelope {
-                    error: ErrorPayload::new(ErrorCode::InvalidRequest, "expires_in_days must be at least 1"),
-                }),
-            )
-                .into_response();
+    let expires_at = match (req.expires_in_days, req.expires_in_hours) {
+        (None, None) => None,
+        (days, hours) => {
+            let lifetime = match (days, hours) {
+                (Some(days), None) => days.checked_mul(24),
+                (None, hours) => hours,
+                _ => None,
+            };
+            let Some(expiry) = lifetime
+                .filter(|&h| h > 0)
+                .and_then(|h| i64::try_from(h).ok())
+                .and_then(|h| h.checked_mul(3_600_000))
+                .and_then(|ms| now.checked_add(ms))
+            else {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "specify one positive lifetime in days or hours",
+                );
+            };
+            Some(expiry)
         }
-        Some(days) => {
-            let ms = i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(86_400_000);
-            Some(now.saturating_add(ms))
-        }
-        None => None,
     };
     let Ok(token) = generate_device_token() else {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "random number generator failed");
@@ -1227,6 +1221,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let directory = std::fs::metadata(kith_paths::credentials(dir.path())).unwrap();
+            assert_eq!(directory.permissions().mode() & 0o777, 0o700);
             let mode = std::fs::metadata(token_path(dir.path())).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }

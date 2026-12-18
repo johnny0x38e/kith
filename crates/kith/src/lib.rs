@@ -53,30 +53,15 @@ fn check_session_project(
 
 /// Resolve `$KITH_HOME` (default `~/.kith`).
 pub fn default_home() -> PathBuf {
-    if let Ok(p) = std::env::var("KITH_HOME")
-        && !p.trim().is_empty()
-    {
-        return PathBuf::from(p);
-    }
-    if let Ok(h) = std::env::var("HOME")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    if let Ok(h) = std::env::var("USERPROFILE")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    PathBuf::from(".kith")
+    kith_paths::home()
 }
 
-/// Resolve the Bearer token: explicit flag/env takes precedence, otherwise read `<home>/token`.
+/// Resolve the Bearer token: explicit flag/env takes precedence, otherwise read `<home>/credentials/token`.
 pub fn resolve_token(explicit: Option<String>, home: &Path) -> Option<String> {
     if let Some(tok) = explicit.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
         return Some(tok);
     }
-    let path = home.join("token");
+    let path = home.join(kith_paths::TOKEN);
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 

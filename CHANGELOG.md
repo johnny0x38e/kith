@@ -11,6 +11,26 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Use `kith status` to check the daemon and `kith service status` to inspect the local user service. Run `kith service install --enable --now` to install, enable login startup and start immediately. Starting and stopping no longer change login startup.
+- Explore commands with `kith --help` and `kith service --help`. Device tokens move to `kith device add/list/revoke`, Web passwords to `kith password set/clear`. Use `kith auth status` for ChatGPT sign-in.
+- Run `kith paths` to see the user and application data directories. Credentials now live under `credentials/`. This preview does not migrate old databases or credentials. Reconfigure API keys and sign in again.
+- Configure MCP servers in `~/.kith/mcp.json` or a project's `.kith/mcp.json` using `mcpServers`. Project servers still require explicit approval.
+- On macOS, clicking Kith in the Dock reopens the main window after you close it.
+- The Windows desktop app now starts without a console window.
+- Windows and Linux have a separate title bar with File, Edit, View and Help menus. Search, tabs and the right panel toggle sit below the draggable area.
+
+### 简体中文
+
+- 用 `kith status` 查看后台连接，用 `kith service status` 查询本机用户服务。执行 `kith service install --enable --now` 可安装服务、开启登录自启并立即启动。单独启停服务不再改变自启设置。
+- 新增中英文分层帮助。用 `kith device add/list/revoke` 管理设备令牌，`kith password set/clear` 管理 Web 口令，`kith auth status` 查看 ChatGPT 登录状态。
+- 新增 `kith paths` 查看用户目录和应用数据目录。凭据统一存放在 `credentials/`。预发布版不迁移旧数据库和凭据，需重新配置 API key 和登录。
+- 全局和项目的 MCP 服务分别在 `~/.kith/mcp.json` 和项目的 `.kith/mcp.json` 中用 `mcpServers` 配置。项目服务仍须显式开启。
+- macOS 关闭主窗口后，点击 Dock 上的 Kith 图标即可重新打开窗口。
+- Windows 桌面端启动时不再打开控制台窗口。
+- Windows 和 Linux 新增独立窗口栏，提供文件、编辑、视图和帮助菜单。搜索、标签页和右侧栏开关移到拖动区域下方。
+
 ## [v0.1.0-alpha.7] - 2026-12-18
 
 ### English

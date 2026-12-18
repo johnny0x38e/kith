@@ -61,28 +61,10 @@ fn source_web_dir() -> Option<PathBuf> {
         .or_else(|| cwd.as_deref().and_then(source_web_dir_from))
 }
 
-fn default_home() -> PathBuf {
-    if let Ok(p) = std::env::var("KITH_HOME")
-        && !p.trim().is_empty()
-    {
-        return PathBuf::from(p);
-    }
-    if let Ok(h) = std::env::var("HOME")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    if let Ok(h) = std::env::var("USERPROFILE")
-        && !h.trim().is_empty()
-    {
-        return PathBuf::from(h).join(".kith");
-    }
-    PathBuf::from(".kith")
-}
-
 #[derive(Default)]
 struct CliOverrides {
     home: Option<PathBuf>,
+    data_home: Option<PathBuf>,
     listen: Option<String>,
     web_dir: Option<PathBuf>,
     allow_remote: bool,
@@ -100,6 +82,10 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
             "--home" => {
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--home requires a directory path"))?;
                 out.home = Some(PathBuf::from(val));
+            }
+            "--data-home" => {
+                let val = iter.next().ok_or_else(|| anyhow::anyhow!("--data-home requires a directory path"))?;
+                out.data_home = Some(PathBuf::from(val));
             }
             "--web-dir" => {
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--web-dir requires a directory path"))?;
@@ -130,6 +116,8 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
             other => {
                 if let Some(val) = other.strip_prefix("--home=") {
                     out.home = Some(PathBuf::from(val));
+                } else if let Some(val) = other.strip_prefix("--data-home=") {
+                    out.data_home = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--web-dir=") {
                     out.web_dir = Some(PathBuf::from(val));
                 } else if let Some(val) = other.strip_prefix("--listen=") {
@@ -159,7 +147,7 @@ async fn main() -> anyhow::Result<()> {
         return kithd::plugins::run_mcp_http_bridge().await;
     }
     let cli = parse_cli_args(std::env::args())?;
-    let home = cli.home.unwrap_or_else(default_home);
+    let home = kith_paths::init(cli.home, cli.data_home).home.clone();
     if let Err(err) = kithd::logging::init(&home) {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -210,7 +198,7 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| std::env::var_os("KITH_WEB_DIR").map(PathBuf::from))
         .or_else(packaged_web_dir)
         .or_else(source_web_dir)
-        .unwrap_or_else(|| home.join("web"));
+        .unwrap_or_else(|| kith_paths::data(&home).join("web"));
     let mut auth = AuthConfig::with_store(token, store);
     auth.set_tls_enabled(tls_acceptor.is_some());
     auth.set_allow_ip_hosts(allow_remote && !addr.ip().is_loopback());
@@ -347,6 +335,7 @@ mod tests {
             "kithd".into(),
             "--home".into(),
             "/tmp/kith-home".into(),
+            "--data-home=/tmp/kith data".into(),
             "--listen=127.0.0.1:7999".into(),
             "--web-dir".into(),
             "/tmp/kith-web".into(),
@@ -359,6 +348,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(parsed.home, Some(PathBuf::from("/tmp/kith-home")));
+        assert_eq!(parsed.data_home, Some(PathBuf::from("/tmp/kith data")));
         assert_eq!(parsed.listen.as_deref(), Some("127.0.0.1:7999"));
         assert_eq!(parsed.web_dir, Some(PathBuf::from("/tmp/kith-web")));
         assert!(parsed.allow_remote);
@@ -376,6 +366,7 @@ mod tests {
     async fn startup_reconciles_interrupted_sessions_and_abandoned_tool_calls() {
         let dir = tempfile::tempdir().unwrap();
         let layout = DataLayout::new(dir.path());
+        kith_paths::ensure_parent(&layout.db_path()).unwrap();
         let conn = rusqlite::Connection::open(layout.db_path()).unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();

@@ -221,9 +221,68 @@ impl SidebarItem for SidebarSectionGroup {
 }
 
 impl AppView {
-    pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn workspace_mode_header(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let kit = theme.kit();
+        let view = cx.entity().downgrade();
+        let mode = self.workspace;
+        let mode_label = t(super::chat::work_mode_key(mode));
+        let other_waiting = self.other_waiting();
+        let mode_trigger = div().flex_1().min_w_0().child(
+            Button::new("workspace-mode")
+                .ghost()
+                .w_full()
+                .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
+                .px(px(tokens::SPACE_1_5))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .accessibility_label(mode_label)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(
+                            h_flex()
+                                .id(super::chat::work_mode_key(mode))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .child(work_mode_mark(mode, theme.foreground)),
+                        )
+                        .when(other_waiting, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(tokens::SIDEBAR_STATUS_DOT))
+                                    .rounded_full()
+                                    .bg(kit.status_unknown),
+                            )
+                        })
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .flex_none()
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    work_mode_menu(menu, view.clone(), mode)
+                }),
+        );
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .pl(px(tokens::SPACE_1_5))
+            .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 26.))
+            .child(mode_trigger)
+    }
+
+    pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         let view = cx.entity().downgrade();
         let mut sections = Vec::new();
         for (project_ix, project) in self.projects.iter().enumerate() {
@@ -389,59 +448,6 @@ impl AppView {
             .child(div().min_w_0().truncate().text_ui().child(server_name))
             .into_any_element();
 
-        let mode = self.workspace;
-        let mode_label = t(super::chat::work_mode_key(mode));
-        let other_waiting = self.other_waiting();
-        let mode_view = view.clone();
-        let mode_trigger = div().flex_1().min_w_0().child(
-            Button::new("workspace-mode")
-                .ghost()
-                .w_full()
-                .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
-                .px(px(tokens::SPACE_1_5))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .accessibility_label(mode_label)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(tokens::SPACE_1_5))
-                        .child(
-                            h_flex()
-                                .id(super::chat::work_mode_key(mode))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .child(work_mode_mark(mode, theme.foreground)),
-                        )
-                        .when(other_waiting, |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .size(px(tokens::SIDEBAR_STATUS_DOT))
-                                    .rounded_full()
-                                    .bg(kit.status_unknown),
-                            )
-                        })
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .flex_none()
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
-                        ),
-                )
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                    work_mode_menu(menu, mode_view.clone(), mode)
-                }),
-        );
-        let header_top = h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .pl(px(tokens::SPACE_1_5))
-            .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 26.))
-            .child(mode_trigger);
         let new_session = h_flex()
             .id("new-session")
             .test_support()
@@ -459,14 +465,22 @@ impl AppView {
             .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
             .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(t("sidebar-new-session"));
+        let header = if super::chrome::SEPARATE_BAR {
+            div().w_full().px_2().child(new_session)
+        } else {
+            div().w_full().px_2().pt_2().child(
+                v_flex()
+                    .w_full()
+                    .gap(px(tokens::SIDEBAR_WORKSPACE_GAP))
+                    .child(self.workspace_mode_header(cx))
+                    .child(new_session),
+            )
+        };
         Sidebar::new("sidebar")
             .border_r_0()
             .w_full()
-            .header(
-                div().w_full().px_2().pt_2().child(
-                    v_flex().w_full().gap(px(tokens::SIDEBAR_WORKSPACE_GAP)).child(header_top).child(new_session),
-                ),
-            )
+            .rounded_bl(radii.bottom_left)
+            .header(header)
             .children(groups)
             .footer(
                 div().w_full().p_2().child(

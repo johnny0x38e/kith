@@ -23,6 +23,7 @@ web = [
 ]
 
 [dependencies]
+kith-paths.workspace = true
 kith-protocol.workspace = true
 kith-client.workspace = true
 kith-i18n.workspace = true

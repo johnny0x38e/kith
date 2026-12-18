@@ -1,7 +1,7 @@
 //! Desktop-only window geometry persistence.
 //!
 //! The last normal window bounds and window mode are kept in
-//! `<KITH_HOME>/desktop-window.json`. Saved bounds are clamped to the current
+//! `<KITH_DATA_HOME>/state/desktop/window.json`. Saved bounds are clamped to the current
 //! display's visible area and the minimum window size before opening.
 
 use super::app::AppView;
@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const FILE: &str = "desktop-window.json";
+const FILE: &str = kith_paths::WINDOW;
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,9 +135,11 @@ fn save_to(path: &Path, bounds: &SavedWindowBounds) -> std::io::Result<()> {
 pub(super) fn initial_bounds(cx: &App) -> WindowBounds {
     let displays: Vec<Bounds<Pixels>> = cx.displays().into_iter().map(|display| display.visible_bounds()).collect();
     let primary = cx.primary_display().map(|display| display.visible_bounds());
-    load_from(&kith_home().join(FILE)).and_then(|saved| restored_bounds(&saved, &displays, primary)).unwrap_or_else(
-        || WindowBounds::centered(None, size(px(tokens::WINDOW_DEFAULT_WIDTH), px(tokens::WINDOW_DEFAULT_HEIGHT)), cx),
-    )
+    load_from(&kith_paths::data(&kith_home()).join(FILE))
+        .and_then(|saved| restored_bounds(&saved, &displays, primary))
+        .unwrap_or_else(|| {
+            WindowBounds::centered(None, size(px(tokens::WINDOW_DEFAULT_WIDTH), px(tokens::WINDOW_DEFAULT_HEIGHT)), cx)
+        })
 }
 
 #[derive(Default)]
@@ -148,7 +150,7 @@ struct SaveTracker {
 }
 
 pub(super) fn observe(window: &mut Window, cx: &mut Context<AppView>) -> Subscription {
-    observe_path(kith_home().join(FILE), window, cx)
+    observe_path(kith_paths::data(&kith_home()).join(FILE), window, cx)
 }
 
 fn observe_path(path: PathBuf, window: &mut Window, cx: &mut Context<AppView>) -> Subscription {

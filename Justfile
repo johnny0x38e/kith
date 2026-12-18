@@ -13,12 +13,12 @@ default:
 kith *args:
     cargo run -p kith -- {{ args }}
 
-# Manage kithd: just service run|start|stop|restart|status|uninstall [options] / 管理 kithd 服务
+# Manage kithd: just service --help / 管理 kithd 服务
 [group('service')]
 service *args:
     cargo run -p kith -- service {{ args }}
 
-# Run kithd in the foreground on 127.0.0.1:9495 / 前台运行 kithd（后台常驻用 `just service start`）
+# Run kithd in the foreground on 127.0.0.1:9495 / 前台运行 kithd（后台常驻用 `just service install --enable --now`）
 [group('run')]
 kithd *args:
     cargo run -p kithd -- {{ args }}

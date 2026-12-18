@@ -12,23 +12,53 @@ use kith_client::{Endpoint, HttpSseTransport};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-const FILE: &str = "desktop-server.json";
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Profile {
+    remote: bool,
+    url: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DeviceCredential {
+    url: String,
+    token: String,
+}
+
+fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut file, value)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FILE, HttpSseTransport, Server};
+    use super::{HttpSseTransport, Server};
 
     #[test]
     fn server_profile_is_private_and_bound_to_one_origin() {
         let home = tempfile::tempdir().unwrap();
         let remote = Server { remote: true, url: "http://127.0.0.1:17433".into(), token: "device".into() };
         remote.save(home.path()).unwrap();
-        let path = home.path().join(FILE);
-        let restored: Server = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert!(remote == restored);
+        let state = kith_paths::data(home.path()).join(kith_paths::SERVER);
+        let text = std::fs::read_to_string(&state).unwrap();
+        assert!(!text.contains("device") && !text.contains("token"));
+        assert!(remote == Server::read_profile(home.path()));
+        let local = Server { remote: false, ..remote.clone() };
+        local.save(home.path()).unwrap();
+        assert!(Server::read_profile(home.path()).remote_profile() == Some(remote));
+        std::fs::write(&state, text.replace("17433", "17434")).unwrap();
+        assert!(Server::read_profile(home.path()).token.is_empty());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            assert_eq!(
+                std::fs::metadata(home.path().join(kith_paths::REMOTE)).unwrap().permissions().mode() & 0o077,
+                0
+            );
         }
         for invalid in ["https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"] {
             assert!(HttpSseTransport::server_origin(invalid).is_none());
@@ -52,7 +82,7 @@ pub fn configure_desktop(start_local: fn()) {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Server {
     pub remote: bool,
     pub url: String,
@@ -61,8 +91,7 @@ pub(super) struct Server {
 
 impl Server {
     pub fn startup() -> Self {
-        static STARTUP: OnceLock<Server> = OnceLock::new();
-        STARTUP.get_or_init(Self::load).clone()
+        Self::load()
     }
 
     fn load() -> Self {
@@ -76,22 +105,35 @@ impl Server {
                 token: std::env::var("KITH_TOKEN").unwrap_or_default(),
             };
         }
-        match std::fs::read(kith_home().join(FILE)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            data => data
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_else(|| Self { remote: true, ..Self::default() }),
-        }
+        Self::read_profile(&kith_home())
+    }
+
+    fn read_profile(home: &std::path::Path) -> Self {
+        let state = kith_paths::data(home).join(kith_paths::SERVER);
+        let profile: Profile = match std::fs::read(state) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            data => match data.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+                Some(profile) => profile,
+                None => return Self { remote: true, ..Self::default() },
+            },
+        };
+        let token = std::fs::read(home.join(kith_paths::REMOTE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<DeviceCredential>(&bytes).ok())
+            .filter(|credential| credential.url == profile.url)
+            .map(|credential| credential.token)
+            .unwrap_or_default();
+        Self { remote: profile.remote, url: profile.url, token }
     }
 
     fn save(&self, home: &std::path::Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(home)?;
-        let mut file = tempfile::NamedTempFile::new_in(home)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.as_file().sync_all()?;
-        file.persist(home.join(FILE))?;
-        Ok(())
+        if self.remote {
+            let path = home.join(kith_paths::REMOTE);
+            kith_paths::ensure_credentials(home, &path)?;
+            write_json(&path, &DeviceCredential { url: self.url.clone(), token: self.token.clone() })?;
+        }
+        let state = kith_paths::data(home).join(kith_paths::SERVER);
+        write_json(&state, &Profile { remote: self.remote, url: self.url.clone() })
     }
 
     /// The saved remote server, when the profile has both an address and a token.
@@ -112,7 +154,7 @@ impl Server {
             let token = std::env::var("KITH_TOKEN")
                 .ok()
                 .filter(|s| !s.trim().is_empty() && std::env::var_os("KITH_URL").is_none())
-                .or_else(|| std::fs::read_to_string(kith_home().join("token")).ok());
+                .or_else(|| std::fs::read_to_string(kith_home().join(kith_paths::TOKEN)).ok());
             Endpoint { token: token.map(|s| s.trim().to_owned()), ..Endpoint::default() }
         };
         HttpSseTransport::desktop(endpoint).map_err(|e| localize_client_error(&e))

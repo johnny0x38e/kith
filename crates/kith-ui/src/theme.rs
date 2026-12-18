@@ -496,6 +496,7 @@ mod tests {
         for theme in [&light, &dark] {
             assert_eq!(theme.radius, Some(tokens::CONTROL_RADIUS as usize));
             assert_eq!(theme.radius_lg, Some(tokens::CARD_RADIUS as usize));
+            assert_eq!(theme.window_radius, Some(tokens::WINDOW_RADIUS as usize));
         }
         for theme in [&light, &dark] {
             let highlight = theme.highlight.as_ref().expect("highlight style");

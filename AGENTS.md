@@ -20,7 +20,8 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 | `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / shell / web_fetch / web_search / todo / ask_user 等                                              |
 | `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                                           |
 | `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / OpenAI Responses / DeepSeek / Anthropic / 聚合 provider / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
-| `kith-store`      | SQLite 迁移、单用户仓库层、数据目录布局                                                                                                                                     |
+| `kith-paths`      | 用户目录、平台应用数据目录、凭据与运行文件路径，只依赖标准库                                                                                                                |
+| `kith-store`      | SQLite 迁移、单用户仓库层、项目和记忆文件布局                                                                                                                               |
 | `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编                                                                                                   |
 | `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                                       |
 | `kith-ui`         | 桌面和浏览器共用的 GPUI 视图；`gpui` feature 默认关闭，打开后连 kithd                                                                                                       |

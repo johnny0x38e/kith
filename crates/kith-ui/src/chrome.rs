@@ -1,4 +1,9 @@
-//! Each resizable column owns its top row. Only the last visible column draws window controls.
+//! Desktop window controls live above the workspace on Windows and Linux.
+#[cfg(feature = "gpui")]
+mod window_bar;
+
+pub(super) const SEPARATE_BAR: bool = cfg!(all(feature = "gpui", any(windows, target_os = "linux")));
+
 use super::app::AppView;
 use super::drawer::{DRAWER_TAB_FILES, TERMINAL};
 use super::i18n::t;
@@ -32,13 +37,16 @@ fn column_bar(
         .min_w_0()
         .flex_none()
         .overflow_hidden()
-        .h(px(tokens::TITLE_BAR_HEIGHT))
-        .bg(background);
+        .h(px(tokens::TITLE_BAR_HEIGHT));
     #[cfg(feature = "gpui")]
-    let row = {
+    let row = if SEPARATE_BAR {
+        // Let the parent pane's background and rounded corner show through on Windows and Linux.
+        let _ = (inset, last, background);
+        row.child(content)
+    } else {
         // Keep the intrinsic width of long tab lists out of the native caption layout.
         let content = div().absolute().top_0().left_0().size_full().overflow_hidden().child(content);
-        row.child(
+        row.bg(background).child(
             super::title_bar()
                 .w_full()
                 .min_w_0()
@@ -52,7 +60,7 @@ fn column_bar(
     #[cfg(not(feature = "gpui"))]
     let row = {
         let _ = (inset, last);
-        row.child(content)
+        row.bg(background).child(content)
     };
     row.into_any_element()
 }
@@ -125,16 +133,25 @@ fn content_icon(kind: &TabKind) -> IconName {
 }
 
 impl AppView {
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Button {
+        tool(Button::new("sidebar-toggle"), IconName::PanelLeft, self.sidebar_hint())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+    }
+
+    fn sidebar_hint(&self) -> &'static str {
+        if self.sidebar_open { "toolbar-sidebar-hide" } else { "toolbar-sidebar-show" }
+    }
+
+    fn drawer_hint(&self) -> &'static str {
+        if self.drawer_open { "toolbar-drawer-hide" } else { "toolbar-drawer-show" }
+    }
+
     fn navigation_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = if self.sidebar_open { "toolbar-sidebar-hide" } else { "toolbar-sidebar-show" };
         h_flex()
             .items_center()
             .flex_none()
             .gap(px(2.))
-            .child(
-                tool(Button::new("sidebar-toggle"), IconName::PanelLeft, hint)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-            )
+            .child(self.sidebar_toggle(cx))
             .child(
                 tool(Button::new("workspace-search"), IconName::Search, "toolbar-search")
                     .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
@@ -142,19 +159,21 @@ impl AppView {
     }
 
     pub(super) fn navigation_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        column_bar(
-            div().id("navigation-bar"),
-            cx.theme().sidebar,
-            true,
-            false,
-            window,
-            h_flex().w_full().h_full().items_center().px_2().child(self.navigation_controls(cx)),
-        )
+        let content = if SEPARATE_BAR {
+            h_flex()
+                .w_full()
+                .h_full()
+                .items_center()
+                .px_3()
+                .child(div().w_full().px_2().child(self.workspace_mode_header(cx)))
+        } else {
+            h_flex().w_full().h_full().items_center().px_2().child(self.navigation_controls(cx))
+        };
+        column_bar(div().id("navigation-bar"), cx.theme().sidebar, true, false, window, content)
     }
 
     fn drawer_toggle(&self, cx: &mut Context<Self>) -> Button {
-        let hint = if self.drawer_open { "toolbar-drawer-hide" } else { "toolbar-drawer-show" };
-        tool(Button::new("drawer"), IconName::PanelRight, hint)
+        tool(Button::new("drawer"), IconName::PanelRight, self.drawer_hint())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_drawer(cx)))
     }
 
@@ -227,7 +246,7 @@ impl AppView {
             .px_2()
             .gap_1()
             .items_center()
-            .when(!self.sidebar_open, |row| row.child(self.navigation_controls(cx)));
+            .when(!self.sidebar_open && !SEPARATE_BAR, |row| row.child(self.navigation_controls(cx)));
         if self.current.is_none() {
             row = row.child(div().flex_1().min_w_0().truncate().text_ui_medium().child(t("app-name")));
         } else {
@@ -267,7 +286,7 @@ impl AppView {
             .px_2()
             .gap_1()
             .items_center()
-            .when(!self.sidebar_open, |row| row.child(self.navigation_controls(cx)))
+            .when(!self.sidebar_open && !SEPARATE_BAR, |row| row.child(self.navigation_controls(cx)))
             .child(self.session_title_static(&theme))
             .child(div().flex_1());
         column_bar(div().id("conversation-bar"), theme.background, !self.sidebar_open, false, window, row)
@@ -384,7 +403,7 @@ impl AppView {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{AppView, tokens};
+    use super::{AppView, SEPARATE_BAR, tokens};
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
@@ -413,6 +432,8 @@ mod tests {
             window.render_frame(cx);
             let left = window.find("navigation-bar").bounds();
             let center = window.find("workspace-bar").bounds();
+            let expected_top = if SEPARATE_BAR { tokens::WINDOW_BAR_HEIGHT } else { 0. };
+            assert_eq!(center.top(), px(expected_top));
             assert_eq!(left.top(), center.top());
             assert_eq!(left.size.height, px(tokens::TITLE_BAR_HEIGHT));
             assert_eq!(center.size.height, px(tokens::TITLE_BAR_HEIGHT));
@@ -420,16 +441,24 @@ mod tests {
             assert_eq!(tokens::TITLE_BAR_HEIGHT, 46.);
             assert_eq!(tokens::TITLE_BAR_TOP_PADDING, 8.);
             for bounds in [
-                window.find("sidebar-toggle").bounds(),
-                window.find("workspace-search").bounds(),
                 window.find("session-title").bounds(),
                 window.find(("preview-tab", 0usize)).bounds(),
                 window.find("preview-layout").bounds(),
             ] {
-                assert_eq!(bounds.top(), px(tokens::TITLE_BAR_TOP_PADDING));
+                assert_eq!(bounds.top(), center.top() + px(tokens::TITLE_BAR_TOP_PADDING));
                 assert_eq!(bounds.center().y, center.center().y);
             }
-            assert!(left.contains(&window.find("workspace-search").bounds().center()));
+            let search = window.find("workspace-search").bounds();
+            if SEPARATE_BAR {
+                let bar = window.find("window-bar").bounds();
+                assert!(bar.contains(&search.center()));
+                assert_eq!(search.center().y, bar.center().y);
+                assert!(left.contains(&window.find("work-mode-coding").bounds().center()));
+            } else {
+                assert_eq!(search.top(), center.top() + px(tokens::TITLE_BAR_TOP_PADDING));
+                assert_eq!(search.center().y, center.center().y);
+                assert!(left.contains(&search.center()));
+            }
             assert!(center.contains(&window.find("session-title").bounds().center()));
             assert!(center.contains(&window.find(("preview-tab", 0usize)).bounds().center()));
             app.update(cx, |view, cx| {
@@ -455,10 +484,23 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("navigation-bar").is_none());
             let workspace = window.find("workspace-bar").bounds();
-            assert!(workspace.contains(&window.find("sidebar-toggle").bounds().center()));
-            assert_eq!(window.find("sidebar-toggle").bounds().top(), px(tokens::TITLE_BAR_TOP_PADDING));
-            assert_eq!(window.find("workspace-search").bounds().top(), px(tokens::TITLE_BAR_TOP_PADDING));
-            assert_eq!(window.find("sidebar-toggle").bounds().center().y, center.center().y);
+            let sidebar = window.find("sidebar-toggle").bounds();
+            let search = window.find("workspace-search").bounds();
+            if SEPARATE_BAR {
+                let bar = window.find("window-bar").bounds();
+                assert_eq!(bar.size.height, px(tokens::WINDOW_BAR_HEIGHT));
+                assert_eq!(bar.bottom(), workspace.top());
+                assert_eq!(sidebar.center().y, bar.center().y);
+                assert_eq!(search.center().y, bar.center().y);
+                assert!(bar.contains(&search.center()));
+                for id in ["menu-file", "menu-edit", "menu-view", "menu-help"] {
+                    assert!(bar.contains(&window.find(id).bounds().center()));
+                }
+            } else {
+                assert!(workspace.contains(&search.center()));
+                assert!(workspace.contains(&sidebar.center()));
+                assert_eq!(sidebar.center().y, center.center().y);
+            }
             window.click("drawer", cx);
             window.render_frame(cx);
             let right = window.find("drawer-bar").bounds();
@@ -466,9 +508,12 @@ mod tests {
             assert_eq!(right.size.height, px(tokens::TITLE_BAR_HEIGHT));
             assert_eq!(right.center().y, center.center().y);
             let toggle = window.find("drawer").bounds();
-            assert_eq!(toggle.top(), px(tokens::TITLE_BAR_TOP_PADDING));
+            assert_eq!(toggle.top(), center.top() + px(tokens::TITLE_BAR_TOP_PADDING));
             assert_eq!(toggle.center().y, center.center().y);
-            assert_eq!(window.find(("drawer-tab", 0usize)).bounds().top(), px(tokens::TITLE_BAR_TOP_PADDING));
+            assert_eq!(
+                window.find(("drawer-tab", 0usize)).bounds().top(),
+                center.top() + px(tokens::TITLE_BAR_TOP_PADDING)
+            );
             assert!(right.contains(&toggle.center()), "right={right:?} toggle={toggle:?}");
             window.click(("drawer-tab", 1usize), cx);
             window.render_frame(cx);
@@ -479,6 +524,13 @@ mod tests {
             window.click("sidebar-toggle", cx);
             window.render_frame(cx);
             assert!(window.try_find("workspace-search").is_some());
+            if SEPARATE_BAR {
+                window.click("menu-view", cx);
+                window.render_frame(cx);
+                window.within("popup-menu").click(2usize, cx);
+                window.render_frame(cx);
+                assert!(app.read(cx).drawer_open);
+            }
             window.click("workspace-search", cx);
             window.render_frame(cx);
             use gpui_kit::component::WindowExt as _;
@@ -549,8 +601,9 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("navigation-bar").is_none());
             let conversation_bar = window.find("conversation-bar").bounds();
-            assert!(conversation_bar.contains(&window.find("sidebar-toggle").bounds().center()));
-            assert!(conversation_bar.contains(&window.find("workspace-search").bounds().center()));
+            let host = if SEPARATE_BAR { window.find("window-bar").bounds() } else { conversation_bar };
+            assert!(host.contains(&window.find("sidebar-toggle").bounds().center()));
+            assert!(host.contains(&window.find("workspace-search").bounds().center()));
             assert_eq!(conversation_bar.center().y, window.find("preview-bar").bounds().center().y);
 
             window.click("drawer", cx);

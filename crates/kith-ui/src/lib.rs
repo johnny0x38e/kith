@@ -164,12 +164,22 @@ impl gpui_kit::AssetSource for KithAssets {
 #[cfg(feature = "gpui")]
 mod gpui_app {
 
+    use std::{cell::Cell, rc::Rc};
+
     use gpui_kit::component::{ThemeMode, TitleBar};
     use gpui_kit::*;
 
     /// Open the desktop window. `KITH_SPIKE=1` shows the rendering spike instead of the prototype.
     pub fn run() {
-        gpui_kit::application().with_assets(super::KithAssets).run(move |cx| {
+        let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
+        let app = gpui_kit::application().with_assets(super::KithAssets);
+        let opening = Rc::new(Cell::new(false));
+        #[cfg(target_os = "macos")]
+        {
+            let opening = opening.clone();
+            app.on_reopen(move |cx| show_main_window(cx, &opening, spike));
+        }
+        app.run(move |cx| {
             gpui_kit::init(cx);
             super::notifications::init(cx);
             super::theme::init(cx);
@@ -188,39 +198,100 @@ mod gpui_app {
                 pinned.is_some(),
             );
 
-            let bounds = super::window_state::initial_bounds(cx);
-            let options = WindowOptions {
-                window_bounds: Some(bounds),
-                window_min_size: Some(size(
-                    px(super::theme::tokens::WINDOW_MIN_WIDTH),
-                    px(super::theme::tokens::WINDOW_MIN_HEIGHT),
-                )),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(super::i18n::t("app-name")),
-                    #[cfg(target_os = "macos")]
-                    traffic_light_position: Some(point(
-                        px(super::theme::tokens::TRAFFIC_LIGHT_X),
-                        px(super::theme::tokens::TRAFFIC_LIGHT_Y),
-                    )),
-                    ..TitleBar::title_bar_options()
-                }),
-                #[cfg(target_os = "linux")]
-                window_decorations: Some(WindowDecorations::Client),
-                ..TitleBar::window_options()
-            };
-            // Opening is async as of gpui-kit 0.13. Dropping the task cancels it.
-            let spike = std::env::var("KITH_SPIKE").ok().is_some_and(|v| v != "0" && v != "false");
-            if spike {
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::spike::SpikeView::new(window, cx)))
-                    .detach_and_log_err(cx);
-            } else {
-                gpui_kit::open_window(options, cx, |window, cx| {
-                    cx.new(|cx| super::app::AppView::new(super::live::spawn_daemon(), window, cx))
-                })
-                .detach_and_log_err(cx);
-            }
-            cx.activate(true);
+            show_main_window(cx, &opening, spike);
         });
+    }
+
+    fn show_main_window(cx: &mut App, opening: &Rc<Cell<bool>>, spike: bool) {
+        cx.activate(true);
+        if let Some(handle) = cx.windows().first() {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        // Dock clicks can arrive before the asynchronous open registers a window.
+        if opening.replace(true) {
+            return;
+        }
+        let bounds = super::window_state::initial_bounds(cx);
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_min_size: Some(size(
+                px(super::theme::tokens::WINDOW_MIN_WIDTH),
+                px(super::theme::tokens::WINDOW_MIN_HEIGHT),
+            )),
+            titlebar: Some(TitlebarOptions {
+                title: Some(super::i18n::t("app-name")),
+                #[cfg(target_os = "macos")]
+                traffic_light_position: Some(point(
+                    px(super::theme::tokens::TRAFFIC_LIGHT_X),
+                    px(super::theme::tokens::TRAFFIC_LIGHT_Y),
+                )),
+                ..TitleBar::title_bar_options()
+            }),
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
+            ..TitleBar::window_options()
+        };
+        if spike {
+            let task =
+                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| super::spike::SpikeView::new(window, cx)));
+            finish_open(task, opening.clone(), cx);
+        } else {
+            let task = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| super::app::AppView::new(super::live::spawn_daemon(), window, cx))
+            });
+            finish_open(task, opening.clone(), cx);
+        }
+    }
+
+    fn finish_open<T: 'static>(task: Task<gpui_kit::Result<T>>, opening: Rc<Cell<bool>>, cx: &mut App) {
+        cx.spawn(async move |_| {
+            let result = task.await;
+            opening.set(false);
+            result
+        })
+        .detach_and_log_err(cx);
+    }
+
+    #[cfg(all(test, feature = "ui-tests"))]
+    mod tests {
+        use super::{Cell, Rc, show_main_window};
+        use gpui_kit as gpui;
+        use gpui_kit::TestAppContext;
+
+        #[gpui::test]
+        fn reopen_keeps_one_window_and_replaces_a_closed_window(cx: &mut TestAppContext) {
+            let opening = Rc::new(Cell::new(false));
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                show_main_window(cx, &opening, true);
+                show_main_window(cx, &opening, true);
+            });
+            cx.run_until_parked();
+            let first = cx.update(|cx| {
+                assert!(!opening.get());
+                assert_eq!(cx.windows().len(), 1);
+                let first = cx.windows()[0];
+                show_main_window(cx, &opening, true);
+                assert!(!opening.get());
+                first
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(cx.windows(), vec![first]);
+                first.update(cx, |_, window, _| window.remove_window()).unwrap();
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(cx.windows().is_empty());
+                show_main_window(cx, &opening, true);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(cx.windows().len(), 1);
+                assert_ne!(cx.windows()[0], first);
+            });
+        }
     }
 }
 

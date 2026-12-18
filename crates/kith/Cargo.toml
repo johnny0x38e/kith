@@ -12,6 +12,9 @@ name = "kith"
 path = "src/main.rs"
 
 [dependencies]
+time = "0.3"
+unicode-width = "0.2"
+kith-paths.workspace = true
 open = "5"
 kith-protocol.workspace = true
 kith-sandbox.workspace = true

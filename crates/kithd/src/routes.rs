@@ -386,14 +386,16 @@ impl IntoResponse for ApiError {
 
 /// Stateless health/version router (used before full daemon wiring in M2).
 pub fn router() -> Router {
-    Router::new().route("/healthz", get(|| async { "ok" })).route("/v1/version", get(version))
+    let started = std::time::Instant::now();
+    Router::new().route("/healthz", get(|| async { "ok" })).route("/v1/version", get(move || version(started)))
 }
 
 /// Full HTTP API router with health, version, and session endpoints.
 fn api_router(state: AppState) -> Router {
+    let started = std::time::Instant::now();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/version", get(version))
+        .route("/v1/version", get(move || version(started)))
         .route("/v1/config", get(owner_config).put(save_owner_config))
         .route("/v1/search/config", get(web_search_settings).put(save_web_search_settings))
         .route("/v1/rules", get(list_rules).post(create_rule))
@@ -486,9 +488,11 @@ async fn web_session_status() -> Response {
     response
 }
 
-async fn version() -> Json<Value> {
+async fn version(started: std::time::Instant) -> Json<Value> {
     Json(json!({
         "name": "kithd",
+        "uptime_seconds": started.elapsed().as_secs(),
+        "device_expiry_hours": true,
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": kith_protocol::PROTOCOL_VERSION,
         "plugin_api": kith_plugin_api::manifest::PLUGIN_API_VERSION,
@@ -1389,7 +1393,8 @@ mod tests {
 
     #[tokio::test]
     async fn version_reports_protocol() {
-        let Json(v) = version().await;
+        let Json(v) = version(std::time::Instant::now()).await;
+        assert!(v["uptime_seconds"].is_u64());
         assert_eq!(v["protocol"], kith_protocol::PROTOCOL_VERSION);
     }
 }

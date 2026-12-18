@@ -357,8 +357,36 @@ async fn device_token_lifecycle_issue_use_for_api_and_cookie_then_revoke() {
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(issued.device.label, "MacBook Air");
     assert!(issued.token.starts_with("kith_dev_"));
-    assert!(issued.device.expires_at.is_some());
+    assert_eq!(issued.device.expires_at, Some(issued.device.created_at + 30 * 86_400_000));
+    for invalid in [
+        r#"{"label":"test","expires_in_hours":0}"#,
+        r#"{"label":"test","expires_in_hours":1,"expires_in_days":1}"#,
+        r#"{"label":"test","expires_in_hours":18446744073709551615}"#,
+    ] {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/auth/devices")
+            .header(header::HOST, "127.0.0.1:19495")
+            .header(header::AUTHORIZATION, "Bearer local-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(invalid))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
     assert!(issued.device.revoked_at.is_none());
+    let hourly = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/auth/devices")
+        .header(header::HOST, "127.0.0.1:19495")
+        .header(header::AUTHORIZATION, "Bearer local-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"label":"temporary","expires_in_hours":7}"#))
+        .unwrap();
+    let hourly = app.clone().oneshot(hourly).await.unwrap();
+    assert_eq!(hourly.status(), StatusCode::CREATED);
+    let hourly: kith_protocol::auth::IssuedDeviceToken =
+        serde_json::from_slice(&hourly.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(hourly.device.expires_at, Some(hourly.device.created_at + 7 * 3_600_000));
 
     // Database stores only the SHA-256 digest, never the raw token.
     let stored = store

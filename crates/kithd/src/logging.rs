@@ -13,7 +13,7 @@ use tracing_subscriber::fmt::MakeWriter;
 pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Default number of rotated backups kept (`kithd.log.1` .. `kithd.log.5`).
 pub const DEFAULT_LOG_MAX_FILES: usize = 5;
-/// Primary daemon log filename under `<KITH_HOME>/logs/`.
+/// Primary daemon log filename under `<KITH_DATA_HOME>/logs/`.
 pub const LOG_FILE_NAME: &str = "kithd.log";
 
 /// Configuration for daemon structured logging and file rotation.
@@ -228,7 +228,7 @@ where
     }
 }
 
-/// Initialize global `tracing` subscriber writing redacted structured logs to stderr and `<home>/logs/kithd.log`.
+/// Initialize global `tracing` subscriber writing redacted structured logs to stderr and `<data>/logs/kithd.log`.
 pub fn init(home: &Path) -> io::Result<PathBuf> {
     let cfg = LogConfig::from_env(home);
     let log_path = cfg.log_path();

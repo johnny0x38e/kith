@@ -339,7 +339,11 @@ OpenCode：
 - 顶部标签行（会话标签）高 36，其中 28 高的控件距顶 8（同文件 `TOP_ROW_H`）。
 - 会话头部高 48（`OC:crates/opencode-ui/src/style.rs` 的 `HEADER_H`）。
 
-Kith 将各栏顶部对齐在同一行，栏高 46，30 高的控件上下各留 8。侧栏的暖灰底色一直延伸到窗口上沿。macOS 窗口模式下，红绿灯距左边框 14，最左侧工具区留出 81。全屏时收回这段留白。顶部不画横向分隔线，桌面端保留可拖动的空白。
+Kith 各栏的工具行高 46，控件高 30，上下各留 8。顶部不画横向分隔线。
+
+- Windows 和 Linux 在工具行上方加一条高 36 的窗口栏，背景跟随侧栏。左边依次放左侧栏开关、文件、编辑、视图、帮助，中间放全圆角命令搜索触发条，窗口按钮跟随系统布局。侧栏顶部 46 高工具行直接放工作模式切换，左侧栏展开时主工作区左上角用 `WORKSPACE_RADIUS`。
+- macOS 窗口模式下，红绿灯距左边框 14，最左侧工具区留出 81。全屏时收回这段留白。
+- Web 只显示分栏工具行。
 
 ### 侧栏（项目与会话）
 
@@ -452,15 +456,15 @@ gpui-kit 的阴影是布尔开关（`shadow`），无法直接表达 0.5px 描�
 
 Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](../crates/kith-ui/src/theme/tokens.rs) 中的常量，控件在悬停、按下和选中时保持相同轮廓。
 
-| 圆角   | 常量                                                             | 用途                                               |
-| ------ | ---------------------------------------------------------------- | -------------------------------------------------- |
-| 4px    | `BADGE_RADIUS`                                                   | 状态标签、快捷键                                   |
-| 6px    | `LIST_ITEM_RADIUS`                                               | 文件树、变更列表、工具调用行                       |
-| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航 |
-| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`             | 卡片、代码块、模型搜索和推理强度浮层               |
-| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS` | 设置弹窗、多行输入区、用户消息气泡                 |
-| 20px   | `COMPOSER_RADIUS`                                                | 主会话输入框                                       |
-| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                               | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮 |
+| 圆角   | 常量                                                                                      | 用途                                                                       |
+| ------ | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 4px    | `BADGE_RADIUS`                                                                            | 状态标签、快捷键                                                           |
+| 6px    | `LIST_ITEM_RADIUS`                                                                        | 文件树、变更列表、工具调用行                                               |
+| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                                         | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航                         |
+| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`、`WINDOW_RADIUS`、`WORKSPACE_RADIUS` | 卡片、代码块、模型搜索和推理强度浮层、Linux 客户端窗口外框、主工作区左上角 |
+| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                          | 设置弹窗、多行输入区、用户消息气泡                                         |
+| 20px   | `COMPOSER_RADIUS`                                                                         | 主会话输入框                                                               |
+| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                                                        | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条       |
 
 紧密嵌套时，内层圆角取外层圆角减去内缩距离。分段控件外圆角为 8px，内缩 2px，选中项圆角为 6px。
 
@@ -482,25 +486,25 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 
 ### 映射表
 
-| OpenCode 元素         | Kith 元素                                      | gpui-kit 0.13.0 组件                                              | 缺口 / 自绘                                                            |
-| --------------------- | ---------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| 标题栏                | 各栏顶部（`chrome.rs`）                        | `TitleBar`                                                        | 与导航和标签共用一行                                                   |
-| 侧栏会话列表          | 项目 / 会话侧栏（`sidebar.rs`）                | `sidebar::{Sidebar, SidebarMenu, SidebarMenuItem}`、`collapsible` | 行高 28、缩进、当前行底色需调样式；折叠项目计数徽标用 `Badge` 或 `Tag` |
-| 侧栏底部状态          | 连接状态 + 设置入口                            | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
-| 服务器指示            | 服务器切换（桌面端）                           | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 只有本地和一个远程，两项                                               |     |
-| 会话头部              | 会话名称与预览标签（`chrome.rs`）              | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
-| 用户气泡              | 用户消息（`chat.rs`）                          | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 16、最大宽 570.5                                   |
-| 回复正文              | 回复 Markdown                                  | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
-| 思考折叠行            | 思考过程                                       | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
-| 工具触发行            | 工具调用（会话流内）                           | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
-| edit / write 文件卡片 | 内联 diff 卡片                                 | `diff::Diff`                                                      | 卡片圆角 12                                                            |
-| 审批 / 提问卡片       | 内联审批、提问（`approval.rs`、`question.rs`） | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
-| 输入框                | 输入框（`chat.rs`）                            | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
-| 模型按钮 + 对话框     | 模型选择                                       | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
-| 推理强度按钮 + 菜单   | 推理强度选择                                   | `Button`（ghost）+ `menu::PopupMenu`                              | 「Default」隐藏文字但占位                                              |
-| 右侧面板              | 会话面板（`drawer.rs`）                        | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
-| 设置外壳              | 设置（`settings.rs`）                          | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
-| 命令面板              | 搜索（`palette.rs`）                           | `command::Command`                                                | 无                                                                     |
+| OpenCode 元素         | Kith 元素                                             | gpui-kit 0.13.0 组件                                              | 缺口 / 自绘                                                            |
+| --------------------- | ----------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 标题栏                | 窗口和各栏顶部（`chrome.rs`、`chrome/window_bar.rs`） | `TitleBar`                                                        | 平台差异见[窗口与标题栏](#窗口与标题栏)                                |
+| 侧栏会话列表          | 项目 / 会话侧栏（`sidebar.rs`）                       | `sidebar::{Sidebar, SidebarMenu, SidebarMenuItem}`、`collapsible` | 行高 28、缩进、当前行底色需调样式；折叠项目计数徽标用 `Badge` 或 `Tag` |
+| 侧栏底部状态          | 连接状态 + 设置入口                                   | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
+| 服务器指示            | 服务器切换（桌面端）                                  | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 只有本地和一个远程，两项                                               |     |
+| 会话头部              | 会话名称与预览标签（`chrome.rs`）                     | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
+| 用户气泡              | 用户消息（`chat.rs`）                                 | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 16、最大宽 570.5                                   |
+| 回复正文              | 回复 Markdown                                         | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
+| 思考折叠行            | 思考过程                                              | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
+| 工具触发行            | 工具调用（会话流内）                                  | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
+| edit / write 文件卡片 | 内联 diff 卡片                                        | `diff::Diff`                                                      | 卡片圆角 12                                                            |
+| 审批 / 提问卡片       | 内联审批、提问（`approval.rs`、`question.rs`）        | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
+| 输入框                | 输入框（`chat.rs`）                                   | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
+| 模型按钮 + 对话框     | 模型选择                                              | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
+| 推理强度按钮 + 菜单   | 推理强度选择                                          | `Button`（ghost）+ `menu::PopupMenu`                              | 「Default」隐藏文字但占位                                              |
+| 右侧面板              | 会话面板（`drawer.rs`）                               | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
+| 设置外壳              | 设置（`settings.rs`）                                 | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
+| 命令面板              | 搜索（`palette.rs`）                                  | `command::Command`                                                | 无                                                                     |
 
 ## Do's and Don'ts
 
