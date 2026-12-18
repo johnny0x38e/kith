@@ -147,9 +147,9 @@ pub enum ThinkingDisplay {
     /// Always show the full text; never folds.
     Expanded,
     /// Show the text while thinking, then fold it to one line.
-    #[default]
     Collapse,
     /// A fixed-height window that scrolls with new text, then folds to one line.
+    #[default]
     Ticker,
 }
 
@@ -528,12 +528,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thinking_display_defaults_to_collapse_and_is_omitted() {
+    fn thinking_display_defaults_to_ticker_and_is_omitted() {
         let config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.thinking_display, ThinkingDisplay::Collapse);
+        assert_eq!(config.thinking_display, ThinkingDisplay::Ticker);
         assert!(!serde_json::to_string(&config).unwrap().contains("thinking_display"));
-        let ticker: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"ticker"}"#).unwrap();
-        assert_eq!(ticker.thinking_display, ThinkingDisplay::Ticker);
+        let collapse: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"collapse"}"#).unwrap();
+        assert_eq!(collapse.thinking_display, ThinkingDisplay::Collapse);
     }
 
     #[test]

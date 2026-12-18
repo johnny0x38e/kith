@@ -728,16 +728,16 @@ impl AppView {
         ];
         let thinking = self.owner_config.thinking_display;
         let thinking_label = match thinking {
-            kith_protocol::owner::ThinkingDisplay::Expanded => t("settings-thinking-expanded"),
-            kith_protocol::owner::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
             kith_protocol::owner::ThinkingDisplay::Ticker => t("settings-thinking-ticker"),
+            kith_protocol::owner::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
+            kith_protocol::owner::ThinkingDisplay::Expanded => t("settings-thinking-expanded"),
         };
         let thinkings = vec![
             choice(
-                t("settings-thinking-expanded"),
-                thinking == kith_protocol::owner::ThinkingDisplay::Expanded,
+                t("settings-thinking-ticker"),
+                thinking == kith_protocol::owner::ThinkingDisplay::Ticker,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Expanded;
+                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Ticker;
                     this.save_owner_config(false, cx);
                     cx.notify();
                 }),
@@ -752,10 +752,10 @@ impl AppView {
                 }),
             ),
             choice(
-                t("settings-thinking-ticker"),
-                thinking == kith_protocol::owner::ThinkingDisplay::Ticker,
+                t("settings-thinking-expanded"),
+                thinking == kith_protocol::owner::ThinkingDisplay::Expanded,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Ticker;
+                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Expanded;
                     this.save_owner_config(false, cx);
                     cx.notify();
                 }),

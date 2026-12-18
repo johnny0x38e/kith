@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- The thinking display now defaults to the scrolling window, and Settings → General lists the options in the order Scrolling window, Fold when done, Expanded.
 - Added a copy button to code blocks in assistant replies.
 - Fixed Tab switching in the command palette and Shift+Enter inserting a newline in the conversation composer.
 
@@ -50,6 +51,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 思考过程默认改为滚动窗口，「设置 → 通用」中的选项顺序依次为滚动窗口、完成后折叠、始终展开。
 - 为助手回复中的代码块添加复制按钮。
 - 修复命令面板中 Tab 切换标签，以及对话输入框中 Shift+Enter 换行。
 
