@@ -847,7 +847,7 @@ impl AppView {
         }
         let tool_diff = diff::build_tool_diff(&line.name, &line.input, cwd, line.before.as_deref(), read_disk)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
-        let line_count = tool_diff.patch.lines().count();
+        let line_count = diff::rendered_row_count(&tool_diff.patch);
         let state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_mode(mode, cx);
@@ -1124,7 +1124,7 @@ impl AppView {
                     Some(diff) => match DiffFile::parse(&diff.patch) {
                         Ok(files) if !files.is_empty() => {
                             let mode = self.diff_mode;
-                            let line_count = diff.patch.lines().count();
+                            let line_count = diff::rendered_row_count(&diff.patch);
                             let state = cx.new(|cx| {
                                 let mut state = DiffState::new(files, cx);
                                 state.set_mode(mode, cx);

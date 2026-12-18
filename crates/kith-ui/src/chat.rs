@@ -208,15 +208,10 @@ impl AppView {
         self.preview_layout() == PreviewLayout::Split && self.current_tabs().is_some_and(|tabs| tabs.visible)
     }
 
-    /// Every tool call in the conversation: a 28 pt trigger row, with edit and write drawn as a
-    /// file card with the inline diff.
+    /// Render a non-file tool call and its expandable details.
     fn render_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.transcript.tools.get(tool_ix)?.clone();
-        if line.name == "edit" || line.name == "write" {
-            self.render_file_card(tool_ix, &line, cx)
-        } else {
-            Some(self.render_generic_tool(tool_ix, &line, cx))
-        }
+        Some(self.render_generic_tool(tool_ix, &line, cx))
     }
 
     fn toggle_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) {
@@ -316,110 +311,59 @@ impl AppView {
         row.into_any_element()
     }
 
+    fn file_edit_is_snippet(line: &super::transcript::ToolLine) -> bool {
+        if line.name != "edit" {
+            return false;
+        }
+        let Some(before) = line.before.as_deref() else { return true };
+        let Some(old) = line.input.get("old_string").and_then(serde_json::Value::as_str) else { return true };
+        if old.is_empty() {
+            return true;
+        }
+        let count = before.matches(old).count();
+        let replace_all = line.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        count != 1 && !(replace_all && count > 1)
+    }
+
     fn render_file_card(
-        &mut self,
+        &self,
         tool_ix: usize,
         line: &super::transcript::ToolLine,
+        diff: Option<&super::app::CachedToolDiff>,
+        snippet: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or(&line.detail).to_string();
-        let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&path).to_string();
-        let diff = if !line.error && (line.before.is_some() || (line.name == "write" && line.new_file)) {
-            self.inline_diff(&line.id, cx)
-        } else {
-            None
-        };
-        let open = line.expanded;
-        let group: SharedString = format!("file-{}", line.id).into();
-        let toggle_id = line.id.clone();
-        let tab_id = line.id.clone();
-        let mut header = h_flex()
-            .id(("file-card-header", tool_ix))
-            .test_support()
-            .group(group.clone())
-            .h(px(tokens::TOOL_ROW_HEIGHT))
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_2))
-            .rounded_tl(px(tokens::CARD_RADIUS))
-            .rounded_tr(px(tokens::CARD_RADIUS))
-            .when(!open, |header| header.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS)))
-            .cursor_pointer()
-            .hover(|this| this.bg(kit.overlay_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(line) = this.transcript.tools.iter_mut().rev().find(|line| line.id == toggle_id) {
-                    line.expanded = !line.expanded;
-                }
-                cx.notify();
-            }))
-            .child(Icon::new(IconName::File).size(px(tokens::SPACE_4)).text_color(theme.muted_foreground))
-            .child(div().text_ui().text_color(theme.foreground).child(name));
-        if let Some(diff) = &diff {
-            header = header
-                .child(div().text_ui_small().text_color(theme.success_foreground).child(format!("+{}", diff.additions)))
-                .child(div().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)));
-        }
-        header = header
-            .child(div().flex_1())
-            .when_some(line.classifier, |row, allowed| row.child(classifier_badge(tool_ix, allowed, &theme, kit)))
-            .child(
-                div().opacity(if open { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
-                    Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .size(px(tokens::SPACE_4))
-                        .text_color(theme.muted_foreground),
+        let mut card = v_flex().w_full().min_w_0();
+        if let Some(diff) = diff {
+            let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT)
+                .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
+            card = card.child(
+                div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
+                    div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
+                        super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                            .header_visible(false)
+                            .line_number(!snippet)
+                            .border_0()
+                            .soft_wrap(false)
+                            .size_full(),
+                    ),
                 ),
-            )
-            .children(diff.as_ref().map(|_| {
-                Button::new(("file-card-tab", tool_ix))
-                    .ghost()
-                    .h(px(tokens::SPACE_6))
-                    .w(px(tokens::SPACE_6))
-                    .rounded(px(tokens::TOOL_ROW_RADIUS))
-                    .icon(IconName::ExternalLink)
-                    .tooltip(t("stream-open-single-diff"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_diff_tab(&tab_id, cx);
-                    }))
-            }));
-        let mut card = v_flex()
-            .w_full()
-            .min_w_0()
-            .rounded(px(tokens::CARD_RADIUS))
-            .border_1()
-            .border_color(kit.border_muted)
-            .bg(kit.layer_01)
-            .overflow_hidden()
-            .child(header);
-        if open {
-            match diff {
-                Some(diff) => {
-                    let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT
-                        + tokens::INLINE_DIFF_CHROME)
-                        .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
-                    card = card.child(
-                        div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
-                            div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
-                                super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
-                                    .border_0()
-                                    .soft_wrap(false)
-                                    .size_full(),
-                            ),
-                        ),
-                    );
-                }
-                None => {
-                    card = card.child(div().px(px(tokens::SPACE_2)).pb(px(tokens::SPACE_2)).child(
-                        div().text_code(&theme).text_color(theme.muted_foreground).child(format!("{:#}", line.input)),
-                    ));
-                }
+            );
+        } else if line.error {
+            card = card.child(div().px_3().text_ui_small().text_color(theme.danger).child(t("stream-failed")));
+            if let Some(output) = &line.output {
+                card = card.child(div().px_3().pb_2().text_code(&theme).text_color(theme.danger).child(output.clone()));
             }
+        } else if line.output.is_none() {
+            card =
+                card.child(div().px_3().text_ui_small().text_color(theme.muted_foreground).child(t("stream-running")));
+        } else {
+            card = card.child(
+                div().px_3().text_ui_small().text_color(theme.muted_foreground).child(t("chat-diff-unavailable")),
+            );
         }
-        Some(card.into_any_element())
+        card.into_any_element()
     }
 
     fn flush_stream_group(&mut self, rows: &mut Vec<AnyElement>, tools: &mut Vec<usize>, cx: &mut Context<Self>) {
@@ -497,24 +441,99 @@ impl AppView {
                 let file_open = self.stream_groups_open.contains(&file_key);
                 let toggle = file_key.clone();
                 let label = if path.is_empty() { self.transcript.tools[calls[0]].detail.clone() } else { path };
-                let latest = *calls.last().unwrap_or(&calls[0]);
-                let line = &self.transcript.tools[latest];
-                let tab_id = line.id.clone();
-                let has_diff = !line.error
-                    && (line.before.is_some() || (line.name == "write" && line.new_file))
-                    && self.inline_diff(&tab_id, cx).is_some();
+                let (directory, filename) = match label.rfind(['/', '\\']) {
+                    Some(index) => (Some(label[..=index].to_owned()), label[index + 1..].to_owned()),
+                    None => (None, label),
+                };
+                let mut changes = Vec::new();
+                let mut additions = 0;
+                let mut deletions = 0;
+                let mut incomplete = false;
+                let mut running = 0;
+                let mut failed = 0;
+                for &ix in &calls {
+                    let line = self.transcript.tools[ix].clone();
+                    let snippet = Self::file_edit_is_snippet(&line);
+                    let diff = if !line.error
+                        && line.output.is_some()
+                        && (line.name == "edit" || line.before.is_some() || line.new_file)
+                    {
+                        self.inline_diff(&line.id, cx)
+                    } else {
+                        None
+                    };
+                    if line.error {
+                        failed += 1;
+                    } else if line.output.is_none() {
+                        running += 1;
+                    } else if let Some(diff) = &diff {
+                        let replace_all =
+                            line.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                        if snippet && replace_all {
+                            incomplete = true;
+                        } else {
+                            additions += diff.additions;
+                            deletions += diff.deletions;
+                        }
+                    } else {
+                        incomplete = true;
+                    }
+                    changes.push((ix, line, diff, snippet));
+                }
+                let tab_id = changes[0].1.id.clone();
+                let has_diff = changes.len() == 1 && changes[0].2.is_some() && !changes[0].3;
                 let header = h_flex()
                     .id(("stream-file", calls[0]))
                     .w_full()
                     .min_w_0()
                     .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(tokens::LIST_ITEM_RADIUS))
+                    .hover(|style| style.bg(theme.list_hover))
                     .gap(px(tokens::SPACE_2))
                     .cursor_pointer()
                     .text_ui_small()
                     .text_color(theme.foreground)
                     .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(t_args("stream-change-count", &[("count", (calls.len() as u32).into())]))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(div().min_w_0().truncate().child(filename))
+                            .when_some(directory, |row, directory| {
+                                row.child(
+                                    div().min_w_0().truncate().text_color(theme.muted_foreground).child(directory),
+                                )
+                            }),
+                    )
+                    .child(div().flex_shrink_0().text_color(theme.success_foreground).child(format!("+{additions}")))
+                    .child(div().flex_shrink_0().text_color(theme.danger).child(format!("-{deletions}")))
+                    .when(incomplete, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(t("chat-change-stats-incomplete")),
+                        )
+                    })
+                    .when(running > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{running} {}", t("stream-running"))),
+                        )
+                    })
+                    .when(failed > 0, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.danger)
+                                .child(format!("{failed} {}", t("stream-failed"))),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.stream_groups_open.remove(&toggle) {
                             this.stream_groups_open.insert(toggle.clone());
@@ -522,7 +541,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .children(has_diff.then(|| {
-                        Button::new(("stream-file-diff", latest))
+                        Button::new(("stream-file-diff", calls[0]))
                             .ghost()
                             .icon(IconName::ExternalLink)
                             .tooltip(t("stream-open-single-diff"))
@@ -533,11 +552,11 @@ impl AppView {
                     }));
                 group = group.child(header);
                 if file_open {
-                    for ix in calls {
-                        if let Some(card) = self.render_tool_row(ix, cx) {
-                            group = group.child(card);
-                        }
+                    let mut body = v_flex().w_full().min_w_0().pl_4().gap_0p5();
+                    for (ix, line, diff, snippet) in changes {
+                        body = body.child(self.render_file_card(ix, &line, diff.as_ref(), snippet, cx));
                     }
+                    group = group.child(body);
                 }
             }
         } else if open {
@@ -693,6 +712,7 @@ impl AppView {
         }
         for (card_ix, anchor) in anchors.iter().enumerate() {
             if anchor.is_none()
+                && self.transcript.prompts[card_ix].is_pending()
                 && let Some(card) = self.render_prompt_card(card_ix, cx)
             {
                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);

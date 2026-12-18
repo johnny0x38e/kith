@@ -1353,15 +1353,17 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        // Expand both file cards in the conversation: the inline card has no layout controls and always
-        // renders the unified, unwrapped diff.
+        // Expand the file groups: each file directly shows its unified, unwrapped diffs.
         cx.update(|window, cx| {
+            app.update(cx, |view, _| {
+                for id in [&edit_call_id, &write_call_id] {
+                    view.stream_groups_open.insert(format!("group:{id}"));
+                    view.stream_groups_open.insert(format!("file:{id}"));
+                }
+            });
             window.render_frame(cx);
             assert!(app.read(cx).approval.is_none());
             assert!(!app.read(cx).transcript.prompts[0].is_pending());
-            window.click(("file-card-header", 0usize), cx);
-            window.click(("file-card-header", 1usize), cx);
-            window.render_frame(cx);
             assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
             assert!(window.try_find(("inline-diff-view", 1usize)).is_some());
         });
@@ -1437,32 +1439,40 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, cx| {
+            app.update(cx, |view, _| {
+                view.stream_groups_open.insert(format!("group:{call}"));
+            });
             window.activate_window();
             window.render_frame(cx);
-            assert!(window.try_find(("file-card-header", 0usize)).is_some());
+            assert!(window.try_find(("stream-file", 0usize)).is_some());
             assert!(window.try_find(("inline-diff-view", 0usize)).is_none());
-            window.click(("file-card-header", 0usize), cx);
+            window.click(("stream-file", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
-            window.click(("file-card-header", 0usize), cx);
+            window.click(("stream-file", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("inline-diff-view", 0usize)).is_none());
         });
 
-        // A reconnect replays the snapshot; the card is rebuilt from history and can open its diff tab.
+        // A reconnect replays the snapshot; the excerpt can still be expanded from history.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
+            app.update(cx, |view, _| {
+                view.stream_groups_open.insert(format!("group:{call}"));
+            });
             window.render_frame(cx);
-            assert!(window.try_find(("file-card-header", 0usize)).is_some());
-            window.click(("file-card-tab", 0usize), cx);
+            assert!(window.try_find(("stream-file", 0usize)).is_some());
+            assert!(window.try_find(("stream-file-diff", 0usize)).is_none());
+            window.click(("stream-file", 0usize), cx);
             window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
         });
         cx.update(|_, cx| {
             let view = app.read(cx);
-            assert!(matches!(view.current_tabs().and_then(|t| t.active_tab()), Some(TabKind::Diff { tool, .. }) if *tool == call));
-            let cached = view.tool_diffs.get(&call).unwrap();
+            let cached = view.inline_diffs.get(&call).unwrap();
             assert_eq!((cached.additions, cached.deletions), (1, 1));
+            assert!(view.tool_diffs.is_empty());
         });
     }
 

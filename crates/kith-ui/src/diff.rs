@@ -92,6 +92,24 @@ pub fn build_tool_diff(
     }
 }
 
+/// Number of rows the diff viewer actually renders: one hunk header per hunk plus its content
+/// lines. Patch framing (`---`/`+++` headers also start with `-`/`+`) and `\ No newline`
+/// markers are parsed into annotations instead of rendered rows.
+pub fn rendered_row_count(patch: &str) -> usize {
+    let mut in_hunk = false;
+    patch
+        .lines()
+        .filter(|row| match row.as_bytes().first() {
+            Some(b'@') => {
+                in_hunk = true;
+                true
+            }
+            Some(b' ') | Some(b'-') | Some(b'+') => in_hunk && !row.starts_with("\\ No newline"),
+            _ => false,
+        })
+        .count()
+}
+
 /// Read an existing local file for diff preview, returning `None` if absent, unreadable, or too large.
 pub fn read_local_file(raw_path: &str, cwd: Option<&Path>) -> Option<String> {
     let resolved = resolve_path(raw_path, cwd)?;
@@ -368,6 +386,21 @@ fn group_hunks(ops: &[DiffOp<'_>], context: usize) -> Vec<std::ops::Range<usize>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn counts_only_rows_the_diff_viewer_renders() {
+        let patch = [
+            "diff --git a/a.txt b/a.txt",
+            "--- a/a.txt",
+            "+++ b/a.txt",
+            "@@ -1,1 +1,1 @@",
+            "-old",
+            "+new",
+            "\\ No newline at end of file",
+        ]
+        .join("\n");
+        assert_eq!(rendered_row_count(&patch), 3);
+    }
 
     #[test]
     fn builds_unified_diff_for_modified_and_new_files() {

@@ -525,6 +525,7 @@ mod tests {
     use kith_client::SessionSnapshot;
     use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, PromptRecord, ResolvedBy, UserQuestion};
     use kith_protocol::ids::{ItemId, PermissionRequestId, ProjectId, QuestionId, SessionId, ToolCallId};
+    use kith_protocol::message::{ContentBlock, Message};
     use kith_protocol::owner::ThinkingDisplay;
     use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk};
 
@@ -541,6 +542,18 @@ mod tests {
             summary: "Run cargo test".into(),
             subagent: None,
         }
+    }
+
+    fn tool_calls(ids: &[&str]) -> Message {
+        Message::assistant(
+            ids.iter()
+                .map(|id| ContentBlock::ToolUse {
+                    id: ToolCallId::new(format!("t-{id}")),
+                    name: "shell".into(),
+                    input: serde_json::json!({}),
+                })
+                .collect(),
+        )
     }
 
     fn snapshot(status: &str, pending: Vec<PermissionRequest>, resolved: Vec<PromptRecord>) -> SessionSnapshot {
@@ -600,12 +613,9 @@ mod tests {
             },
             answer: Some("kith-ui".into()),
         };
-        update_tx
-            .unbounded_send((
-                0,
-                UiUpdate::Snapshot(snapshot("waiting_permission", vec![request("r1"), request("r2")], vec![earlier])),
-            ))
-            .unwrap();
+        let mut session = snapshot("waiting_permission", vec![request("r1"), request("r2")], vec![earlier]);
+        session.messages.push(tool_calls(&["r1", "r2"]));
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
         cx.run_until_parked();
 
         cx.update(|window, cx| {
@@ -675,6 +685,34 @@ mod tests {
         let (_app, cx, updates, _commands) = open(cx);
         let resolved = ["r1", "r2"]
             .into_iter()
+            .map(|id| {
+                let mut request = request(id);
+                request.tool_call_id = ToolCallId::new("t-r1");
+                PromptRecord::Permission {
+                    request,
+                    allowed: true,
+                    by: ResolvedBy::Human,
+                    reply: Some(PermissionReply::AllowOnce),
+                }
+            })
+            .collect();
+        let mut session = snapshot("idle", vec![], resolved);
+        session.messages.push(tool_calls(&["r1", "r2"]));
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let first = window.find(("inline-card", 0usize)).bounds();
+            let second = window.find(("inline-card", 1usize)).bounds();
+            assert_eq!(second.top() - first.bottom(), gpui_kit::px(crate::theme::tokens::RHYTHM_S));
+        });
+    }
+
+    #[gpui::test]
+    fn unmatched_resolved_cards_do_not_follow_later_messages(cx: &mut TestAppContext) {
+        let (_app, cx, updates, _commands) = open(cx);
+        let resolved = ["r1", "r2"]
+            .into_iter()
             .map(|id| PromptRecord::Permission {
                 request: request(id),
                 allowed: true,
@@ -682,13 +720,19 @@ mod tests {
                 reply: Some(PermissionReply::AllowOnce),
             })
             .collect();
-        updates.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], resolved)))).unwrap();
+        let mut session = snapshot("waiting_permission", vec![request("r3")], resolved);
+        session.messages = vec![
+            tool_calls(&["r1"]),
+            Message::user_text("A later turn"),
+            Message::assistant(vec![ContentBlock::Text { text: "Latest reply".into() }]),
+        ];
+        updates.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            let first = window.find(("inline-card", 0usize)).bounds();
-            let second = window.find(("inline-card", 1usize)).bounds();
-            assert_eq!(second.top() - first.bottom(), gpui_kit::px(crate::theme::tokens::RHYTHM_S));
+            assert!(window.try_find(("resolved-permission-toggle", 0usize)).is_some());
+            assert!(window.try_find(("resolved-permission-toggle", 1usize)).is_none());
+            assert!(window.try_find("once").is_some());
         });
     }
 

@@ -119,7 +119,7 @@ pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) ->
 const ASK_TOOL: &str = "ask_user";
 
 /// For each card, the message and content block containing its tool call. Questions match the
-/// n-th `ask_user` call in order; `None` puts an unmatched card at the end.
+/// n-th `ask_user` call in order; unmatched pending cards are shown at the end of the conversation.
 pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<(usize, usize)>> {
     let mut ask_calls = Vec::new();
     for (index, message) in messages.iter().enumerate() {

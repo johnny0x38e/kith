@@ -13,6 +13,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Fixed resolved approval and question cards without a matching conversation location appearing after later replies.
+
+- Show cumulative added and removed lines on each file and expand its changes directly in the conversation.
+- Inline diff cards now hide their duplicate file header, drop the "changed excerpt" label, and size to their content so excerpts sit close together.
+
+- Fixed inline diffs for successful edits when the original file snapshot is unavailable.
+
 - The thinking display now defaults to the scrolling window, and Settings → General lists the options in the order Scrolling window, Fold when done, Expanded.
 - Added a copy button to code blocks in assistant replies.
 - Fixed Tab switching in the command palette and Shift+Enter inserting a newline in the conversation composer.
@@ -51,6 +58,10 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 修复找不到原位置的已处理审批和提问卡片出现在后续回复末尾的问题。
+- 文件行显示累计增删行数，展开后直接查看各次差异和修改状态。
+- 内联 diff 卡片隐藏重复的文件头，去掉「修改片段」标签，并按内容自适应高度，让各段差异更紧凑。
+- 修复缺少原始文件快照时，成功编辑无法显示内联 diff 的问题。
 - 思考过程默认改为滚动窗口，「设置 → 通用」中的选项顺序依次为滚动窗口、完成后折叠、始终展开。
 - 为助手回复中的代码块添加复制按钮。
 - 修复命令面板中 Tab 切换标签，以及对话输入框中 Shift+Enter 换行。
