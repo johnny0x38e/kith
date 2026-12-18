@@ -12,34 +12,40 @@
 
 **下一步**（顺序见 [TASKS 的执行顺序](TASKS.md#任务统计与执行顺序)）
 
-1. 先用 Windows 11 普通用户验收 K-224，再验收 K-216 至 K-222，再做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
+1. 先发 `v0.1.0-alpha.8`：`Cargo.toml` 版本已是 alpha.8，`CHANGELOG.md` 还缺 `## [v0.1.0-alpha.8]` 段，补上后手动跑 Prerelease workflow（prepare 步骤会校验版本串和该段标题）。拿到安装包后用 Windows 11 普通用户验收 K-224，再验收 K-216 至 K-222，再做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
 2. 在桌面端试用 K-154 完成通知（macOS 需从应用包运行），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录结果。沙箱后续 K-180、K-181。
 
-**阻塞**：没有。K-088 的真实模型验收还没做。
+**阻塞**：没有。K-088 的真实模型验收已通过（2026-12-18，真实账号 Auto 模式，未发现问题）。
 
 ---
 
 ## 2026-12-18
+
+### 提交与验收
+
+- `deb6dd0` 一次性提交 102 个文件（+5561/−2000）并推到 `main`：用户目录与数据目录拆分、CLI 分层帮助与服务管理、Windows 沙箱与解释器选择、桌面草稿页与输入框托盘、核心提示词本地化、移除记忆复核流程、模型选择器信息与打包改进。
+- K-088 真实模型验收通过：Johnny 用真实账号在 Auto 模式下验证按回合选模型，未发现问题，Auto 分类器相关任务解除阻塞。
+- `just ci` 在 Mac 上通过，上面三项「待运行格式化、lint、测试与桌面/WASM 检查」已结清。带 Windows/macOS 安装包实测要求的验收项仍等 `v0.1.0-alpha.8` 的包。
 
 ### Agent 核心提示词修复与优化
 
 - 修复 `kithd` 未接入 `kith-i18n` `prompt-core-system` 的问题，重写中英 `prompts.ftl` 核心与工作模式提示词，移除多用户时代遗留表述，明确工具选择优先级、并行只读调用、验证诚实性、破坏性操作确认、`todo`/`ask_user`/`task` 使用边界与防提示注入规则。
 - `kith-core` 新增 `render_environment_block` 与系统提示词末尾的 `environment` 段（OS、UTC 日期、工作目录、项目范围与沙箱状态），由 `kithd` 每回合注入并随子代理继承，同时进入 `GET /v1/sessions/{id}/context`。
 - 强化内置 `explore`/`general` 子代理提示词，并细化 `edit`、`shell`、`todo` 和 `task` 的工具描述。新增 `kith-core` 环境块单元测试与 `kithd` 会话系统提示词断言，同步 [architecture](../architecture.md) 和中英 `CHANGELOG.md`。
-- 待运行格式化、lint、测试与桌面/WASM 检查。
+- 已在 Mac 上通过 `just ci`（2026-12-18）。
 
 ### 覆盖安装与本机版本切换
 
 - `kithd` 新增 `--version` / `-V` 参数，并在 `packaging/package.sh` 的冒烟测试中校验。
 - `kith-desktop` 启动探测本机 `kithd` 时读取 `/v1/version`，版本与桌面端不一致时先通过 `GET /v1/sessions`（新增 `running_sessions` 字段，并兼容按状态扫描）确认当前没有运行中会话，再停掉旧本机 `kithd`（优先用户服务，其次 `<data>/run/kithd.pid`）并拉起新版；有运行中会话、无法确认或连接远程服务时不重启。「设置 → 关于」同时显示客户端版本与已连接的 `kithd` 版本。
 - `packaging/windows/kith.iss`、`packaging/install.ps1` 和 `packaging/install.sh` 在覆盖替换文件前先停止该安装目录中的 `kithd`，原为用户服务运行时覆盖完成后自动重新启动。同步 [README](../../README.md)、[reference](../reference.md) 和中英 `CHANGELOG.md`。
-- 待运行格式化、lint、测试与桌面/WASM 检查。
+- 已在 Mac 上通过 `just ci`（2026-12-18）。
 
 ### 启动草稿页与输入框上下托盘（K-225）
 
 - 未选中已有会话或点击新建会话时进入草稿态，主区把欢迎语和输入框整体垂直居中；输入框外框下方附着项目切换（含无项目和添加项目入口）与选中 Git 项目时的只读当前分支（新增 `GET /v1/projects/{id}/git-status`），发出首条消息时按所选项目、工作模式、权限模式和模型创建会话并隐藏底栏。本机与远程服务切换留在侧栏底部。
 - 对话中输入框外框上方承载「消息」「待办」「任务」（运行中子任务）托盘：单类不显示标签栏，仅待办时默认折叠显示进度（如 `1/4`），多类共存时顶部显示小标签栏与右侧折叠开关，列表限高约 5 行并内部滚动。同步 [design](../design.md)、[reference](../reference.md)、[ROADMAP](ROADMAP.md)、[TASKS](TASKS.md) 和中英 `CHANGELOG.md`。
-- 待运行格式化、lint、测试与桌面/WASM 检查。
+- 已在 Mac 上通过 `just ci`（2026-12-18）。
 
 ### Windows 11 沙箱启动报 1314（K-224）
 
