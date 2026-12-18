@@ -13,6 +13,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Raised the Auto permission classifier's output limit from 512 to 1,024 tokens so reasoning models are less likely to stop without a visible verdict and fall back to asking.
+
 - Fixed resolved approval and question cards without a matching conversation location appearing after later replies.
 
 - Show cumulative added and removed lines on each file and expand its changes directly in the conversation.
@@ -57,6 +59,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Rewrote the README around installation and first use: the interface walkthrough moved to `docs/usage.md`, the local packaging guide moved to `docs/packaging.md`, API keys are described by `<KITH_HOME>` instead of a hard-coded path, and the preview note now points at `KITH_DATA_HOME` for carrying over a database.
 
 ### 简体中文
+
+- Auto 权限分类器的输出上限从 512 提高到 1,024 token，降低推理模型因预算耗尽而无法给出判定、转而询问的概率。
 
 - 修复找不到原位置的已处理审批和提问卡片出现在后续回复末尾的问题。
 - 文件行显示累计增删行数，展开后直接查看各次差异和修改状态。

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// Enough headroom for a short answer plus accidental formatting or reasoning tokens.
 /// A truncated or malformed answer becomes `Unsure` and falls back to asking the user.
-const MAX_TOKENS: u32 = 512;
+const MAX_TOKENS: u32 = 1024;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_HISTORY_STRING_BYTES: usize = 512;
 const MAX_HISTORY_ARRAY_ITEMS: usize = 16;
