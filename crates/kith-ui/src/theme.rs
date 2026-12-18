@@ -492,6 +492,14 @@ mod tests {
         assert_eq!(light.colors.button_danger_foreground.as_deref(), Some("#ffffff"));
         assert_eq!(dark.colors.button_danger.as_deref(), Some("#f17471"));
         assert_eq!(dark.colors.button_danger_foreground.as_deref(), Some("#161617"));
+        // The title bar paints the window controls' close button with `danger` as the hover
+        // background and `danger_foreground` as the icon, so the two must stay readable.
+        assert_eq!(light.colors.danger.as_deref(), Some("#b82d35"));
+        assert_eq!(light.colors.danger_foreground.as_deref(), Some("#ffffff"));
+        assert_eq!(light.colors.danger_active.as_deref(), Some("#8f2026"));
+        assert_eq!(dark.colors.danger.as_deref(), Some("#f17471"));
+        assert_eq!(dark.colors.danger_foreground.as_deref(), Some("#161617"));
+        assert_eq!(dark.colors.danger_active.as_deref(), Some("#d95e5c"));
         assert_eq!(light.font_size, Some(16.));
         for theme in [&light, &dark] {
             assert_eq!(theme.radius, Some(tokens::CONTROL_RADIUS as usize));
@@ -539,6 +547,38 @@ mod tests {
             assert_eq!(Theme::global(cx).theme_name().as_ref(), DARK_THEME_NAME);
             assert_eq!(Theme::global(cx).success, try_parse_color("#6bd586").unwrap());
             assert_eq!(Theme::global(cx).danger, try_parse_color("#f17471").unwrap());
+        });
+    }
+
+    /// WCAG contrast ratio between two opaque colors.
+    fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+        fn luminance(color: Hsla) -> f32 {
+            let rgb = color.to_rgb();
+            let channel = |value: f32| {
+                if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+        }
+        let (first, second) = (luminance(a), luminance(b));
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    /// gpui-kit draws the Windows and Linux window close button's X with `danger_foreground` over
+    /// `danger` while hovered and over `danger_active` while pressed.
+    #[gpui::test]
+    fn window_close_button_icon_stays_readable_over_its_hover_and_pressed_fill(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let theme = Theme::global(cx);
+                let icon = theme.danger_foreground;
+                let hover = theme.danger;
+                let pressed = theme.danger_active;
+                assert!(contrast_ratio(icon, hover) >= 4.5, "{mode:?} close hover: {icon:?} on {hover:?}");
+                assert!(contrast_ratio(icon, pressed) >= 4.5, "{mode:?} close pressed: {icon:?} on {pressed:?}");
+            }
         });
     }
 

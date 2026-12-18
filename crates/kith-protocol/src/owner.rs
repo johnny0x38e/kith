@@ -337,16 +337,20 @@ fn conversation_width_is_standard(width: &ConversationWidth) -> bool {
 /// Network allowlist settings for the built-in `web_fetch` tool.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebFetchPrefs {
-    /// Optional domain allowlist (exact hosts like `docs.rs` or wildcard subdomains like
-    /// `*.rust-lang.org`). When empty, any public host is allowed while loopback, private,
-    /// link-local, and cloud metadata addresses remain blocked.
+    /// Enforce `allowed_domains` for `web_fetch` (and `web_search` result URLs).
+    /// When false, any public host is allowed while loopback, private, link-local,
+    /// and cloud metadata addresses remain blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowlist_enabled: bool,
+    /// Domain allowlist entries (exact hosts like `docs.rs` or wildcard subdomains like
+    /// `*.rust-lang.org`). Used when `allowlist_enabled` is true.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_domains: Vec<String>,
 }
 
 impl WebFetchPrefs {
     pub fn is_empty(&self) -> bool {
-        self.allowed_domains.is_empty()
+        !self.allowlist_enabled && self.allowed_domains.is_empty()
     }
 }
 
@@ -464,9 +468,6 @@ pub struct MemoryPrefs {
     /// Global memory layer. Default on. A project may override this with `use_global_memory`.
     #[serde(default = "global_by_default")]
     pub global: bool,
-    /// Allow agent proposals to become active without review in either layer.
-    #[serde(default)]
-    pub auto_adopt: bool,
     #[serde(default = "default_recall_limit")]
     pub recall_limit: u32,
 }
@@ -481,7 +482,7 @@ fn default_recall_limit() -> u32 {
 
 impl Default for MemoryPrefs {
     fn default() -> Self {
-        Self { global: global_by_default(), auto_adopt: false, recall_limit: default_recall_limit() }
+        Self { global: global_by_default(), recall_limit: default_recall_limit() }
     }
 }
 
@@ -507,12 +508,18 @@ impl ModelPrefs {
         model: &str,
         reasoning: Option<&crate::reasoning::Reasoning>,
     ) -> crate::reasoning::ThinkingMode {
-        self.thinking
+        let saved = self
+            .thinking
             .get(provider)
             .and_then(|items| items.get(model))
             .copied()
-            .filter(|mode| reasoning.is_some_and(|desc| desc.accepts(*mode)))
-            .unwrap_or_default()
+            .filter(|mode| reasoning.is_some_and(|desc| desc.accepts(*mode)));
+        match (saved, reasoning) {
+            (Some(mode), _) if mode != crate::reasoning::ThinkingMode::ProviderDefault => mode,
+            (_, Some(desc)) => desc.default_mode(),
+            (Some(mode), None) => mode,
+            (None, None) => crate::reasoning::ThinkingMode::ProviderDefault,
+        }
     }
 }
 
@@ -647,7 +654,6 @@ mod tests {
         assert!(!config.memory.layers(false, Some(false)).any());
         assert!(config.memory.layers(false, Some(true)).global);
         assert!(!config.memory.layers(true, Some(false)).global);
-        assert!(!config.memory.auto_adopt);
         assert_eq!(config.memory.recall_limit, 8);
         assert_eq!(config.permissions.mode, PermissionMode::Auto);
         assert!(config.sandbox.enabled);
@@ -662,9 +668,12 @@ mod tests {
         let config = OwnerConfig {
             locale: Some("zh-CN".into()),
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..ModelPrefs::default() },
-            memory: MemoryPrefs { auto_adopt: true, ..MemoryPrefs::default() },
+            memory: MemoryPrefs { global: false, ..MemoryPrefs::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Auto },
-            web_fetch: WebFetchPrefs { allowed_domains: vec!["docs.rs".into(), "*.rust-lang.org".into()] },
+            web_fetch: WebFetchPrefs {
+                allowlist_enabled: true,
+                allowed_domains: vec!["docs.rs".into(), "*.rust-lang.org".into()],
+            },
             ..OwnerConfig::default()
         };
         let value = serde_json::to_value(&config).unwrap();
@@ -680,5 +689,18 @@ mod tests {
         assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap().color_mode, ColorMode::Dark);
         let ignored: OwnerConfig = serde_json::from_str(r#"{"memory":{"enabled":false}}"#).unwrap();
         assert!(ignored.memory.global);
+    }
+
+    #[test]
+    fn model_choice_resolves_concrete_default_when_unset() {
+        use crate::reasoning::{Efforts, Reasoning, ReasoningEffort, ThinkingMode};
+
+        let prefs = ModelPrefs::default();
+        let desc = Reasoning::Effort {
+            levels: Efforts::List(vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High]),
+            default: Some(ReasoningEffort::High),
+        };
+        assert_eq!(prefs.choice("openai", "m", Some(&desc)), ThinkingMode::Effort(ReasoningEffort::High));
+        assert_eq!(prefs.choice("openai", "m", None), ThinkingMode::ProviderDefault);
     }
 }

@@ -15,7 +15,7 @@ pub mod redact;
 pub mod session;
 pub mod subagent;
 
-pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing};
+pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing, render_environment_block};
 pub use instructions::{InstructionCache, InstructionEntry, InstructionRefresh};
 pub use session::SessionState;
 pub use subagent::{MAX_CONCURRENT_SUBAGENTS, SubagentResult, SubagentSpec};

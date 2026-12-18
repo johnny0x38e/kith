@@ -125,6 +125,41 @@ fn seatbelt_blocks_writes_outside_the_project() {
 
 #[cfg(windows)]
 #[test]
+fn restricted_token_probe_runs_a_child_and_returns_its_output() {
+    let path = std::path::Path::new(env!("CARGO_BIN_EXE_kith-sandbox-helper"));
+    assert_eq!(kith_sandbox::probe_helper(path).unwrap(), BackendChoice::RestrictedToken);
+    let output = helper().arg("--probe").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "restricted-token");
+
+    let unrestricted = helper().arg("--check-restricted-token").output().unwrap();
+    assert!(!unrestricted.status.success());
+    assert!(unrestricted.stdout.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn restricted_token_preserves_pipes_and_exit_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project with spaces");
+    fs::create_dir(&project).unwrap();
+    let output = run(
+        &policy(project, false, BackendChoice::RestrictedToken),
+        &[
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "echo hi; [Console]::Error.WriteLine('diagnostic'); exit 19",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(19), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hi");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("diagnostic"));
+}
+
+#[cfg(windows)]
+#[test]
 fn restricted_token_blocks_writes_outside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("proj");
@@ -170,7 +205,7 @@ git -c user.name=Test -c user.email=test@example.org -c commit.gpgSign=false -c 
 if echo bad >> .git/config; then exit 1; fi
 if echo bad > .git/hooks/pre-commit; then exit 1; fi
 "#;
-    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]);
+    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]).unwrap();
     assert_eq!(plan.program, runtime.helper.unwrap());
     let output = Command::new(plan.program).args(plan.args).current_dir(&root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -192,7 +227,7 @@ fn workspace_exposes_only_the_active_directory_inside_kith_home() {
     runtime.kith_home = Some(home);
     runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
     let script = "echo ok > file && cat file && ! cat ../../token && ! cat ../office/note && ! touch ../../config.toml";
-    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]);
+    let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]).unwrap();
     assert_eq!(plan.program, runtime.helper.unwrap());
     let output = Command::new(plan.program).args(plan.args).current_dir(root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

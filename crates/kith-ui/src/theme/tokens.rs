@@ -27,12 +27,12 @@ pub const TAB_MAX_WIDTH: f32 = 184.;
 pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 
 /// First-launch window size; centered on the primary display.
-pub const WINDOW_DEFAULT_WIDTH: f32 = 1280.;
-pub const WINDOW_DEFAULT_HEIGHT: f32 = 800.;
+pub const WINDOW_DEFAULT_WIDTH: f32 = 1360.;
+pub const WINDOW_DEFAULT_HEIGHT: f32 = 840.;
 /// Smallest usable application window; keeps both sidebars and the conversation pane in view.
 pub const WINDOW_MIN_WIDTH: f32 = 960.;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;
-pub const SIDEBAR_WIDTH: f32 = 240.;
+pub const SIDEBAR_WIDTH: f32 = 280.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 360.;
 pub const SIDEBAR_ROW_HEIGHT: f32 = 30.;
@@ -42,8 +42,8 @@ pub const SIDEBAR_WORKSPACE_GAP: f32 = 16.;
 /// Compact section header height keeps New session closer to the Projects heading.
 pub const SIDEBAR_GROUP_HEADER_HEIGHT: f32 = 24.;
 pub const SIDEBAR_WORKSPACE_MENU_WIDTH: f32 = 184.;
-/// Sidebar spacing rule: session rows sit close together, sessions attach to their project
-/// header with a slightly wider gap, and project blocks are separated by a full section gap.
+/// Collapsed and empty projects use the same spacing as session rows.
+/// Only a visible session list adds the full gap before the next project.
 pub const SIDEBAR_SESSION_GAP: f32 = 2.;
 pub const SIDEBAR_SESSIONS_GAP: f32 = 4.;
 pub const SIDEBAR_PROJECT_GAP: f32 = 16.;
@@ -94,6 +94,13 @@ pub const DRAWER_FILE_ROW_HEIGHT: f32 = 26.;
 pub const GIT_STATUS_WIDTH: f32 = 16.;
 
 pub const COMPOSER_RADIUS: f32 = 20.;
+pub const COMPOSER_SHELL_INSET: f32 = 4.;
+pub const COMPOSER_SHELL_RADIUS: f32 = COMPOSER_RADIUS + COMPOSER_SHELL_INSET;
+pub const COMPOSER_TRAY_TAB_HEIGHT: f32 = 24.;
+pub const COMPOSER_TRAY_ROW_HEIGHT: f32 = 30.;
+/// Five visible rows plus dividers; taller lists scroll inside the tray.
+pub const COMPOSER_TRAY_MAX_HEIGHT: f32 = 160.;
+pub const COMPOSER_FOOTER_HEIGHT: f32 = 26.;
 pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
 pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;
@@ -110,7 +117,7 @@ pub const SETTINGS_NARROW_BREAKPOINT: f32 = 800.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const SETTINGS_MODAL_WIDTH: f32 = 1000.;
-pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.;
+pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 760.;
 pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
 pub const DIALOG_RADIUS: f32 = RADIUS_2XL;
 pub const DIALOG_WIDTH: f32 = 480.;
@@ -135,7 +142,7 @@ pub const SETTINGS_CHOICE_PADDING: f32 = 10.;
 pub const SETTINGS_SEGMENT_INSET: f32 = 2.;
 pub const SETTINGS_CONTROL_WIDTH: f32 = 260.;
 pub const SETTINGS_CONTENT_INSET: f32 = 24.;
-pub const MODEL_PICKER_WIDTH: f32 = 300.;
+pub const MODEL_PICKER_WIDTH: f32 = 380.;
 pub const MODEL_PICKER_MAX_HEIGHT: f32 = 320.;
 pub const PERMISSION_MENU_WIDTH: f32 = 180.;
 
@@ -314,9 +321,9 @@ impl KithTokens {
             inline_code_background: theme.foreground.opacity(0.08),
             selection: theme.selection,
             diff_add: theme.success_foreground,
-            diff_del: theme.danger_foreground,
+            diff_del: theme.danger,
             status_healthy: theme.success_foreground,
-            status_unreachable: theme.danger_foreground,
+            status_unreachable: theme.danger,
             status_unknown: text_faint,
         }
     }

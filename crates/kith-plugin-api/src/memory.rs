@@ -3,18 +3,17 @@ use async_trait::async_trait;
 use kith_protocol::ids::ProjectId;
 use kith_protocol::memory::{MemoryItem, MemoryScope};
 
-/// The project and owner preference used for memory operations.
+/// The project and enabled layers used for memory operations.
 #[derive(Debug, Clone)]
 pub struct MemoryContext {
     pub project: Option<ProjectId>,
-    pub auto_adopt: bool,
     pub layers: kith_protocol::memory::MemoryLayers,
 }
 
 impl MemoryContext {
     /// Both layers on. A session with project switches replaces `layers`.
-    pub fn new(project: ProjectId, auto_adopt: bool) -> Self {
-        Self { project: Some(project), auto_adopt, layers: kith_protocol::memory::MemoryLayers::default() }
+    pub fn new(project: ProjectId) -> Self {
+        Self { project: Some(project), layers: kith_protocol::memory::MemoryLayers::default() }
     }
 }
 
@@ -28,7 +27,7 @@ pub trait MemoryProvider: Send + Sync {
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError>;
 
-    /// Persist a memory using the owner preference for approval.
+    /// Persist a memory as active immediately.
     async fn remember(
         &self,
         ctx: &MemoryContext,
@@ -50,12 +49,11 @@ pub trait MemoryProvider: Send + Sync {
         Err(PluginError::Other("memory update not supported by this provider".into()))
     }
 
-    /// List memories visible to `ctx`, optionally filtered to one scope and optionally including pending items.
+    /// List active memories visible to `ctx`, optionally filtered to one scope.
     async fn list(
         &self,
         ctx: &MemoryContext,
         _scope: Option<MemoryScope>,
-        _include_pending: bool,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError> {
         self.recall(ctx, None, limit).await

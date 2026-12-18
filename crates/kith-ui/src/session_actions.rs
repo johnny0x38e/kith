@@ -5,7 +5,7 @@ use crate::theme::{KithTextStyle as _, tokens};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(not(feature = "gpui"))]
@@ -16,6 +16,23 @@ use kith_client::{ClientError, EntrySummary, SessionSummary};
 use kith_i18n::FluentValue;
 use kith_protocol::checkpoint::{CheckpointFileAction, CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::ids::{CheckpointId, SessionId};
+
+/// Dialog header row that keeps the title and close icon vertically centered on one baseline.
+pub(super) fn dialog_header(title: SharedString) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::SPACE_2))
+        .child(div().min_w_0().truncate().child(title))
+        .child(
+            Button::new("dialog-close")
+                .small()
+                .ghost()
+                .icon(IconName::Close)
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        )
+}
 
 pub(super) fn session_label(session: &SessionSummary) -> String {
     session
@@ -91,7 +108,8 @@ impl AppView {
             dialog
                 .w(px(tokens::SESSION_DETAIL_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
-                .title(title.clone())
+                .close_button(false)
+                .title(dialog_header(title.clone()))
                 .child(div().truncate().text_ui_small().child(name.clone()))
                 .child(content.clone())
         });
@@ -144,9 +162,7 @@ impl Render for DetailDialog {
             .w_full()
             .gap_3()
             .when_some(self.status.clone(), |body, text| body.child(div().text_ui_small().child(text)))
-            .when_some(self.error.clone(), |body, error| {
-                body.child(div().text_color(cx.theme().danger_foreground).child(error))
-            });
+            .when_some(self.error.clone(), |body, error| body.child(div().text_color(cx.theme().danger).child(error)));
         if self.loading {
             return body.child(t("session-details-loading"));
         }
@@ -215,23 +231,19 @@ impl Render for DetailDialog {
                         .p_3()
                         .gap_2()
                         .border_1()
-                        .border_color(if has_conflicts { cx.theme().danger_foreground } else { cx.theme().border })
+                        .border_color(if has_conflicts { cx.theme().danger } else { cx.theme().border })
                         .rounded(px(tokens::CARD_RADIUS))
                         .child(
                             div()
                                 .text_ui_small()
                                 .font_semibold()
-                                .text_color(if has_conflicts {
-                                    cx.theme().danger_foreground
-                                } else {
-                                    cx.theme().foreground
-                                })
+                                .text_color(if has_conflicts { cx.theme().danger } else { cx.theme().foreground })
                                 .child(heading),
                         )
                         .children(preview.conflicts.into_iter().map(|c| {
                             div()
                                 .text_ui_small()
-                                .text_color(cx.theme().danger_foreground)
+                                .text_color(cx.theme().danger)
                                 .child(format!("- {}: {}", c.path, c.detail))
                         }))
                         .when(!has_conflicts, |box_el| {

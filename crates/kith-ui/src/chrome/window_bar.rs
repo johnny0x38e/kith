@@ -92,7 +92,6 @@ impl AppView {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let radii = window_corner_radii(window, cx);
-        let left = h_flex().flex_1().min_w_0().h_full().items_center().child(controls);
         let search = h_flex()
             .id("workspace-search")
             .test_support()
@@ -119,11 +118,14 @@ impl AppView {
             .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().truncate().text_ui_small().child(t("toolbar-search")))
             .child(div().flex_none().text_caption().text_color(kit.text_faint).child("Ctrl+K"));
-        let right = div().flex_1().min_w_0();
+        // Center the search trigger against the full window width rather than the TitleBar inner track
+        // shrunk by the window buttons. Leave the wrapper non-occluding so drag and button hits pass through.
+        let search_layer = h_flex().absolute().inset_0().items_center().justify_center().child(search);
 
         let row = div()
             .id("window-bar")
             .test_support()
+            .relative()
             .w_full()
             .flex_none()
             .h(px(tokens::WINDOW_BAR_HEIGHT))
@@ -131,7 +133,9 @@ impl AppView {
             .rounded_tr(radii.top_right)
             .bg(theme.sidebar);
         if cfg!(target_os = "linux") && !matches!(window.window_decorations(), Decorations::Client { .. }) {
-            return row.flex().items_center().px(px(tokens::SPACE_2)).child(left).child(search).child(right);
+            return row
+                .child(h_flex().size_full().items_center().px(px(tokens::SPACE_2)).child(controls))
+                .child(search_layer);
         }
         row.child(
             TitleBar::new()
@@ -139,9 +143,8 @@ impl AppView {
                 .pl(px(tokens::SPACE_2))
                 .border_b_0()
                 .bg(theme.sidebar)
-                .child(left)
-                .child(search)
-                .child(right),
+                .child(controls),
         )
+        .child(search_layer)
     }
 }

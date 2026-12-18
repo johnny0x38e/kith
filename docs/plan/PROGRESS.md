@@ -12,7 +12,7 @@
 
 **下一步**（顺序见 [TASKS 的执行顺序](TASKS.md#任务统计与执行顺序)）
 
-1. 验收 K-216 至 K-220，再做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
+1. 先用 Windows 11 普通用户验收 K-224，再验收 K-216 至 K-222，再做 K-212（产物）；K-213 与 K-179 后台 shell 一起，排期未定。K-163、K-164 推迟。
 2. 在桌面端试用 K-154 完成通知（macOS 需从应用包运行），按 [Beta 准入条件](ROADMAP.md#29-预发布与-beta-准入2026-12-14) 记录结果。沙箱后续 K-180、K-181。
 
 **阻塞**：没有。K-088 的真实模型验收还没做。
@@ -20,6 +20,41 @@
 ---
 
 ## 2026-12-18
+
+### Agent 核心提示词修复与优化
+
+- 修复 `kithd` 未接入 `kith-i18n` `prompt-core-system` 的问题，重写中英 `prompts.ftl` 核心与工作模式提示词，移除多用户时代遗留表述，明确工具选择优先级、并行只读调用、验证诚实性、破坏性操作确认、`todo`/`ask_user`/`task` 使用边界与防提示注入规则。
+- `kith-core` 新增 `render_environment_block` 与系统提示词末尾的 `environment` 段（OS、UTC 日期、工作目录、项目范围与沙箱状态），由 `kithd` 每回合注入并随子代理继承，同时进入 `GET /v1/sessions/{id}/context`。
+- 强化内置 `explore`/`general` 子代理提示词，并细化 `edit`、`shell`、`todo` 和 `task` 的工具描述。新增 `kith-core` 环境块单元测试与 `kithd` 会话系统提示词断言，同步 [architecture](../architecture.md) 和中英 `CHANGELOG.md`。
+- 待运行格式化、lint、测试与桌面/WASM 检查。
+
+### 覆盖安装与本机版本切换
+
+- `kithd` 新增 `--version` / `-V` 参数，并在 `packaging/package.sh` 的冒烟测试中校验。
+- `kith-desktop` 启动探测本机 `kithd` 时读取 `/v1/version`，版本与桌面端不一致时先通过 `GET /v1/sessions`（新增 `running_sessions` 字段，并兼容按状态扫描）确认当前没有运行中会话，再停掉旧本机 `kithd`（优先用户服务，其次 `<data>/run/kithd.pid`）并拉起新版；有运行中会话、无法确认或连接远程服务时不重启。「设置 → 关于」同时显示客户端版本与已连接的 `kithd` 版本。
+- `packaging/windows/kith.iss`、`packaging/install.ps1` 和 `packaging/install.sh` 在覆盖替换文件前先停止该安装目录中的 `kithd`，原为用户服务运行时覆盖完成后自动重新启动。同步 [README](../../README.md)、[reference](../reference.md) 和中英 `CHANGELOG.md`。
+- 待运行格式化、lint、测试与桌面/WASM 检查。
+
+### 启动草稿页与输入框上下托盘（K-225）
+
+- 未选中已有会话或点击新建会话时进入草稿态，主区把欢迎语和输入框整体垂直居中；输入框外框下方附着项目切换（含无项目和添加项目入口）与选中 Git 项目时的只读当前分支（新增 `GET /v1/projects/{id}/git-status`），发出首条消息时按所选项目、工作模式、权限模式和模型创建会话并隐藏底栏。本机与远程服务切换留在侧栏底部。
+- 对话中输入框外框上方承载「消息」「待办」「任务」（运行中子任务）托盘：单类不显示标签栏，仅待办时默认折叠显示进度（如 `1/4`），多类共存时顶部显示小标签栏与右侧折叠开关，列表限高约 5 行并内部滚动。同步 [design](../design.md)、[reference](../reference.md)、[ROADMAP](ROADMAP.md)、[TASKS](TASKS.md) 和中英 `CHANGELOG.md`。
+- 待运行格式化、lint、测试与桌面/WASM 检查。
+
+### Windows 11 沙箱启动报 1314（K-224）
+
+- Windows 11 上开启沙箱时连 `echo hi` 都无法启动。helper 现在直接从自己的主令牌创建受限令牌，探测和执行走同一条启动路径。启动失败时的处理见[架构 §7.6](../architecture.md#76-os-沙箱k-097k-099)。
+- 待运行 `just ci`。在 Windows 11 普通用户终端运行 `just test restricted_token`，检查子进程令牌、输出、退出码和写入范围。用新构建的服务开启沙箱，再在对话里执行 `echo hi`。若仍报 1314，记录错误中的调用者特权状态。
+
+### Windows 自动选择命令解释器（K-222）
+
+- `shell` 按[架构 §7.3](../architecture.md#73-shell-命令分析m1) 选择解释器。新增选择顺序、命令参数、中文输出和失败退出测试。
+- 待运行 `just ci`，并在 Windows 上验收三种解释器、沙箱内执行和无可用解释器时的提示。
+
+### 子进程不再弹出控制台窗口（K-221）
+
+- Johnny 实测报告：Windows 上模型一调用 shell 工具就弹出 cmd 窗口。`kithd` 没有控制台，拉起的控制台程序（PowerShell、`git`、插件和 MCP server、沙箱 helper）会各自新建控制台。新增 `kith_paths::hide_console`，在 shell 工具、沙箱探测、`kithd` 的 Git 与插件进程、`kith-core` 检查点 Git 和桌面端启动计划任务处统一传 `CREATE_NO_WINDOW`；macOS 和 Linux 不变。`kith-paths` 补了一个 Windows 测试，确认管道输出照常。
+- 待运行格式化、编译和测试。Windows 安装包环境里让模型连续调用 shell 工具、刷新 Git 状态、写检查点和启动插件，确认不再弹窗口。
 
 ### CLI 分层帮助与服务管理（K-220）
 
@@ -39,7 +74,10 @@
 ### Windows 启动和桌面窗口栏（K-216、K-217）
 
 - Windows 桌面入口改用 GUI 子系统，启动计划任务时隐藏控制台。Windows 和 Linux 的应用菜单与分栏工具分行显示，见[窗口栏决定](ROADMAP.md#214-桌面窗口栏2026-12-18johnny-确认)。
-- 待编译和测试。Windows 10 用安装包分别在 kithd 已运行和未运行时从快捷方式启动，检查控制台、菜单、左右栏开关和搜索。两平台都要检查空白处拖动、双击最大化、窗口按钮和设置弹窗。Linux 还要检查系统绘制边框时是否重复显示窗口按钮。
+- 关闭按钮悬停时图标消失：gpui-kit 的 `TitleBar` 用 `danger` 作悬停底色、`danger_foreground` 作图标色，而 `kith.json` 把两者都填成强红。现在 `danger.foreground` 改为强红底上的前景（浅色白、深色 `#161617`），`danger.active.background` 改为强红按下档；Kith 自己的危险文字改用 `danger`，映射更新见[设计文档](../design.md#映射表)。
+- 输入框上方的运行状态与「回到最新」浮层改用全圆角胶囊（`RADIUS_PILL`），与窗口栏搜索触发条一致，见[设计文档](../design.md#shapes)。
+- 读秒宽度每秒抖动：秒数改用等宽数字（`tnum`）并补齐为两位数，0–99 秒浮层宽度不变，到 100 秒才加宽一次，见[设计文档](../design.md#typography)；`prompt_cards.rs` 新增读数变化时胶囊宽度不变的测试。
+- 待编译和测试，`theme.rs` 新增两个主题下关闭按钮悬停与按下底色的对比度测试。Windows 10 用安装包分别在 kithd 已运行和未运行时从快捷方式启动，检查控制台、菜单、左右栏开关和搜索。两平台都要检查空白处拖动、双击最大化、窗口按钮和设置弹窗。Linux 还要检查系统绘制边框时是否重复显示窗口按钮。
 
 ### 发布 v0.1.0-alpha.7
 

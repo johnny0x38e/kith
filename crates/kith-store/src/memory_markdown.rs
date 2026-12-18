@@ -4,14 +4,7 @@
 pub struct ParsedMemoryEntry {
     pub id: Option<String>,
     pub tags: Vec<String>,
-    pub section: MemorySection,
     pub content: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemorySection {
-    Active,
-    PendingReview,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,15 +16,13 @@ pub struct MarkdownSyncReport {
 
 /// Parse a `MEMORY.md` document into structured entries.
 pub fn parse_memory_markdown(markdown: &str) -> Vec<ParsedMemoryEntry> {
-    let mut section = MemorySection::Active;
     let mut entries = Vec::new();
     let mut pending_meta: Option<(Option<String>, Vec<String>)> = None;
     let mut buf: Vec<&str> = Vec::new();
 
     let flush = |entries: &mut Vec<ParsedMemoryEntry>,
                  pending_meta: &mut Option<(Option<String>, Vec<String>)>,
-                 buf: &mut Vec<&str>,
-                 section: MemorySection| {
+                 buf: &mut Vec<&str>| {
         let content = buf.join("\n").trim().to_owned();
         buf.clear();
         if content.is_empty() {
@@ -39,26 +30,17 @@ pub fn parse_memory_markdown(markdown: &str) -> Vec<ParsedMemoryEntry> {
             return;
         }
         let (id, tags) = pending_meta.take().unwrap_or((None, Vec::new()));
-        entries.push(ParsedMemoryEntry { id, tags, section, content });
+        entries.push(ParsedMemoryEntry { id, tags, content });
     };
 
     for line in markdown.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("# ") {
-            flush(&mut entries, &mut pending_meta, &mut buf, section);
-            continue;
-        }
-        if let Some(heading) = trimmed.strip_prefix("## ") {
-            flush(&mut entries, &mut pending_meta, &mut buf, section);
-            section = if heading.trim().eq_ignore_ascii_case("Pending Review") {
-                MemorySection::PendingReview
-            } else {
-                MemorySection::Active
-            };
+        if trimmed.starts_with("# ") || trimmed.starts_with("## ") {
+            flush(&mut entries, &mut pending_meta, &mut buf);
             continue;
         }
         if let Some(meta) = parse_meta_comment(trimmed) {
-            flush(&mut entries, &mut pending_meta, &mut buf, section);
+            flush(&mut entries, &mut pending_meta, &mut buf);
             pending_meta = Some(meta);
             continue;
         }
@@ -66,12 +48,12 @@ pub fn parse_memory_markdown(markdown: &str) -> Vec<ParsedMemoryEntry> {
             continue;
         }
         if trimmed.is_empty() {
-            flush(&mut entries, &mut pending_meta, &mut buf, section);
+            flush(&mut entries, &mut pending_meta, &mut buf);
             continue;
         }
         buf.push(line.trim_end());
     }
-    flush(&mut entries, &mut pending_meta, &mut buf, section);
+    flush(&mut entries, &mut pending_meta, &mut buf);
     entries
 }
 

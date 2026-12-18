@@ -612,7 +612,7 @@ async fn owner_memory_setting_controls_tools_and_prompt_injection() {
     plugin
         .provider()
         .remember(
-            &MemoryContext::new(on.project_id.clone().unwrap(), true),
+            &MemoryContext::new(on.project_id.clone().unwrap()),
             MemoryScope::Global,
             "喜欢简洁回答".into(),
             vec![],
@@ -890,23 +890,18 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
         events.iter().any(|e| matches!(e.event, AgentEvent::ItemCompleted { item: ItemDone::Compaction { .. }, .. }))
     );
 
-    // Candidate memory written by PreCompact hook as pending_review with session provenance.
+    // Candidate memory written by PreCompact hook directly as active with session provenance.
     let project = meta.project_id.clone().unwrap();
     let memories = store
         .call(move |s| {
-            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(
-                Some(&project),
-                None,
-                true,
-                20,
-            )
+            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(Some(&project), None, 20)
         })
         .await
         .unwrap();
     assert_eq!(memories.len(), 1);
     assert_eq!(memories[0].scope, MemoryScope::Project);
     assert_eq!(memories[0].content, "Always run just ci before pushing");
-    assert_eq!(memories[0].status, MemoryStatus::PendingReview);
+    assert_eq!(memories[0].status, MemoryStatus::Active);
     assert_eq!(memories[0].source, MemorySource::Agent);
     assert_eq!(memories[0].source_session_id.as_ref(), Some(&meta.id));
     assert_eq!(memories[0].source_note.as_deref(), Some("pre_compact"));

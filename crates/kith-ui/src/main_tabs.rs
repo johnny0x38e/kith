@@ -337,13 +337,7 @@ impl AppView {
                     .text_color(theme.success_foreground)
                     .child(format!("+{}", diff.additions)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(theme.danger_foreground)
-                    .child(format!("-{}", diff.deletions)),
-            )
+            .child(div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)))
             .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap).on_click(cx.listener(|this, _, _, cx| {
                 this.diff_soft_wrap = !this.diff_soft_wrap;
                 cx.notify();

@@ -110,7 +110,7 @@ fn clipboard_payload(item: &ClipboardItem) -> Option<PastedImages> {
 
 impl AppView {
     pub(super) fn current_model_supports_images(&self) -> bool {
-        let Some(spec) = self.current_session().and_then(|session| session.model.as_deref()) else {
+        let Some(spec) = self.active_model_spec() else {
             return false;
         };
         let Some((provider, model)) = spec.split_once('/') else { return false };

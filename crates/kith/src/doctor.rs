@@ -114,26 +114,24 @@ async fn check_sandbox(home: &Path, client: &HttpSseTransport, authed: bool) -> 
     if !prefs.enabled {
         return DoctorCheck { name: "sandbox", status: CheckStatus::Warn, detail: "sandbox is off".into() };
     }
-    let Some(helper) = kith_sandbox::discover_helper() else {
-        return DoctorCheck {
-            name: "sandbox",
-            status: CheckStatus::Warn,
-            detail: "sandbox is on, but the helper binary was not found; commands run without an OS sandbox".into(),
-        };
-    };
-    match kith_sandbox::probe_helper(&helper) {
+    let backend = kith_sandbox::discover_helper()
+        .ok_or_else(|| "helper binary not found".to_owned())
+        .and_then(|helper| kith_sandbox::probe_helper(&helper));
+    match backend {
         Ok(backend) => DoctorCheck {
             name: "sandbox",
             status: CheckStatus::Ok,
             detail: format!("sandbox is on ({})", sandbox_backend_name(backend)),
         },
-        Err(err) => DoctorCheck {
-            name: "sandbox",
-            status: CheckStatus::Warn,
-            detail: format!(
-                "sandbox is on, but the platform mechanism is unavailable ({err}); commands run without an OS sandbox"
-            ),
-        },
+        Err(err) => {
+            let effect =
+                if cfg!(windows) { "shell commands are blocked" } else { "commands run without an OS sandbox" };
+            DoctorCheck {
+                name: "sandbox",
+                status: CheckStatus::Warn,
+                detail: format!("sandbox is on but unavailable ({err}), {effect}"),
+            }
+        }
     }
 }
 

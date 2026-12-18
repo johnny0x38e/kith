@@ -7,15 +7,12 @@ use gloo_timers::future::TimeoutFuture;
 
 /// How often the session list is refreshed for sidebar status badges, in milliseconds.
 const STATUS_POLL_MS: u32 = 3000;
-use kith_client::{
-    ClientError, CreatedSession, Endpoint, FetchSse, MemoryUpdate, SessionSnapshot, SessionSummary, Transport,
-};
+use kith_client::{ClientError, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
-use kith_protocol::memory::MemoryRecord;
 use kith_protocol::model::Project;
 use kith_protocol::owner::{OwnerConfig, SaveWebSearchRequest, WebSearchSettings};
 use kith_protocol::permission::{PermissionReply, PermissionRule};
@@ -30,6 +27,7 @@ pub(super) enum UiCmd {
     },
     Logout,
     GitStatus(SessionId),
+    ProjectGitStatus(ProjectId),
     GitDiff {
         id: SessionId,
         path: String,
@@ -74,10 +72,14 @@ pub(super) enum UiCmd {
         enabled: Option<bool>,
         mode: Option<kith_client::WorkMode>,
     },
-    NewSession {
-        mode: kith_client::WorkMode,
+    StartSession {
         epoch: u64,
+        mode: kith_client::WorkMode,
         project: Option<Project>,
+        permission_mode: kith_protocol::permission::PermissionMode,
+        model: Option<String>,
+        text: String,
+        images: Vec<kith_protocol::message::ImageAttachment>,
     },
     Open {
         id: SessionId,
@@ -142,12 +144,16 @@ pub(super) enum UiCmd {
         request: super::session_actions::DetailRequest,
         reply: UnboundedSender<Result<super::session_actions::SessionDetails, String>>,
     },
-    RefreshMemory,
-    ConfirmMemory(String),
-    RejectMemory(String),
+    DeleteMemory {
+        id: String,
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<ProjectId>,
+    },
     UpdateMemory {
         id: String,
         content: String,
+        scope: kith_protocol::memory::MemoryScope,
+        project: Option<ProjectId>,
     },
 }
 
@@ -157,10 +163,13 @@ pub(super) enum UiUpdate {
     QuestionResult { id: QuestionId, result: Result<(), String> },
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
+    ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
     GitDiff { session: SessionId, path: String, staged: bool, diff: Option<kith_protocol::files::GitDiff> },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
+    StartFailed { text: String, images: Vec<kith_protocol::message::ImageAttachment>, error: String },
     Project(Project),
+    ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
     Link(String),
     Sessions(Vec<SessionSummary>),
@@ -184,7 +193,6 @@ pub(super) enum UiUpdate {
     SessionDeleted(SessionId),
     ProjectDeleted(ProjectId),
     Extensions(SessionExtensions),
-    Memories(Vec<MemoryRecord>),
     MemoryAction(Result<(), String>),
     Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
@@ -225,28 +233,6 @@ pub(super) fn spawn_daemon() -> DaemonLink {
     (cmd_tx, ui_rx)
 }
 
-fn summary_from_created(created: CreatedSession) -> SessionSummary {
-    SessionSummary {
-        id: created.id,
-        project_id: created.project_id,
-        title: None,
-        archived_at: None,
-        cwd: created.cwd,
-        model: created.model,
-        permission_mode: created.permission_mode,
-        work_mode: created.work_mode,
-        status: created.status,
-        last_event_seq: 0,
-        created_at: created.created_at,
-        updated_at: created.created_at,
-    }
-}
-
-async fn publish_memories(client: &FetchSse, session: &SessionId, out: &LinkOut) -> Result<(), ClientError> {
-    out.send(UiUpdate::Memories(client.pending_memories(Some(session)).await?));
-    Ok(())
-}
-
 async fn publish_queue(client: &FetchSse, id: &SessionId, out: &LinkOut) {
     match client.list_queued(id).await {
         Ok(rows) => out.send(UiUpdate::Queue(id.clone(), rows)),
@@ -285,48 +271,16 @@ async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), Client
     Ok(())
 }
 
-async fn create_session(
-    client: &FetchSse,
-    project: Option<Project>,
-    mode: kith_client::WorkMode,
-) -> Result<CreatedSession, ClientError> {
-    let mut opts = kith_client::CreateSessionOpts { work_mode: Some(mode), ..Default::default() };
-    if let Some(project) = project {
-        opts.cwd = Some(project.root_path);
-        opts.expected_project_id = Some(project.id);
-    }
-    client.create_session(opts).await
-}
-
 async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     publish_rules(client, out).await?;
     publish_providers(client, out).await?;
     out.send(UiUpdate::Link(String::new()));
-    let mut sessions = client.list_sessions(None, Some(50)).await?;
-    if sessions.is_empty() {
-        let created = match create_session(client, None, Default::default()).await {
-            Ok(created) => created,
-            Err(err) => {
-                out.send(UiUpdate::Projects(client.list_projects().await?));
-                out.send(UiUpdate::Sessions(sessions));
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                return Ok(None);
-            }
-        };
-        sessions = client.list_sessions(None, Some(50)).await.unwrap_or_default();
-        if sessions.is_empty() {
-            sessions.push(summary_from_created(created));
-        }
-    }
-    let Some(current) = sessions.first().map(|session| session.id.clone()) else {
-        return Err(ClientError::Transport("no session".into()));
-    };
+    let sessions = client.list_sessions(None, Some(50)).await?;
     out.send(UiUpdate::Projects(client.list_projects().await?));
     out.send(UiUpdate::Sessions(sessions));
-    publish_memories(client, &current, out).await?;
-    Ok(Some(current))
+    Ok(None)
 }
 
 /// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
@@ -351,14 +305,16 @@ enum CmdEffect {
     Reopen,
 }
 
-async fn memory_action(client: &FetchSse, out: &LinkOut, current: &SessionId, id: &str, update: MemoryUpdate) {
-    match client.update_memory(id, &update).await {
-        Ok(()) => {
-            if let Err(err) = publish_memories(client, current, out).await {
-                out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err))));
-            } else {
-                out.send(UiUpdate::MemoryAction(Ok(())));
-            }
+async fn refresh_scoped_memories(
+    client: &FetchSse,
+    out: &LinkOut,
+    scope: kith_protocol::memory::MemoryScope,
+    project: Option<&ProjectId>,
+) {
+    match client.list_memories(scope, project).await {
+        Ok(memories) => {
+            out.send(UiUpdate::ScopedMemories(memories));
+            out.send(UiUpdate::MemoryAction(Ok(())));
         }
         Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
     }
@@ -379,6 +335,15 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             wasm_bindgen_futures::spawn_local(async move {
                 let status = client.git_status(&id).await.unwrap_or_default();
                 reply.send(UiUpdate::GitStatus(id, status));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ProjectGitStatus(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let status = client.project_git_status(&id).await.unwrap_or_default();
+                reply.send(UiUpdate::ProjectGitStatus(id, status));
             });
             CmdEffect::Stay
         }
@@ -691,44 +656,34 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             let _ = reply.unbounded_send(result.map_err(|err| super::i18n::localize_client_error(&err)));
             CmdEffect::Stay
         }
-        UiCmd::RefreshMemory => {
-            if let Some(current) = current.as_ref()
-                && let Err(err) = publish_memories(client, current, out).await
-            {
-                report_error(out, err);
+        UiCmd::DeleteMemory { id, scope, project } => {
+            match client.delete_memory(&id).await {
+                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
-        UiCmd::ConfirmMemory(id) => {
-            if let Some(current) = current.as_ref() {
-                memory_action(client, out, current, &id, MemoryUpdate::Confirm).await;
-            }
-            CmdEffect::Stay
-        }
-        UiCmd::RejectMemory(id) => {
-            if let Some(current) = current.as_ref() {
-                memory_action(client, out, current, &id, MemoryUpdate::Reject).await;
-            }
-            CmdEffect::Stay
-        }
-        UiCmd::UpdateMemory { id, content } => {
-            if let Some(current) = current.as_ref() {
-                memory_action(client, out, current, &id, MemoryUpdate::Content(content)).await;
+        UiCmd::UpdateMemory { id, content, scope, project } => {
+            match client.update_memory(&id, &content).await {
+                Ok(()) => refresh_scoped_memories(client, out, scope, project.as_ref()).await,
+                Err(err) => out.send(UiUpdate::MemoryAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::BrowseWorkspace(epoch) => {
             out.epoch = epoch;
+            *current = None;
             if let Err(err) = publish_sessions(client, out).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             }
-            CmdEffect::Stay
+            CmdEffect::Reopen
         }
         UiCmd::AddProject(path) => {
             match client.add_project(&path).await {
-                Ok(_) => match client.list_projects().await {
+                Ok(added) => match client.list_projects().await {
                     Ok(projects) => {
                         out.send(UiUpdate::Projects(projects));
+                        out.send(UiUpdate::ProjectAdded(added));
                         out.send(UiUpdate::Link(String::new()));
                     }
                     Err(err) => report_error(out, err),
@@ -744,28 +699,14 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                 }
                 let _ = publish_rules(client, out).await;
                 match client.list_sessions(None, Some(50)).await {
-                    Ok(mut sessions) => {
+                    Ok(sessions) => {
                         let active_removed =
                             current.as_ref().is_some_and(|cur| !sessions.iter().any(|row| &row.id == cur));
-                        let mut message = String::new();
-                        let mut created_id = None;
                         if active_removed {
-                            if sessions.is_empty() {
-                                match create_session(client, None, Default::default()).await {
-                                    Ok(created) => {
-                                        created_id = Some(created.id.clone());
-                                        sessions.push(summary_from_created(created));
-                                    }
-                                    Err(err) => message = super::i18n::localize_client_error(&err),
-                                }
-                            }
                             *current = sessions.first().map(|row| row.id.clone());
                         }
                         out.send(UiUpdate::Sessions(sessions));
-                        out.send(UiUpdate::Link(message));
-                        if let Some(created) = created_id {
-                            out.send(UiUpdate::Created(created));
-                        }
+                        out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::ProjectDeleted(id));
                         if active_removed { CmdEffect::Reopen } else { CmdEffect::Stay }
                     }
@@ -798,24 +739,10 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             Ok(()) | Err(ClientError::NotFound(_)) => {
                 let sessions = client.list_sessions(None, Some(50)).await;
                 match sessions {
-                    Ok(mut sessions) => {
-                        let mut message = String::new();
-                        let mut created_id = None;
-                        if sessions.is_empty() {
-                            match create_session(client, None, Default::default()).await {
-                                Ok(created) => {
-                                    created_id = Some(created.id.clone());
-                                    sessions.push(summary_from_created(created));
-                                }
-                                Err(err) => message = super::i18n::localize_client_error(&err),
-                            }
-                        }
+                    Ok(sessions) => {
                         *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
-                        out.send(UiUpdate::Link(message));
-                        if let Some(created) = created_id {
-                            out.send(UiUpdate::Created(created));
-                        }
+                        out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::SessionDeleted(id));
                         CmdEffect::Reopen
                     }
@@ -903,20 +830,39 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::NewSession { epoch, project, mode } => {
+        UiCmd::StartSession { epoch, mode, project, permission_mode, model, text, images } => {
             out.epoch = epoch;
-            match create_session(client, project, mode).await {
+            let mut opts = kith_client::CreateSessionOpts {
+                work_mode: Some(mode),
+                permission_mode: Some(permission_mode),
+                model,
+                ..Default::default()
+            };
+            if let Some(project) = project {
+                opts.cwd = Some(project.root_path);
+                opts.expected_project_id = Some(project.id);
+            }
+            match client.create_session(opts).await {
                 Ok(created) => {
-                    out.send(UiUpdate::Created(created.id.clone()));
-                    match publish_sessions(client, out).await {
-                        Ok(()) => out.send(UiUpdate::Link(String::new())),
-                        Err(err) => report_error(out, err),
+                    let id = created.id.clone();
+                    out.send(UiUpdate::Created(id.clone()));
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    } else {
+                        out.send(UiUpdate::Link(String::new()));
                     }
-                    *current = Some(created.id);
+                    if let Err(err) = client.send_with_mode_and_images(&id, text, images, BusyMode::FollowUp).await {
+                        report_error(out, err);
+                    }
+                    *current = Some(id);
                     CmdEffect::Reopen
                 }
                 Err(err) => {
-                    report_error(out, err);
+                    let message = super::i18n::localize_client_error(&err);
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    out.send(UiUpdate::StartFailed { text, images, error: message });
                     CmdEffect::Stay
                 }
             }
@@ -934,8 +880,27 @@ async fn follow(
     let mut reopen = true;
     loop {
         let Some(active) = current.clone() else {
-            let Some(cmd) = cmds.next().await else { return };
-            let _ = apply_cmd(client, out, &mut current, cmd).await;
+            let mut status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
+            loop {
+                futures::select! {
+                    cmd = cmds.next().fuse() => {
+                        let Some(cmd) = cmd else { return };
+                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
+                            after = 0;
+                            reopen = true;
+                        }
+                        if current.is_some() {
+                            break;
+                        }
+                    }
+                    _ = status_tick => {
+                        if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                            out.send(UiUpdate::Sessions(sessions));
+                        }
+                        status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
+                    }
+                }
+            }
             continue;
         };
         if reopen {

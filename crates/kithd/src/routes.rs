@@ -252,6 +252,8 @@ pub struct SessionSummary {
 /// Response body for `GET /v1/sessions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListSessionsResponse {
+    #[serde(default)]
+    pub running_sessions: usize,
     pub sessions: Vec<SessionSummary>,
 }
 
@@ -409,11 +411,11 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
         .route("/v1/memory", get(list_memories))
-        .route("/v1/memory/pending", get(pending_memories))
-        .route("/v1/memory/{id}", patch(update_memory))
+        .route("/v1/memory/{id}", patch(update_memory).delete(delete_memory))
         .route("/v1/projects", get(list_projects).post(add_project))
         .route("/v1/browse", post(browse))
         .route("/v1/projects/{id}", patch(update_project).delete(delete_project))
+        .route("/v1/projects/{id}/git-status", get(project_git_status))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", patch(update_session).delete(delete_session))
         .route("/v1/sessions/{id}", get(get_session))
@@ -620,22 +622,7 @@ async fn list_memories(
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub struct MemoryQuery {
-    #[serde(default)]
-    pub session_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryAction {
-    Confirm,
-    Reject,
-}
-
-#[derive(Debug, Default, Deserialize)]
 pub struct UpdateMemoryRequest {
-    #[serde(default)]
-    pub action: Option<MemoryAction>,
     #[serde(default)]
     pub content: Option<String>,
     #[serde(default)]
@@ -655,40 +642,12 @@ pub struct UsageQuery {
     pub project_id: Option<String>,
 }
 
-async fn pending_memories(
-    State(state): State<AppState>,
-    Query(query): Query<MemoryQuery>,
-) -> Result<Json<MemoryListResponse>, ApiError> {
-    let project = if let Some(session) = query.session_id.map(SessionId::new) {
-        let meta = state
-            .sessions
-            .store()
-            .call(move |store| kith_store::owner_session_repo::OwnerSessionRepository::new(&store.conn).get(&session))
-            .await?
-            .ok_or_else(|| ApiError::NotFound("session".into()))?;
-        if meta.project_id.is_none() && !meta.memory_global {
-            return Ok(Json(MemoryListResponse { memories: Vec::new() }));
-        }
-        meta.project_id
-    } else {
-        None
-    };
-    let memories = state
-        .sessions
-        .store()
-        .call(move |store| {
-            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn).list_pending(project.as_ref(), 200)
-        })
-        .await?;
-    Ok(Json(MemoryListResponse { memories }))
-}
-
 async fn update_memory(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<UpdateMemoryRequest>,
 ) -> Result<StatusCode, ApiError> {
-    if request.action.is_none() && request.content.is_none() && request.tags.is_none() {
+    if request.content.is_none() && request.tags.is_none() {
         return Err(ApiError::BadRequest("empty memory update".into()));
     }
     let now = kith_core::audit::now_ms();
@@ -697,20 +656,21 @@ async fn update_memory(
         .store()
         .call(move |store| {
             let repo = kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn);
-            if let Some(content) = request.content {
-                let tags = match request.tags {
-                    Some(tags) => tags,
-                    None => repo.get(&id)?.map(|memory| memory.tags).ok_or(StoreError::NotFound("memory"))?,
-                };
-                repo.update(&id, &content, &tags, now)?;
-            }
-            match request.action {
-                Some(MemoryAction::Confirm) => repo.confirm(&id, now)?,
-                Some(MemoryAction::Reject) => repo.archive(&id, now)?,
-                None => {}
-            }
-            Ok(())
+            let existing = repo.get(&id)?.ok_or(StoreError::NotFound("memory"))?;
+            let content = request.content.unwrap_or(existing.content);
+            let tags = request.tags.unwrap_or(existing.tags);
+            repo.update(&id, &content, &tags, now)
         })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_memory(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    let now = kith_core::audit::now_ms();
+    state
+        .sessions
+        .store()
+        .call(move |store| kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn).archive(&id, now))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -947,7 +907,8 @@ async fn list_sessions(
             updated_at: m.updated_at,
         })
         .collect();
-    Ok(Json(ListSessionsResponse { sessions }))
+    let running_sessions = state.sessions.running_session_count();
+    Ok(Json(ListSessionsResponse { running_sessions, sessions }))
 }
 
 async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<SessionSnapshot>, ApiError> {
@@ -1359,6 +1320,20 @@ async fn git_status(
         .await?;
     let Some(cwd) = cwd else { return Ok(Json(None)) };
     Ok(Json(crate::git::status(std::path::Path::new(&cwd)).await))
+}
+
+async fn project_git_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<kith_protocol::files::GitStatus>>, ApiError> {
+    let project_id = ProjectId::new(id);
+    let project = state
+        .sessions
+        .store()
+        .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).get(&project_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("project".into()))?;
+    Ok(Json(crate::git::status(std::path::Path::new(&project.root_path)).await))
 }
 
 #[derive(Deserialize)]

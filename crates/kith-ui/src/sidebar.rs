@@ -1,13 +1,13 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::live::UiCmd;
-use super::session_actions::{DetailRequest, session_label};
+use super::session_actions::{DetailRequest, dialog_header, session_label};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Side;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
@@ -93,8 +93,12 @@ impl Collapsible for SidebarSection {
     }
 }
 
-impl SidebarItem for SidebarSection {
-    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl SidebarSection {
+    fn gap_after(&self) -> f32 {
+        if self.sessions.is_some() { tokens::SIDEBAR_PROJECT_GAP } else { tokens::SIDEBAR_SESSION_GAP }
+    }
+
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement + Styled {
         let id: ElementId = id.into();
         let header_group = format!("{id}-group");
         let header_menu = format!("{id}-header");
@@ -119,7 +123,6 @@ impl SidebarItem for SidebarSection {
 #[derive(Clone)]
 struct SidebarBlocks {
     sections: Vec<SidebarSection>,
-    gap: f32,
 }
 
 impl Collapsible for SidebarBlocks {
@@ -136,9 +139,12 @@ impl Collapsible for SidebarBlocks {
 impl SidebarItem for SidebarBlocks {
     fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id: ElementId = id.into();
-        let mut blocks = v_flex().w_full().gap(px(self.gap));
+        let mut blocks = v_flex().w_full();
+        let mut gap = 0.;
         for (ix, section) in self.sections.into_iter().enumerate() {
-            blocks = blocks.child(section.render(format!("{id}-{ix}"), window, cx));
+            let top = gap;
+            gap = section.gap_after();
+            blocks = blocks.child(section.render(format!("{id}-{ix}"), window, cx).mt(px(top)));
         }
         blocks
     }
@@ -266,9 +272,7 @@ impl AppView {
                                 .text_color(theme.muted_foreground),
                         ),
                 )
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                    work_mode_menu(menu, view.clone(), mode)
-                }),
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| work_mode_menu(menu, view.clone(), mode)),
         );
         h_flex()
             .w_full()
@@ -356,23 +360,20 @@ impl AppView {
             let sessions = if collapsed {
                 None
             } else {
-                let mut menu = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
+                let mut menu = None;
                 for session in self.sessions.iter().filter(|session| session.project_id.as_ref() == Some(&project.id)) {
-                    menu = menu.child(self.session_item(session, &view, cx));
+                    let rows = menu.unwrap_or_else(|| SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP)));
+                    menu = Some(rows.child(self.session_item(session, &view, cx)));
                 }
-                Some(menu)
+                menu
             };
             sections.push(SidebarSection { header: Some((actions_group, header)), sessions });
         }
         let unassigned: Vec<SessionSummary> =
             self.sessions.iter().filter(|session| session.project_id.is_none()).cloned().collect();
         let add_project_view = view.clone();
-        let mut groups = vec![
-            SidebarSectionGroup::new(
-                t("sidebar-projects"),
-                SidebarBlocks { sections, gap: tokens::SIDEBAR_PROJECT_GAP },
-            )
-            .suffix(move |_, _| {
+        let mut groups =
+            vec![SidebarSectionGroup::new(t("sidebar-projects"), SidebarBlocks { sections }).suffix(move |_, _| {
                 let add_view = add_project_view.clone();
                 Button::new("add-project")
                     .ghost()
@@ -382,8 +383,7 @@ impl AppView {
                     .on_click(move |_, window, cx| {
                         let _ = add_view.update(cx, |this, cx| this.add_project(window, cx));
                     })
-            }),
-        ];
+            })];
         if !unassigned.is_empty() {
             let mut unlisted = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
             for session in &unassigned {
@@ -391,10 +391,7 @@ impl AppView {
             }
             groups.push(SidebarSectionGroup::new(
                 t("sidebar-no-project"),
-                SidebarBlocks {
-                    sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }],
-                    gap: tokens::SIDEBAR_PROJECT_GAP,
-                },
+                SidebarBlocks { sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }] },
             ));
         }
 
@@ -566,21 +563,48 @@ impl AppView {
         #[cfg(target_family = "wasm")]
         {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("sidebar-add-project-placeholder")));
+            let focus = input.focus_handle(cx);
             let view = cx.entity().downgrade();
             window.open_dialog(cx, move |dialog, _, _| {
                 let input = input.clone();
                 let view = view.clone();
+                let submit_input = input.clone();
+                let submit_view = view.clone();
                 dialog
                     .w(px(tokens::DIALOG_WIDTH))
                     .rounded(px(tokens::DIALOG_RADIUS))
-                    .title(t("sidebar-add-project"))
+                    .close_button(false)
+                    .title(dialog_header(t("sidebar-add-project")))
                     .child(
                         v_flex()
                             .gap_2()
                             .child(div().text_ui().child(t("sidebar-add-project-hint")))
                             .child(Input::new(&input)),
                     )
-                    .button_props(DialogButtonProps::default().ok_text(t("sidebar-add-project")).show_cancel(true))
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                Button::new("add-project-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label(t("session-checkpoint-cancel"))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                Button::new("add-project-confirm")
+                                    .primary()
+                                    .small()
+                                    .label(t("sidebar-add-project"))
+                                    .on_click(move |_, window, cx| {
+                                        let path = submit_input.read(cx).value().trim().to_string();
+                                        if path.is_empty() {
+                                            return;
+                                        }
+                                        let _ = submit_view.update(cx, |this, cx| this.send_add_project(path, cx));
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                    )
                     .on_ok(move |_, _, cx| {
                         let path = input.read(cx).value().trim().to_string();
                         if path.is_empty() {
@@ -590,6 +614,7 @@ impl AppView {
                         true
                     })
             });
+            focus.focus(window, cx);
         }
     }
 
@@ -609,22 +634,41 @@ impl AppView {
         let title = session.title.clone().unwrap_or_default();
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("session-title-placeholder")).default_value(title));
+        let focus = input.focus_handle(cx);
         let tx = self.cmd_tx.clone();
         let id = session.id;
         window.open_dialog(cx, move |dialog, _, _| {
             let input = input.clone();
             let tx = tx.clone();
             let id = id.clone();
+            let submit_input = input.clone();
+            let submit_tx = tx.clone();
+            let submit_id = id.clone();
             dialog
                 .w(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
-                .title(t("session-rename"))
+                .close_button(false)
+                .title(dialog_header(t("session-rename")))
                 .child(Input::new(&input))
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(t("session-rename"))
-                        .cancel_text(t("session-checkpoint-cancel"))
-                        .show_cancel(true),
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("rename-cancel")
+                                .ghost()
+                                .small()
+                                .label(t("session-checkpoint-cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("rename-confirm").primary().small().label(t("session-rename")).on_click(
+                            move |_, window, cx| {
+                                let title = submit_input.read(cx).value().trim().to_string();
+                                if title.is_empty() {
+                                    return;
+                                }
+                                let _ = submit_tx.unbounded_send(UiCmd::RenameSession { id: submit_id.clone(), title });
+                                window.close_dialog(cx);
+                            },
+                        )),
                 )
                 .on_ok(move |_, _, cx| {
                     let title = input.read(cx).value().trim().to_string();
@@ -635,6 +679,7 @@ impl AppView {
                     true
                 })
         });
+        focus.focus(window, cx);
     }
 
     pub(super) fn confirm_delete_session(
@@ -829,6 +874,15 @@ mod tests {
     use kith_protocol::model::Project;
 
     #[test]
+    fn only_visible_sessions_add_a_project_gap() {
+        use crate::theme::tokens::*;
+        let mut section = super::SidebarSection { header: None, sessions: None };
+        assert_eq!(section.gap_after(), SIDEBAR_SESSION_GAP);
+        section.sessions = Some(super::SidebarMenu::new());
+        assert_eq!(section.gap_after(), SIDEBAR_PROJECT_GAP);
+    }
+
+    #[test]
     fn sidebar_spacing_hierarchy_is_ordered() {
         use crate::theme::tokens::*;
         assert!(SIDEBAR_SESSION_GAP < SIDEBAR_SESSIONS_GAP);
@@ -934,6 +988,7 @@ mod tests {
                     updated_at: 0,
                 };
                 view.apply_update(0, UiUpdate::Projects(vec![office.clone(), coding.clone()]), window, cx);
+                view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
                 view.apply_update(0, UiUpdate::Sessions(vec![session.clone()]), window, cx);
                 assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
                 view.prefill_composer("code draft".into(), window, cx);
@@ -943,8 +998,13 @@ mod tests {
                 assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
                 assert!(view.composer.read(cx).value().is_empty());
                 view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
-                view.send_text("wrong workspace".into(), cx);
-                assert!(commands.try_recv().is_err());
+                assert!(view.current.is_none());
+                view.send_text("office start".into(), cx);
+                assert!(matches!(
+                    commands.try_recv(),
+                    Ok(UiCmd::StartSession { project: None, mode: WorkMode::Office, ref text, .. })
+                        if text == "office start"
+                ));
                 view.prefill_composer("office draft".into(), window, cx);
                 view.switch_workspace(WorkMode::Coding, window, cx);
                 assert!(matches!(commands.try_recv(),Ok(UiCmd::Open{id,..}) if id == session.id));
@@ -954,10 +1014,9 @@ mod tests {
                 assert_eq!(view.composer.read(cx).value().to_string(), "office draft");
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
                 view.new_session(cx);
-                assert!(matches!(
-                    commands.try_recv(),
-                    Ok(UiCmd::NewSession { project: None, mode: WorkMode::Office, .. })
-                ));
+                assert!(view.current.is_none());
+                assert!(view.draft_project.is_none());
+                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
             })
         });
     }
@@ -1003,14 +1062,26 @@ mod tests {
                 });
                 view.current = Some(SessionId::new("session-a"));
                 view.new_session(cx);
+                assert!(view.current.is_none());
+                assert!(view.draft_project.is_none());
+                view.send_text("no project".into(), cx);
             });
         });
+        assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCmd::NewSession { project: None, mode: kith_client::WorkMode::Coding, .. })
+            Ok(UiCmd::StartSession { project: None, mode: kith_client::WorkMode::Coding, .. })
         ));
-        cx.update(|_, cx| app.update(cx, |view, cx| view.new_session_for_project(Some(project.clone()), cx)));
-        assert!(matches!(commands.try_recv(), Ok(UiCmd::NewSession { project: Some(p), .. }) if p == project));
+        cx.update(|_, cx| {
+            app.update(cx, |view, cx| {
+                view.new_session_for_project(Some(project.clone()), cx);
+                assert_eq!(view.draft_project.as_ref(), Some(&project));
+                view.send_text("with project".into(), cx);
+            });
+        });
+        let drained: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::ProjectGitStatus(id) if id == &project.id)));
+        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::StartSession { project: Some(p), .. } if p == &project)));
     }
 
     #[gpui::test]
@@ -1042,6 +1113,7 @@ mod tests {
         };
         cx.update(|window, cx| {
             app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::Created(SessionId::new("s-fork")), window, cx);
                 view.apply_update(
                     0,
                     UiUpdate::Sessions(vec![make("s-fork", "test (fork)"), make("s-orig", "test")]),
@@ -1100,6 +1172,7 @@ mod tests {
         cx.update(|window, cx| {
             app.update(cx, |view, cx| {
                 view.apply_update(0, UiUpdate::Projects(vec![project.clone()]), window, cx);
+                view.apply_update(0, UiUpdate::Created(SessionId::new("s-in-p1")), window, cx);
                 view.apply_update(
                     0,
                     UiUpdate::Sessions(vec![make("s-in-p1", Some("p1")), make("s-free", None)]),

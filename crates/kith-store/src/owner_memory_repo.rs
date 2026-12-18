@@ -6,7 +6,7 @@ use kith_protocol::memory::{MemoryRecord, MemoryScope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-const COLUMNS: &str = "m.id, m.scope, m.project_id, m.content, m.tags, m.source, m.status, m.source_session_id, m.source_entry_id, m.source_note, m.confirmed_at, m.created_at, m.updated_at";
+const COLUMNS: &str = "m.id, m.scope, m.project_id, m.content, m.tags, m.source, m.status, m.source_session_id, m.source_entry_id, m.source_note, m.created_at, m.updated_at";
 
 pub struct OwnerMemoryRepository<'a> {
     conn: &'a Connection,
@@ -17,12 +17,12 @@ impl<'a> OwnerMemoryRepository<'a> {
         Self { conn }
     }
 
-    /// Persist the caller's chosen status; adoption policy belongs to the memory provider.
+    /// Persist a memory record.
     pub fn insert(&self, record: &MemoryRecord) -> Result<(), StoreError> {
         let tags = serde_json::to_string(&record.tags).map_err(|err| StoreError::Invalid(err.to_string()))?;
         self.conn.execute(
-            "INSERT INTO memories(id,scope,project_id,content,tags,source,status,source_session_id,source_entry_id,source_note,confirmed_at,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![record.id, enum_text(&record.scope)?, record.project_id.as_ref().map(ProjectId::as_str), record.content, tags, enum_text(&record.source)?, enum_text(&record.status)?, record.source_session_id.as_ref().map(SessionId::as_str), record.source_entry_id, record.source_note, record.confirmed_at, record.created_at, record.updated_at],
+            "INSERT INTO memories(id,scope,project_id,content,tags,source,status,source_session_id,source_entry_id,source_note,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![record.id, enum_text(&record.scope)?, record.project_id.as_ref().map(ProjectId::as_str), record.content, tags, enum_text(&record.source)?, enum_text(&record.status)?, record.source_session_id.as_ref().map(SessionId::as_str), record.source_entry_id, record.source_note, record.created_at, record.updated_at],
         )?;
         Ok(())
     }
@@ -32,18 +32,6 @@ impl<'a> OwnerMemoryRepository<'a> {
             .query_row(&format!("SELECT {COLUMNS} FROM memories m WHERE m.id = ?1"), [id], record_row)
             .optional()
             .map_err(StoreError::from)
-    }
-
-    pub fn confirm(&self, id: &str, now: i64) -> Result<(), StoreError> {
-        let count = self.conn.execute("UPDATE memories SET status = 'active', confirmed_at = ?2, updated_at = ?2 WHERE id = ?1 AND status = 'pending_review'", params![id, now])?;
-        if count == 0 {
-            return if self.get(id)?.is_some() {
-                Err(StoreError::Conflict("memory is not pending review".into()))
-            } else {
-                Err(StoreError::NotFound("memory"))
-            };
-        }
-        Ok(())
     }
 
     pub fn archive(&self, id: &str, now: i64) -> Result<(), StoreError> {
@@ -72,46 +60,33 @@ impl<'a> OwnerMemoryRepository<'a> {
         Ok(())
     }
 
-    /// List active and pending memories in one layer for its Markdown mirror.
+    /// List active memories in one layer for its Markdown mirror and settings list.
     pub fn list_scope(&self, scope: MemoryScope, project: Option<&ProjectId>) -> Result<Vec<MemoryRecord>, StoreError> {
         if matches!((scope, project), (MemoryScope::Global, Some(_)) | (MemoryScope::Project, None)) {
             return Err(StoreError::Invalid("memory scope and project do not match".into()));
         }
         let sql = format!(
-            "SELECT {COLUMNS} FROM memories m WHERE m.scope = ?1 AND m.project_id IS ?2 AND m.status IN ('active', 'pending_review') ORDER BY m.created_at, m.id"
+            "SELECT {COLUMNS} FROM memories m WHERE m.scope = ?1 AND m.project_id IS ?2 AND m.status = 'active' ORDER BY m.created_at, m.id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![enum_text(&scope)?, project.map(ProjectId::as_str)], record_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// List memories visible to a project, with the project layer first.
+    /// List active memories visible to a project, with the project layer first.
     pub fn list_visible(
         &self,
         project: Option<&ProjectId>,
         scope: Option<MemoryScope>,
-        include_pending: bool,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, StoreError> {
         let scope = scope.as_ref().map(enum_text).transpose()?;
         let sql = format!(
-            "SELECT {COLUMNS} FROM memories m WHERE (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?1)) AND (?2 IS NULL OR m.scope = ?2) AND (m.status = 'active' OR (?3 AND m.status = 'pending_review')) ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, m.updated_at DESC, m.id LIMIT ?4"
+            "SELECT {COLUMNS} FROM memories m WHERE (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?1)) AND (?2 IS NULL OR m.scope = ?2) AND m.status = 'active' ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, m.updated_at DESC, m.id LIMIT ?3"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params![project.map(ProjectId::as_str), scope, include_pending, limit.clamp(1, 500) as i64],
-            record_row,
-        )?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    }
-
-    /// Pending memories for the global layer and one project (global only when `project` is None).
-    pub fn list_pending(&self, project: Option<&ProjectId>, limit: usize) -> Result<Vec<MemoryRecord>, StoreError> {
-        let sql = format!(
-            "SELECT {COLUMNS} FROM memories m WHERE m.status = 'pending_review' AND (m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?1)) ORDER BY CASE m.scope WHEN 'project' THEN 0 ELSE 1 END, m.updated_at DESC, m.id LIMIT ?2"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![project.map(ProjectId::as_str), limit.clamp(1, 500) as i64], record_row)?;
+        let rows =
+            stmt.query_map(params![project.map(ProjectId::as_str), scope, limit.clamp(1, 500) as i64], record_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -177,8 +152,7 @@ fn record_row(row: &Row<'_>) -> rusqlite::Result<MemoryRecord> {
         source_session_id: row.get::<_, Option<String>>(7)?.map(SessionId::new),
         source_entry_id: row.get(8)?,
         source_note: row.get(9)?,
-        confirmed_at: row.get(10)?,
-        created_at: row.get(11)?,
-        updated_at: row.get(12)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }

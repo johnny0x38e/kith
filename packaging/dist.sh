@@ -97,6 +97,15 @@ case "$platform" in
         fi
         ;;
     windows-x86_64)
+        if ! command -v 7z >/dev/null 2>&1; then
+            for seven_zip_dir in "/c/Program Files/7-Zip" "/c/Program Files (x86)/7-Zip"; do
+                if [[ -x "$seven_zip_dir/7z.exe" ]]; then
+                    PATH="$seven_zip_dir:$PATH"
+                    export PATH
+                    break
+                fi
+            done
+        fi
         for tool in cygpath 7z; do
             require_cmd "$tool"
         done

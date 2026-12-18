@@ -8,11 +8,13 @@ use super::transcript::Transcript;
 use crate::theme::tokens;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
+use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState, Transition, transition};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{SessionSummary, WorkMode};
 use kith_protocol::auth::DeviceTokenSummary;
@@ -26,6 +28,7 @@ use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn diff_mode(layout: DiffLayout) -> DiffMode {
@@ -57,6 +60,8 @@ struct InactiveWorkspace {
     sessions: Vec<SessionSummary>,
     current: Option<SessionId>,
     draft: String,
+    draft_project: Option<Project>,
+    draft_git_branch: Option<String>,
     drawer_open: bool,
     drawer_tab: usize,
     scroll: ScrollHandle,
@@ -70,7 +75,9 @@ pub struct AppView {
     #[cfg(feature = "gpui")]
     pub(super) server: super::connection::Server,
     pub(super) sidebar_open: bool,
+    pub(super) sidebar_width: f32,
     pub(super) drawer_open: bool,
+    pub(super) drawer_width: f32,
     pub(super) drawer_tab: usize,
     /// Conversation column width; K-190 wires this to the owner setting.
     pub(super) conversation_width: ConversationWidth,
@@ -102,13 +109,8 @@ pub struct AppView {
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
     pub(super) providers: ProviderSettings,
-    /// Whether the pointer is over the composer; reveals the effort trigger when it reads Default.
-    pub(super) composer_hovered: bool,
-    /// Whether the effort menu is open; also keeps the Default label visible.
-    pub(super) effort_menu_open: bool,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
-    pub(super) pending_memories: Vec<MemoryRecord>,
     pub(super) listed_memories: Vec<MemoryRecord>,
     pub(super) daemon_version: Option<String>,
     /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
@@ -118,6 +120,14 @@ pub struct AppView {
     pub(super) editing_memory: Option<String>,
     pub(super) memory_error: Option<String>,
     pub(super) current: Option<SessionId>,
+    pub(super) draft_project: Option<Project>,
+    pub(super) draft_git_branch: Option<String>,
+    pub(super) draft_permission_mode: kith_protocol::permission::PermissionMode,
+    draft_permission_overridden: bool,
+    pub(super) draft_model: Option<String>,
+    pub(super) select_added_project_for_draft: bool,
+    pub(super) tray_tab: Option<super::chat::TrayTab>,
+    pub(super) tray_expanded: Option<bool>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
     /// Main-area tabs per session (K-171); switching sessions swaps the set.
@@ -263,12 +273,27 @@ impl AppView {
             let _ = super::attachments::install_web_paste_listener(paste_tx);
         }
 
+        #[cfg(feature = "gpui")]
+        let panels = super::window_state::initial_panels();
+        #[cfg(feature = "gpui")]
+        let (sidebar_open, sidebar_width, drawer_open, drawer_width) = (
+            panels.sidebar_open,
+            panels.sidebar_width.unwrap_or(tokens::SIDEBAR_WIDTH),
+            panels.drawer_open,
+            panels.drawer_width.unwrap_or(tokens::DRAWER_WIDTH),
+        );
+        #[cfg(not(feature = "gpui"))]
+        let (sidebar_open, sidebar_width, drawer_open, drawer_width) =
+            (true, tokens::SIDEBAR_WIDTH, false, tokens::DRAWER_WIDTH);
+
         Self {
             _updates: updates_task,
             #[cfg(feature = "gpui")]
             server: super::connection::Server::startup(),
-            sidebar_open: true,
-            drawer_open: false,
+            sidebar_open,
+            sidebar_width,
+            drawer_open,
+            drawer_width,
             drawer_tab: 0,
             conversation_width: ConversationWidth::default(),
             file_tree: FileTree::default(),
@@ -295,12 +320,9 @@ impl AppView {
             rules: Vec::new(),
             devices: Vec::new(),
             plugins: Vec::new(),
-            composer_hovered: false,
-            effort_menu_open: false,
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
-            pending_memories: Vec::new(),
             listed_memories: Vec::new(),
             daemon_version: None,
             theme_env,
@@ -309,6 +331,14 @@ impl AppView {
             editing_memory: None,
             memory_error: None,
             current: None,
+            draft_project: None,
+            draft_git_branch: None,
+            draft_permission_mode: kith_protocol::permission::PermissionMode::default(),
+            draft_permission_overridden: false,
+            draft_model: None,
+            select_added_project_for_draft: false,
+            tray_tab: None,
+            tray_expanded: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
             tabs: HashMap::new(),
@@ -339,6 +369,45 @@ impl AppView {
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
+    }
+
+    pub(super) fn active_model_spec(&self) -> Option<String> {
+        let explicit = match self.current_session() {
+            Some(session) => session.model.clone(),
+            None => self.draft_model.clone(),
+        };
+        explicit
+            .filter(|spec| spec.contains('/'))
+            .or_else(|| self.providers.default.clone().filter(|spec| spec.contains('/')))
+            .or_else(|| self.owner_config.model.default.clone().filter(|spec| spec.contains('/')))
+            .or_else(|| {
+                let ready = |option: &&kith_protocol::provider::ProviderOption| {
+                    option.has_key || !option.require_api_key || option.plan_account.is_some()
+                };
+                let pick = self
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|option| option.selected && ready(option))
+                    .or_else(|| self.providers.providers.iter().find(|option| ready(option)))?;
+                let model = (!pick.current_model.is_empty())
+                    .then(|| pick.current_model.clone())
+                    .or_else(|| pick.models.first().map(|item| item.id.clone()))?;
+                Some(format!("{}/{model}", pick.id))
+            })
+    }
+
+    pub(super) fn active_permission_mode(&self) -> kith_protocol::permission::PermissionMode {
+        self.current_session().map_or(self.draft_permission_mode, |session| session.permission_mode)
+    }
+
+    pub(super) fn set_draft_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
+        self.draft_git_branch = None;
+        if let Some(project) = &project {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::ProjectGitStatus(project.id.clone()));
+        }
+        self.draft_project = project;
+        cx.notify();
     }
 
     #[cfg(feature = "gpui")]
@@ -395,6 +464,9 @@ impl AppView {
         }
         self.apply_display_prefs(config.display, cx);
         self.owner_config = config;
+        if self.current.is_none() && !self.draft_permission_overridden {
+            self.draft_permission_mode = self.owner_config.permissions.mode;
+        }
         self.conversation_width = self.owner_config.conversation_width;
         super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
         self.sync_composer_placeholder(window, cx);
@@ -482,8 +554,11 @@ impl AppView {
         std::mem::swap(&mut self.drawer_open, &mut previous.drawer_open);
         std::mem::swap(&mut self.drawer_tab, &mut previous.drawer_tab);
         std::mem::swap(&mut self.chat_scroll, &mut previous.scroll);
+        std::mem::swap(&mut self.draft_project, &mut previous.draft_project);
+        std::mem::swap(&mut self.draft_git_branch, &mut previous.draft_git_branch);
         let resume = std::mem::replace(&mut previous.current, self.current.take());
         let draft = std::mem::replace(&mut previous.draft, self.composer.read(cx).value().to_string());
+        self.persist_panel_state();
         self.composer.update(cx, |state, cx| state.set_value(&draft, window, cx));
         self.drawer_scroll.scroll_to_item(self.drawer_tab);
         self.settings = None;
@@ -491,7 +566,6 @@ impl AppView {
         self.question = None;
         self.plugins.clear();
         self.extensions = Default::default();
-        self.pending_memories.clear();
         self.listed_memories.clear();
         self.editing_memory = None;
         self.current_usage = Default::default();
@@ -508,6 +582,9 @@ impl AppView {
             self.reset_transcript(cx);
             self.epoch = self.epoch.saturating_add(1);
             let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
+            if let Some(project) = &self.draft_project {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ProjectGitStatus(project.id.clone()));
+            }
         }
         cx.notify();
     }
@@ -529,14 +606,26 @@ impl AppView {
         }
     }
 
+    pub(super) fn persist_panel_state(&self) {
+        #[cfg(feature = "gpui")]
+        super::window_state::save_panels(super::window_state::PanelState {
+            sidebar_open: self.sidebar_open,
+            sidebar_width: Some(self.sidebar_width),
+            drawer_open: self.drawer_open,
+            drawer_width: Some(self.drawer_width),
+        });
+    }
+
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.persist_panel_state();
         self.reveal_tab();
         cx.notify();
     }
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
         self.drawer_open = !self.drawer_open;
+        self.persist_panel_state();
         if self.drawer_open && self.drawer_tab == super::drawer::DRAWER_TAB_FILES {
             self.sync_and_refresh_file_tree();
         }
@@ -559,6 +648,7 @@ impl AppView {
     pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
         self.drawer_open = true;
+        self.persist_panel_state();
         self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
         self.drawer_scroll.scroll_to_item(self.drawer_tab);
         self.sync_and_refresh_file_tree();
@@ -670,7 +760,21 @@ impl AppView {
         self.current = None;
         self.reset_transcript(cx);
         self.file_tree.set_root(None);
-        let _ = self.cmd_tx.unbounded_send(UiCmd::NewSession { epoch: self.epoch, project, mode: self.workspace });
+        self.draft_permission_mode = self.owner_config.permissions.mode;
+        self.draft_permission_overridden = false;
+        self.draft_model = None;
+        let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
+        self.set_draft_project(project, cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_draft_permission_mode(
+        &mut self,
+        mode: kith_protocol::permission::PermissionMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.draft_permission_mode = mode;
+        self.draft_permission_overridden = true;
         cx.notify();
     }
 
@@ -684,6 +788,8 @@ impl AppView {
         self.history = Default::default();
         self.queued.clear();
         self.queue_editor = None;
+        self.tray_tab = None;
+        self.tray_expanded = None;
         self.attachments.clear();
         self.attachment_error = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
@@ -861,9 +967,6 @@ impl AppView {
     }
 
     pub(super) fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.is_none() {
-            return;
-        }
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
@@ -884,13 +987,25 @@ impl AppView {
     }
 
     pub(super) fn send_text_with_images(&mut self, text: String, images: Vec<ImageAttachment>, cx: &mut Context<Self>) {
-        let Some(id) = self.current.clone() else {
-            return;
-        };
         if text.trim().is_empty() && images.is_empty() {
             return;
         }
-        if self.cmd_tx.unbounded_send(UiCmd::Send(id, text, images, self.owner_config.busy_mode)).is_err() {
+        let cmd = match self.current.clone() {
+            Some(id) => UiCmd::Send(id, text, images, self.owner_config.busy_mode),
+            None => {
+                self.epoch = self.epoch.saturating_add(1);
+                UiCmd::StartSession {
+                    epoch: self.epoch,
+                    mode: self.workspace,
+                    project: self.draft_project.clone(),
+                    permission_mode: self.draft_permission_mode,
+                    model: self.draft_model.clone(),
+                    text,
+                    images,
+                }
+            }
+        };
+        if self.cmd_tx.unbounded_send(cmd).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
         self.stick_bottom = true;
@@ -956,6 +1071,16 @@ impl AppView {
                 }
                 return;
             }
+            UiUpdate::ProjectGitStatus(id, status) => {
+                if self.current.is_none() && self.draft_project.as_ref().is_some_and(|project| project.id == id) {
+                    let branch = status.and_then(|s| (!s.branch.is_empty()).then_some(s.branch));
+                    if self.draft_git_branch != branch {
+                        self.draft_git_branch = branch;
+                        cx.notify();
+                    }
+                }
+                return;
+            }
             UiUpdate::GitDiff { session, path, staged, diff } => {
                 if self.current.as_ref() != Some(&session) {
                     return;
@@ -995,14 +1120,44 @@ impl AppView {
             }
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Created(id) => self.current = Some(id),
+            UiUpdate::StartFailed { text, images, error } => {
+                self.link = error;
+                if self.current.is_none() {
+                    if self.composer.read(cx).value().trim().is_empty() && !text.is_empty() {
+                        self.composer.update(cx, |state, cx| state.set_value(&text, window, cx));
+                    }
+                    if self.attachments.is_empty() && !images.is_empty() {
+                        self.attachments = images;
+                    }
+                }
+            }
             UiUpdate::Project(project) => {
+                if self.draft_project.as_ref().is_some_and(|draft| draft.id == project.id) {
+                    self.draft_project = Some(project.clone());
+                }
                 if let Some(row) = self.projects.iter_mut().find(|row| row.id == project.id) {
                     *row = project;
+                }
+            }
+            UiUpdate::ProjectAdded(project) => {
+                if self.select_added_project_for_draft {
+                    self.select_added_project_for_draft = false;
+                    if self.current.is_none() {
+                        self.set_draft_project(Some(project), cx);
+                    }
                 }
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Projects(projects) => {
                 self.projects = projects;
+                if let Some(selected) = self.draft_project.as_ref().map(|p| p.id.clone()) {
+                    if let Some(updated) = self.projects.iter().find(|p| p.id == selected).cloned() {
+                        self.draft_project = Some(updated);
+                    } else {
+                        self.draft_project = None;
+                        self.draft_git_branch = None;
+                    }
+                }
                 if let Some(page) = &mut self.settings
                     && let Some(selected) = page.project_id.as_ref()
                     && !self.projects.iter().any(|project| &project.id == selected)
@@ -1145,6 +1300,10 @@ impl AppView {
             UiUpdate::ProjectDeleted(id) => {
                 self.projects.retain(|project| project.id != id);
                 self.collapsed_projects.remove(&id);
+                if self.draft_project.as_ref().is_some_and(|project| project.id == id) {
+                    self.draft_project = None;
+                    self.draft_git_branch = None;
+                }
                 if let Some(page) = &mut self.settings
                     && page.project_id.as_ref() == Some(&id)
                 {
@@ -1172,22 +1331,18 @@ impl AppView {
                     self.extensions = extensions;
                 }
             }
-            UiUpdate::ScopedMemories(memories) => self.listed_memories = memories,
-            UiUpdate::Version(result) => {
-                if let Ok(version) = result {
-                    self.daemon_version = Some(version);
-                }
-            }
-            UiUpdate::Memories(memories) => {
-                if self.current.is_none() {
-                    return;
-                }
+            UiUpdate::ScopedMemories(memories) => {
                 if let Some(id) = &self.editing_memory
                     && !memories.iter().any(|memory| &memory.id == id)
                 {
                     self.editing_memory = None;
                 }
-                self.pending_memories = memories;
+                self.listed_memories = memories;
+            }
+            UiUpdate::Version(result) => {
+                if let Ok(version) = result {
+                    self.daemon_version = Some(version);
+                }
             }
             UiUpdate::MemoryAction(result) => match result {
                 Ok(()) => {
@@ -1259,15 +1414,7 @@ impl AppView {
                 }
             },
             UiUpdate::Sessions(rows) => {
-                if !self.initialized
-                    && let Some(first) = rows.first()
-                {
-                    self.initialized = true;
-                    self.current = Some(first.id.clone());
-                    if first.work_mode != self.workspace {
-                        self.workspace = first.work_mode;
-                    }
-                }
+                self.initialized = true;
                 #[cfg(feature = "gpui")]
                 self.notify_status_changes(&rows, window, cx);
                 (self.sessions, self.inactive.sessions) = rows.into_iter().partition(|s| s.work_mode == self.workspace);
@@ -1291,7 +1438,9 @@ impl AppView {
                 return;
             }
             UiUpdate::Snapshot(snap) => {
-                if snap.work_mode != self.workspace || (self.initialized && self.current.as_ref() != Some(&snap.id)) {
+                if snap.work_mode != self.workspace
+                    || (self.current.is_some() && self.current.as_ref() != Some(&snap.id))
+                {
                     return;
                 }
                 self.current = Some(snap.id.clone());
@@ -1436,12 +1585,78 @@ impl Render for AppView {
         if super::chrome::SEPARATE_BAR {
             root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
         }
+        let content_min_width = if drawer_open { px(420. + tokens::DRAWER_MIN_WIDTH) } else { px(420.) };
+        let mut workspace = v_flex().size_full().min_w_0();
+        if !self.sidebar_open {
+            workspace = workspace.rounded_bl(radii.bottom_left);
+        }
+        if !drawer_open {
+            workspace = workspace.rounded_br(radii.bottom_right);
+        }
+        if let Some(toolbar) = toolbar {
+            workspace = workspace.child(toolbar);
+        }
+        let workspace = workspace.child(div().flex_1().min_h_0().min_w_0().child(center));
+        let drawer_view = cx.weak_entity();
+        let workspace_split = h_resizable("workspace-split")
+            .on_resize(move |state, _, cx| {
+                let Some(width) = state.read(cx).sizes().get(1).copied() else { return };
+                let width = width.as_f32();
+                if !width.is_finite() || width <= 0. {
+                    return;
+                }
+                let _ = drawer_view.update(cx, |view, _| {
+                    if !view.drawer_open {
+                        return;
+                    }
+                    view.drawer_width = width.clamp(tokens::DRAWER_MIN_WIDTH, tokens::DRAWER_MAX_WIDTH);
+                    view.persist_panel_state();
+                });
+            })
+            .child(resizable_panel().size_range(px(420.)..px(4000.)).child(workspace))
+            .child(
+                resizable_panel()
+                    .size(px(self.drawer_width))
+                    .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
+                    .fixed()
+                    .visible(drawer_open)
+                    .child(self.render_drawer(window, cx)),
+            );
+        let mut content = div().size_full().min_w_0();
+        if !self.sidebar_open {
+            content = content.rounded_bl(radii.bottom_left);
+        }
+        content = content.rounded_br(radii.bottom_right);
+        if super::chrome::SEPARATE_BAR {
+            content = content.bg(theme.background);
+            if self.sidebar_open {
+                content = content.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
+            }
+        }
+        let sidebar_view = cx.weak_entity();
+        let mut main_split = h_resizable("main-split").on_resize(move |state, _, cx| {
+            let Some(width) = state.read(cx).sizes().first().copied() else { return };
+            let width = width.as_f32();
+            if !width.is_finite() || width <= 0. {
+                return;
+            }
+            let _ = sidebar_view.update(cx, |view, _| {
+                if !view.sidebar_open {
+                    return;
+                }
+                view.sidebar_width = width.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+                view.persist_panel_state();
+            });
+        });
+        if super::chrome::SEPARATE_BAR {
+            main_split = main_split.with_handle_appearance(borderless_resize_handle_appearance());
+        }
         root = root.child(
             div().flex_1().min_h_0().child(
-                h_resizable("main-split")
+                main_split
                     .child(
                         resizable_panel()
-                            .size(px(tokens::SIDEBAR_WIDTH))
+                            .size(px(self.sidebar_width))
                             .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
                             .fixed()
                             .visible(self.sidebar_open)
@@ -1454,32 +1669,10 @@ impl Render for AppView {
                                     .child(div().flex_1().min_h_0().child(self.render_sidebar(window, cx))),
                             ),
                     )
-                    .child(resizable_panel().size_range(px(420.)..px(4000.)).child({
-                        let mut workspace = v_flex().size_full().min_w_0();
-                        if !self.sidebar_open {
-                            workspace = workspace.rounded_bl(radii.bottom_left);
-                        }
-                        if !drawer_open {
-                            workspace = workspace.rounded_br(radii.bottom_right);
-                        }
-                        if super::chrome::SEPARATE_BAR {
-                            workspace = workspace.bg(theme.background);
-                            if self.sidebar_open {
-                                workspace = workspace.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
-                            }
-                        }
-                        if let Some(toolbar) = toolbar {
-                            workspace = workspace.child(toolbar);
-                        }
-                        workspace.child(div().flex_1().min_h_0().min_w_0().child(center))
-                    }))
                     .child(
                         resizable_panel()
-                            .size(px(tokens::DRAWER_WIDTH))
-                            .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
-                            .fixed()
-                            .visible(drawer_open)
-                            .child(self.render_drawer(window, cx)),
+                            .size_range(content_min_width..px(4000.))
+                            .child(content.child(workspace_split)),
                     ),
             ),
         );
@@ -1492,6 +1685,59 @@ impl Render for AppView {
         }
         root
     }
+}
+
+const HANDLE_INDICATOR_THICKNESS: Pixels = px(3.);
+
+/// Matches gpui-kit's resize handle hover/drag pill without painting a resting hairline.
+/// Used on Windows and Linux so the divider does not extend past the workspace's top-left corner radius.
+fn borderless_resize_handle_appearance() -> ResizeHandleRenderer {
+    Rc::new(|handle: &ResizeHandleContext, window: &mut Window, cx: &mut App| {
+        let axis = handle.axis();
+        let (target_length, target_opacity) = match handle.state() {
+            ResizeHandleState::Idle => (px(0.), 0.),
+            ResizeHandleState::Hovered => (px(20.), 0.35),
+            ResizeHandleState::Pressed => (px(28.), 0.6),
+            ResizeHandleState::Dragging => (px(44.), 0.9),
+        };
+        let motion = cx.theme().motion_tokens();
+        let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
+        let length = transition("resizable-handle-indicator-length", target_length, policy.clone(), window, cx);
+        let opacity =
+            transition("resizable-handle-indicator-opacity", target_opacity, policy, window, cx).clamp(0., 1.);
+
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .map(|line| match axis {
+                    Axis::Horizontal => line.w(px(1.)).h_full().items_center(),
+                    Axis::Vertical => line.h(px(1.)).w_full().items_start().justify_center(),
+                })
+                .when(length > px(0.5), |line| {
+                    let pill = div()
+                        .flex_none()
+                        .rounded(cx.theme().radius_full())
+                        .bg(cx.theme().muted_foreground)
+                        .opacity(opacity)
+                        .map(|pill| match axis {
+                            Axis::Horizontal => pill
+                                .w(HANDLE_INDICATOR_THICKNESS)
+                                .h(length)
+                                .ml((HANDLE_INDICATOR_THICKNESS - px(1.)) * -0.5),
+                            Axis::Vertical => pill
+                                .h(HANDLE_INDICATOR_THICKNESS)
+                                .w(length)
+                                .mt((HANDLE_INDICATOR_THICKNESS - px(1.)) * -0.5),
+                        });
+                    line.child(match handle.edge() {
+                        Some(_) => deferred(pill).into_any_element(),
+                        None => pill.into_any_element(),
+                    })
+                })
+                .into_any_element(),
+        )
+    })
 }
 
 #[cfg(target_family = "wasm")]

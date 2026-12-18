@@ -175,12 +175,7 @@ impl Render for ApprovalForm {
                                     .text_color(theme.success_foreground)
                                     .child(format!("+{}", diff.additions)),
                             )
-                            .child(
-                                div()
-                                    .text_ui_small()
-                                    .text_color(theme.danger_foreground)
-                                    .child(format!("-{}", diff.deletions)),
-                            )
+                            .child(div().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)))
                             .child(div().flex_1())
                             .child(
                                 super::main_tabs::diff_wrap_button("approval-diff-wrap", self.diff_soft_wrap).on_click(
@@ -252,7 +247,7 @@ impl Render for ApprovalForm {
                 ),
         );
         body.when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_ui().text_color(theme.danger_foreground).child(err.clone()))
+            el.child(div().text_ui().text_color(theme.danger).child(err.clone()))
         })
     }
 }

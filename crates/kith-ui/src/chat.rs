@@ -12,11 +12,14 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
+use kith_protocol::event::TodoStatus;
 use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::owner::PreviewLayout;
@@ -25,12 +28,62 @@ use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrayTab {
+    Messages,
+    Todos,
+    Tasks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayView {
+    tabs: [Option<TrayTab>; 3],
+    tab_count: usize,
+    active: TrayTab,
+    expanded: bool,
+}
+
+fn resolve_tray(
+    has_messages: bool,
+    has_todos: bool,
+    has_tasks: bool,
+    selected: Option<TrayTab>,
+    expanded: Option<bool>,
+) -> Option<TrayView> {
+    let mut tabs = [None; 3];
+    let mut tab_count = 0;
+    if has_messages {
+        tabs[tab_count] = Some(TrayTab::Messages);
+        tab_count += 1;
+    }
+    if has_todos {
+        tabs[tab_count] = Some(TrayTab::Todos);
+        tab_count += 1;
+    }
+    if has_tasks {
+        tabs[tab_count] = Some(TrayTab::Tasks);
+        tab_count += 1;
+    }
+    if tab_count == 0 {
+        return None;
+    }
+    let active = selected
+        .filter(|tab| match tab {
+            TrayTab::Messages => has_messages,
+            TrayTab::Todos => has_todos,
+            TrayTab::Tasks => has_tasks,
+        })
+        .or(tabs[0])?;
+    let default_expanded = !matches!(active, TrayTab::Todos);
+    Some(TrayView { tabs, tab_count, active, expanded: expanded.unwrap_or(default_expanded) })
+}
+
 impl AppView {
     fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.link.is_empty() {
             return None;
         }
-        let color = if self.link_is_error() { cx.theme().danger_foreground } else { cx.theme().muted_foreground };
+        let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().muted_foreground };
         Some(
             div()
                 .flex_none()
@@ -49,31 +102,33 @@ impl AppView {
             if let Some(link) = self.link_notice(cx) {
                 column = column.child(link);
             }
+            let welcome = v_flex()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .child(super::app_icon::mark(self.owner_config.app_icon, cx.theme().is_dark(), 48.))
+                .child(div().text_heading_1().child(t(welcome_key(self.workspace))))
+                .when(self.link_is_error(), |welcome| {
+                    welcome.child(
+                        Button::new("workspace-model-settings").outline().label(t("settings-default-model")).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_settings_at(super::settings_config::SettingsTab::Model, None, window, cx);
+                            }),
+                        ),
+                    )
+                });
             return column.child(
                 v_flex()
+                    .id("draft-landing")
+                    .test_support()
                     .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .items_center()
                     .justify_center()
-                    .gap_3()
-                    .child(super::app_icon::mark(self.owner_config.app_icon, cx.theme().is_dark(), 48.))
-                    .child(div().text_heading_1().child(t(welcome_key(self.workspace))))
-                    .when(self.link_is_error(), |column| {
-                        column.child(
-                            Button::new("workspace-model-settings")
-                                .outline()
-                                .label(t("settings-default-model"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings_at(super::settings_config::SettingsTab::Model, None, window, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("workspace-start")
-                            .ghost()
-                            .icon(IconName::Plus)
-                            .label(t("sidebar-new-session"))
-                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
-                    ),
+                    .gap(px(tokens::SPACE_5))
+                    .pb(px(tokens::SPACE_8))
+                    .child(welcome)
+                    .child(self.render_composer(window, cx)),
             );
         }
 
@@ -192,7 +247,7 @@ impl AppView {
         } else {
             div()
                 .text_ui()
-                .text_color(if line.error { theme.danger_foreground } else { theme.muted_foreground })
+                .text_color(if line.error { theme.danger } else { theme.muted_foreground })
                 .child(line.name.clone())
                 .into_any_element()
         };
@@ -240,7 +295,7 @@ impl AppView {
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .text_code(&theme)
-                        .text_color(if line.error { theme.danger_foreground } else { theme.muted_foreground })
+                        .text_color(if line.error { theme.danger } else { theme.muted_foreground })
                         .child(output.clone()),
                 );
             }
@@ -287,7 +342,7 @@ impl AppView {
         if let Some(diff) = &diff {
             header = header
                 .child(div().text_ui_small().text_color(theme.success_foreground).child(format!("+{}", diff.additions)))
-                .child(div().text_ui_small().text_color(theme.danger_foreground).child(format!("-{}", diff.deletions)));
+                .child(div().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)));
         }
         header = header
             .child(div().flex_1())
@@ -530,14 +585,8 @@ impl AppView {
             );
         }
         if let Some(notice) = notice {
-            column = column.child(
-                div()
-                    .id("conversation-notice")
-                    .test_support()
-                    .text_ui()
-                    .text_color(theme.danger_foreground)
-                    .child(notice),
-            );
+            column = column
+                .child(div().id("conversation-notice").test_support().text_ui().text_color(theme.danger).child(notice));
         }
 
         if self.transcript.messages.is_empty()
@@ -632,27 +681,23 @@ impl AppView {
         let item = option.models.iter().find(|item| item.id == model)?;
         let desc = item.capabilities.reasoning.value()?;
         let selected = self.owner_config.model.choice(provider, model, Some(desc));
-        let mut choices = vec![(ThinkingMode::ProviderDefault, t("model-default"))];
-        match desc {
-            Reasoning::Toggle { .. } => {
-                choices.extend([(ThinkingMode::Off, t("model-off")), (ThinkingMode::On, t("model-on"))])
-            }
-            Reasoning::Effort { levels, .. } => {
-                choices.extend(
-                    levels
-                        .choices()
-                        .iter()
-                        .map(|level| (ThinkingMode::Effort(*level), reasoning_label(ThinkingMode::Effort(*level)))),
-                );
-            }
+        let choices: Vec<(ThinkingMode, SharedString)> = match desc {
+            Reasoning::Toggle { .. } => vec![(ThinkingMode::Off, t("model-off")), (ThinkingMode::On, t("model-on"))],
+            Reasoning::Effort { levels, .. } => levels
+                .choices()
+                .iter()
+                .map(|level| (ThinkingMode::Effort(*level), reasoning_label(ThinkingMode::Effort(*level))))
+                .collect(),
+        };
+        if choices.is_empty() {
+            return None;
         }
         Some(EffortChoices { selected, label: reasoning_label(selected), choices })
     }
 
     fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let session = self.current_session()?;
-        let session_id = session.id.clone();
-        let current = session.permission_mode;
+        let session_id = self.current.clone();
+        let current = self.active_permission_mode();
         let theme = cx.theme().clone();
         let view = cx.entity().downgrade();
         Some(
@@ -681,11 +726,14 @@ impl AppView {
                     let id = session_id.clone();
                     let on_select: PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
                         let id = id.clone();
-                        let _ = view.update(cx, |view, cx| {
-                            if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
-                                view.link = t("settings-link-closed").to_string();
-                                cx.notify();
+                        let _ = view.update(cx, |view, cx| match id {
+                            Some(id) => {
+                                if view.cmd_tx.unbounded_send(super::live::UiCmd::SetMode { id, mode }).is_err() {
+                                    view.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
                             }
+                            None => view.set_draft_permission_mode(mode, cx),
                         });
                     });
                     permission_mode_menu(menu, current, on_select)
@@ -706,14 +754,22 @@ impl AppView {
             .and_then(|option| option.models.iter().find(|item| item.id == model))
             .and_then(|item| item.display_name.clone())
             .unwrap_or_else(|| model.to_string());
+        let provider_name = provider_label(provider);
+        let full_model_label = format!("{provider_name} / {display}");
         let compact = self.split_preview() || self.owner_config.display.ui_font_size > 16;
         let label = h_flex()
             .min_w_0()
             .items_center()
             .gap(px(tokens::SPACE_1))
             .text_ui_small()
+            .child(
+                super::provider_icon::provider_icon(provider, tokens::ICON_SIZE_SMALL)
+                    .flex_none()
+                    .mr(px(tokens::SPACE_0_5))
+                    .text_color(theme.muted_foreground),
+            )
             .when(!compact, |row| {
-                row.child(div().flex_none().text_color(kit.text_faint).child(provider_label(provider)))
+                row.child(div().flex_none().text_color(kit.text_faint).child(provider_name))
                     .child(div().flex_none().text_color(kit.text_faint).child("/"))
             })
             .child(
@@ -727,7 +783,7 @@ impl AppView {
             .child(
                 Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground),
             );
-        let session_id = self.current.clone()?;
+        let session_id = self.current.clone();
         let groups = self.model_picker_groups(Some(spec), false);
         let view = cx.weak_entity();
         let trigger = Button::new("choose-model")
@@ -737,7 +793,7 @@ impl AppView {
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
             .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-            .tooltip(t("settings-model-picker"))
+            .tooltip(full_model_label)
             .child(label);
         Some(
             div()
@@ -752,12 +808,20 @@ impl AppView {
                         let Some((provider, model)) = chosen else { return };
                         let session_id = session_id.clone();
                         let _ = view.update(cx, |view, cx| {
-                            if view
-                                .cmd_tx
-                                .unbounded_send(super::live::UiCmd::SelectModel { id: session_id, provider, model })
-                                .is_err()
-                            {
-                                view.link = t("settings-link-closed").to_string();
+                            view.attachment_error = None;
+                            match session_id {
+                                Some(id) => {
+                                    if view
+                                        .cmd_tx
+                                        .unbounded_send(super::live::UiCmd::SelectModel { id, provider, model })
+                                        .is_err()
+                                    {
+                                        view.link = t("settings-link-closed").to_string();
+                                    }
+                                }
+                                None => {
+                                    view.draft_model = Some(format!("{provider}/{model}"));
+                                }
                             }
                             cx.notify();
                         });
@@ -770,8 +834,6 @@ impl AppView {
     fn effort_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let effort = self.effort_choices(spec)?;
         let theme = cx.theme().clone();
-        let shown =
-            !matches!(effort.selected, ThinkingMode::ProviderDefault) || self.composer_hovered || self.effort_menu_open;
         let view = cx.entity().downgrade();
         let trigger = Button::new("effort")
             .ghost()
@@ -780,7 +842,6 @@ impl AppView {
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
             .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-            .opacity(if shown { 1. } else { 0. })
             .tooltip(t("model-thinking"))
             .child(
                 h_flex()
@@ -852,13 +913,11 @@ impl AppView {
         cx.notify();
     }
 
-    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.queued.is_empty() {
-            return None;
-        }
+    fn render_queue_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let kit = theme.kit();
         let mut rows = v_flex().w_full().min_w_0();
-        for msg in &self.queued {
+        for (ix, msg) in self.queued.iter().enumerate() {
             let id = msg.id;
             let key = id as usize;
             let (label, hint, target) = match msg.kind {
@@ -869,9 +928,12 @@ impl AppView {
                 .w_full()
                 .min_w_0()
                 .flex_none()
+                .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
                 .items_center()
                 .gap(px(tokens::SPACE_1))
+                .px(px(tokens::SPACE_2))
                 .py(px(3.))
+                .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
                 .text_ui_small()
                 .child(Button::new(("queue-kind", key)).small().ghost().label(t(label)).tooltip(t(hint)).on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -954,26 +1016,457 @@ impl AppView {
             }
             rows = rows.child(row);
         }
-        Some(
-            div()
-                .id("pending-messages")
+        div()
+            .id("pending-messages")
+            .test_support()
+            .w_full()
+            .max_h(px(tokens::COMPOSER_TRAY_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_todo_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let mut rows = v_flex().w_full().min_w_0();
+        for (ix, item) in self.transcript.todos.iter().enumerate() {
+            let todo_id = item.id.clone();
+            let indicator: AnyElement = match item.status {
+                TodoStatus::Completed => Icon::new(IconName::Check)
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(theme.success_foreground)
+                    .into_any_element(),
+                TodoStatus::InProgress => Spinner::new().xsmall().color(theme.primary).into_any_element(),
+                TodoStatus::Pending => div()
+                    .flex_none()
+                    .size(px(6.))
+                    .mx(px(4.))
+                    .rounded_full()
+                    .bg(theme.muted_foreground.opacity(0.5))
+                    .into_any_element(),
+            };
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_ui_small()
+                .text_color(match item.status {
+                    TodoStatus::Completed => kit.text_faint,
+                    TodoStatus::InProgress => theme.foreground,
+                    TodoStatus::Pending => theme.muted_foreground,
+                })
+                .when(item.status == TodoStatus::Completed, |el| el.line_through())
+                .child(item.content.clone());
+            rows = rows.child(
+                h_flex()
+                    .id(("composer-todo-row", ix))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_1))
+                    .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(kit.overlay_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_content(super::tabs::TabKind::Todo(todo_id.clone()), cx);
+                    }))
+                    .child(indicator)
+                    .child(label),
+            );
+        }
+        div()
+            .id("composer-tray-todos")
+            .test_support()
+            .w_full()
+            .max_h(px(tokens::COMPOSER_TRAY_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_task_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let mut rows = v_flex().w_full().min_w_0();
+        for (ix, line) in
+            self.transcript.tools.iter().rev().filter(|line| line.name == "task" && line.output.is_none()).enumerate()
+        {
+            let task_id = line.id.clone();
+            let title = line
+                .input
+                .get("prompt")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&line.detail)
+                .to_owned();
+            rows = rows.child(
+                h_flex()
+                    .id(("composer-task-row", ix))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .flex_none()
+                    .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_1))
+                    .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(kit.overlay_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_content(super::tabs::TabKind::Task(task_id.clone()), cx);
+                    }))
+                    .child(Spinner::new().xsmall().color(theme.primary))
+                    .child(
+                        div().flex_1().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(title),
+                    )
+                    .child(
+                        div().flex_none().text_caption().text_color(theme.muted_foreground).child(t("drawer-running")),
+                    ),
+            );
+        }
+        div()
+            .id("composer-tray-tasks")
+            .test_support()
+            .w_full()
+            .max_h(px(tokens::COMPOSER_TRAY_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_composer_tray(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.current.is_none() {
+            return None;
+        }
+        let running_tasks =
+            self.transcript.tools.iter().filter(|line| line.name == "task" && line.output.is_none()).count();
+        let Some(view) = resolve_tray(
+            !self.queued.is_empty(),
+            !self.transcript.todos.is_empty(),
+            running_tasks > 0,
+            self.tray_tab,
+            self.tray_expanded,
+        ) else {
+            self.tray_tab = None;
+            self.tray_expanded = None;
+            return None;
+        };
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let todo_done = self.transcript.todos.iter().filter(|item| item.status == TodoStatus::Completed).count();
+        let todo_total = self.transcript.todos.len();
+        let todo_progress = format!("{todo_done}/{todo_total}");
+        let expanded = view.expanded;
+        let mut tray = v_flex().id("composer-tray").test_support().w_full().min_w_0();
+
+        if view.tab_count > 1 {
+            let mut bar = h_flex()
+                .id("composer-tray-tabs")
+                .test_support()
                 .w_full()
-                .max_h(px(160.))
-                .overflow_y_scroll()
-                .mb(px(tokens::SPACE_1))
-                .px(px(tokens::SPACE_1))
-                .rounded(px(tokens::USER_BUBBLE_RADIUS))
-                .bg(theme.kit().layer_01)
-                .child(rows)
-                .into_any_element(),
-        )
+                .min_w_0()
+                .items_center()
+                .gap(px(tokens::SPACE_1_5))
+                .px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_1))
+                .pb(px(tokens::SPACE_1_5));
+            for tab in view.tabs.into_iter().flatten() {
+                let selected = tab == view.active;
+                let (tab_id, label) = match tab {
+                    TrayTab::Messages => {
+                        ("composer-tray-tab-messages", format!("{} {}", t("tray-messages"), self.queued.len()))
+                    }
+                    TrayTab::Todos => ("composer-tray-tab-todos", format!("{} {todo_progress}", t("tray-todos"))),
+                    TrayTab::Tasks => ("composer-tray-tab-tasks", format!("{} {running_tasks}", t("tray-tasks"))),
+                };
+                bar = bar.child(
+                    h_flex()
+                        .id(tab_id)
+                        .test_support()
+                        .flex_none()
+                        .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                        .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
+                        .items_center()
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .cursor_pointer()
+                        .text_caption()
+                        .when(selected, |el| {
+                            el.bg(kit.layer_03)
+                                .border_color(theme.border)
+                                .text_color(theme.foreground)
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!selected, |el| {
+                            el.border_color(kit.border_muted)
+                                .text_color(theme.muted_foreground)
+                                .hover(|style| style.bg(kit.overlay_hover).text_color(theme.foreground))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tray_tab = Some(tab);
+                            this.tray_expanded = Some(true);
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+            }
+            bar = bar.child(div().flex_1()).child(
+                Button::new("composer-tray-collapse")
+                    .ghost()
+                    .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                    .w(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
+                    .tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tray_expanded = Some(!expanded);
+                        cx.notify();
+                    })),
+            );
+            tray = tray.child(bar);
+            if expanded {
+                let body = match view.active {
+                    TrayTab::Messages => self.render_queue_rows(cx),
+                    TrayTab::Todos => self.render_todo_rows(cx),
+                    TrayTab::Tasks => self.render_task_rows(cx),
+                };
+                tray = tray.child(div().w_full().border_t_1().border_color(kit.border_muted).child(body));
+            }
+        } else if view.active == TrayTab::Todos {
+            let current_text = self
+                .transcript
+                .todos
+                .iter()
+                .find(|item| item.status == TodoStatus::InProgress)
+                .or_else(|| self.transcript.todos.iter().find(|item| item.status == TodoStatus::Pending))
+                .map(|item| item.content.clone());
+            let summary = h_flex()
+                .id("composer-tray-toggle")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                .px(px(tokens::SPACE_3))
+                .py(px(tokens::SPACE_1))
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .cursor_pointer()
+                .hover(|style| style.bg(kit.overlay_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tray_expanded = Some(!expanded);
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(IconName::CircleCheck)
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_ui_small()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(format!("{} {todo_progress}", t("tray-todos"))),
+                )
+                .map(|row| match current_text {
+                    Some(text) if !expanded => row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ui_small()
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    ),
+                    _ => row.child(div().flex_1()),
+                })
+                .child(
+                    Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(theme.muted_foreground),
+                );
+            tray = tray.child(summary);
+            if expanded {
+                tray = tray
+                    .child(div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(cx)));
+            }
+        } else {
+            let body = match view.active {
+                TrayTab::Messages => self.render_queue_rows(cx),
+                TrayTab::Tasks => self.render_task_rows(cx),
+                TrayTab::Todos => self.render_todo_rows(cx),
+            };
+            tray = tray.child(body);
+        }
+
+        Some(tray.pb(px(tokens::SPACE_1)).into_any_element())
+    }
+
+    fn kith_space_dir(&self) -> String {
+        let sub = self.workspace.as_str();
+        #[cfg(not(target_family = "wasm"))]
+        if !self.server.remote {
+            return kith_paths::home().join("workspaces").join(sub).display().to_string();
+        }
+        format!("~/.kith/workspaces/{sub}")
+    }
+
+    fn render_draft_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let view = cx.entity().downgrade();
+        let projects = self.projects.clone();
+        let selected_id = self.draft_project.as_ref().map(|project| project.id.clone());
+        let space_dir: SharedString = self.kith_space_dir().into();
+        let project_label: SharedString = self
+            .draft_project
+            .as_ref()
+            .map(|project| project.name.clone().into())
+            .unwrap_or_else(|| t("sidebar-no-project"));
+        let trigger_dir: SharedString = self
+            .draft_project
+            .as_ref()
+            .map(|project| project.root_path.clone().into())
+            .unwrap_or_else(|| space_dir.clone());
+        let trigger_tip: SharedString = format!("{} · {trigger_dir}", t("draft-project-select")).into();
+        let project_button = Button::new("draft-project-picker")
+            .ghost()
+            .h(px(tokens::COMPOSER_FOOTER_HEIGHT))
+            .pl(px(tokens::SPACE_2))
+            .pr(px(tokens::SPACE_1_5))
+            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+            .tooltip(trigger_tip)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1_5))
+                    .text_ui_small()
+                    .text_color(if self.draft_project.is_some() { theme.foreground } else { theme.muted_foreground })
+                    .child(
+                        if self.draft_project.is_some() {
+                            Icon::new(IconName::Folder)
+                        } else {
+                            Icon::new(gpui_kit::assets::IconName::House)
+                        }
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(theme.muted_foreground),
+                    )
+                    .child(div().max_w(px(180.)).truncate().child(project_label))
+                    .child(
+                        Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(kit.text_faint),
+                    ),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                let none_view = view.clone();
+                let space_label = t("sidebar-no-project");
+                let space_tip = space_dir.clone();
+                let space_render_label = space_label.clone();
+                menu = menu.check_side(gpui_kit::component::Side::Right).item(
+                    PopupMenuItem::element(move |_, _| {
+                        let tip = space_tip.clone();
+                        div()
+                            .id("draft-project-kith-space")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(space_render_label.clone())
+                    })
+                    .accessibility_label(space_label)
+                    .icon(Icon::new(gpui_kit::assets::IconName::House).size(px(tokens::ICON_SIZE_SMALL)))
+                    .checked(selected_id.is_none())
+                    .on_click(move |_, _, cx| {
+                        let _ = none_view.update(cx, |this, cx| this.set_draft_project(None, cx));
+                    }),
+                );
+                for (ix, project) in projects.iter().enumerate() {
+                    let item_view = view.clone();
+                    let item_project = project.clone();
+                    let checked = selected_id.as_ref() == Some(&project.id);
+                    let item_label: SharedString = project.name.clone().into();
+                    let item_tip: SharedString = project.root_path.clone().into();
+                    let item_render_label = item_label.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            let tip = item_tip.clone();
+                            div()
+                                .id(("draft-project-item", ix))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .child(item_render_label.clone())
+                        })
+                        .accessibility_label(item_label)
+                        .icon(Icon::new(IconName::Folder).size(px(tokens::ICON_SIZE_SMALL)))
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                item_view.update(cx, |this, cx| this.set_draft_project(Some(item_project.clone()), cx));
+                        }),
+                    );
+                }
+                let add_view = view.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(t("sidebar-add-project"))
+                        .icon(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)))
+                        .on_click(move |_, window, cx| {
+                            let _ = add_view.update(cx, |this, cx| {
+                                this.select_added_project_for_draft = true;
+                                this.add_project(window, cx);
+                            });
+                        }),
+                )
+            });
+        let branch = self.draft_project.as_ref().and(self.draft_git_branch.as_deref());
+        h_flex()
+            .id("draft-context-bar")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_2))
+            .pt(px(tokens::SPACE_1_5))
+            .pb(px(tokens::SPACE_1))
+            .child(project_button)
+            .when_some(branch, |row, branch| {
+                row.child(
+                    h_flex()
+                        .id("draft-git-branch")
+                        .test_support()
+                        .h(px(tokens::COMPOSER_FOOTER_HEIGHT))
+                        .px(px(tokens::SPACE_2))
+                        .items_center()
+                        .gap(px(tokens::SPACE_1))
+                        .text_ui_small()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            Icon::new(gpui_kit::assets::IconName::GitBranch)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(kit.text_faint),
+                        )
+                        .child(div().max_w(px(160.)).truncate().child(branch.to_owned())),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let side = tokens::CONVERSATION_PAD_X;
-        let model = self.current_session().and_then(|session| session.model.clone()).unwrap_or_default();
+        let model = self.active_model_spec().unwrap_or_default();
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let images_supported = self.current_model_supports_images();
         let paste_view = cx.weak_entity();
@@ -1032,6 +1525,25 @@ impl AppView {
             .border_color(composer_border)
             .bg(kit.composer_fill)
             .shadow(composer_shadows);
+        let top_tray = self.render_composer_tray(cx);
+        let bottom_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
+        let content: AnyElement = if top_tray.is_some() || bottom_bar.is_some() {
+            v_flex()
+                .id("composer-shell")
+                .test_support()
+                .w_full()
+                .p(px(tokens::COMPOSER_SHELL_INSET))
+                .rounded(px(tokens::COMPOSER_SHELL_RADIUS))
+                .border_1()
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .children(top_tray)
+                .child(input)
+                .children(bottom_bar)
+                .into_any_element()
+        } else {
+            input.into_any_element()
+        };
         let mut frame = div()
             .id("composer")
             .test_support()
@@ -1043,14 +1555,7 @@ impl AppView {
             .pt(px(tokens::SPACE_2))
             .pb(px(tokens::COMPOSER_DOCK_SIDE))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_hover(cx.listener(|this, hovered, _, cx| {
-                if this.composer_hovered != *hovered {
-                    this.composer_hovered = *hovered;
-                    cx.notify();
-                }
-            }))
-            .children(self.render_queue(cx))
-            .child(input);
+            .child(content);
         if !self.conversation_full() {
             frame = frame.max_w(px(tokens::CONVERSATION_CONTENT_WIDTH + 2. * side)).mx_auto();
         }
@@ -1101,7 +1606,7 @@ impl AppView {
         }
         let mut strip = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1_5)).child(row);
         if let Some(error) = &self.attachment_error {
-            strip = strip.child(div().text_ui_small().text_color(theme.danger_foreground).child(error.clone()));
+            strip = strip.child(div().text_ui_small().text_color(theme.danger).child(error.clone()));
         }
         Some(strip.into_any_element())
     }
@@ -1266,7 +1771,6 @@ impl RenderOnce for EffortSliderPopover {
             slider.update(cx, |state, cx| state.set_value(selected_ix as f32, window, cx));
         }
 
-        let view_for_open = self.view.clone();
         let view_for_ticks = self.view.clone();
         let spec_for_ticks = self.spec.clone();
         let choices = self.choices;
@@ -1280,13 +1784,6 @@ impl RenderOnce for EffortSliderPopover {
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
             .py(px(tokens::SPACE_3))
             .trigger(self.trigger)
-            .on_open_change(move |open, _, cx| {
-                let open = *open;
-                let _ = view_for_open.update(cx, |view, cx| {
-                    view.effort_menu_open = open;
-                    cx.notify();
-                });
-            })
             .content(move |_, _, cx| {
                 let theme = cx.theme().clone();
                 let kit = theme.kit();
@@ -1507,7 +2004,7 @@ fn stop_notice_key(reason: kith_protocol::event::StopReason) -> Option<&'static 
 }
 
 fn classifier_badge(tool_ix: usize, allowed: bool, theme: &Theme, kit: KithTokens) -> AnyElement {
-    let color = if allowed { kit.text_faint } else { theme.danger_foreground };
+    let color = if allowed { kit.text_faint } else { theme.danger };
     let label = t(if allowed { "prompt-allowed-classifier" } else { "prompt-denied-classifier" });
     h_flex()
         .id(("tool-classifier", tool_ix))
@@ -1815,7 +2312,6 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             app.update(cx, |view, cx| {
-                view.composer_hovered = true;
                 view.providers = ProviderSettings {
                     default: Some("deepseek/r1".into()),
                     providers: vec![ProviderOption {
@@ -1869,8 +2365,8 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("effort-slider-panel").is_some());
 
-            // Choices: 0=Default, 1=Low, 2=Medium, 3=High
-            window.click(("effort-stop", 3usize), cx);
+            // Choices: 0=Low, 1=Medium (default), 2=High
+            window.click(("effort-stop", 2usize), cx);
             window.render_frame(cx);
             assert_eq!(
                 app.read(cx).owner_config.model.thinking.get("deepseek").and_then(|m| m.get("r1")).copied(),
@@ -2311,6 +2807,278 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("conversation-notice").is_some());
+        });
+    }
+
+    #[test]
+    fn resolve_tray_handles_defaults_selection_and_fallbacks() {
+        use super::{TrayTab, resolve_tray};
+
+        assert!(resolve_tray(false, false, false, None, None).is_none());
+
+        let only_todos = resolve_tray(false, true, false, None, None).unwrap();
+        assert_eq!(only_todos.tab_count, 1);
+        assert_eq!(only_todos.active, TrayTab::Todos);
+        assert!(!only_todos.expanded);
+
+        let only_messages = resolve_tray(true, false, false, None, None).unwrap();
+        assert_eq!(only_messages.tab_count, 1);
+        assert_eq!(only_messages.active, TrayTab::Messages);
+        assert!(only_messages.expanded);
+
+        let multi = resolve_tray(true, true, true, Some(TrayTab::Tasks), Some(true)).unwrap();
+        assert_eq!(multi.tab_count, 3);
+        assert_eq!(multi.active, TrayTab::Tasks);
+        assert!(multi.expanded);
+
+        // Falls back to the first remaining category when the chosen tab empties.
+        let fallback = resolve_tray(false, true, false, Some(TrayTab::Tasks), None).unwrap();
+        assert_eq!(fallback.active, TrayTab::Todos);
+        assert!(!fallback.expanded);
+    }
+
+    #[gpui::test]
+    fn draft_startup_page_switches_project_shows_branch_and_starts_session(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use kith_protocol::files::GitStatus;
+        use kith_protocol::model::Project;
+        use kith_protocol::permission::PermissionMode;
+        use kith_protocol::provider::{ProviderModelInfo, ProviderOption, ProviderSettings};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let project = Project {
+            id: ProjectId::new("proj-git"),
+            root_path: "/repo/kith".into(),
+            name: "kith".into(),
+            sandbox: None,
+            memory_enabled: true,
+            use_global_memory: None,
+            created_at: 0,
+            last_used_at: 0,
+        };
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::ProviderSettings(ProviderSettings {
+                    default: None,
+                    providers: vec![ProviderOption {
+                        plan_account: None,
+                        id: "deepseek".into(),
+                        kind: "deepseek".into(),
+                        base_url: "https://api.deepseek.com/v1".into(),
+                        api_key_env: "DEEPSEEK_API_KEY".into(),
+                        models: vec![ProviderModelInfo {
+                            display_name: Some("R1".into()),
+                            id: "r1".into(),
+                            protocol: Some("chat".into()),
+                            context_window: 128_000,
+                            max_output: 8192,
+                            capabilities: Default::default(),
+                            custom: false,
+                            default_context_window: 128_000,
+                            default_max_output: 8192,
+                            detected_capabilities: Default::default(),
+                        }],
+                        has_key: true,
+                        selected: true,
+                        current_model: "r1".into(),
+                        custom: false,
+                        editable: false,
+                        require_api_key: true,
+                        has_stored_key: true,
+                        key_from_env: false,
+                        supports_discovery: false,
+                    }],
+                }),
+            ))
+            .unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Projects(vec![project.clone()]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![]))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find("draft-landing").is_some());
+            assert!(window.try_find("composer-shell").is_some());
+            assert!(window.try_find("draft-context-bar").is_some());
+            assert!(window.try_find("choose-model").is_some());
+            assert!(window.try_find("draft-git-branch").is_none());
+
+            app.update(cx, |view, cx| {
+                view.set_draft_project(Some(project.clone()), cx);
+                view.set_draft_permission_mode(PermissionMode::Beast, cx);
+                view.draft_model = Some("deepseek/r1".into());
+            });
+            window.render_frame(cx);
+        });
+        assert!(matches!(commands.try_recv(), Ok(UiCmd::ProjectGitStatus(id)) if id == project.id));
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::ProjectGitStatus(
+                    project.id.clone(),
+                    Some(GitStatus { branch: "main".into(), changes: vec![] }),
+                ),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("draft-git-branch").is_some());
+
+            app.update(cx, |view, cx| {
+                view.composer.update(cx, |state, cx| state.set_value("hello kith", window, cx));
+                view.send_message(window, cx);
+            });
+        });
+
+        match commands.try_recv().unwrap() {
+            UiCmd::StartSession { project: chosen, permission_mode, model, text, .. } => {
+                assert_eq!(chosen, Some(project));
+                assert_eq!(permission_mode, PermissionMode::Beast);
+                assert_eq!(model.as_deref(), Some("deepseek/r1"));
+                assert_eq!(text, "hello kith");
+            }
+            other => panic!("expected StartSession, got {other:?}"),
+        }
+
+        // Once the session starts, the draft context bar disappears.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.apply_update(1, UiUpdate::Created(SessionId::new("s-started")), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("draft-landing").is_none());
+            assert!(window.try_find("draft-context-bar").is_none());
+            assert!(window.try_find("composer-shell").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn composer_tray_folds_todos_by_default_and_switches_multi_category_tabs(cx: &mut TestAppContext) {
+        use kith_protocol::command::{QueuedKind, QueuedMessage};
+        use kith_protocol::event::{TodoItem, TodoStatus};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _commands) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-tray");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Tray".into()),
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "running".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: Some("Tray".into()),
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 0,
+            messages: vec![],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.transcript.todos = vec![
+                    TodoItem { id: "1".into(), content: "Done step".into(), status: TodoStatus::Completed },
+                    TodoItem { id: "2".into(), content: "Current step".into(), status: TodoStatus::InProgress },
+                ];
+                cx.notify();
+            });
+            window.render_frame(cx);
+            // Only todos: no tab bar, folded by default.
+            assert!(window.try_find("composer-shell").is_some());
+            assert!(window.try_find("composer-tray-tabs").is_none());
+            assert!(window.try_find("composer-tray-toggle").is_some());
+            assert!(window.try_find("composer-tray-todos").is_none());
+
+            // Clicking the summary row expands the todo list.
+            window.click("composer-tray-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("composer-tray-todos").is_some());
+
+            // Adding a queued message and a running subagent task shows all three tabs.
+            app.update(cx, |view, cx| {
+                view.queued =
+                    vec![QueuedMessage { id: 1, text: "next".into(), kind: QueuedKind::FollowUp, images: vec![] }];
+                view.transcript.tools.push(crate::transcript::ToolLine {
+                    id: ToolCallId::new("task-1"),
+                    name: "task".into(),
+                    detail: "explore".into(),
+                    input: serde_json::json!({"prompt": "Inspect routes"}),
+                    before: None,
+                    new_file: false,
+                    output: None,
+                    expanded: false,
+                    error: false,
+                    classifier: None,
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("composer-tray-tabs").is_some());
+            assert!(window.try_find("composer-tray-tab-messages").is_some());
+            assert!(window.try_find("composer-tray-tab-todos").is_some());
+            assert!(window.try_find("composer-tray-tab-tasks").is_some());
+            assert!(window.try_find("pending-messages").is_some());
+
+            // Switching to tasks shows running task rows, and collapse hides the body.
+            window.click("composer-tray-tab-tasks", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("composer-tray-tasks").is_some());
+            window.click("composer-tray-collapse", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("composer-tray-tasks").is_none());
+
+            // Clicking another tab expands the body again.
+            window.click("composer-tray-tab-todos", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("composer-tray-todos").is_some());
         });
     }
 }

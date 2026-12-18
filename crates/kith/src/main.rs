@@ -955,8 +955,16 @@ async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: 
         std::ffi::OsStr::new("sh"),
         &[std::ffi::OsString::from("-c"), std::ffi::OsString::from("true")],
     );
-    println!("{}", plan.status_line);
-    ExitCode::SUCCESS
+    match plan {
+        Ok(plan) => {
+            println!("{}", plan.status_line);
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("{reason}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 async fn save_sandbox(

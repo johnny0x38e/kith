@@ -1,7 +1,7 @@
 //! Read and write the global and project memory mirrors.
 
 use crate::layout::DataLayout;
-use crate::memory_markdown::{MemorySection, fnv1a_64, parse_memory_markdown};
+use crate::memory_markdown::{fnv1a_64, parse_memory_markdown};
 use crate::owner_memory_repo::OwnerMemoryRepository;
 use crate::{Store, StoreError};
 use kith_protocol::ids::ProjectId;
@@ -37,18 +37,12 @@ pub fn write(
         MemoryScope::Global => "Global",
         MemoryScope::Project => "Project",
     };
-    let mut text =
-        format!("# Kith Memory ({title})\n\n<!-- Managed by Kith. Manual edits are synced to the database. -->\n");
-    for (status, heading) in [(MemoryStatus::Active, "Active"), (MemoryStatus::PendingReview, "Pending Review")] {
-        let matching: Vec<_> = records.iter().filter(|record| record.status == status).collect();
-        if status == MemoryStatus::PendingReview && matching.is_empty() {
-            continue;
-        }
-        text.push_str(&format!("\n## {heading}\n"));
-        for record in matching {
-            let tags = if record.tags.is_empty() { String::new() } else { format!(" tags={}", record.tags.join(",")) };
-            text.push_str(&format!("\n<!-- kith-memory: id={}{tags} -->\n{}\n", record.id, record.content.trim()));
-        }
+    let mut text = format!(
+        "# Kith Memory ({title})\n\n<!-- Managed by Kith. Manual edits are synced to the database. -->\n\n## Active\n"
+    );
+    for record in &records {
+        let tags = if record.tags.is_empty() { String::new() } else { format!(" tags={}", record.tags.join(",")) };
+        text.push_str(&format!("\n<!-- kith-memory: id={}{tags} -->\n{}\n", record.id, record.content.trim()));
     }
     let path = path(layout, project, scope)?;
     layout.write_memory_markdown(&path, &text)?;
@@ -84,10 +78,6 @@ pub fn sync(
     let mut seen = HashSet::new();
     let mut changed = false;
     for entry in parsed {
-        let status = match entry.section {
-            MemorySection::Active => MemoryStatus::Active,
-            MemorySection::PendingReview => MemoryStatus::PendingReview,
-        };
         if let Some(id) = entry.id.as_deref()
             && let Some(previous) = by_id.get(id)
         {
@@ -98,16 +88,6 @@ pub fn sync(
                 repo.update(id, &entry.content, &entry.tags, now)?;
                 changed = true;
             }
-            if previous.status != status {
-                match status {
-                    MemoryStatus::Active => repo.confirm(id, now)?,
-                    MemoryStatus::PendingReview => {
-                        tx.execute("UPDATE memories SET status = 'pending_review', confirmed_at = NULL, updated_at = ?2 WHERE id = ?1 AND status = 'active'", rusqlite::params![id, now])?;
-                    }
-                    MemoryStatus::Archived => unreachable!(),
-                }
-                changed = true;
-            }
         } else {
             let id = format!("mem-md-{now}-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
             repo.insert(&MemoryRecord {
@@ -116,12 +96,11 @@ pub fn sync(
                 project_id: project_for(scope, project).cloned(),
                 content: entry.content,
                 tags: entry.tags,
-                source: if status == MemoryStatus::Active { MemorySource::User } else { MemorySource::Agent },
-                status,
+                source: MemorySource::User,
+                status: MemoryStatus::Active,
                 source_session_id: None,
                 source_entry_id: None,
                 source_note: Some("MEMORY.md".into()),
-                confirmed_at: None,
                 created_at: now,
                 updated_at: now,
             })?;

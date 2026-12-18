@@ -1,4 +1,6 @@
 mod analyze;
+#[cfg(any(windows, test))]
+mod windows;
 
 pub use analyze::{CommandAnalysis, SubCommand, WriteRedirect, analyze_command};
 
@@ -7,44 +9,36 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// Runs a command via `sh -c` on Unix and PowerShell on Windows in the session cwd with a timeout.
+/// Runs a command via `sh -c` on Unix and the detected interpreter on Windows in the session cwd with a timeout.
 ///
 /// `assess` parses the command line with `tree-sitter-bash`, classifies every sub-command and
 /// output redirection, and reports the highest risk across the command.
 /// When the session sandbox is on, the same shell is started by the OS sandbox helper.
 pub struct ShellTool;
 
-fn shell_description() -> &'static str {
+fn shell_description() -> String {
     #[cfg(windows)]
-    {
-        "Run a command in Windows PowerShell (`powershell.exe -NoProfile -NonInteractive -Command`). Use PowerShell syntax. Optional `timeout_ms` (default 120000)."
-    }
+    let description = windows::SHELL.as_ref().map_or(windows::UNAVAILABLE, |shell| shell.kind.description());
     #[cfg(not(windows))]
-    {
-        "Run a command in POSIX sh (`sh -c`). Use POSIX-compatible shell syntax rather than bash-only extensions. Optional `timeout_ms` (default 120000)."
-    }
+    let description = concat!(
+        "Run a command in POSIX sh (`sh -c`). ",
+        "Use POSIX-compatible shell syntax rather than bash-only extensions."
+    );
+    format!(
+        "{description} Prefer read/grep/glob/edit/write for file operations; \
+         use shell for builds, tests, git, or system commands. Optional `timeout_ms` (default 120000)."
+    )
 }
 
+#[cfg(windows)]
+fn shell_argv(command: &str) -> Result<(std::ffi::OsString, Vec<std::ffi::OsString>), ToolError> {
+    let shell = windows::SHELL.as_ref().ok_or_else(|| std::io::Error::other(windows::UNAVAILABLE))?;
+    Ok((shell.program.clone().into_os_string(), shell.kind.args(command)))
+}
+
+#[cfg(not(windows))]
 fn shell_argv(command: &str) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
-    #[cfg(windows)]
-    {
-        (
-            std::ffi::OsString::from("powershell.exe"),
-            ["-NoProfile", "-NonInteractive", "-Command", command].into_iter().map(std::ffi::OsString::from).collect(),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        (std::ffi::OsString::from("sh"), vec![std::ffi::OsString::from("-c"), std::ffi::OsString::from(command)])
-    }
-}
-
-#[cfg(test)]
-fn shell_command(command: &str) -> tokio::process::Command {
-    let (program, args) = shell_argv(command);
-    let mut shell = tokio::process::Command::new(program);
-    shell.args(args);
-    shell
+    ("sh".into(), vec!["-c".into(), command.into()])
 }
 
 pub const MAX_SHELL_OUTPUT_CHARS: usize = 30_000;
@@ -54,7 +48,7 @@ impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "shell".into(),
-            description: shell_description().into(),
+            description: shell_description(),
             input_schema: json!({
                 "type": "object",
                 "properties": {"command": {"type": "string"}, "timeout_ms": {"type": "integer"}},
@@ -78,10 +72,21 @@ impl Tool for ShellTool {
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let cmd = str_field(&input, "command")?;
         let timeout = Duration::from_millis(input.get("timeout_ms").and_then(Value::as_u64).unwrap_or(120_000));
+        #[cfg(windows)]
+        let (program, args) = shell_argv(cmd)?;
+        #[cfg(not(windows))]
         let (program, args) = shell_argv(cmd);
-        let plan = kith_sandbox::plan_shell(&ctx.sandbox, &ctx.project_root, &ctx.cwd, &program, &args);
+        let plan = match kith_sandbox::plan_shell(&ctx.sandbox, &ctx.project_root, &ctx.cwd, &program, &args) {
+            Ok(plan) => plan,
+            Err(reason) => return Ok(ToolOutput::err(reason)),
+        };
         let mut command = tokio::process::Command::new(plan.program);
         command.args(&plan.args);
+        kith_paths::hide_console(command.as_std_mut());
+        #[cfg(windows)]
+        if ctx.sandbox.enabled {
+            command.stdin(std::process::Stdio::null());
+        }
         let mut child = command
             .current_dir(&ctx.cwd)
             .kill_on_drop(true)
@@ -143,11 +148,24 @@ mod tests {
     fn spec_names_shell_and_platform_interpreter() {
         let spec = ShellTool.spec();
         assert_eq!(spec.name, "shell");
-        if cfg!(windows) {
-            assert!(spec.description.contains("powershell.exe"));
-        } else {
+        #[cfg(windows)]
+        match windows::SHELL.as_ref() {
+            Some(shell) => {
+                let (program, args) = shell_argv("echo hi").unwrap();
+                assert_eq!(program, shell.program.as_os_str());
+                assert_eq!(args, shell.kind.args("echo hi"));
+                assert!(spec.description.contains(shell.kind.description()));
+            }
+            None => {
+                assert!(shell_argv("echo hi").is_err());
+                assert!(spec.description.contains(windows::UNAVAILABLE));
+            }
+        }
+        #[cfg(not(windows))]
+        {
             assert!(spec.description.contains("sh -c"));
             assert!(spec.description.contains("POSIX"));
+            assert_eq!(shell_argv("echo hi"), ("sh".into(), vec!["-c".into(), "echo hi".into()]));
         }
     }
 
@@ -174,17 +192,27 @@ mod tests {
         let _ = std::fs::remove_file(spill_path);
     }
 
-    #[test]
-    fn shell_uses_powershell_on_windows_and_sh_elsewhere() {
-        let command = shell_command("echo hi");
-        let program = command.as_std().get_program().to_string_lossy().into_owned();
-        if cfg!(windows) {
-            assert_eq!(program, "powershell.exe");
-            assert!(command.as_std().get_args().any(|arg| arg == "-Command"));
-        } else {
-            assert_eq!(program, "sh");
-            assert!(command.as_std().get_args().any(|arg| arg == "-c"));
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restricted_token_failure_never_executes_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(SessionId::new("t"), dir.path().to_owned(), CancellationToken::new());
+        ctx.sandbox.enabled = true;
+        for helper in [None, Some(dir.path().join("missing-helper.exe"))] {
+            ctx.sandbox.helper = helper;
+            let out = ShellTool.call(json!({"command": "echo unexpected > marker.txt"}), &ctx).await.unwrap();
+            assert!(out.is_error && out.content.contains("command blocked"), "{}", out.content);
+            assert!(!dir.path().join("marker.txt").exists());
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shell_preserves_unicode_and_reports_failure() {
+        let ctx = ToolContext::new(SessionId::new("t"), std::env::temp_dir(), CancellationToken::new());
+        let out = ShellTool.call(json!({"command": "echo '中文 路径'; exit 9"}), &ctx).await.unwrap();
+        assert!(out.is_error);
+        assert!(out.content.contains("中文 路径"));
     }
 
     #[test]

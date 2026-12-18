@@ -609,6 +609,13 @@ impl LiveSession {
             "resolved turn max_tokens"
         );
         agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
+        let sandbox_snapshot = self.sandbox_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        agent.environment_prompt = kith_core::render_environment_block(
+            &state.cwd,
+            state.project_root.as_deref(),
+            state.project_id.is_some(),
+            &sandbox_snapshot,
+        );
         if announce {
             let announced = std::mem::replace(
                 &mut *self.announced_work_mode.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -848,6 +855,17 @@ impl SessionManager {
 
     pub fn home(&self) -> Option<std::path::PathBuf> {
         self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
+    }
+
+    /// Count sessions with an active turn (including those waiting for permission or user input).
+    pub fn running_session_count(&self) -> usize {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|live| live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running)
+            .count()
     }
 
     /// Snapshot of the current provider registry.
@@ -2356,18 +2374,18 @@ impl SessionManager {
         agent_cfg.pricing = kith_core::TokenPricing::for_model(&agent_cfg.model);
         let locale = kith_protocol::locale::content_locale(None, config.locale.as_deref());
         let i18n = kith_i18n::I18n::global();
-        let language = i18n.t(locale, &format!("language-name-{locale}"));
-        let directive =
-            i18n.t_args(locale, "prompt-language", &[("language", kith_i18n::FluentValue::from(language.as_str()))]);
-        if agent_cfg.system_prompt.is_empty() {
-            agent_cfg.system_prompt = directive;
+        let default_prompt = AgentConfig::default().system_prompt;
+        if agent_cfg.system_prompt.is_empty() || agent_cfg.system_prompt == default_prompt {
+            agent_cfg.system_prompt = i18n.system_prompt(locale, &config.persona.system_prompt);
         } else {
+            let language = i18n.t(locale, &format!("language-name-{locale}"));
+            let directive = i18n.t_args(
+                locale,
+                "prompt-language",
+                &[("language", kith_i18n::FluentValue::from(language.as_str()))],
+            );
             agent_cfg.system_prompt = format!("{}\n\n{directive}", agent_cfg.system_prompt);
-        }
-        if !config.persona.system_prompt.is_empty() {
-            if agent_cfg.system_prompt.is_empty() {
-                agent_cfg.system_prompt = config.persona.system_prompt.clone();
-            } else {
+            if !config.persona.system_prompt.is_empty() {
                 agent_cfg.system_prompt = format!("{}\n\n{}", agent_cfg.system_prompt, config.persona.system_prompt);
             }
         }
@@ -2382,16 +2400,16 @@ impl SessionManager {
             self.resolve_compaction_model(config, Arc::clone(&provider), &agent_cfg.model);
 
         let store_arc = Arc::new(self.inner.store.clone());
-        let mem_ctx = memory_layers.any().then(|| MemoryContext {
-            project: meta.project_id.clone(),
-            auto_adopt: config.memory.auto_adopt,
-            layers: memory_layers,
-        });
+        let mem_ctx =
+            memory_layers.any().then(|| MemoryContext { project: meta.project_id.clone(), layers: memory_layers });
         let mut tools = self.inner.config.tools.clone();
-        let web_policy =
-            kith_tools::builtin::WebFetchPolicy::with_allowed_domains(config.web_fetch.allowed_domains.clone());
+        let web_policy = if config.web_fetch.allowlist_enabled {
+            kith_tools::builtin::WebFetchPolicy::with_allowlist(config.web_fetch.allowed_domains.clone())
+        } else {
+            kith_tools::builtin::WebFetchPolicy::default()
+        };
         if tools.get("web_fetch").is_some() {
-            if !config.web_fetch.allowed_domains.is_empty() {
+            if config.web_fetch.allowlist_enabled {
                 tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(web_policy.clone())));
             }
             if let Some(key) = self.tavily_api_key() {

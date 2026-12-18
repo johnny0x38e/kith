@@ -23,8 +23,12 @@ impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "edit".into(),
-            description:
-                "Replace `old_string` with `new_string` in a file; must match exactly once unless `replace_all`.".into(),
+            description: concat!(
+                "Replace `old_string` with `new_string` in a file. ",
+                "Read the file first; `old_string` must match exact text including indentation ",
+                "and match once unless `replace_all` is true."
+            )
+            .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

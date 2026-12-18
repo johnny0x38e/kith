@@ -14,8 +14,6 @@ default = { provider = "provider", model = "model" }
 compaction_model = { provider = "provider", model = "summary" }
 [limits]
 max_steps = 42
-[memory]
-auto_adopt = true
 [permissions]
 mode = "auto"
 "#;
@@ -25,7 +23,6 @@ mode = "auto"
     assert_eq!(config.limits.max_steps, Some(42));
     assert!(config.memory.global);
     assert_eq!(config.color_mode, kith_protocol::owner::ColorMode::System);
-    assert!(config.memory.auto_adopt);
     assert_eq!(config.permissions.mode, PermissionMode::Auto);
     let rendered = toml::to_string_pretty(&config).unwrap();
     assert_eq!(toml::from_str::<OwnerConfig>(&rendered).unwrap(), config);

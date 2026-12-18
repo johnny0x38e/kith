@@ -13,6 +13,7 @@ const MAX_UNTRACKED_DIFF_BYTES: u64 = 512 * 1024;
 async fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let mut command = Command::new("git");
+    kith_paths::hide_console(command.as_std_mut());
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);

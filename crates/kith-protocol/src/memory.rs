@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryStatus {
-    /// Proposed, not yet confirmed. Never returned by retrieval.
-    PendingReview,
     Active,
     Archived,
 }
@@ -74,7 +72,6 @@ pub struct MemoryRecord {
     pub source_session_id: Option<SessionId>,
     pub source_entry_id: Option<String>,
     pub source_note: Option<String>,
-    pub confirmed_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }

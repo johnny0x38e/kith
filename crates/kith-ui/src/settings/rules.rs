@@ -250,14 +250,7 @@ impl AppView {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, window, cx)))
                 .into_any_element()
         });
-        let mut rows = vec![
-            div()
-                .py(px(tokens::SPACE_2))
-                .text_ui_small()
-                .text_color(theme.muted_foreground)
-                .child(t("settings-rule-hint"))
-                .into_any_element(),
-        ];
+        let mut rows = Vec::new();
         if let Some(editor) = editing {
             rows.push(self.rule_form(editor, theme, kit, cx));
         } else if self.rules.is_empty() {
@@ -298,7 +291,15 @@ impl AppView {
                 );
             rows.push(settings_row(theme, title, Some(detail.into()), controls.into_any_element()));
         }
-        settings_card_with_header(theme, kit, t("settings-rules"), add, rows)
+        let header_title = h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-rules")).child(
+            h_flex()
+                .id("setting-rules-help")
+                .p(px(tokens::SPACE_1))
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
+                .tooltip(|window, cx| Tooltip::new(t("settings-rule-hint")).build(window, cx)),
+        );
+        settings_card_with_header(theme, kit, header_title, add, rows)
     }
 }
 

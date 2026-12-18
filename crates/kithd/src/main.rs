@@ -63,6 +63,7 @@ fn source_web_dir() -> Option<PathBuf> {
 
 #[derive(Default)]
 struct CliOverrides {
+    version: bool,
     home: Option<PathBuf>,
     data_home: Option<PathBuf>,
     listen: Option<String>,
@@ -79,6 +80,9 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Cli
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--version" | "-V" => {
+                out.version = true;
+            }
             "--home" => {
                 let val = iter.next().ok_or_else(|| anyhow::anyhow!("--home requires a directory path"))?;
                 out.home = Some(PathBuf::from(val));
@@ -147,6 +151,10 @@ async fn main() -> anyhow::Result<()> {
         return kithd::plugins::run_mcp_http_bridge().await;
     }
     let cli = parse_cli_args(std::env::args())?;
+    if cli.version {
+        println!("kithd {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let home = kith_paths::init(cli.home, cli.data_home).home.clone();
     if let Err(err) = kithd::logging::init(&home) {
         let _ = tracing_subscriber::fmt()
@@ -357,6 +365,8 @@ mod tests {
         assert_eq!(parsed.tls_key, Some(PathBuf::from("/tmp/key.pem")));
         assert_eq!(parsed.allowed_hosts, vec!["kith.example.com", "dev.example.com"]);
 
+        assert!(parse_cli_args(["kithd".into(), "--version".into()]).unwrap().version);
+        assert!(parse_cli_args(["kithd".into(), "-V".into()]).unwrap().version);
         assert!(parse_cli_args(["kithd".into(), "--bogus".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--home".into()]).is_err());
         assert!(parse_cli_args(["kithd".into(), "--web-dir".into()]).is_err());

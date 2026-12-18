@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use kith_core::provider::{FakeOutcome, FakeProvider};
-use kith_protocol::permission::{PermissionReply, Risk};
+use kith_protocol::permission::{PermissionMode, PermissionReply, Risk};
 use kith_store::layout::DataLayout;
 use kith_store::owner_audit_repo::OwnerAuditRepository;
 use kithd::open_and_reconcile_store;
@@ -44,15 +44,25 @@ async fn reads_outside_the_git_root_require_approval_but_project_files_do_not() 
         FakeOutcome::tool("read-2", "read", json!({"path": outside.display().to_string()})),
         FakeOutcome::text("outside done"),
     ]));
-    let store = open_and_reconcile_store(temp.path()).unwrap();
+    // Neither file should trigger the separate protection for Kith's private home.
+    let home = tempfile::tempdir().unwrap();
+    let store = open_and_reconcile_store(home.path()).unwrap();
     let mut config = SessionManagerConfig::new(provider);
     config.default_cwd = nested.clone();
-    config.data_layout = Some(DataLayout::new(temp.path()));
+    config.data_layout = Some(DataLayout::new(home.path()));
     let manager = SessionManager::new(store.clone(), config);
-    let session =
-        manager.create_session(CreateSessionParams { cwd: Some(nested), ..Default::default() }).await.unwrap();
+    let session = manager
+        .create_session(CreateSessionParams {
+            cwd: Some(nested),
+            permission_mode: Some(PermissionMode::Ask),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     manager.send_message(&session.id, "read inside".into()).await.unwrap();
-    manager.wait_idle(&session.id).await;
+    tokio::time::timeout(Duration::from_secs(10), manager.wait_idle(&session.id))
+        .await
+        .expect("project read did not finish without approval");
     assert!(manager.snapshot(&session.id).await.unwrap().pending_permissions.is_empty());
     let sid = session.id.clone();
     let calls = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
@@ -62,14 +72,20 @@ async fn reads_outside_the_git_root_require_approval_but_project_files_do_not() 
     );
 
     manager.send_message(&session.id, "read outside".into()).await.unwrap();
-    let request = loop {
-        let snapshot = manager.snapshot(&session.id).await.unwrap();
-        if let Some(request) = snapshot.pending_permissions.first() {
-            break request.clone();
+    let request = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = manager.snapshot(&session.id).await.unwrap();
+            if let Some(request) = snapshot.pending_permissions.first() {
+                break request.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    })
+    .await
+    .expect("outside read did not request approval");
     assert_eq!(request.risk, Risk::Exec);
     manager.resolve_permission(&session.id, &request.id, PermissionReply::Deny { reason: None }).await.unwrap();
-    manager.wait_idle(&session.id).await;
+    tokio::time::timeout(Duration::from_secs(10), manager.wait_idle(&session.id))
+        .await
+        .expect("outside read did not finish after denial");
 }

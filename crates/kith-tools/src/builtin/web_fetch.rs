@@ -28,9 +28,11 @@ const MAX_REDIRECTS: usize = 5;
 /// SSRF and domain allowlist policy enforced by [`WebFetchTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebFetchPolicy {
+    /// Enforce `allowed_domains` even when the list is empty (blocks all hosts).
+    pub enforce_allowlist: bool,
     /// Optional domain allowlist (exact host like `docs.rs` or wildcard subdomain `*.rust-lang.org`).
-    /// When empty, any public host is allowed while loopback, private, link-local, and cloud
-    /// metadata addresses remain blocked.
+    /// When `enforce_allowlist` is false and this list is empty, any public host is allowed while
+    /// loopback, private, link-local, and cloud metadata addresses remain blocked.
     pub allowed_domains: Vec<String>,
     pub(crate) block_private_ips: bool,
     #[cfg(test)]
@@ -40,6 +42,7 @@ pub struct WebFetchPolicy {
 impl Default for WebFetchPolicy {
     fn default() -> Self {
         Self {
+            enforce_allowlist: false,
             allowed_domains: Vec::new(),
             block_private_ips: true,
             #[cfg(test)]
@@ -50,7 +53,13 @@ impl Default for WebFetchPolicy {
 
 impl WebFetchPolicy {
     pub fn with_allowed_domains(allowed_domains: Vec<String>) -> Self {
-        Self { allowed_domains, ..Self::default() }
+        let enforce_allowlist = !allowed_domains.is_empty();
+        Self { enforce_allowlist, allowed_domains, ..Self::default() }
+    }
+
+    /// Enforce an explicit domain allowlist (an empty list denies every host).
+    pub fn with_allowlist(allowed_domains: Vec<String>) -> Self {
+        Self { enforce_allowlist: true, allowed_domains, ..Self::default() }
     }
 }
 
@@ -252,7 +261,9 @@ fn is_allowed_test_endpoint(ip: IpAddr, port: Option<u16>, policy: &WebFetchPoli
 
 pub(crate) fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<(), ToolError> {
     let host_str = url.host_str().ok_or_else(|| ToolError::InvalidInput("url is missing a host".into()))?;
-    if !policy.allowed_domains.is_empty() && !host_matches_allowlist(host_str, &policy.allowed_domains) {
+    if (policy.enforce_allowlist || !policy.allowed_domains.is_empty())
+        && !host_matches_allowlist(host_str, &policy.allowed_domains)
+    {
         return Err(ToolError::InvalidInput(format!("host `{host_str}` is not in the web_fetch domain allowlist")));
     }
     if !policy.block_private_ips {
@@ -926,6 +937,7 @@ mod tests {
         let mut records = HashMap::new();
         records.insert("allowed.example.com".into(), vec![redirect_addr]);
         let policy = WebFetchPolicy {
+            enforce_allowlist: true,
             allowed_domains: vec!["allowed.example.com".into()],
             block_private_ips: true,
             allowed_test_loopback_port: Some(redirect_addr.port()),
@@ -955,6 +967,7 @@ mod tests {
         let mut records = HashMap::new();
         records.insert("docs.example.com".into(), vec![hop_addr]);
         let policy = WebFetchPolicy {
+            enforce_allowlist: true,
             allowed_domains: vec!["*.example.com".into()],
             block_private_ips: true,
             allowed_test_loopback_port: Some(hop_addr.port()),
@@ -977,6 +990,9 @@ mod tests {
         assert!(host_matches_allowlist("a.b.rust-lang.org", &allowlist));
         assert!(!host_matches_allowlist("rust-lang.org", &allowlist));
         assert!(!host_matches_allowlist("evilrust-lang.org", &allowlist));
+        let empty_enforced = WebFetchPolicy::with_allowlist(Vec::new());
+        let url = Url::parse("https://docs.rs/").unwrap();
+        assert!(validate_url_policy(&url, &empty_enforced).is_err());
         assert!(!host_matches_allowlist("sub.docs.rs", &allowlist));
         assert!(!host_matches_allowlist("example.com", &allowlist));
 

@@ -20,7 +20,7 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 | `kith-tools`      | `Tool` trait、`ToolRegistry`、内置工具 read / write / edit / glob / grep / shell / web_fetch / web_search / todo / ask_user 等                                              |
 | `kith-plugin-api` | 插件契约：manifest、`Plugin`、`Hook`、`MemoryProvider`、`HostApi`                                                                                                           |
 | `kith-core`       | `Agent` 主循环、`Provider` trait + OpenAI-compatible / OpenAI Responses / DeepSeek / Anthropic / 聚合 provider / `FakeProvider`、重试和预算、权限引擎、压缩、subagent、审计 |
-| `kith-paths`      | 用户目录、平台应用数据目录、凭据与运行文件路径，只依赖标准库                                                                                                                |
+| `kith-paths`      | 用户目录、平台应用数据目录、凭据与运行文件路径、不弹控制台窗口地启动子进程，只依赖标准库                                                                                    |
 | `kith-store`      | SQLite 迁移、单用户仓库层、项目和记忆文件布局                                                                                                                               |
 | `kith-i18n`       | Fluent 资源（en + zh-CN）、locale 解析与回退、系统提示词本地化。wasm 可编                                                                                                   |
 | `kith-client`     | 前端共用的 `Transport` trait 和 `Endpoint`。wasm 可编                                                                                                                       |
@@ -63,6 +63,8 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 - **安全性与错误处理**：除 `kith-sandbox` 外禁止 `unsafe`（工作区 `unsafe_code = "forbid"`，`kith-sandbox` 在自己的 `Cargo.toml` 里放开）；生产代码禁止 `unwrap()` / `expect()`（`clippy::unwrap_used`、`clippy::expect_used` 均为 `deny`，单元测试由 `clippy.toml` 放行，集成测试 `tests/*.rs` 辅助函数按需在文件顶加 `#![allow(clippy::unwrap_used, clippy::expect_used)]`）。
 - **格式与语言**：Rust 按 `rustfmt.toml`（行宽 120）格式化，非 Rust 文件按 `.oxfmtrc.json` 用 `oxfmt` 格式化；代码注释用英文；文档用中文，标识符和 crate 名保持英文。
 - **预发布数据**：alpha 与 beta（例如 `v0.1.0-alpha.1`、`v0.1.0-beta.2`）不为配置、数据库或其他落盘数据做迁移或向后兼容。代码保持干净：原地改 `crates/kith-store/migrations/0001_init.sql` 和配置形状，不加兼容层，也不回退读取旧字段。首个正式发布版（非 alpha/beta）之前可原地改，发布后只追加迁移。K-166 的启动检查保留：数据库和当前 schema 不一致时 kithd 拒绝启动。
+
+需要保留本机开发库时，使用[开发库迁移工具](scripts/dev/README.md)。预发布期间新增的开发库转换步骤只放在 `scripts/dev/migrations/`，不接入应用启动或安装流程。
 
 #### 界面圆角
 

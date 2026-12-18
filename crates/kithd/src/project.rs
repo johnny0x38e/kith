@@ -12,11 +12,11 @@ pub fn project_root(cwd: &Path) -> io::Result<PathBuf> {
     if !cwd.ancestors().any(|dir| dir.join(".git").exists()) {
         return Ok(cwd);
     }
-    let probe = Command::new("git").arg("-C").arg(&cwd).args(["rev-parse", "--is-inside-work-tree"]).output()?;
+    let probe = git(&cwd, &["rev-parse", "--is-inside-work-tree"])?;
     if !probe.status.success() || probe.stdout.trim_ascii() != b"true" {
         return Ok(cwd);
     }
-    let worktrees = Command::new("git").arg("-C").arg(&cwd).args(["worktree", "list", "--porcelain", "-z"]).output()?;
+    let worktrees = git(&cwd, &["worktree", "list", "--porcelain", "-z"])?;
     if !worktrees.status.success() {
         return Err(io::Error::other("failed to list Git worktrees"));
     }
@@ -28,6 +28,13 @@ pub fn project_root(cwd: &Path) -> io::Result<PathBuf> {
         .and_then(|path| std::str::from_utf8(path).ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Git returned an invalid worktree path"))?;
     Path::new(root).canonicalize()
+}
+
+fn git(cwd: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(cwd).args(args);
+    kith_paths::hide_console(&mut command);
+    command.output()
 }
 
 #[cfg(test)]

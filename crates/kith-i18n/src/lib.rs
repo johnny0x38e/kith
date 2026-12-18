@@ -93,7 +93,7 @@ impl I18n {
         self.lookup(locale, key, None).map_or_else(|| key.to_string(), |t| t.text)
     }
 
-    /// Translate with variables: `i18n.t_args("zh-CN", "memory-pending", &[("n", 3.into())])`.
+    /// Translate with variables: `i18n.t_args("zh-CN", "items-count", &[("n", 3.into())])`.
     pub fn t_args(&self, locale: &str, key: &str, args: &[(&str, FluentValue<'_>)]) -> String {
         let mut fa = FluentArgs::new();
         for (k, v) in args {

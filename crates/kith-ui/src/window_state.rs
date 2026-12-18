@@ -1,8 +1,9 @@
-//! Desktop-only window geometry persistence.
+//! Desktop-only window geometry and panel layout persistence.
 //!
-//! The last normal window bounds and window mode are kept in
+//! The last window bounds, window mode, and sidebar/drawer state are kept in
 //! `<KITH_DATA_HOME>/state/desktop/window.json`. Saved bounds are clamped to the current
-//! display's visible area and the minimum window size before opening.
+//! display's visible area and the minimum window size before opening, and panel widths are
+//! clamped to their allowed ranges.
 
 use super::app::AppView;
 use super::live::kith_home;
@@ -18,6 +19,45 @@ use std::{
 
 const FILE: &str = kith_paths::WINDOW;
 const SAVE_DELAY: Duration = Duration::from_millis(250);
+
+fn default_sidebar_open() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct PanelState {
+    #[serde(default = "default_sidebar_open")]
+    pub(super) sidebar_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sidebar_width: Option<f32>,
+    #[serde(default)]
+    pub(super) drawer_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) drawer_width: Option<f32>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        Self { sidebar_open: true, sidebar_width: None, drawer_open: false, drawer_width: None }
+    }
+}
+
+impl PanelState {
+    fn clamped(self) -> Self {
+        Self {
+            sidebar_open: self.sidebar_open,
+            sidebar_width: self
+                .sidebar_width
+                .filter(|w| w.is_finite())
+                .map(|w| w.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH)),
+            drawer_open: self.drawer_open,
+            drawer_width: self
+                .drawer_width
+                .filter(|w| w.is_finite())
+                .map(|w| w.clamp(tokens::DRAWER_MIN_WIDTH, tokens::DRAWER_MAX_WIDTH)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +76,14 @@ struct SavedWindowBounds {
     height: f32,
     #[serde(default)]
     mode: SavedMode,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct SavedWindowState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounds: Option<SavedWindowBounds>,
+    #[serde(default)]
+    panels: PanelState,
 }
 
 impl SavedWindowBounds {
@@ -117,19 +165,38 @@ fn restored_bounds(
     })
 }
 
-fn load_from(path: &Path) -> Option<SavedWindowBounds> {
+fn load_state_from(path: &Path) -> Option<SavedWindowState> {
     let bytes = std::fs::read(path).ok()?;
-    let saved: SavedWindowBounds = serde_json::from_slice(&bytes).ok()?;
-    saved.is_valid().then_some(saved)
+    serde_json::from_slice(&bytes).ok()
 }
 
-fn save_to(path: &Path, bounds: &SavedWindowBounds) -> std::io::Result<()> {
+fn load_from(path: &Path) -> Option<SavedWindowBounds> {
+    load_state_from(path)?.bounds.filter(SavedWindowBounds::is_valid)
+}
+
+fn load_panels_from(path: &Path) -> PanelState {
+    load_state_from(path).map(|state| state.panels.clamped()).unwrap_or_default()
+}
+
+fn write_state_to(path: &Path, state: &SavedWindowState) -> std::io::Result<()> {
     let parent = path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, bounds)?;
+    serde_json::to_writer(&mut file, state)?;
     file.persist(path)?;
     Ok(())
+}
+
+fn save_to(path: &Path, bounds: &SavedWindowBounds) -> std::io::Result<()> {
+    let mut state = load_state_from(path).unwrap_or_default();
+    state.bounds = Some(bounds.clone());
+    write_state_to(path, &state)
+}
+
+fn save_panels_to(path: &Path, panels: PanelState) -> std::io::Result<()> {
+    let mut state = load_state_from(path).unwrap_or_default();
+    state.panels = panels.clamped();
+    write_state_to(path, &state)
 }
 
 pub(super) fn initial_bounds(cx: &App) -> WindowBounds {
@@ -140,6 +207,28 @@ pub(super) fn initial_bounds(cx: &App) -> WindowBounds {
         .unwrap_or_else(|| {
             WindowBounds::centered(None, size(px(tokens::WINDOW_DEFAULT_WIDTH), px(tokens::WINDOW_DEFAULT_HEIGHT)), cx)
         })
+}
+
+pub(super) fn initial_panels() -> PanelState {
+    #[cfg(test)]
+    {
+        PanelState::default()
+    }
+    #[cfg(not(test))]
+    {
+        load_panels_from(&kith_paths::data(&kith_home()).join(FILE))
+    }
+}
+
+pub(super) fn save_panels(panels: PanelState) {
+    #[cfg(test)]
+    {
+        let _ = panels;
+    }
+    #[cfg(not(test))]
+    {
+        let _ = save_panels_to(&kith_paths::data(&kith_home()).join(FILE), panels);
+    }
 }
 
 #[derive(Default)]
@@ -231,16 +320,41 @@ mod tests {
     }
 
     #[test]
-    fn file_round_trip_and_corrupt_or_invalid_data_are_ignored() {
+    fn file_round_trip_preserves_bounds_and_panels_and_clamps_widths() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         assert!(load_from(&path).is_none());
+        assert_eq!(load_panels_from(&path), PanelState::default());
+
         let saved = SavedWindowBounds { x: 120., y: 80., width: 1280., height: 800., mode: SavedMode::Windowed };
         save_to(&path, &saved).unwrap();
         assert_eq!(load_from(&path), Some(saved.clone()));
+
+        let panels =
+            PanelState { sidebar_open: false, sidebar_width: Some(999.), drawer_open: true, drawer_width: Some(10.) };
+        save_panels_to(&path, panels).unwrap();
+        assert_eq!(load_from(&path), Some(saved.clone()));
+        assert_eq!(
+            load_panels_from(&path),
+            PanelState {
+                sidebar_open: false,
+                sidebar_width: Some(tokens::SIDEBAR_MAX_WIDTH),
+                drawer_open: true,
+                drawer_width: Some(tokens::DRAWER_MIN_WIDTH),
+            }
+        );
+
+        let moved = SavedWindowBounds { x: 200., ..saved.clone() };
+        save_to(&path, &moved).unwrap();
+        assert_eq!(load_from(&path), Some(moved));
+        assert!(!load_panels_from(&path).sidebar_open);
+        assert!(load_panels_from(&path).drawer_open);
+
         std::fs::write(&path, "{not json").unwrap();
         assert!(load_from(&path).is_none());
-        let invalid = SavedWindowBounds { width: 0., ..saved };
+        assert_eq!(load_panels_from(&path), PanelState::default());
+        let invalid =
+            SavedWindowState { bounds: Some(SavedWindowBounds { width: 0., ..saved }), panels: PanelState::default() };
         std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(load_from(&path).is_none());
     }

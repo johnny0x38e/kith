@@ -209,7 +209,7 @@ components:
         card-radius: "{rounded.card}"
         card-padding-x: 20px
         modal-width: 1000px
-        modal-max-height: 680px
+        modal-max-height: 760px
         modal-margin: 32px
         modal-radius: "{rounded.modal}"
     server-indicator:
@@ -324,6 +324,7 @@ Kith 不使用 OpenCode 为运行模式着色的那组 token（键名以模式�
 - 中文字体回退：用系统字体，不内置。macOS 用 PingFang SC，Windows 用 Microsoft YaHei（微软雅黑），Linux 用 Noto Sans CJK SC；都没有时退回系统默认的无衬线中文字体。
 - 内置方式：桌面端把字体文件编进二进制并在启动时注册；Web 端随 WASM 一起提供字体文件。字体文件放在 `crates/kith-ui/assets/fonts/`，桌面端和 Web 端共用同一份注册逻辑（`kith_ui::theme::init`）。Web 端另带 Noto Sans SC 子集和 IBM Plex Sans 作为 CJK 回退。
 - GPUI 不支持 CSS 的字距（letter-spacing），`-0.04px` 暂不实现；字号和字重按上表。
+- 会随数字变化的读数和计时（如输入框上方的运行秒数）用等宽数字（`tnum`）并按最宽位数补零，避免浮层宽度每秒跟着数字变化。
 
 gpui-kit 0.13.0 默认字号为 16、等宽 13（`KIT:crates/component/src/theme/mod.rs`），比 OpenCode 的 13 / 14 大，需要在主题里改掉。
 
@@ -341,7 +342,7 @@ OpenCode：
 
 Kith 各栏的工具行高 46，控件高 30，上下各留 8。顶部不画横向分隔线。
 
-- Windows 和 Linux 在工具行上方加一条高 36 的窗口栏，背景跟随侧栏。左边依次放左侧栏开关、文件、编辑、视图、帮助，中间放全圆角命令搜索触发条，窗口按钮跟随系统布局。侧栏顶部 46 高工具行直接放工作模式切换，左侧栏展开时主工作区左上角用 `WORKSPACE_RADIUS`。
+- Windows 和 Linux 在工具行上方加一条高 36 的窗口栏，背景跟随侧栏。左边依次放左侧栏开关、文件、编辑、视图、帮助，中间放全圆角命令搜索触发条，窗口按钮跟随系统布局。侧栏顶部 46 高工具行直接放工作模式切换，左侧栏展开时主工作区左上角用 `WORKSPACE_RADIUS`，侧栏与主工作区之间不画静止竖线（悬停或拖动边界时显示拖动手柄胶囊）。
 - macOS 窗口模式下，红绿灯距左边框 14，最左侧工具区留出 81。全屏时收回这段留白。
 - Web 只显示分栏工具行。
 
@@ -401,9 +402,15 @@ OpenCode：
 
 - 去掉输入框顶部的推理强度按钮行和内联模型列表。
 - 单行时，输入区放在附件按钮和模型按钮之间。多行或空间不足时，输入区独占一行，工具栏放在下方。
-- 模型按钮打开可搜索的对话框或弹层，按提供方分组；推理强度按钮打开菜单。
-- 「回到最新」与运行状态共用输入框上方的居中浮层。浮层在按钮上方留白 12px，下方留白 8px，不改变输入框位置。会话正文末尾留 60px。
-- 输入框圆角 20，填充用 composer_fill，描边 border-base，聚焦时 border-focus，保留轻阴影。
+- 模型按钮打开可搜索的对话框或弹层，按提供方分组；推理强度按钮常驻显示当前生效档位（未手动设置时解析为该模型的具体默认档位，而非抽象的「默认」），点击打开滑块弹层。
+- 「回到最新」与运行状态共用输入框上方的居中浮层，形状为全圆角胶囊（见 [Shapes](#shapes)）。浮层在按钮上方留白 12px，下方留白 8px，不改变输入框位置。会话正文末尾留 60px。
+- 输入框圆角 20，填充用 `composer_fill`，描边 `border-base`，聚焦时 `border-focus`，保留轻阴影。
+- **输入框外托盘**：当输入框上方有内容（待处理消息、运行中任务或待办）或下方有会话上下文栏（未开始的草稿会话）时，用 `layer-01` 外框与 `border-muted` 描边包住输入框及对应托盘区域，外框内缩 4px、外圆角 24px（`COMPOSER_SHELL_RADIUS`），内层输入框保持 20px 圆角；上下都无内容时不画外框。
+- **启动与新建草稿页**：未选中已有会话时，主区把欢迎语与输入框（含底栏）整体垂直居中，列宽与标准对话模式一致。底栏放「项目切换」（含「Kith 空间」默认项（使用 `House` 图标）和添加项目入口；按钮和下拉项悬停时通过 tooltip 显示对应工作目录）和「分支」（选中 Git 项目时只读显示当前分支，预留后续分支切换与创建；在 Kith 空间或非 Git 目录时隐藏）。服务器切换继续留在侧栏底部。发出首条消息时按所选项目、工作模式、权限模式和模型创建会话，底栏隐藏，输入框落回对话底部。
+- **上方托盘（消息 / 待办 / 任务）**：
+    - 三类都为空时不显示。
+    - 只有一类有内容时不显示标签栏；仅「待办」有内容时默认折叠成单行进度（如 `待办 1/4` 与当前进行中项），点击展开，展开后最多显示 5 行，超出后内部滚动。
+    - 多类同时有内容时，顶部固定小标签栏（`消息 N`、`待办 已完成/总数`、`任务 N`），右侧放折叠/展开按钮；用户切换标签后保持选择，新内容只更新数字不抢焦点；点击标签时若列表已折叠则展开。列表行间用 `border-muted` 细线分隔，最多显示约 5 行高度，超出后在区域内滚动。
 
 ### 主标签栏与右侧面板
 
@@ -421,7 +428,7 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签分组见 [设置页](architecture.md#143-桌面和-web-的界面k-170k-205)。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 680，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题只显示文字，与组名左对齐。导航列表顶部留 16px。导航列表与右侧内容区在滚动时显示滚动条。
+Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签分组见 [设置页](architecture.md#143-桌面和-web-的界面k-170k-205)。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 760，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题只显示文字，与组名左对齐。导航列表顶部留 16px。导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 
@@ -456,15 +463,16 @@ gpui-kit 的阴影是布尔开关（`shadow`），无法直接表达 0.5px 描�
 
 Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](../crates/kith-ui/src/theme/tokens.rs) 中的常量，控件在悬停、按下和选中时保持相同轮廓。
 
-| 圆角   | 常量                                                                                      | 用途                                                                       |
-| ------ | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 4px    | `BADGE_RADIUS`                                                                            | 状态标签、快捷键                                                           |
-| 6px    | `LIST_ITEM_RADIUS`                                                                        | 文件树、变更列表、工具调用行                                               |
-| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                                         | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航                         |
-| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`、`WINDOW_RADIUS`、`WORKSPACE_RADIUS` | 卡片、代码块、模型搜索和推理强度浮层、Linux 客户端窗口外框、主工作区左上角 |
-| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                          | 设置弹窗、多行输入区、用户消息气泡                                         |
-| 20px   | `COMPOSER_RADIUS`                                                                         | 主会话输入框                                                               |
-| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                                                        | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条       |
+| 圆角   | 常量                                                                                      | 用途                                                                                                     |
+| ------ | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 4px    | `BADGE_RADIUS`                                                                            | 状态标签、快捷键                                                                                         |
+| 6px    | `LIST_ITEM_RADIUS`                                                                        | 文件树、变更列表、工具调用行                                                                             |
+| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                                         | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航                                                       |
+| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`、`WINDOW_RADIUS`、`WORKSPACE_RADIUS` | 卡片、代码块、模型搜索和推理强度浮层、Linux 客户端窗口外框、主工作区左上角                               |
+| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                          | 设置弹窗、多行输入区、用户消息气泡                                                                       |
+| 20px   | `COMPOSER_RADIUS`                                                                         | 主会话输入框                                                                                             |
+| 24px   | `COMPOSER_SHELL_RADIUS`                                                                   | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）                                        |
+| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                                                        | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条、输入框上方的状态与「回到最新」浮层 |
 
 紧密嵌套时，内层圆角取外层圆角减去内缩距离。分段控件外圆角为 8px，内缩 2px，选中项圆角为 6px。
 
@@ -501,7 +509,7 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 | 审批 / 提问卡片       | 内联审批、提问（`approval.rs`、`question.rs`）        | `Button`、自定义卡片                                              | 卡片底色 layer-01 + border-muted                                       |
 | 输入框                | 输入框（`chat.rs`）                                   | `input::{Input, Textarea}`                                        | 圆角 20、composer_fill                                                 |
 | 模型按钮 + 对话框     | 模型选择                                              | `Button`（ghost）+ `dialog::Dialog` 或 `combobox::Combobox`       | 提供方 faint / 模型 muted 的双色标签需自绘文字                         |
-| 推理强度按钮 + 菜单   | 推理强度选择                                          | `Button`（ghost）+ `menu::PopupMenu`                              | 「Default」隐藏文字但占位                                              |
+| 推理强度按钮 + 菜单   | 推理强度选择                                          | `Button`（ghost）+ `popover::Popover` + `slider::Slider`          | 常驻显示当前生效的具体档位                                             |
 | 右侧面板              | 会话面板（`drawer.rs`）                               | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
 | 设置外壳              | 设置（`settings.rs`）                                 | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
 | 命令面板              | 搜索（`palette.rs`）                                  | `command::Command`                                                | 无                                                                     |
@@ -519,31 +527,33 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 
 1. 新建 `crates/kith-ui/assets/theme/kith.json`，包含浅色、深色两个主题（`Kith Light` / `Kith Dark`），通过 `ThemeRegistry::load_themes_from_str` 加载。`kith_ui::theme::init` 在 `gpui_kit::init` 之后调用。字段映射如下：
 
-| gpui-kit 键                           | Kith token                                   |
-| ------------------------------------- | -------------------------------------------- |
-| background                            | bg-base                                      |
-| foreground                            | text-base                                    |
-| muted.background                      | layer-01                                     |
-| muted.foreground                      | text-muted                                   |
-| border                                | border-base                                  |
-| input.border                          | border-base                                  |
-| ring                                  | border-focus                                 |
-| primary.background                    | bg-accent                                    |
-| primary.foreground                    | text-contrast                                |
-| secondary.background                  | layer-02                                     |
-| accent.background                     | overlay-hover                                |
-| sidebar.background                    | bg-deep                                      |
-| sidebar.foreground                    | text-base                                    |
-| sidebar.border                        | border-base                                  |
-| sidebar.accent.background             | overlay-hover（深色当前行为 alpha-light-10） |
-| popover.background                    | layer-01（浮层）                             |
-| title_bar.background                  | bg-deep                                      |
-| list.hover.background                 | overlay-hover                                |
-| list.active.background                | overlay-pressed                              |
-| danger.background / danger.foreground | danger-bg / danger-fg                        |
-| success.* / warning.* / info.*        | 对应 state-bg / state-fg                     |
-| overlay                               | overlay-scrim                                |
-| selection.background                  | text-accent 30%                              |
+| gpui-kit 键                    | Kith token                                       |
+| ------------------------------ | ------------------------------------------------ |
+| background                     | bg-base                                          |
+| foreground                     | text-base                                        |
+| muted.background               | layer-01                                         |
+| muted.foreground               | text-muted                                       |
+| border                         | border-base                                      |
+| input.border                   | border-base                                      |
+| ring                           | border-focus                                     |
+| primary.background             | bg-accent                                        |
+| primary.foreground             | text-contrast                                    |
+| secondary.background           | layer-02                                         |
+| accent.background              | overlay-hover                                    |
+| sidebar.background             | bg-deep                                          |
+| sidebar.foreground             | text-base                                        |
+| sidebar.border                 | border-base                                      |
+| sidebar.accent.background      | overlay-hover（深色当前行为 alpha-light-10）     |
+| popover.background             | layer-01（浮层）                                 |
+| title_bar.background           | bg-deep                                          |
+| list.hover.background          | overlay-hover                                    |
+| list.active.background         | overlay-pressed                                  |
+| danger.background              | danger-fg（强红；关闭按钮悬停底色）              |
+| danger.foreground              | 强红底上的前景，同 `button.danger.foreground`    |
+| danger.active.background       | 强红按下档，同 `button.danger.active.background` |
+| success.* / warning.* / info.* | 对应 state-bg / state-fg                         |
+| overlay                        | overlay-scrim                                    |
+| selection.background           | text-accent 30%                                  |
 
 其余键（table、tab、chart 等）：TBD，按同一原则从语义色推导。`radius` 和 `radius.lg` 分别对应[圆角规范](#shapes)中的控件和卡片。
 
@@ -552,7 +562,7 @@ gpui-kit 的主题 JSON 格式与 Zed 不同：颜色直接放在每个主题的
 - `shadow` 设为 `false`：规范要求输入框和卡片优先用描边；gpui-kit 的阴影是布尔开关，关掉后组件不再画大阴影。
 - `primary.hover.background` / `primary.active.background`：浅色 `#0b34f4` / `#3250df`（blue-700 / blue-800），深色 `#3250df` / `#2c47c8`。
 - `secondary.hover.background` / `secondary.active.background`：浅色 layer-03 / layer-04，深色 grey-800 / grey-700。
-- `danger` / `success` / `warning` / `info` 的 hover / active 底色：取同色阶的下一档（red / green / yellow / blue 的 200 或 300、900 或 1200），与控件默认底色保持同一色族。
+- `success` / `warning` / `info` 的 hover / active 底色：取同色阶的下一档（green / yellow / blue 的 200 或 300、900 或 1200），与控件默认底色保持同一色族。`danger.hover.background` 同理；`danger.foreground` 和 `danger.active.background` 例外，它们要和 `danger.background` 的强红配对（gpui-kit 标题栏的关闭按钮悬停用前者画图标、按下用后者作底色），取值与 `button.danger.foreground` / `button.danger.active.background` 相同。
 - `scrollbar.background` 用透明色，滑块用 alpha-dark-20 / alpha-light-20，悬停用 alpha-dark-30 / alpha-light-30。
 - `switch.background` 用 layer-04，`slider.thumb.background` 用 text-contrast，`progress.bar.background` 用 bg-accent。
 - `tab` / `table` 的颜色与 `list` 相同；`table.head.foreground` 用 text-muted；`table.row.border` 用 border-muted。

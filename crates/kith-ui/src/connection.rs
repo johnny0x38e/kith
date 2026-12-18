@@ -331,7 +331,7 @@ impl AppView {
                     div()
                         .py(px(tokens::SPACE_2))
                         .text_ui_small()
-                        .text_color(theme.danger_foreground)
+                        .text_color(theme.danger)
                         .child(t("server-insecure"))
                         .into_any_element(),
                 );

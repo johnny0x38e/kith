@@ -10,10 +10,13 @@ pub(super) enum SettingsTab {
     Preview,
     Model,
     Usage,
-    Permissions,
-    Plugins,
-    Memory,
     Projects,
+    Memory,
+    Tools,
+    Mcp,
+    Skills,
+    Plugins,
+    Permissions,
     #[cfg(feature = "gpui")]
     Connection,
     Devices,
@@ -31,10 +34,13 @@ impl SettingsTab {
             Self::Preview => IconName::PanelsTopLeft,
             Self::Model => IconName::Bot,
             Self::Usage => IconName::ChartPie,
-            Self::Permissions => IconName::ShieldCheck,
-            Self::Plugins => IconName::Puzzle,
-            Self::Memory => IconName::Brain,
             Self::Projects => IconName::Folder,
+            Self::Memory => IconName::Brain,
+            Self::Tools => IconName::Wrench,
+            Self::Mcp => IconName::Plug,
+            Self::Skills => IconName::Sparkles,
+            Self::Plugins => IconName::Puzzle,
+            Self::Permissions => IconName::ShieldCheck,
             #[cfg(feature = "gpui")]
             Self::Connection => IconName::Server,
             Self::Devices => IconName::MonitorSmartphone,
@@ -45,11 +51,10 @@ impl SettingsTab {
     pub(super) fn group_heading(self) -> Option<&'static str> {
         match self {
             Self::General => Some("settings-group-preferences"),
-            Self::Model => Some("settings-group-workspace"),
-            #[cfg(feature = "gpui")]
-            Self::Connection => Some("settings-group-system"),
-            #[cfg(not(feature = "gpui"))]
-            Self::Devices => Some("settings-group-system"),
+            Self::Model => Some("settings-group-models"),
+            Self::Projects => Some("settings-group-projects"),
+            Self::Memory => Some("settings-group-extensions"),
+            Self::Permissions => Some("settings-group-system"),
             _ => None,
         }
     }
@@ -63,10 +68,13 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::Preview, "settings-tab-preview"),
     (SettingsTab::Model, "settings-tab-model"),
     (SettingsTab::Usage, "settings-tab-usage"),
-    (SettingsTab::Permissions, "settings-tab-permissions"),
-    (SettingsTab::Plugins, "settings-tab-plugins"),
-    (SettingsTab::Memory, "settings-tab-memory"),
     (SettingsTab::Projects, "settings-tab-projects"),
+    (SettingsTab::Memory, "settings-tab-memory"),
+    (SettingsTab::Tools, "settings-tab-tools"),
+    (SettingsTab::Mcp, "settings-tab-mcp"),
+    (SettingsTab::Skills, "settings-tab-skills"),
+    (SettingsTab::Plugins, "settings-tab-plugins"),
+    (SettingsTab::Permissions, "settings-tab-permissions"),
     #[cfg(feature = "gpui")]
     (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Devices, "settings-tab-devices"),
@@ -78,17 +86,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn navigation_groups_start_with_preferences_workspace_and_system() {
+    fn navigation_groups_match_expected_order() {
         let groups: Vec<_> = SETTINGS_TABS.iter().filter_map(|(tab, _)| tab.group_heading()).collect();
-        assert_eq!(groups, ["settings-group-preferences", "settings-group-workspace", "settings-group-system"]);
+        assert_eq!(
+            groups,
+            [
+                "settings-group-preferences",
+                "settings-group-models",
+                "settings-group-projects",
+                "settings-group-extensions",
+                "settings-group-system",
+            ]
+        );
     }
 
     #[test]
-    fn projects_tab_sits_after_memory_and_tab_keys_are_unique() {
+    fn extension_tabs_are_grouped_together_and_tab_keys_are_unique() {
         let tabs: Vec<_> = SETTINGS_TABS.iter().map(|(tab, _)| *tab).collect();
-        let memory = tabs.iter().position(|tab| *tab == SettingsTab::Memory);
-        let projects = tabs.iter().position(|tab| *tab == SettingsTab::Projects);
-        assert_eq!(projects, memory.map(|index| index + 1));
+        let memory = tabs.iter().position(|tab| *tab == SettingsTab::Memory).unwrap();
+        assert_eq!(
+            &tabs[memory..memory + 5],
+            &[SettingsTab::Memory, SettingsTab::Tools, SettingsTab::Mcp, SettingsTab::Skills, SettingsTab::Plugins]
+        );
         let mut keys: Vec<_> = SETTINGS_TABS.iter().map(|(_, key)| *key).collect();
         keys.sort_unstable();
         keys.dedup();

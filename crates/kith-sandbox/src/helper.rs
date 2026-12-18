@@ -38,6 +38,10 @@ pub fn run_helper() -> i32 {
         eprintln!("kith sandbox helper: expected --probe, --connect-test, or --policy");
         return 2;
     };
+    #[cfg(windows)]
+    if flag == "--check-restricted-token" {
+        return report_probe(crate::windows::check_restricted_token());
+    }
     if flag == "--probe" {
         return probe_main();
     }
@@ -277,11 +281,16 @@ fn spawn_with(fill: impl FnOnce(&mut Command), program: impl AsRef<OsStr>, cwd: 
 }
 
 fn probe_main() -> i32 {
-    match probe_here() {
-        Ok(backend) => {
-            println!("{backend}");
-            0
-        }
+    #[cfg(windows)]
+    let result = crate::windows::probe();
+    #[cfg(not(windows))]
+    let result = probe_here().map(|backend| println!("{backend}"));
+    report_probe(result)
+}
+
+fn report_probe(result: io::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");
             1
@@ -289,6 +298,7 @@ fn probe_main() -> i32 {
     }
 }
 
+#[cfg(not(windows))]
 fn probe_here() -> io::Result<&'static str> {
     #[cfg(target_os = "linux")]
     {
@@ -306,11 +316,6 @@ fn probe_here() -> io::Result<&'static str> {
             return Ok("seatbelt");
         }
         Err(io::Error::other("sandbox-exec is not available"))
-    }
-    #[cfg(windows)]
-    {
-        crate::windows::probe()?;
-        Ok("restricted-token")
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

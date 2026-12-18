@@ -40,8 +40,8 @@ async fn wait_for_permission(manager: &SessionManager, session: &kith_protocol::
 #[tokio::test]
 async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let temp = tempfile::tempdir().unwrap();
-    let work = temp.path().join("work");
-    std::fs::create_dir(&work).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let work = project.path().canonicalize().unwrap();
     let store = open_and_reconcile_store(temp.path()).unwrap();
     let write = || FakeOutcome::tool("write-1", "write", json!({"path":"note.txt","content":"ok"}));
     let first_manager = manager(store.clone(), &work, temp.path(), vec![write(), FakeOutcome::text("done")]);

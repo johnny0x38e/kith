@@ -14,9 +14,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_i18n::FluentValue;
 use kith_protocol::event::PromptRecord;
+use std::sync::{Arc, LazyLock};
 
 /// Key in `thinking_open` for the block still being written.
 pub(super) const LIVE_THINKING: usize = usize::MAX;
+
+/// Inter's default figures are proportional. Tabular numerals give every digit the same advance
+/// width so the status capsule keeps its size while the elapsed seconds tick.
+static TABULAR_NUMERALS: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
 
 impl AppView {
     pub(super) fn render_prompt_card(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -279,7 +285,9 @@ impl AppView {
             Phase::Compacting => t("run-compacting"),
             Phase::Retrying => t("run-retrying"),
         };
-        let secs = t_args("run-elapsed", &[("secs", FluentValue::from(self.run_status.elapsed_secs()))]);
+        // Pad to two digits so the readout only changes width at 100s, not at every tick.
+        let secs =
+            t_args("run-elapsed", &[("secs", FluentValue::from(format!("{:02}", self.run_status.elapsed_secs())))]);
         Some(
             h_flex()
                 .id("status-line")
@@ -288,6 +296,7 @@ impl AppView {
                 .gap(px(tokens::SPACE_1_5))
                 .items_center()
                 .text_ui_small()
+                .font_features(TABULAR_NUMERALS.clone())
                 .text_color(cx.theme().muted_foreground)
                 .child(Spinner::new().xsmall())
                 .child(div().min_w_0().truncate().child(label))
@@ -307,7 +316,7 @@ impl AppView {
                     .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                     .px(px(tokens::SPACE_3))
                     .items_center()
-                    .rounded(px(tokens::POPOVER_RADIUS))
+                    .rounded(px(tokens::RADIUS_PILL))
                     .bg(kit.layer_01)
                     .border_1()
                     .border_color(theme.border)
@@ -357,7 +366,7 @@ impl AppView {
                 .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                 .max_w_full()
                 .px(px(tokens::SPACE_3))
-                .rounded(px(tokens::CONTROL_RADIUS))
+                .rounded(px(tokens::RADIUS_PILL))
                 .border_1()
                 .border_color(theme.border)
                 .bg(kit.layer_01)
@@ -712,6 +721,26 @@ mod tests {
             assert!(app.read(cx).stick_bottom);
             assert!(window.try_find("chat-jump-latest").is_none());
             assert!(window.try_find("status-line").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn elapsed_seconds_do_not_change_the_status_capsule_width(cx: &mut TestAppContext) {
+        let (app, cx, updates, _commands) = open(cx);
+        updates.unbounded_send((0, UiUpdate::Snapshot(snapshot("running", vec![], vec![])))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            let mut widths = Vec::new();
+            for secs in [0, 5, 9, 10, 11, 59, 99] {
+                app.update(cx, |view, cx| {
+                    view.run_status.elapsed_ms = secs * 1000;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                widths.push(window.find("status-line").bounds().size.width);
+            }
+            assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "status capsule resized: {widths:?}");
         });
     }
 

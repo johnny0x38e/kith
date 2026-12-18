@@ -22,7 +22,7 @@ pub struct SpawnPlan {
 
 impl SandboxRuntime {
     /// Whether shell commands will actually be wrapped by an enforceable OS backend.
-    /// `enabled` alone is not enough: a missing or failing helper means commands run unsandboxed.
+    /// `enabled` alone is not enough: a missing or failing helper cannot enforce the policy.
     pub fn enforces(&self) -> bool {
         self.enabled && self.helper.as_deref().is_some_and(|helper| probe_helper(helper).is_ok())
     }
@@ -34,23 +34,26 @@ pub fn plan_shell(
     cwd: &Path,
     program: &OsStr,
     args: &[OsString],
-) -> SpawnPlan {
+) -> Result<SpawnPlan, String> {
     if !runtime.enabled {
-        return direct(program, args, &status_line(&StatusKind::Off));
+        return Ok(direct(program, args, &status_line(&StatusKind::Off)));
     }
-    let Some(helper) = runtime.helper.as_deref() else {
-        return direct(
-            program,
-            args,
-            &status_line(&StatusKind::Unavailable { reason: "sandbox helper is not available".into() }),
-        );
-    };
-    let backend = match probe_helper(helper) {
-        Ok(backend) => backend,
-        Err(reason) => {
-            return direct(program, args, &status_line(&StatusKind::Unavailable { reason }));
-        }
-    };
+    match sandboxed(runtime, project_root, cwd, program, args) {
+        Ok(plan) => Ok(plan),
+        Err(reason) if cfg!(windows) => Err(status_line(&StatusKind::Unavailable { reason })),
+        Err(reason) => Ok(direct(program, args, &status_line(&StatusKind::Unavailable { reason }))),
+    }
+}
+
+fn sandboxed(
+    runtime: &SandboxRuntime,
+    project_root: &Path,
+    cwd: &Path,
+    program: &OsStr,
+    args: &[OsString],
+) -> Result<SpawnPlan, String> {
+    let helper = runtime.helper.as_deref().ok_or("sandbox helper is not available")?;
+    let backend = probe_helper(helper)?;
     let writable = writable_roots(project_root, cwd);
     let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
     if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
@@ -68,12 +71,7 @@ pub fn plan_shell(
         mask_paths: masks,
         network_restricted: runtime.network == SandboxNetwork::Restricted,
     };
-    let json = match serde_json::to_string(&policy) {
-        Ok(json) => json,
-        Err(err) => {
-            return direct(program, args, &status_line(&StatusKind::Unavailable { reason: err.to_string() }));
-        }
-    };
+    let json = serde_json::to_string(&policy).map_err(|err| err.to_string())?;
     let mut planned = vec![
         OsString::from("--kith-sandbox-helper"),
         OsString::from("--policy"),
@@ -90,11 +88,11 @@ pub fn plan_shell(
         NetworkReport::Enabled
     };
     let read_limited = matches!(backend, BackendChoice::Bubblewrap | BackendChoice::Seatbelt);
-    SpawnPlan {
+    Ok(SpawnPlan {
         program: helper.as_os_str().to_os_string(),
         args: planned,
         status_line: status_line(&StatusKind::Active { backend, network, read_limited }),
-    }
+    })
 }
 
 fn direct(program: &OsStr, args: &[OsString], status: &str) -> SpawnPlan {
@@ -110,9 +108,12 @@ pub fn probe_helper(helper: &Path) -> Result<BackendChoice, String> {
 }
 
 fn probe_uncached(helper: &Path) -> Result<BackendChoice, String> {
-    let mut child = Command::new(helper)
-        .arg("--kith-sandbox-helper")
-        .arg("--probe")
+    let mut command = Command::new(helper);
+    command.arg("--kith-sandbox-helper").arg("--probe");
+    kith_paths::hide_console(&mut command);
+    #[cfg(windows)]
+    command.stdin(Stdio::null());
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -151,6 +152,9 @@ fn probe_uncached(helper: &Path) -> Result<BackendChoice, String> {
 }
 
 fn parse_probe(stdout: &str) -> Result<BackendChoice, String> {
+    if cfg!(windows) && stdout.trim() != "restricted-token" {
+        return Err("sandbox probe did not receive the restricted child's confirmation".into());
+    }
     match stdout.lines().next().unwrap_or("").trim() {
         "bubblewrap" => Ok(BackendChoice::Bubblewrap),
         "landlock" => Ok(BackendChoice::Landlock),
@@ -177,6 +181,15 @@ mod tests {
     use super::*;
     use kith_protocol::owner::SandboxNetwork;
 
+    #[cfg(windows)]
+    #[test]
+    fn restricted_token_requires_the_child_marker() {
+        assert_eq!(parse_probe("restricted-token\r\n").unwrap(), BackendChoice::RestrictedToken);
+        assert!(parse_probe("").is_err());
+        assert!(parse_probe("seatbelt").is_err());
+        assert!(parse_probe("restricted-token\nunexpected").is_err());
+    }
+
     #[test]
     fn disabled_runtime_keeps_the_original_command() {
         let plan = plan_shell(
@@ -185,19 +198,27 @@ mod tests {
             Path::new("/proj"),
             OsStr::new("sh"),
             &[OsString::from("-c"), OsString::from("echo hi")],
-        );
+        )
+        .unwrap();
         assert_eq!(plan.program, "sh");
         assert_eq!(plan.args, vec![OsString::from("-c"), OsString::from("echo hi")]);
         assert_eq!(plan.status_line, "[sandbox] off");
     }
 
     #[test]
-    fn missing_helper_is_visible_and_does_not_change_the_command() {
+    fn missing_helper_blocks_windows_commands_and_reports_the_unix_fallback() {
         let runtime =
             SandboxRuntime { enabled: true, network: SandboxNetwork::Restricted, helper: None, kith_home: None };
         let plan = plan_shell(&runtime, Path::new("/proj"), Path::new("/proj"), OsStr::new("sh"), &[]);
-        assert_eq!(plan.program, "sh");
-        assert!(plan.status_line.contains("unavailable"));
-        assert!(plan.status_line.contains("without OS sandbox"));
+        if cfg!(windows) {
+            let err = plan.unwrap_err();
+            assert!(err.contains("command blocked"));
+            assert!(!err.contains("ran without"));
+        } else {
+            let plan = plan.unwrap();
+            assert_eq!(plan.program, "sh");
+            assert!(plan.status_line.contains("unavailable"));
+            assert!(plan.status_line.contains("without OS sandbox"));
+        }
     }
 }

@@ -20,6 +20,11 @@ pub enum StatusKind {
 pub fn status_line(kind: &StatusKind) -> String {
     match kind {
         StatusKind::Off => "[sandbox] off".to_owned(),
+        StatusKind::Unavailable { reason } if cfg!(windows) => {
+            format!(
+                "[sandbox] unavailable ({reason}) — command blocked. Run kith doctor outside this session before retrying."
+            )
+        }
         StatusKind::Unavailable { reason } => {
             format!("[sandbox] unavailable ({reason}); command ran without OS sandbox")
         }
@@ -50,7 +55,8 @@ mod tests {
     fn status_lines_name_the_backend_and_do_not_claim_a_gap_is_enforced() {
         assert_eq!(status_line(&StatusKind::Off), "[sandbox] off");
         let unavailable = status_line(&StatusKind::Unavailable { reason: "no landlock".into() });
-        assert!(unavailable.contains("unavailable") && unavailable.contains("without OS sandbox"));
+        assert!(unavailable.contains("unavailable"));
+        assert!(unavailable.contains(if cfg!(windows) { "command blocked" } else { "without OS sandbox" }));
         let windows = status_line(&StatusKind::Active {
             backend: BackendChoice::RestrictedToken,
             network: NetworkReport::NotEnforced,

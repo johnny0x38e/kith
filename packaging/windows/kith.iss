@@ -67,6 +67,9 @@ Name: "{autodesktop}\Kith"; Filename: "{app}\kith-desktop.exe"; Tasks: desktopic
 Filename: "{app}\kith-desktop.exe"; Description: "{cm:LaunchProgram,Kith}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  ServiceWasRunning: Boolean;
+
 procedure GetEnvKey(var RootKey: Integer; var SubKey: string);
 begin
   if IsAdminInstallMode then
@@ -169,10 +172,58 @@ begin
     RegWriteExpandStringValue(RootKey, SubKey, 'Path', NewPath);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure StopInstalledKithd(const AppDir: string);
+var
+  KithExe, KithdExe, EscapedPath, PsArgs: string;
+  ResultCode: Integer;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
-    AddDirToPath(ExpandConstant('{app}'));
+  ServiceWasRunning := False;
+  KithExe := AddBackslash(AppDir) + 'kith.exe';
+  KithdExe := AddBackslash(AppDir) + 'kithd.exe';
+
+  if FileExists(KithExe) then
+  begin
+    if Exec(KithExe, 'service status', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    begin
+      ServiceWasRunning := True;
+      Exec(KithExe, 'service stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
+  end;
+
+  if FileExists(KithdExe) then
+  begin
+    EscapedPath := KithdExe;
+    StringChangeEx(EscapedPath, '''', '''''', True);
+    PsArgs := '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+      '$target = [IO.Path]::GetFullPath(''' + EscapedPath + '''); ' +
+      '$procs = @(Get-Process -Name kithd -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -ieq $target) } catch { $false } }); ' +
+      'if ($procs.Count -gt 0) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; try { Wait-Process -Id ($procs | ForEach-Object { $_.Id }) -Timeout 5 -ErrorAction SilentlyContinue } catch {} }"';
+    Exec('powershell.exe', PsArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  StopInstalledKithd(ExpandConstant('{app}'));
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  KithExe: string;
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('addtopath') then
+      AddDirToPath(ExpandConstant('{app}'));
+    if ServiceWasRunning then
+    begin
+      KithExe := AddBackslash(ExpandConstant('{app}')) + 'kith.exe';
+      if FileExists(KithExe) then
+        Exec(KithExe, 'service start', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

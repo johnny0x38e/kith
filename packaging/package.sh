@@ -32,6 +32,7 @@ smoke() (
     local home=$temp/home-$port
     local -x KITH_DATA_HOME="$home/data"
     "$bin/kith$ext" --version | tr -d '\r' | grep -Fx "kith $version"
+    "$bin/kithd$ext" --version | tr -d '\r' | grep -Fx "kithd $version"
     "$bin/kithd$ext" --home "$home" --listen "127.0.0.1:$port" &
     local pid=$!
     trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
@@ -129,8 +130,14 @@ package_desktop_macos() {
     mkdir -p "$dmg_root"
     cp -R "$app" "$dmg_root/Kith.app"
     ln -s /Applications "$dmg_root/Applications"
-    hdiutil create -volname "Kith" -srcfolder "$dmg_root" -ov -format UDZO "$dest/$name.dmg" >/dev/null
-    hdiutil verify "$dest/$name.dmg" >/dev/null
+    local dmg=$temp/$name.dmg
+    if diskutil image create from --help >/dev/null 2>&1; then
+        diskutil image create from --volumeName "Kith" --format UDZO "$dmg_root" "$dmg" >/dev/null
+    else
+        hdiutil create -volname "Kith" -srcfolder "$dmg_root" -format UDZO "$dmg" >/dev/null
+    fi
+    hdiutil verify "$dmg" >/dev/null
+    mv -f "$dmg" "$dest/$name.dmg"
 }
 
 package_desktop_windows() {
@@ -149,6 +156,10 @@ package_desktop_windows() {
         iscc=$(command -v iscc)
     elif command -v ISCC.exe >/dev/null 2>&1; then
         iscc=$(command -v ISCC.exe)
+    elif [[ -x "/c/Program Files/Inno Setup 7/ISCC.exe" ]]; then
+        iscc="/c/Program Files/Inno Setup 7/ISCC.exe"
+    elif [[ -x "/c/Program Files (x86)/Inno Setup 7/ISCC.exe" ]]; then
+        iscc="/c/Program Files (x86)/Inno Setup 7/ISCC.exe"
     elif [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]]; then
         iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
     elif [[ -x "/c/Program Files/Inno Setup 6/ISCC.exe" ]]; then

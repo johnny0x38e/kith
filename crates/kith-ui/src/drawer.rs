@@ -200,7 +200,7 @@ impl AppView {
                 div()
                     .flex_none()
                     .text_ui_small()
-                    .text_color(if summary.deleted > 0 { theme.danger_foreground } else { theme.muted_foreground })
+                    .text_color(if summary.deleted > 0 { theme.danger } else { theme.muted_foreground })
                     .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.into())])),
             );
         let refresh = Button::new("git-changes-refresh")
@@ -269,7 +269,7 @@ impl AppView {
                         }
                         GitRow::File { file_index, path, code, staged } => {
                             let color = match code {
-                                'D' | 'U' => theme.danger_foreground,
+                                'D' | 'U' => theme.danger,
                                 'A' | '?' => theme.success_foreground,
                                 _ => theme.warning_foreground,
                             };
@@ -400,7 +400,7 @@ impl AppView {
                 };
                 let color = match status {
                     "drawer-done" => theme.success_foreground,
-                    "drawer-failed" => theme.danger_foreground,
+                    "drawer-failed" => theme.danger,
                     "drawer-running" => theme.primary,
                     _ => theme.muted_foreground,
                 };
@@ -724,7 +724,7 @@ impl AppView {
                         .px(px(tokens::SPACE_3))
                         .pt(px(tokens::SPACE_2))
                         .text_ui_small()
-                        .text_color(theme.danger_foreground)
+                        .text_color(theme.danger)
                         .child(msg),
                 )
             })
@@ -788,6 +788,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Created(SessionId::new("s1")))).unwrap();
         tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -915,6 +916,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Created(SessionId::new("s1")))).unwrap();
         tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
         cx.run_until_parked();
         cx.update(|window,cx| {
@@ -1026,6 +1028,7 @@ mod tests {
             gpui_kit::base::Root::new(view, window, cx)
         });
         let app = app.unwrap();
+        tx.unbounded_send((0, UiUpdate::Created(SessionId::new("remote")))).unwrap();
         tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("remote", repo.path())]))).unwrap();
         cx.run_until_parked();
         let _ = old_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("stale", repo.path())])));
@@ -1091,6 +1094,7 @@ mod tests {
         });
         let app = app.unwrap();
 
+        update_tx.unbounded_send((0, UiUpdate::Created(SessionId::new("s1")))).unwrap();
         update_tx
             .unbounded_send((
                 0,
@@ -1478,6 +1482,7 @@ mod tests {
         });
         let app = app.unwrap();
         let sid = SessionId::new("s1");
+        tx.unbounded_send((0, UiUpdate::Created(sid.clone()))).unwrap();
         tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
         cx.run_until_parked();
 
@@ -1556,6 +1561,7 @@ mod tests {
         });
         let app = app.unwrap();
         let sid = SessionId::new("s1");
+        tx.unbounded_send((0, UiUpdate::Created(sid.clone()))).unwrap();
         tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", workspace.path())]))).unwrap();
         cx.run_until_parked();
 

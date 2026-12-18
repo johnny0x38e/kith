@@ -122,11 +122,10 @@ impl StoreMemoryProvider {
             content,
             tags,
             source: MemorySource::Agent,
-            status: if ctx.auto_adopt { MemoryStatus::Active } else { MemoryStatus::PendingReview },
+            status: MemoryStatus::Active,
             source_session_id: session.cloned(),
             source_entry_id: None,
             source_note: note.map(str::to_owned),
-            confirmed_at: None,
             created_at: now,
             updated_at: now,
         };
@@ -169,7 +168,7 @@ impl MemoryProvider for StoreMemoryProvider {
                 let repo = OwnerMemoryRepository::new(&store.conn);
                 match query {
                     Some(query) => repo.search(project.as_ref(), &query, limit),
-                    None => repo.list_visible(project.as_ref(), None, false, limit),
+                    None => repo.list_visible(project.as_ref(), None, limit),
                 }
             })
             .await
@@ -243,16 +242,13 @@ impl MemoryProvider for StoreMemoryProvider {
         &self,
         ctx: &MemoryContext,
         scope: Option<MemoryScope>,
-        include_pending: bool,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, PluginError> {
         self.sync_files_if_changed(ctx).await?;
         let project = ctx.project.clone();
         let records = self
             .store
-            .call(move |store| {
-                OwnerMemoryRepository::new(&store.conn).list_visible(project.as_ref(), scope, include_pending, limit)
-            })
+            .call(move |store| OwnerMemoryRepository::new(&store.conn).list_visible(project.as_ref(), scope, limit))
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
         Ok(visible_to_layers(records, ctx.layers).iter().map(MemoryItem::from).collect())
@@ -315,7 +311,7 @@ impl BuiltinMemoryPlugin {
 }
 
 /// `PreCompact` hook that extracts durable candidate memories from messages about to be compacted
-/// and writes them via [`StoreMemoryProvider`] (default `pending_review`, unless the owner enables automatic adoption).
+/// and writes them directly as active memories via [`StoreMemoryProvider`].
 pub struct PreCompactMemoryHook {
     provider: Arc<StoreMemoryProvider>,
     ctx: MemoryContext,
@@ -341,7 +337,7 @@ impl Hook for PreCompactMemoryHook {
         if messages.is_empty() {
             return HookDecision::Continue;
         }
-        let existing = match self.provider.list(&self.ctx, None, true, 100).await {
+        let existing = match self.provider.list(&self.ctx, None, 100).await {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(error = %err, "pre-compact memory list failed");
@@ -441,12 +437,7 @@ fn format_items(items: &[MemoryItem]) -> String {
                 MemoryScope::Global => "global",
             };
             let tags = if item.tags.is_empty() { String::new() } else { format!(" [{}]", item.tags.join(", ")) };
-            let status = if item.status == kith_protocol::memory::MemoryStatus::PendingReview {
-                " (pending_review)"
-            } else {
-                ""
-            };
-            format!("- [{}]{status} ({}) {}{tags}", item.id, scope, item.content)
+            format!("- [{}] ({}) {}{tags}", item.id, scope, item.content)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -516,7 +507,6 @@ impl Tool for MemoryListTool {
                 "type": "object",
                 "properties": {
                     "scope": { "type": "string", "enum": ["project", "global"] },
-                    "include_pending": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                 }
             }),
@@ -539,9 +529,8 @@ impl Tool for MemoryListTool {
             Some(raw) => Some(parse_scope(Some(raw))?),
             None => None,
         };
-        let include_pending = input.get("include_pending").and_then(Value::as_bool).unwrap_or(false);
         let limit = input.get("limit").and_then(Value::as_u64).map(|n| (n as usize).clamp(1, 100)).unwrap_or(20);
-        match self.provider.list(&self.ctx, scope, include_pending, limit).await {
+        match self.provider.list(&self.ctx, scope, limit).await {
             Ok(items) => Ok(ToolOutput::ok(format_items(&items))),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
         }
@@ -558,9 +547,7 @@ impl Tool for MemoryRememberTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory.remember".into(),
-            description:
-                "Save a durable memory. Proposals are pending review unless the owner enables automatic adoption."
-                    .into(),
+            description: "Save a durable memory immediately as active.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -600,14 +587,7 @@ impl Tool for MemoryRememberTool {
             parse_scope(input.get("scope").and_then(Value::as_str).or(self.ctx.project.is_none().then_some("global")))?;
         let tags = parse_tags(&input);
         match self.provider.remember(&self.ctx, scope, content, tags).await {
-            Ok(item) => {
-                let status = if item.status == kith_protocol::memory::MemoryStatus::PendingReview {
-                    "pending_review"
-                } else {
-                    "active"
-                };
-                Ok(ToolOutput::ok(format!("saved memory {} (status: {status})", item.id)))
-            }
+            Ok(item) => Ok(ToolOutput::ok(format!("saved memory {}", item.id))),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
         }
     }

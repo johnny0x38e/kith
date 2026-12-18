@@ -9,7 +9,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
@@ -48,6 +48,8 @@ pub(super) struct SettingsPage {
     pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
     pub(super) search_api_key: Entity<InputState>,
     pub(super) search_status: Option<(String, bool)>,
+    pub(super) web_fetch_domains: Entity<TextareaState>,
+    pub(super) web_fetch_status: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -124,15 +126,19 @@ impl AppView {
         let Some(page) = &mut self.settings else { return };
         page.tab = tab;
         match tab {
-            SettingsTab::General => {
-                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
-            }
             SettingsTab::Memory => {
-                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMemory);
+                self.editing_memory = None;
+                self.memory_error = None;
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
                     scope: kith_protocol::memory::MemoryScope::Global,
                     project: None,
                 });
+            }
+            SettingsTab::Tools => {
+                if let Some(page) = &mut self.settings {
+                    page.web_fetch_status = None;
+                }
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
             }
             SettingsTab::Plugins => self.refresh_plugins(),
             SettingsTab::Projects => self.refresh_project_settings(),
@@ -156,6 +162,14 @@ impl AppView {
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("tvly-…"));
+        let initial_domains = self.owner_config.web_fetch.allowed_domains.join("\n");
+        let web_fetch_domains = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).auto_grow(2, 5).placeholder("docs.rs, *.rust-lang.org");
+            if !initial_domains.is_empty() {
+                state.set_value(&initial_domains, window, cx);
+            }
+            state
+        });
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
@@ -170,6 +184,8 @@ impl AppView {
             device_result: None,
             search_api_key,
             search_status: None,
+            web_fetch_domains,
+            web_fetch_status: None,
             rule_editor: None,
             error: None,
         });
@@ -206,6 +222,29 @@ impl AppView {
         {
             page.search_status = Some((t("settings-link-closed").to_string(), true));
         }
+        cx.notify();
+    }
+
+    fn save_web_fetch_domains(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.settings.as_ref().map(|page| page.web_fetch_domains.clone()) else { return };
+        let domains = parse_allowed_domains(input.read(cx).value().as_ref());
+        let formatted = domains.join("\n");
+        input.update(cx, |state, cx| state.set_value(&formatted, window, cx));
+        self.owner_config.web_fetch.allowed_domains = domains;
+        if let Some(page) = &mut self.settings {
+            page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
+        }
+        self.save_owner_config(false, cx);
+        cx.notify();
+    }
+
+    fn clear_web_fetch_domains(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.settings {
+            page.web_fetch_domains.update(cx, |state, cx| state.set_value("", window, cx));
+            page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
+        }
+        self.owner_config.web_fetch.allowed_domains.clear();
+        self.save_owner_config(false, cx);
         cx.notify();
     }
 
@@ -329,7 +368,7 @@ impl AppView {
             .pb(px(tokens::SPACE_6))
             .gap(px(tokens::SPACE_4));
         if let Some(error) = page.error.as_ref() {
-            content = content.child(div().text_ui().text_color(theme.danger_foreground).child(error.clone()));
+            content = content.child(div().text_ui().text_color(theme.danger).child(error.clone()));
         }
         for card in cards {
             content = content.child(card);
@@ -527,24 +566,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         match page.tab {
-            SettingsTab::General => self.general_cards(page, theme, kit, cx),
+            SettingsTab::General => self.general_cards(theme, kit, cx),
             SettingsTab::Appearance => self.appearance_cards(theme, kit, cx),
             SettingsTab::Preview => self.preview_cards(theme, kit, cx),
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
             SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
-            SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
-            SettingsTab::Memory => {
-                let mut cards = self.memory_cards(None, theme, kit, cx);
-                cards.push(settings_card(
-                    theme,
-                    kit,
-                    t("settings-memory-pending"),
-                    self.pending_memory_rows(theme, cx),
-                ));
-                cards
-            }
             SettingsTab::Projects => self.project_cards(page, theme, kit, cx),
+            SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
+            SettingsTab::Tools => self.tools_cards(page, theme, kit, cx),
+            SettingsTab::Mcp => self.mcp_cards(theme, kit),
+            SettingsTab::Skills => self.global_skills_cards(theme, kit),
+            SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
             SettingsTab::About => self.about_cards(page, theme, kit),
             #[cfg(feature = "gpui")]
@@ -645,13 +678,7 @@ impl AppView {
         choices.into_any_element()
     }
 
-    fn general_cards(
-        &self,
-        page: &SettingsPage,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn general_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use kith_protocol::command::BusyMode;
         let modes =
             [(BusyMode::Steer, "queue-steer"), (BusyMode::FollowUp, "queue-follow"), (BusyMode::SendNow, "queue-now")]
@@ -755,47 +782,6 @@ impl AppView {
             ));
             rows
         };
-        let search_status_hint = if self.web_search.key_from_env {
-            t("settings-web-search-status-env")
-        } else if self.web_search.has_stored_key {
-            t("settings-web-search-status-stored")
-        } else {
-            t("settings-web-search-status-unset")
-        };
-        let mut search_controls = h_flex()
-            .gap(px(tokens::SPACE_1))
-            .items_center()
-            .child(Input::new(&page.search_api_key).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
-            .child(
-                action_button(Button::new("save-web-search-key"))
-                    .primary()
-                    .label(t("settings-provider-save"))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_web_search_key(cx))),
-            );
-        if self.web_search.has_stored_key {
-            search_controls = search_controls.child(
-                action_button(Button::new("clear-web-search-key"))
-                    .ghost()
-                    .label(t("settings-provider-clear-key"))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
-            );
-        }
-        let mut search_rows = vec![settings_row(
-            theme,
-            t("settings-web-search-key"),
-            Some(search_status_hint),
-            search_controls.into_any_element(),
-        )];
-        if let Some((message, is_error)) = &page.search_status {
-            search_rows.push(
-                div()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(if *is_error { theme.danger_foreground } else { theme.muted_foreground })
-                    .child(message.clone())
-                    .into_any_element(),
-            );
-        }
         let cards = vec![
             settings_card(theme, kit, t("settings-tab-general"), general_rows),
             settings_card(
@@ -823,7 +809,6 @@ impl AppView {
                     ),
                 ],
             ),
-            settings_card(theme, kit, t("settings-web-search"), search_rows),
         ];
         #[cfg(target_family = "wasm")]
         let cards = {
@@ -1094,113 +1079,6 @@ impl AppView {
         vec![settings_card(theme, kit, t("settings-tab-permissions"), permission_rows), self.rules_card(theme, kit, cx)]
     }
 
-    fn pending_memory_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        if let Some(error) = &self.memory_error {
-            rows.push(
-                h_flex()
-                    .w_full()
-                    .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
-                    .items_center()
-                    .py(px(tokens::SPACE_2))
-                    .text_ui_small()
-                    .text_color(theme.danger_foreground)
-                    .child(error.clone())
-                    .into_any_element(),
-            );
-        }
-        if self.pending_memories.is_empty() {
-            rows.push(settings_empty_row(theme, t("memory-pending-empty")));
-            return rows;
-        }
-        for (index, memory) in self.pending_memories.iter().enumerate() {
-            let id = memory.id.clone();
-            let content = memory.content.clone();
-            let editing = self.editing_memory.as_ref() == Some(&id);
-            let scope = match memory.scope {
-                kith_protocol::memory::MemoryScope::Global => t("memory-scope-global"),
-                kith_protocol::memory::MemoryScope::Project => t("memory-scope-project"),
-            };
-            let mut card = v_flex()
-                .w_full()
-                .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                .gap(px(tokens::SPACE_1_5))
-                .child(div().text_caption().text_color(theme.muted_foreground).child(scope));
-            if editing {
-                let save_id = id.clone();
-                card = card.child(Input::new(&self.memory_edit)).child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_1))
-                        .child(
-                            action_button(Button::new(("memory-save", index)))
-                                .primary()
-                                .label(t("memory-save"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let content = this.memory_edit.read(cx).value().trim().to_owned();
-                                    if this
-                                        .cmd_tx
-                                        .unbounded_send(UiCmd::UpdateMemory { id: save_id.clone(), content })
-                                        .is_err()
-                                    {
-                                        this.memory_error = Some(t("settings-link-closed").to_string());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            action_button(Button::new(("memory-cancel", index))).label(t("memory-cancel")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.editing_memory = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                );
-            } else {
-                let confirm_id = id.clone();
-                let edit_id = id.clone();
-                let edit_content = content.clone();
-                let reject_id = id.clone();
-                card = card.child(div().text_ui().child(content)).child(
-                    h_flex()
-                        .gap(px(tokens::SPACE_1))
-                        .child(
-                            action_button(Button::new(("memory-confirm", index)))
-                                .primary()
-                                .label(t("memory-confirm"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.cmd_tx.unbounded_send(UiCmd::ConfirmMemory(confirm_id.clone())).is_err() {
-                                        this.memory_error = Some(t("settings-link-closed").to_string());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(action_button(Button::new(("memory-edit", index))).label(t("memory-edit")).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.editing_memory = Some(edit_id.clone());
-                                this.memory_edit.update(cx, |state, cx| {
-                                    state.set_value(edit_content.clone(), window, cx);
-                                });
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            action_button(Button::new(("memory-reject", index))).label(t("memory-reject")).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(reject_id.clone())).is_err() {
-                                        this.memory_error = Some(t("settings-link-closed").to_string());
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                );
-            }
-            rows.push(card.into_any_element());
-        }
-        rows
-    }
-
     fn memory_cards(
         &self,
         project: Option<kith_protocol::ids::ProjectId>,
@@ -1224,29 +1102,113 @@ impl AppView {
                 }),
             ));
         }
+        if let Some(error) = &self.memory_error {
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
+                    .items_center()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.danger)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
         if self.listed_memories.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-memory-empty")));
         }
         for (index, item) in self.listed_memories.iter().enumerate() {
             let id = item.id.clone();
-            let refresh = project.clone();
-            rows.push(settings_row(
-                theme,
-                SharedString::from(item.content.clone()),
-                None,
-                action_button(Button::new(("memory-delete", index)))
-                    .ghost()
-                    .label(t("settings-memory-delete"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.cmd_tx.unbounded_send(UiCmd::RejectMemory(id.clone())).is_err() {
-                            this.link = t("settings-link-closed").to_string();
-                        } else {
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::ListMemories { scope, project: refresh.clone() });
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            ));
+            let content = item.content.clone();
+            let editing = self.editing_memory.as_ref() == Some(&id);
+            if editing {
+                let save_id = id.clone();
+                let save_project = project.clone();
+                rows.push(
+                    v_flex()
+                        .w_full()
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .gap(px(tokens::SPACE_2))
+                        .child(Input::new(&self.memory_edit))
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(tokens::SPACE_1))
+                                .child(
+                                    action_button(Button::new(("memory-cancel", index)))
+                                        .ghost()
+                                        .label(t("memory-cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.editing_memory = None;
+                                            this.memory_error = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    action_button(Button::new(("memory-save", index)))
+                                        .primary()
+                                        .label(t("memory-save"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let content = this.memory_edit.read(cx).value().trim().to_owned();
+                                            if content.is_empty() {
+                                                return;
+                                            }
+                                            if this
+                                                .cmd_tx
+                                                .unbounded_send(UiCmd::UpdateMemory {
+                                                    id: save_id.clone(),
+                                                    content,
+                                                    scope,
+                                                    project: save_project.clone(),
+                                                })
+                                                .is_err()
+                                            {
+                                                this.memory_error = Some(t("settings-link-closed").to_string());
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                let edit_id = id.clone();
+                let edit_content = content.clone();
+                let delete_project = project.clone();
+                let controls = h_flex()
+                    .gap(px(tokens::SPACE_1))
+                    .child(action_button(Button::new(("memory-edit", index))).ghost().label(t("memory-edit")).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.editing_memory = Some(edit_id.clone());
+                            this.memory_error = None;
+                            this.memory_edit.update(cx, |state, cx| {
+                                state.set_value(edit_content.clone(), window, cx);
+                            });
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        action_button(Button::new(("memory-delete", index)))
+                            .ghost()
+                            .label(t("settings-memory-delete"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::DeleteMemory {
+                                        id: id.clone(),
+                                        scope,
+                                        project: delete_project.clone(),
+                                    })
+                                    .is_err()
+                                {
+                                    this.memory_error = Some(t("settings-link-closed").to_string());
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                rows.push(settings_row(theme, SharedString::from(content), None, controls.into_any_element()));
+            }
         }
         let title = if project.is_some() { t("settings-memory-project") } else { t("settings-memory-global") };
         vec![settings_card(theme, kit, title, rows)]
@@ -1305,7 +1267,7 @@ impl AppView {
                 Err(message) => div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
-                    .text_color(theme.danger_foreground)
+                    .text_color(theme.danger)
                     .child(message.clone())
                     .into_any_element(),
             });
@@ -1341,7 +1303,11 @@ impl AppView {
     }
 
     fn about_cards(&self, _page: &SettingsPage, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
-        let version = self.daemon_version.clone().unwrap_or_else(|| t("settings-about-version-unknown").to_string());
+        let app_label =
+            if cfg!(target_family = "wasm") { t("settings-about-app-web") } else { t("settings-about-app-desktop") };
+        let app_version = env!("CARGO_PKG_VERSION");
+        let daemon_version =
+            self.daemon_version.clone().unwrap_or_else(|| t("settings-about-version-unknown").to_string());
         let connection =
             if self.link.is_empty() { t("settings-about-connected").to_string() } else { self.link.clone() };
         vec![settings_card(
@@ -1351,13 +1317,164 @@ impl AppView {
             vec![
                 settings_row(
                     theme,
-                    t("settings-about-version-unknown"),
-                    Some(format!("kithd {version}").into()),
+                    app_label,
+                    Some(app_version.into()),
                     super::app_icon::preview(self.owner_config.app_icon, 40.).into_any_element(),
                 ),
+                settings_row(theme, t("settings-about-daemon"), Some(daemon_version.into()), div().into_any_element()),
                 settings_row(theme, t("settings-about-connected"), Some(connection.into()), div().into_any_element()),
             ],
         )]
+    }
+
+    fn mcp_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
+        vec![settings_card(
+            theme,
+            kit,
+            t("settings-tab-mcp"),
+            vec![settings_empty_row(theme, t("settings-mcp-placeholder"))],
+        )]
+    }
+
+    fn global_skills_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
+        vec![settings_card(
+            theme,
+            kit,
+            t("settings-tab-skills"),
+            vec![settings_empty_row(theme, t("settings-skills-placeholder"))],
+        )]
+    }
+
+    fn web_search_card(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let search_status_hint = if self.web_search.key_from_env {
+            t("settings-web-search-status-env")
+        } else if self.web_search.has_stored_key {
+            t("settings-web-search-status-stored")
+        } else {
+            t("settings-web-search-status-unset")
+        };
+        let mut search_controls = h_flex()
+            .gap(px(tokens::SPACE_1))
+            .items_center()
+            .child(Input::new(&page.search_api_key).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+            .child(
+                action_button(Button::new("save-web-search-key"))
+                    .primary()
+                    .label(t("settings-provider-save"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_web_search_key(cx))),
+            );
+        if self.web_search.has_stored_key {
+            search_controls = search_controls.child(
+                action_button(Button::new("clear-web-search-key"))
+                    .ghost()
+                    .label(t("settings-provider-clear-key"))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
+            );
+        }
+        let mut search_rows = vec![settings_row(
+            theme,
+            t("settings-web-search-key"),
+            Some(search_status_hint),
+            search_controls.into_any_element(),
+        )];
+        if let Some((message, is_error)) = &page.search_status {
+            search_rows.push(
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(if *is_error { theme.danger } else { theme.muted_foreground })
+                    .child(message.clone())
+                    .into_any_element(),
+            );
+        }
+        settings_card(theme, kit, t("settings-web-search"), search_rows)
+    }
+
+    fn web_fetch_card(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let enabled = self.owner_config.web_fetch.allowlist_enabled;
+        let mut rows = vec![settings_row(
+            theme,
+            t("settings-web-fetch-allowlist"),
+            Some(t("settings-web-fetch-allowlist-hint")),
+            settings_switch("setting-web-fetch-allowlist", enabled, cx, |this, value, _, cx| {
+                this.owner_config.web_fetch.allowlist_enabled = value;
+                if let Some(page) = &mut this.settings {
+                    page.web_fetch_status = None;
+                }
+                this.save_owner_config(false, cx);
+                cx.notify();
+            }),
+        )];
+        if enabled {
+            let mut actions = h_flex().justify_end().gap(px(tokens::SPACE_2));
+            if !self.owner_config.web_fetch.allowed_domains.is_empty() {
+                actions = actions.child(
+                    action_button(Button::new("clear-web-fetch-domains"))
+                        .ghost()
+                        .label(t("settings-web-fetch-clear"))
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_web_fetch_domains(window, cx))),
+                );
+            }
+            actions = actions.child(
+                action_button(Button::new("save-web-fetch-domains"))
+                    .primary()
+                    .label(t("settings-provider-save"))
+                    .on_click(cx.listener(|this, _, window, cx| this.save_web_fetch_domains(window, cx))),
+            );
+            rows.push(
+                v_flex()
+                    .w_full()
+                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        v_flex()
+                            .gap(px(tokens::SPACE_0_5))
+                            .child(div().text_ui().text_color(theme.foreground).child(t("settings-web-fetch-domains")))
+                            .child(
+                                div()
+                                    .text_ui_small()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t("settings-web-fetch-domains-hint")),
+                            ),
+                    )
+                    .child(Textarea::new(&page.web_fetch_domains).rounded(px(tokens::TEXTAREA_RADIUS)).max_h(px(120.)))
+                    .child(actions)
+                    .into_any_element(),
+            );
+            if let Some(status) = &page.web_fetch_status {
+                rows.push(
+                    div()
+                        .py(px(tokens::SPACE_2))
+                        .text_ui_small()
+                        .text_color(theme.muted_foreground)
+                        .child(status.clone())
+                        .into_any_element(),
+                );
+            }
+        }
+        settings_card(theme, kit, t("settings-web-fetch"), rows)
+    }
+
+    fn tools_cards(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        vec![self.web_search_card(page, theme, kit, cx), self.web_fetch_card(page, theme, kit, cx)]
     }
 
     fn plugin_cards(
@@ -1371,21 +1488,6 @@ impl AppView {
         let mut rows = Vec::new();
         for (index, plugin) in self.plugins.iter().enumerate() {
             if plugin.id == kith_protocol::plugins::MEMORY {
-                if project.is_none() {
-                    rows.push(settings_row(
-                        theme,
-                        t("settings-memory-global"),
-                        None,
-                        settings_switch(
-                            "setting-plugin-memory",
-                            self.owner_config.memory.global,
-                            cx,
-                            |this, value, _, cx| {
-                                this.set_global_memory(value, cx);
-                            },
-                        ),
-                    ));
-                }
                 continue;
             }
             let mut control = h_flex().gap(px(tokens::SPACE_2)).items_center();
@@ -1497,7 +1599,7 @@ impl AppView {
         } else {
             for (index, project) in self.projects.iter().enumerate() {
                 let id = project.id.clone();
-                let summary = project_status_summary(project);
+                let summary = project_status_summary(project, self.owner_config.sandbox.enabled);
                 rows.push(
                     h_flex()
                         .id(("project-row", index))
@@ -1596,7 +1698,7 @@ impl AppView {
         let session_here =
             self.current_session().filter(|session| session.project_id.as_ref() == Some(&project_id)).cloned();
         let memory_count = self.listed_memories.len();
-        let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != "memory").count();
+        let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != kith_protocol::plugins::MEMORY).count();
         let skill_count = if session_here.is_some() { self.extensions.skills.len() } else { 0 };
 
         let tab_label = |label: SharedString, count: usize| -> SharedString {
@@ -1605,7 +1707,7 @@ impl AppView {
         let detail_tabs = [
             (ProjectDetailTab::General, t("settings-tab-general")),
             (ProjectDetailTab::Memory, tab_label(t("settings-tab-memory"), memory_count)),
-            (ProjectDetailTab::Plugins, tab_label(t("settings-tab-plugins"), plugin_count)),
+            (ProjectDetailTab::Plugins, tab_label(t("settings-plugins"), plugin_count)),
             (ProjectDetailTab::Skills, tab_label(t("settings-skills"), skill_count)),
         ];
         let mut tab_strip = segment_bar(kit);
@@ -1667,58 +1769,30 @@ impl AppView {
         let mut cards = vec![header];
         match active_tab {
             ProjectDetailTab::General => {
-                let sandbox_choices = TOGGLES
-                    .into_iter()
-                    .map(|(value, key)| {
-                        let id = project.id.clone();
-                        choice(
-                            t(key),
-                            project.sandbox == value,
-                            cx.listener(move |this, _, _, cx| {
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::SetProjectSandbox { project: id.clone(), enabled: value })
-                                    .is_err()
-                                {
-                                    this.link = t("settings-link-closed").to_string();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })
-                    .collect();
-                let use_choices = TOGGLES
-                    .into_iter()
-                    .map(|(value, key)| {
-                        let id = project.id.clone();
-                        choice(
-                            t(key),
-                            project.use_global_memory == value,
-                            cx.listener(move |this, _, _, cx| {
-                                let setting = match value {
-                                    None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
-                                    Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
-                                    Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
-                                };
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::SetProjectUseGlobal { project: id.clone(), setting })
-                                    .is_err()
-                                {
-                                    this.link = t("settings-link-closed").to_string();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })
-                    .collect();
+                let sandbox_enabled = project.sandbox.unwrap_or(self.owner_config.sandbox.enabled);
+                let use_global = project.use_global_memory.unwrap_or(self.owner_config.memory.global);
 
                 let rows = vec![
                     settings_row(
                         theme,
                         t("settings-sandbox-project"),
                         None,
-                        settings_segmented_control("setting-project-sandbox", kit, sandbox_choices),
+                        settings_switch("setting-project-sandbox", sandbox_enabled, cx, {
+                            let id = project.id.clone();
+                            move |this, value, _, cx| {
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::SetProjectSandbox {
+                                        project: id.clone(),
+                                        enabled: Some(value),
+                                    })
+                                    .is_err()
+                                {
+                                    this.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            }
+                        }),
                     ),
                     settings_row(
                         theme,
@@ -1742,7 +1816,24 @@ impl AppView {
                         theme,
                         t("settings-memory-use-global"),
                         None,
-                        settings_segmented_control("setting-project-use-global", kit, use_choices),
+                        settings_switch("setting-project-use-global", use_global, cx, {
+                            let id = project.id.clone();
+                            move |this, value, _, cx| {
+                                let setting = if value {
+                                    kith_protocol::owner::ProjectSandboxSetting::On
+                                } else {
+                                    kith_protocol::owner::ProjectSandboxSetting::Off
+                                };
+                                if this
+                                    .cmd_tx
+                                    .unbounded_send(UiCmd::SetProjectUseGlobal { project: id.clone(), setting })
+                                    .is_err()
+                                {
+                                    this.link = t("settings-link-closed").to_string();
+                                    cx.notify();
+                                }
+                            }
+                        }),
                     ),
                     settings_row(
                         theme,
@@ -1978,7 +2069,7 @@ pub(super) fn settings_card(theme: &Theme, kit: &KithTokens, title: SharedString
 pub(super) fn settings_card_with_header(
     theme: &Theme,
     kit: &KithTokens,
-    title: SharedString,
+    title: impl IntoElement,
     header_action: Option<AnyElement>,
     rows: Vec<AnyElement>,
 ) -> AnyElement {
@@ -2112,6 +2203,21 @@ pub(super) fn provider_name(provider: &str) -> SharedString {
     .into()
 }
 
+fn parse_allowed_domains(raw: &str) -> Vec<String> {
+    let mut domains = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in raw.split([',', '，', '\n', '\r', ';']) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            domains.push(trimmed.to_owned());
+        }
+    }
+    domains
+}
+
 fn status_label(value: Option<bool>) -> SharedString {
     match value {
         Some(true) => t("settings-plugin-on"),
@@ -2120,8 +2226,9 @@ fn status_label(value: Option<bool>) -> SharedString {
     }
 }
 
-fn project_status_summary(project: &kith_protocol::model::Project) -> SharedString {
-    let sandbox = status_label(project.sandbox);
+fn project_status_summary(project: &kith_protocol::model::Project, default_sandbox: bool) -> SharedString {
+    let sandbox =
+        if project.sandbox.unwrap_or(default_sandbox) { t("settings-memory-on") } else { t("settings-memory-off") };
     let memory = if project.memory_enabled { t("settings-memory-on") } else { t("settings-memory-off") };
     t_args(
         "settings-project-summary",
@@ -2625,7 +2732,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn general_tab_saves_and_clears_web_search_api_key(cx: &mut TestAppContext) {
+    fn tools_tab_saves_web_search_key_and_web_fetch_domains(cx: &mut TestAppContext) {
         use crate::live::{UiCmd, UiUpdate};
         use kith_protocol::owner::WebSearchSettings;
 
@@ -2642,11 +2749,13 @@ mod tests {
 
         cx.update(|window, cx| {
             window.activate_window();
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Tools, None, window, cx));
             window.render_frame(cx);
 
             assert!(window.try_find("save-web-search-key").is_some());
             assert!(window.try_find("clear-web-search-key").is_none());
+            assert!(window.try_find("setting-web-fetch-allowlist").is_some());
+            assert!(window.try_find("save-web-fetch-domains").is_none());
 
             // Drain initial refresh commands.
             while cmd_rx.try_recv().is_ok() {}
@@ -2685,6 +2794,36 @@ mod tests {
             let sent_clear = std::iter::from_fn(|| cmd_rx.try_recv().ok())
                 .any(|cmd| matches!(cmd, UiCmd::SaveWebSearch(req) if req.clear_api_key));
             assert!(sent_clear);
+
+            // Turn on allowlist switch, then save and clear web_fetch allowed domains.
+            window.click("setting-web-fetch-allowlist", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).owner_config.web_fetch.allowlist_enabled);
+            assert!(window.try_find("save-web-fetch-domains").is_some());
+            while cmd_rx.try_recv().is_ok() {}
+
+            app.update(cx, |view, cx| {
+                let input = view.settings.as_ref().unwrap().web_fetch_domains.clone();
+                input.update(cx, |state, cx| state.set_value("docs.rs, *.rust-lang.org\nDOCS.RS", window, cx));
+            });
+            window.click("save-web-fetch-domains", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).owner_config.web_fetch.allowed_domains, ["docs.rs", "*.rust-lang.org"]);
+            assert!(window.try_find("clear-web-fetch-domains").is_some());
+            let saved_config = std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
+                matches!(
+                    cmd,
+                    UiCmd::SaveConfig { config, .. }
+                        if config.web_fetch.allowlist_enabled
+                            && config.web_fetch.allowed_domains == ["docs.rs", "*.rust-lang.org"]
+                )
+            });
+            assert!(saved_config);
+
+            window.click("clear-web-fetch-domains", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).owner_config.web_fetch.allowed_domains.is_empty());
+            assert!(window.try_find("clear-web-fetch-domains").is_none());
         });
     }
 }

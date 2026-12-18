@@ -16,8 +16,9 @@ use std::sync::Arc;
 #[tokio::test]
 async fn creates_project_sessions_and_persists_their_audit_records() {
     let temp = tempfile::tempdir().unwrap();
-    let work = temp.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
+    // Reads inside Kith's private home require approval, even for a nested project.
+    let project_dir = tempfile::tempdir().unwrap();
+    let work = project_dir.path().canonicalize().unwrap();
     std::fs::write(work.join("note.txt"), "owner content").unwrap();
     std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n[memory]\nglobal = true\n[permissions]\nmode = \"auto\"\n[persona]\nsystem_prompt = \"first session settings\"\n")
         .unwrap();
@@ -37,7 +38,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         manager.create_session(CreateSessionParams { cwd: Some(work.clone()), ..Default::default() }).await.unwrap();
     assert_eq!(first.permission_mode, PermissionMode::Auto);
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(DataLayout::new(temp.path())));
-    let context = MemoryContext::new(first.project_id.clone().unwrap(), true);
+    let context = MemoryContext::new(first.project_id.clone().unwrap());
     plugin
         .provider()
         .remember(&context, MemoryScope::Project, "project fact for session".into(), vec![])
@@ -61,7 +62,9 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     assert_eq!(second.permission_mode, PermissionMode::Ask);
     assert_eq!(first.project_id, second.project_id);
     manager.send_message(&first.id, "read note".into()).await.unwrap();
-    manager.wait_idle(&first.id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), manager.wait_idle(&first.id))
+        .await
+        .expect("project read did not finish without approval");
     let sid = first.id.clone();
     let records = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
     assert_eq!(records.len(), 1);
@@ -76,10 +79,18 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
     resumed_config.data_layout = Some(DataLayout::new(temp.path()));
     let resumed = SessionManager::new(store, resumed_config);
     resumed.send_message(&first.id, "resume first".into()).await.unwrap();
-    resumed.wait_idle(&first.id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), resumed.wait_idle(&first.id))
+        .await
+        .expect("first session did not finish after resume");
     resumed.send_message(&second.id, "start second".into()).await.unwrap();
-    resumed.wait_idle(&second.id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), resumed.wait_idle(&second.id))
+        .await
+        .expect("second session did not finish after resume");
     let requests = resumed_provider.requests();
+    assert!(requests[0].system.starts_with("你是 Kith"));
+    assert!(requests[1].system.starts_with("You are Kith"));
+    assert!(requests[0].system.contains("# Environment"));
+    assert!(requests[1].system.contains("# Environment"));
     assert!(requests[0].system.contains("first session settings"));
     assert!(requests[0].system.contains("简体中文"));
     assert!(requests[1].system.contains("Reply in English"));
@@ -140,11 +151,8 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
     assert_eq!(row.parent_session_id, Some(office.id));
     assert_eq!(row.work_mode, WorkMode::Office);
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(layout.clone()));
-    let ctx = MemoryContext {
-        project: None,
-        auto_adopt: true,
-        layers: kith_protocol::memory::MemoryLayers { project: false, global: true },
-    };
+    let ctx =
+        MemoryContext { project: None, layers: kith_protocol::memory::MemoryLayers { project: false, global: true } };
     let provider = plugin.provider();
     provider.remember(&ctx, MemoryScope::Global, "shared preference".into(), vec![]).await.unwrap();
     assert!(provider.remember(&ctx, MemoryScope::Project, "private".into(), vec![]).await.is_err());

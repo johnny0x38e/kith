@@ -518,6 +518,7 @@ impl Plugin for ProcessPlugin {
             _ => return Err(PluginError::Manifest("expected process runtime".into())),
         };
         let mut command_builder = Command::new(&resolved_cmd);
+        kith_paths::hide_console(command_builder.as_std_mut());
         if let Some(env) = env {
             let home = self.data_home.as_deref().or_else(|| self.plugin_dir.parent().and_then(Path::parent));
             let keys = match home {

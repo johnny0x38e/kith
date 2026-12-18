@@ -118,24 +118,32 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 gpui_kit::assets::icon_assets!(
     KithExtraIcons,
     [
+        ArrowLeftRight,
         Brain,
         Columns2,
         Diff,
         FileDiff,
         Folder,
+        FolderTree,
         GitBranch,
+        House,
         Layers,
         Maximize2,
+        MessageSquare,
         MonitorSmartphone,
         PanelsTopLeft,
+        Plug,
         Puzzle,
         Rows2,
         Server,
         ShieldCheck,
         ShieldQuestionMark,
         SlidersHorizontal,
+        Sparkles,
         SquareSplitHorizontal,
+        SunMoon,
         TextWrap,
+        Wrench,
         Zap
     ]
 );
@@ -338,10 +346,17 @@ mod asset_tests {
         for path in ["icons/text-wrap.svg", "icons/rows-2.svg", "icons/columns-2.svg"] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
-        for path in ["icons/folder.svg", "icons/git-branch.svg", "icons/diff.svg", "icons/file-diff.svg"] {
+        for path in
+            ["icons/folder.svg", "icons/git-branch.svg", "icons/house.svg", "icons/diff.svg", "icons/file-diff.svg"]
+        {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         for path in ["icons/maximize.svg", "icons/copy.svg", "icons/check.svg"] {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for path in
+            ["icons/arrow-left-right.svg", "icons/folder-tree.svg", "icons/message-square.svg", "icons/sun-moon.svg"]
+        {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         assert!(assets.load("icons/layers.svg").unwrap().is_some());

@@ -345,22 +345,23 @@ pub fn apply_restore(plan: &RestorePlan) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+fn git_command(args: &[&str], cwd: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.args(args).current_dir(cwd);
+    kith_paths::hide_console(&mut command);
+    command
+}
+
 /// Collect canonical paths of files that currently have staged (indexed) changes in Git under
 /// `repo_dir`, so restore previews can warn the user about staged uncommitted work.
 pub fn staged_git_files(repo_dir: &Path) -> BTreeSet<PathBuf> {
-    let Ok(output) = std::process::Command::new("git")
-        .args(["diff", "--cached", "--name-only", "-z"])
-        .current_dir(repo_dir)
-        .output()
-    else {
+    let Ok(output) = git_command(&["diff", "--cached", "--name-only", "-z"], repo_dir).output() else {
         return BTreeSet::new();
     };
     if !output.status.success() {
         return BTreeSet::new();
     }
-    let root = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(repo_dir)
+    let root = git_command(&["rev-parse", "--show-toplevel"], repo_dir)
         .output()
         .ok()
         .filter(|o| o.status.success())

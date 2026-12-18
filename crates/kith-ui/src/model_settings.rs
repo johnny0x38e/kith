@@ -39,22 +39,15 @@ pub(super) enum ModelView {
     AddProvider,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReasoningKindChoice {
-    Default,
-    Unsupported,
-    Effort,
-}
-
 pub(super) struct ModelEditorState {
     pub(super) provider: String,
     pub(super) model_id: String,
     context_window: Entity<InputState>,
     max_output: Entity<InputState>,
     protocol: Option<String>,
-    reasoning_kind: ReasoningKindChoice,
+    custom_reasoning: bool,
     efforts: Vec<ReasoningEffort>,
-    effort_default: Option<ReasoningEffort>,
+    effort_default: ReasoningEffort,
     tools: Option<bool>,
     images: Option<bool>,
     fast: Option<bool>,
@@ -211,23 +204,24 @@ fn describe_detected_flag(cap: &Capability<bool>) -> SharedString {
     }
 }
 
-fn flag_choice_label(current: Option<bool>, detected: &Capability<bool>) -> SharedString {
+fn flag_choice_label(current: Option<bool>) -> SharedString {
     match current {
-        None => t_args("model-cap-default", &[("detected", describe_detected_flag(detected).as_ref().into())]),
+        None => t("model-cap-unknown"),
         Some(true) => t("model-cap-supported"),
         Some(false) => t("model-cap-unsupported"),
     }
 }
 
-fn reasoning_choice_label(kind: ReasoningKindChoice, detected: &Capability<Reasoning>) -> SharedString {
-    match kind {
-        ReasoningKindChoice::Default => {
-            let desc = describe_detected_reasoning(detected);
-            t_args("model-cap-default", &[("detected", desc.as_str().into())])
-        }
-        ReasoningKindChoice::Unsupported => t("model-cap-unsupported"),
-        ReasoningKindChoice::Effort => t("model-reasoning-effort"),
-    }
+fn readonly_cap_value(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+    div()
+        .h(px(tokens::SETTINGS_CHOICE_HEIGHT))
+        .px(px(tokens::SETTINGS_CHOICE_PADDING))
+        .flex()
+        .items_center()
+        .text_ui_small()
+        .text_color(theme.muted_foreground)
+        .child(label.into())
+        .into_any_element()
 }
 
 fn protocol_short_label(protocol: &str) -> &str {
@@ -581,7 +575,7 @@ impl AppView {
             ));
         }
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger_foreground } else { theme.muted_foreground };
+            let color = if state.message_is_error { theme.danger } else { theme.muted_foreground };
             rows.push(
                 div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
             );
@@ -1017,7 +1011,7 @@ impl AppView {
         }
 
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger_foreground } else { theme.muted_foreground };
+            let color = if state.message_is_error { theme.danger } else { theme.muted_foreground };
             rows.push(
                 div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
             );
@@ -1435,22 +1429,29 @@ impl AppView {
         });
         let default_efforts =
             vec![ReasoningEffort::None, ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High];
-        let (reasoning_kind, efforts, effort_default) = match &opts.reasoning {
-            None => (ReasoningKindChoice::Default, default_efforts, Some(ReasoningEffort::Medium)),
-            Some(ReasoningOverride::Enabled(false)) => {
-                (ReasoningKindChoice::Unsupported, default_efforts, Some(ReasoningEffort::Medium))
+        let detected = &item.detected_capabilities;
+        let (custom_reasoning, efforts, effort_default) = if matches!(detected.reasoning, Capability::Unknown) {
+            match &opts.reasoning {
+                Some(ReasoningOverride::Enabled(true)) => (true, default_efforts, ReasoningEffort::Medium),
+                Some(ReasoningOverride::Description(Reasoning::Toggle { default })) => (
+                    true,
+                    vec![ReasoningEffort::None, ReasoningEffort::High],
+                    if *default { ReasoningEffort::High } else { ReasoningEffort::None },
+                ),
+                Some(ReasoningOverride::Description(Reasoning::Effort { levels, default })) => {
+                    let chosen = levels.choices().to_vec();
+                    let list = if chosen.is_empty() { default_efforts } else { chosen };
+                    let picked = default
+                        .filter(|d| list.contains(d))
+                        .or_else(|| list.iter().copied().find(|l| *l == ReasoningEffort::Medium))
+                        .or_else(|| list.first().copied())
+                        .unwrap_or(ReasoningEffort::Medium);
+                    (true, list, picked)
+                }
+                None | Some(ReasoningOverride::Enabled(false)) => (false, default_efforts, ReasoningEffort::Medium),
             }
-            Some(ReasoningOverride::Enabled(true)) => {
-                (ReasoningKindChoice::Effort, default_efforts, Some(ReasoningEffort::Medium))
-            }
-            Some(ReasoningOverride::Description(Reasoning::Toggle { default })) => (
-                ReasoningKindChoice::Effort,
-                vec![ReasoningEffort::None, ReasoningEffort::High],
-                Some(if *default { ReasoningEffort::High } else { ReasoningEffort::None }),
-            ),
-            Some(ReasoningOverride::Description(Reasoning::Effort { levels, default })) => {
-                (ReasoningKindChoice::Effort, levels.choices().to_vec(), *default)
-            }
+        } else {
+            (false, default_efforts, ReasoningEffort::Medium)
         };
         let editor = ModelEditorState {
             provider: provider.to_string(),
@@ -1458,12 +1459,12 @@ impl AppView {
             context_window,
             max_output,
             protocol: item.protocol.clone(),
-            reasoning_kind,
+            custom_reasoning,
             efforts,
             effort_default,
-            tools: opts.tools,
-            images: opts.images,
-            fast: opts.fast,
+            tools: matches!(detected.tools, Capability::Unknown).then_some(opts.tools).flatten(),
+            images: matches!(detected.images, Capability::Unknown).then_some(opts.images).flatten(),
+            fast: matches!(detected.fast, Capability::Unknown).then_some(opts.fast).flatten(),
             error: None,
         };
         if let Some(page) = &mut self.settings {
@@ -1567,23 +1568,26 @@ impl AppView {
             );
         }
 
-        // 2. Reasoning configuration.
-        let reasoning_choices =
-            [ReasoningKindChoice::Default, ReasoningKindChoice::Unsupported, ReasoningKindChoice::Effort]
-                .into_iter()
-                .map(|kind| {
-                    choice(
-                        reasoning_choice_label(kind, &detected.reasoning),
-                        editor.reasoning_kind == kind,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                                ed.reasoning_kind = kind;
-                            }
-                            cx.notify();
-                        }),
-                    )
-                })
-                .collect();
+        // 2. Reasoning configuration: read-only when detected, customizable only when unknown.
+        let reasoning_unknown = matches!(detected.reasoning, Capability::Unknown);
+        let reasoning_control: AnyElement = if reasoning_unknown {
+            action_button(Button::new("editor-reasoning-custom"))
+                .ghost()
+                .h(px(tokens::SETTINGS_CHOICE_HEIGHT))
+                .px(px(tokens::SETTINGS_CHOICE_PADDING))
+                .bg(kit.layer_02)
+                .toggled(editor.custom_reasoning)
+                .label(t("model-reasoning-custom"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                        ed.custom_reasoning = !ed.custom_reasoning;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            readonly_cap_value(describe_detected_reasoning(&detected.reasoning), theme)
+        };
 
         panel = panel.child(
             h_flex()
@@ -1592,15 +1596,10 @@ impl AppView {
                 .justify_between()
                 .gap(px(tokens::SPACE_3))
                 .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-thinking")))
-                .child(settings_choice_button(
-                    "editor-reasoning-kind",
-                    reasoning_choice_label(editor.reasoning_kind, &detected.reasoning),
-                    reasoning_choices,
-                    kit,
-                )),
+                .child(reasoning_control),
         );
 
-        if editor.reasoning_kind == ReasoningKindChoice::Effort {
+        if reasoning_unknown && editor.custom_reasoning {
             let mut checks = h_flex().flex_wrap().gap_x(px(tokens::SPACE_4)).gap_y(px(tokens::SPACE_2));
             for level in ReasoningEffort::ALL {
                 let active = editor.efforts.contains(&level);
@@ -1611,8 +1610,14 @@ impl AppView {
                                 if let Some(pos) = ed.efforts.iter().position(|x| *x == level) {
                                     if ed.efforts.len() > 1 {
                                         ed.efforts.remove(pos);
-                                        if ed.effort_default == Some(level) {
-                                            ed.effort_default = ed.efforts.first().copied();
+                                        if ed.effort_default == level {
+                                            ed.effort_default = ed
+                                                .efforts
+                                                .iter()
+                                                .copied()
+                                                .find(|l| *l == ReasoningEffort::Medium)
+                                                .or_else(|| ed.efforts.first().copied())
+                                                .unwrap_or(ReasoningEffort::Medium);
                                         }
                                     }
                                 } else {
@@ -1626,30 +1631,24 @@ impl AppView {
                     ),
                 );
             }
-            let default_label: SharedString =
-                editor.effort_default.map(|l| effort_name(l).to_string().into()).unwrap_or_else(|| t("model-default"));
-            let mut default_choices = vec![choice(
-                t("model-default"),
-                editor.effort_default.is_none(),
-                cx.listener(|this, _, _, cx| {
-                    if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                        ed.effort_default = None;
-                    }
-                    cx.notify();
-                }),
-            )];
-            for &level in &editor.efforts {
-                default_choices.push(choice(
-                    effort_name(level),
-                    editor.effort_default == Some(level),
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                            ed.effort_default = Some(level);
-                        }
-                        cx.notify();
-                    }),
-                ));
-            }
+            let default_label: SharedString = effort_name(editor.effort_default).into();
+            let default_choices: Vec<_> = editor
+                .efforts
+                .iter()
+                .copied()
+                .map(|level| {
+                    choice(
+                        effort_name(level),
+                        editor.effort_default == level,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                                ed.effort_default = level;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                })
+                .collect();
             panel = panel
                 .child(
                     v_flex()
@@ -1670,32 +1669,40 @@ impl AppView {
                 );
         }
 
-        // 3. Other capabilities: tools, vision/images, fast mode.
-        let make_flag_choices =
-            |current: Option<bool>, detected_cap: &Capability<bool>, field: u8, cx: &mut Context<Self>| {
-                [None, Some(true), Some(false)]
-                    .into_iter()
-                    .map(|val| {
-                        choice(
-                            flag_choice_label(val, detected_cap),
-                            current == val,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                                    match field {
-                                        0 => ed.tools = val,
-                                        1 => ed.images = val,
-                                        _ => ed.fast = val,
-                                    }
+        // 3. Other capabilities: read-only when detected, Supported/Unsupported choices only when unknown.
+        let make_flag_control = |id: &'static str,
+                                 current: Option<bool>,
+                                 detected_cap: &Capability<bool>,
+                                 field: u8,
+                                 cx: &mut Context<Self>|
+         -> AnyElement {
+            if !matches!(detected_cap, Capability::Unknown) {
+                return readonly_cap_value(describe_detected_flag(detected_cap), theme);
+            }
+            let choices = [true, false]
+                .into_iter()
+                .map(|supported| {
+                    choice(
+                        flag_choice_label(Some(supported)),
+                        current == Some(supported),
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
+                                match field {
+                                    0 => ed.tools = Some(supported),
+                                    1 => ed.images = Some(supported),
+                                    _ => ed.fast = Some(supported),
                                 }
-                                cx.notify();
-                            }),
-                        )
-                    })
-                    .collect()
-            };
-        let tools_choices = make_flag_choices(editor.tools, &detected.tools, 0, cx);
-        let images_choices = make_flag_choices(editor.images, &detected.images, 1, cx);
-        let fast_choices = make_flag_choices(editor.fast, &detected.fast, 2, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                })
+                .collect();
+            settings_choice_button(id, flag_choice_label(current), choices, kit)
+        };
+        let tools_control = make_flag_control("editor-cap-tools", editor.tools, &detected.tools, 0, cx);
+        let images_control = make_flag_control("editor-cap-images", editor.images, &detected.images, 1, cx);
+        let fast_control = make_flag_control("editor-cap-fast", editor.fast, &detected.fast, 2, cx);
 
         panel = panel
             .child(
@@ -1704,12 +1711,7 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-tools")))
-                    .child(settings_choice_button(
-                        "editor-cap-tools",
-                        flag_choice_label(editor.tools, &detected.tools),
-                        tools_choices,
-                        kit,
-                    )),
+                    .child(tools_control),
             )
             .child(
                 h_flex()
@@ -1717,12 +1719,7 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-images")))
-                    .child(settings_choice_button(
-                        "editor-cap-images",
-                        flag_choice_label(editor.images, &detected.images),
-                        images_choices,
-                        kit,
-                    )),
+                    .child(images_control),
             )
             .child(
                 h_flex()
@@ -1730,16 +1727,11 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-fast")))
-                    .child(settings_choice_button(
-                        "editor-cap-fast",
-                        flag_choice_label(editor.fast, &detected.fast),
-                        fast_choices,
-                        kit,
-                    )),
+                    .child(fast_control),
             );
 
         if let Some(err) = editor.error.as_ref() {
-            panel = panel.child(div().text_ui_small().text_color(theme.danger_foreground).child(err.clone()));
+            panel = panel.child(div().text_ui_small().text_color(theme.danger).child(err.clone()));
         }
 
         // 4. Footer actions.
@@ -1864,43 +1856,42 @@ impl AppView {
             cx.notify();
             return;
         };
-        let reasoning = match ed.reasoning_kind {
-            ReasoningKindChoice::Default => None,
-            ReasoningKindChoice::Unsupported => Some(ReasoningOverride::Enabled(false)),
-            ReasoningKindChoice::Effort => {
-                let levels = if ed.efforts.is_empty() { vec![ReasoningEffort::Medium] } else { ed.efforts.clone() };
-                let default = ed.effort_default.filter(|d| levels.contains(d));
-                Some(ReasoningOverride::Description(Reasoning::Effort { levels: Efforts::List(levels), default }))
-            }
-        };
-
         let provider = ed.provider.clone();
         let model_id = ed.model_id.clone();
         let protocol = ed.protocol.clone();
+        let custom_reasoning = ed.custom_reasoning;
+        let efforts = ed.efforts.clone();
+        let effort_default = ed.effort_default;
         let tools = ed.tools;
         let images = ed.images;
         let fast = ed.fast;
-        let provider_allows_protocol = self
-            .providers
-            .providers
-            .iter()
-            .find(|p| p.id == provider)
-            .is_some_and(|p| p.custom || p.kind == "aggregator");
-        let existing_protocol = self
-            .providers
-            .providers
-            .iter()
-            .find(|p| p.id == provider)
-            .and_then(|p| p.models.iter().find(|m| m.id == model_id))
-            .and_then(|m| m.protocol.clone());
+        let provider_entry = self.providers.providers.iter().find(|p| p.id == provider);
+        let provider_allows_protocol = provider_entry.is_some_and(|p| p.custom || p.kind == "aggregator");
+        let model_entry = provider_entry.and_then(|p| p.models.iter().find(|m| m.id == model_id));
+        let existing_protocol = model_entry.and_then(|m| m.protocol.clone());
+        let detected = model_entry.map(|m| m.detected_capabilities.clone()).unwrap_or_default();
+        let reasoning = if matches!(detected.reasoning, Capability::Unknown) && custom_reasoning {
+            let levels = if efforts.is_empty() { vec![ReasoningEffort::Medium] } else { efforts };
+            let default = if levels.contains(&effort_default) {
+                effort_default
+            } else {
+                levels.first().copied().unwrap_or(ReasoningEffort::Medium)
+            };
+            Some(ReasoningOverride::Description(Reasoning::Effort {
+                levels: Efforts::List(levels),
+                default: Some(default),
+            }))
+        } else {
+            None
+        };
 
         let opts = self.owner_config.model.options_mut(&provider, &model_id);
         opts.context_window = context_window;
         opts.max_output = max_output;
         opts.reasoning = reasoning;
-        opts.tools = tools;
-        opts.images = images;
-        opts.fast = fast;
+        opts.tools = matches!(detected.tools, Capability::Unknown).then_some(tools).flatten();
+        opts.images = matches!(detected.images, Capability::Unknown).then_some(images).flatten();
+        opts.fast = matches!(detected.fast, Capability::Unknown).then_some(fast).flatten();
 
         page.models.editing_model = None;
         self.save_owner_config(false, cx);
@@ -2051,6 +2042,97 @@ mod tests {
             window.click("models-back-overview", cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|p| p.models.view.clone()), Some(ModelView::Overview));
+        });
+    }
+
+    #[gpui::test]
+    fn inline_model_editor_locks_known_capabilities_and_edits_unknown_ones(cx: &mut TestAppContext) {
+        use kith_protocol::reasoning::{Efforts, ReasoningEffort, ReasoningOverride};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+        cx.update(|window, cx| {
+            window.activate_window();
+            let mut providers = sample_providers();
+            // Model 0: all capabilities known -> no interactive selectors.
+            let known = Capabilities {
+                tools: Capability::Supported { source: Source::Catalog, value: true },
+                images: Capability::Unsupported { source: Source::Catalog },
+                fast: Capability::Supported { source: Source::Catalog, value: false },
+                reasoning: Capability::Supported {
+                    source: Source::Catalog,
+                    value: Reasoning::Effort {
+                        levels: Efforts::List(vec![ReasoningEffort::Low, ReasoningEffort::High]),
+                        default: Some(ReasoningEffort::High),
+                    },
+                },
+            };
+            providers.providers[0].models[0].capabilities = known.clone();
+            providers.providers[0].models[0].detected_capabilities = known;
+            // Model 1: all capabilities unknown -> Custom reasoning button + flag dropdowns.
+            providers.providers[0].models[1].capabilities = Capabilities::default();
+            providers.providers[0].models[1].detected_capabilities = Capabilities::default();
+
+            app.update(cx, |view, cx| {
+                view.providers = providers;
+                view.open_settings_at(SettingsTab::Model, None, window, cx);
+            });
+            window.render_frame(cx);
+            window.click(("provider-row", 0usize), cx);
+            window.render_frame(cx);
+
+            // Open known model: none of the interactive capability controls render.
+            window.click(("edit-model", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("editor-reasoning-custom").is_none());
+            assert!(window.try_find("editor-cap-tools").is_none());
+            assert!(window.try_find("editor-cap-images").is_none());
+            assert!(window.try_find("editor-cap-fast").is_none());
+
+            // Open unknown model: Custom reasoning button and flag dropdowns render.
+            window.click(("edit-model", 1usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("editor-reasoning-custom").is_some());
+            assert!(window.try_find("editor-cap-tools").is_some());
+            assert!(window.try_find("editor-cap-images").is_some());
+            assert!(window.try_find("editor-cap-fast").is_some());
+            assert!(window.try_find("editor-effort-default").is_none());
+
+            // Click Custom to expand custom effort levels and save.
+            window.click("editor-reasoning-custom", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("editor-effort-default").is_some());
+
+            while commands.try_recv().is_ok() {}
+            window.scroll(
+                "inline-model-editor",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("apply-model", cx);
+            window.render_frame(cx);
+
+            let saved = app
+                .read(cx)
+                .owner_config
+                .model
+                .overrides
+                .get("deepseek")
+                .and_then(|models| models.get("deepseek-reasoner"))
+                .and_then(|opts| opts.reasoning.clone());
+            assert!(matches!(
+                saved,
+                Some(ReasoningOverride::Description(Reasoning::Effort { default: Some(ReasoningEffort::Medium), .. }))
+            ));
         });
     }
 }

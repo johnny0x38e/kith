@@ -97,6 +97,32 @@ impl Reasoning {
             _ => false,
         }
     }
+
+    /// Concrete thinking mode used when no user override is saved.
+    pub fn default_mode(&self) -> ThinkingMode {
+        match self {
+            Self::Toggle { default } => {
+                if *default {
+                    ThinkingMode::On
+                } else {
+                    ThinkingMode::Off
+                }
+            }
+            Self::Effort { levels, default } => {
+                let choices = levels.choices();
+                let picked = default
+                    .filter(|level| choices.contains(level))
+                    .or_else(|| choices.iter().copied().find(|level| *level == ReasoningEffort::Medium))
+                    .or_else(|| {
+                        let active: Vec<_> =
+                            choices.iter().copied().filter(|level| *level != ReasoningEffort::None).collect();
+                        active.get(active.len() / 2).copied()
+                    })
+                    .or_else(|| choices.first().copied());
+                picked.map_or(ThinkingMode::ProviderDefault, ThinkingMode::Effort)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,5 +165,14 @@ mod tests {
         let any: Reasoning = serde_json::from_str(wire).unwrap();
         assert_eq!(serde_json::to_string(&any).unwrap(), wire);
         assert!(any.accepts(ThinkingMode::Effort(ReasoningEffort::Max)));
+        assert_eq!(any.default_mode(), ThinkingMode::Effort(ReasoningEffort::None));
+
+        let no_default = Reasoning::Effort {
+            levels: Efforts::List(vec![ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::Xhigh]),
+            default: None,
+        };
+        assert_eq!(no_default.default_mode(), ThinkingMode::Effort(ReasoningEffort::Medium));
+        assert_eq!(Reasoning::Toggle { default: true }.default_mode(), ThinkingMode::On);
+        assert_eq!(Reasoning::Toggle { default: false }.default_mode(), ThinkingMode::Off);
     }
 }

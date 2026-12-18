@@ -1,31 +1,86 @@
 use super::app::AppView;
 use super::i18n::t;
 use super::session_actions::session_label;
-use crate::theme::tokens;
-use gpui_kit::component::WindowExt as _;
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_protocol::extensions::SlashCommandSummary;
+use kith_protocol::ids::SessionId;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 actions!(kith, [OpenPalette, ToggleDrawer]);
 
 pub(super) const SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 pub(super) const DRAWER_SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-shift-b" } else { "ctrl-shift-b" };
+const DRAWER_SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") { "⌘⇧B" } else { "Ctrl+Shift+B" };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteTab {
+    Sessions,
+    Commands,
+}
+
+impl PaletteTab {
+    fn toggled(self) -> Self {
+        match self {
+            Self::Sessions => Self::Commands,
+            Self::Commands => Self::Sessions,
+        }
+    }
+}
 
 struct RegisteredCommand {
     label: &'static str,
+    icon: gpui_kit::assets::IconName,
+    shortcut: Option<&'static str>,
     run: fn(&mut AppView, &mut Window, &mut Context<AppView>),
 }
 
 const COMMANDS: &[RegisteredCommand] = &[
-    RegisteredCommand { label: "sidebar-new-session", run: |view, _, cx| view.new_session(cx) },
-    RegisteredCommand { label: "sidebar-settings", run: AppView::show_settings },
-    RegisteredCommand { label: "palette-show-files", run: |view, _, cx| view.show_files(cx) },
-    RegisteredCommand { label: "palette-toggle-theme", run: AppView::toggle_theme },
-    RegisteredCommand { label: "palette-toggle-sidebar", run: |view, _, cx| view.toggle_sidebar(cx) },
-    RegisteredCommand { label: "palette-toggle-drawer", run: |view, _, cx| view.toggle_drawer(cx) },
+    RegisteredCommand {
+        label: "sidebar-new-session",
+        icon: gpui_kit::assets::IconName::Plus,
+        shortcut: None,
+        run: |view, _, cx| view.new_session(cx),
+    },
+    RegisteredCommand {
+        label: "sidebar-settings",
+        icon: gpui_kit::assets::IconName::Settings,
+        shortcut: None,
+        run: AppView::show_settings,
+    },
+    RegisteredCommand {
+        label: "palette-show-files",
+        icon: gpui_kit::assets::IconName::FolderTree,
+        shortcut: None,
+        run: |view, _, cx| view.show_files(cx),
+    },
+    RegisteredCommand {
+        label: "palette-toggle-theme",
+        icon: gpui_kit::assets::IconName::SunMoon,
+        shortcut: None,
+        run: AppView::toggle_theme,
+    },
+    RegisteredCommand {
+        label: "palette-toggle-sidebar",
+        icon: gpui_kit::assets::IconName::PanelLeft,
+        shortcut: None,
+        run: |view, _, cx| view.toggle_sidebar(cx),
+    },
+    RegisteredCommand {
+        label: "palette-toggle-drawer",
+        icon: gpui_kit::assets::IconName::PanelRight,
+        shortcut: Some(DRAWER_SHORTCUT_LABEL),
+        run: |view, _, cx| view.toggle_drawer(cx),
+    },
     RegisteredCommand {
         label: "palette-toggle-work-mode",
+        icon: gpui_kit::assets::IconName::ArrowLeftRight,
+        shortcut: None,
         run: |view, window, cx| {
             use kith_client::WorkMode;
             let next = if view.workspace == WorkMode::Coding { WorkMode::Office } else { WorkMode::Coding };
@@ -34,25 +89,371 @@ const COMMANDS: &[RegisteredCommand] = &[
     },
 ];
 
+fn tab_label(label: SharedString, count: usize) -> SharedString {
+    if count > 0 { format!("{label} · {count}").into() } else { label }
+}
+
+fn keycap(text: &'static str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let kit = theme.kit();
+    div()
+        .px(px(tokens::SPACE_1_5))
+        .py(px(1.))
+        .rounded(px(tokens::BADGE_RADIUS))
+        .bg(kit.layer_02)
+        .border_1()
+        .border_color(kit.border_muted)
+        .text_caption()
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+struct PaletteView {
+    app: WeakEntity<AppView>,
+    state: Entity<CommandState>,
+    tab: PaletteTab,
+    session_items: Vec<CommandItem>,
+    session_ids: Rc<Vec<SessionId>>,
+    command_items: Vec<CommandItem>,
+    slash_commands: Rc<Vec<SlashCommandSummary>>,
+    slash_group: Option<CommandGroup>,
+}
+
+impl PaletteView {
+    fn set_tab(&mut self, next: PaletteTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == next {
+            return;
+        }
+        self.tab = next;
+        self.state.update(cx, |s, cx| s.set_selected_index(None, window, cx));
+        self.state.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+}
+
+impl Render for PaletteView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_tab = self.tab;
+        let session_count = self.session_items.len();
+        let command_count = COMMANDS.len() + self.slash_commands.len();
+        let placeholder = match active_tab {
+            PaletteTab::Sessions => t("palette-search-sessions"),
+            PaletteTab::Commands => t("palette-search-commands"),
+        };
+        let empty_hint_key = match active_tab {
+            PaletteTab::Sessions => "palette-empty-switch-commands",
+            PaletteTab::Commands => "palette-empty-switch-sessions",
+        };
+        let this_header = cx.weak_entity();
+        let this_query = cx.weak_entity();
+        let app = self.app.clone();
+        let ids = self.session_ids.clone();
+        let slash_commands = self.slash_commands.clone();
+
+        let mut command = Command::new(&self.state)
+            .bordered(false)
+            .bg(transparent_black())
+            .large()
+            .placeholder(placeholder)
+            .aria_label(t("toolbar-search"))
+            .header(move |_, _, cx| {
+                let theme = cx.theme();
+                let kit = theme.kit();
+                let sessions_selected = active_tab == PaletteTab::Sessions;
+                let commands_selected = active_tab == PaletteTab::Commands;
+                let weak_s = this_header.clone();
+                let weak_c = this_header.clone();
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
+                    .border_b_1()
+                    .border_color(kit.border_muted)
+                    .child(
+                        h_flex()
+                            .p(px(tokens::SETTINGS_SEGMENT_INSET))
+                            .gap(px(tokens::SPACE_0_5))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .bg(kit.layer_02)
+                            .child(
+                                h_flex()
+                                    .id("palette-tab-sessions")
+                                    .test_support()
+                                    .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                                    .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
+                                    .items_center()
+                                    .rounded(px(tokens::CONTROL_RADIUS - tokens::SETTINGS_SEGMENT_INSET))
+                                    .cursor_pointer()
+                                    .text_ui_small()
+                                    .when(sessions_selected, |el| {
+                                        el.bg(kit.composer_fill)
+                                            .shadow_xs()
+                                            .text_color(theme.foreground)
+                                            .font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .when(!sessions_selected, |el| {
+                                        el.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let _ = weak_s
+                                            .update(cx, |this, cx| this.set_tab(PaletteTab::Sessions, window, cx));
+                                    })
+                                    .child(tab_label(t("sidebar-sessions"), session_count)),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("palette-tab-commands")
+                                    .test_support()
+                                    .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                                    .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
+                                    .items_center()
+                                    .rounded(px(tokens::CONTROL_RADIUS - tokens::SETTINGS_SEGMENT_INSET))
+                                    .cursor_pointer()
+                                    .text_ui_small()
+                                    .when(commands_selected, |el| {
+                                        el.bg(kit.composer_fill)
+                                            .shadow_xs()
+                                            .text_color(theme.foreground)
+                                            .font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .when(!commands_selected, |el| {
+                                        el.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let _ = weak_c
+                                            .update(cx, |this, cx| this.set_tab(PaletteTab::Commands, window, cx));
+                                    })
+                                    .child(tab_label(t("palette-commands"), command_count)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_1_5))
+                            .child(keycap("Tab", cx))
+                            .child(div().text_caption().text_color(kit.text_faint).child(t("palette-switch-tab"))),
+                    )
+            })
+            .footer(|_, _, cx| {
+                let kit = cx.theme().kit();
+                let hint = |keys: &'static str, label_key: &'static str, cx: &App| {
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1))
+                        .child(keycap(keys, cx))
+                        .child(div().text_caption().text_color(kit.text_faint).child(t(label_key)))
+                };
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_4))
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
+                    .border_t_1()
+                    .border_color(kit.border_muted)
+                    .child(hint("↑↓", "palette-hint-navigate", cx))
+                    .child(hint("↵", "palette-hint-confirm", cx))
+                    .child(hint("Tab", "palette-switch-tab", cx))
+                    .child(hint("Esc", "palette-hint-close", cx))
+            })
+            .on_query(move |query, window, cx| {
+                if query.starts_with('/') {
+                    let _ = this_query.update(cx, |this, cx| this.set_tab(PaletteTab::Commands, window, cx));
+                }
+            });
+
+        match active_tab {
+            PaletteTab::Sessions => {
+                command = command.items(self.session_items.clone());
+            }
+            PaletteTab::Commands => {
+                if let Some(group) = &self.slash_group {
+                    command = command
+                        .group(CommandGroup::new().label(t("palette-commands")).items(self.command_items.clone()))
+                        .group(group.clone());
+                } else {
+                    command = command.items(self.command_items.clone());
+                }
+            }
+        }
+
+        let command = command
+            .empty(move |_, _, cx| {
+                let theme = cx.theme();
+                let kit = theme.kit();
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1))
+                    .py(px(tokens::SPACE_6))
+                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("palette-empty")))
+                    .child(div().text_caption().text_color(kit.text_faint).child(t(empty_hint_key)))
+            })
+            .on_confirm(move |path, window, cx| {
+                let _ = app.update(cx, |view, cx| {
+                    if !view.transcript.pending.is_empty() {
+                        return;
+                    }
+                    window.close_dialog(cx);
+                    match active_tab {
+                        PaletteTab::Sessions => {
+                            if path.section == 0
+                                && let Some(id) = ids.get(path.row)
+                            {
+                                view.open_session(id.clone(), cx);
+                            }
+                        }
+                        PaletteTab::Commands => match path.section {
+                            0 => {
+                                if let Some(command) = COMMANDS.get(path.row) {
+                                    (command.run)(view, window, cx);
+                                }
+                            }
+                            1 => {
+                                if let Some(cmd) = slash_commands.get(path.row) {
+                                    if cmd.accepts_arguments {
+                                        view.prefill_composer(format!("/{} ", cmd.name), window, cx);
+                                    } else {
+                                        view.send_text(format!("/{}", cmd.name), cx);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        },
+                    }
+                });
+            });
+
+        div()
+            .w_full()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let m = event.keystroke.modifiers;
+                if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.set_tab(this.tab.toggled(), window, cx);
+                }
+            }))
+            .child(command)
+    }
+}
+
 impl AppView {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
 
-        let (items, ids): (Vec<_>, Vec<_>) = self
+        let project_names: HashMap<_, _> =
+            self.projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();
+        let no_project_label = t("sidebar-no-project");
+        let (session_items, session_ids): (Vec<_>, Vec<_>) = self
             .sessions
             .iter()
             .map(|session| {
                 let id = session.id.clone();
+                let title = session_label(session);
+                let project_label: SharedString = session
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| project_names.get(pid))
+                    .cloned()
+                    .map(Into::into)
+                    .unwrap_or_else(|| no_project_label.clone());
+                let is_current = self.current.as_ref() == Some(&id);
+                let row_title = title.clone();
+                let row_project = project_label.clone();
                 let item = CommandItem::new()
-                    .label(session_label(session))
-                    .keywords([id.as_str().to_owned()])
-                    .checked(self.current.as_ref() == Some(&id));
+                    .label(title)
+                    .keywords([id.as_str().to_owned(), project_label.to_string()])
+                    .child(move |_, cx| {
+                        let theme = cx.theme();
+                        let kit = theme.kit();
+                        let icon = if is_current {
+                            Icon::new(gpui_kit::component::IconName::Check)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.primary)
+                        } else {
+                            Icon::new(gpui_kit::assets::IconName::MessageSquare)
+                                .size(px(tokens::ICON_SIZE_SMALL))
+                                .text_color(theme.muted_foreground)
+                        };
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(tokens::SPACE_3))
+                            .child(
+                                h_flex().flex_1().min_w_0().items_center().gap(px(tokens::SPACE_2)).child(icon).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_ui()
+                                        .text_color(theme.foreground)
+                                        .child(row_title.clone()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(160.))
+                                    .truncate()
+                                    .text_caption()
+                                    .text_color(kit.text_faint)
+                                    .child(row_project.clone()),
+                            )
+                    });
                 (item, id)
             })
             .unzip();
-        let ids = Rc::new(ids);
+
+        let command_items: Vec<CommandItem> = COMMANDS
+            .iter()
+            .map(|cmd| {
+                let label = t(cmd.label);
+                let row_label = label.clone();
+                let icon = cmd.icon;
+                let shortcut = cmd.shortcut;
+                CommandItem::new().label(label).child(move |_, cx| {
+                    let theme = cx.theme();
+                    let kit = theme.kit();
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_3))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(tokens::SPACE_2))
+                                .child(
+                                    Icon::new(icon)
+                                        .size(px(tokens::ICON_SIZE_SMALL))
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_ui()
+                                        .text_color(theme.foreground)
+                                        .child(row_label.clone()),
+                                ),
+                        )
+                        .when_some(shortcut, |row, keys| {
+                            row.child(div().flex_none().text_caption().text_color(kit.text_faint).child(keys))
+                        })
+                })
+            })
+            .collect();
         let slash_commands = Rc::new(self.extensions.commands.clone());
         let slash_group = (!slash_commands.is_empty()).then(|| {
             CommandGroup::new().label(t("palette-slash-commands")).items(slash_commands.iter().map(|cmd| {
@@ -64,62 +465,28 @@ impl AppView {
                 CommandItem::new().label(label)
             }))
         });
-        let sessions = CommandGroup::new().label(t("sidebar-sessions")).items(items);
-        let commands = CommandGroup::new()
-            .label(t("palette-commands"))
-            .items(COMMANDS.iter().map(|cmd| CommandItem::new().label(t(cmd.label))));
+
         let state = cx.new(|cx| CommandState::new(window, cx));
         let focus = state.focus_handle(cx);
-        let view = cx.weak_entity();
+        let app = cx.weak_entity();
+        let palette = cx.new(|_| PaletteView {
+            app,
+            state,
+            tab: PaletteTab::Sessions,
+            session_items,
+            session_ids: Rc::new(session_ids),
+            command_items,
+            slash_commands,
+            slash_group,
+        });
         window.open_dialog(cx, move |dialog, _, _| {
-            let ids = ids.clone();
-            let slash_commands = slash_commands.clone();
-            let view = view.clone();
-            let mut command = Command::new(&state)
-                .placeholder(t("palette-search"))
-                .aria_label(t("toolbar-search"))
-                .group(commands.clone())
-                .group(sessions.clone());
-            if let Some(group) = &slash_group {
-                command = command.group(group.clone());
-            }
-            let command = command.empty(|_, _, _| div().p(px(tokens::SPACE_3)).child(t("palette-empty"))).on_confirm(
-                move |path, window, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        if !view.transcript.pending.is_empty() {
-                            return;
-                        }
-                        window.close_dialog(cx);
-                        match path.section {
-                            0 => {
-                                if let Some(command) = COMMANDS.get(path.row) {
-                                    (command.run)(view, window, cx);
-                                }
-                            }
-                            1 => {
-                                if let Some(id) = ids.get(path.row) {
-                                    view.open_session(id.clone(), cx);
-                                }
-                            }
-                            2 => {
-                                if let Some(cmd) = slash_commands.get(path.row) {
-                                    if cmd.accepts_arguments {
-                                        view.prefill_composer(format!("/{} ", cmd.name), window, cx);
-                                    } else {
-                                        view.send_text(format!("/{}", cmd.name), cx);
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    });
-                },
-            );
             dialog
                 .w(px(tokens::PALETTE_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
-                .title(t("toolbar-search"))
-                .child(command)
+                .p_0()
+                .overflow_hidden()
+                .close_button(false)
+                .child(palette.clone())
         });
         focus.focus(window, cx);
     }
@@ -136,7 +503,7 @@ mod tests {
     use kith_protocol::ids::{ProjectId, SessionId};
 
     #[gpui::test]
-    fn keyboard_search_executes_commands_and_opens_the_selected_session(cx: &mut TestAppContext) {
+    fn keyboard_search_opens_sessions_by_default_and_switches_to_commands_with_tab(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys([KeyBinding::new(SHORTCUT, OpenPalette, None)]);
@@ -174,19 +541,25 @@ mod tests {
             });
         });
         cx.run_until_parked();
+
+        // Default tab is Sessions: search and open session "two" directly.
         cx.simulate_keystrokes(SHORTCUT);
         cx.update(|w, cx| assert!(w.has_active_dialog(cx)));
-        cx.simulate_input("no-such-command-or-session");
+        cx.simulate_input("no-such-session");
         cx.simulate_keystrokes("enter escape");
         cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
-        cx.simulate_input(t("palette-toggle-sidebar").as_ref());
-        cx.simulate_keystrokes("enter");
-        cx.update(|_, cx| assert!(!app.read(cx).sidebar_open));
-        cx.simulate_keystrokes(SHORTCUT);
         cx.simulate_input("TWO");
         cx.simulate_keystrokes("enter");
         assert!(
             matches!(commands.try_recv(), Ok(super::super::live::UiCmd::Open { id, .. }) if id == SessionId::new("two"))
         );
+
+        // Press Tab to switch to Commands tab and execute Toggle Sidebar.
+        cx.simulate_keystrokes(SHORTCUT);
+        cx.update(|w, cx| assert!(w.has_active_dialog(cx)));
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input(t("palette-toggle-sidebar").as_ref());
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert!(!app.read(cx).sidebar_open));
     }
 }

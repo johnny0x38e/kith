@@ -35,9 +35,11 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 - **Desktop（macOS）**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。
 - **Desktop（Windows）**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
+- Windows 自带的 PowerShell 5.1 可以运行 shell 工具，无需另装 PowerShell 7。安装新解释器后重启 `kithd`，选择顺序见[架构 §7.3](docs/architecture.md#73-shell-命令分析m1)。若沙箱报告 `command blocked`，请在系统终端运行 `kith doctor` 查看原因。
 - Windows 和 Linux 桌面端可从「视图」菜单打开命令面板或切换左右侧栏。
 - **Desktop（Linux）**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
-- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。Unix 安装脚本会把 `kith`、`kithd` 链接到 `~/.local/bin` 并在需要时写入 shell 配置的 PATH（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"` 或开新终端）；Windows 会加入用户 PATH，需开新终端生效。卸载时在安装目录执行 `sh uninstall.sh` 或 `./uninstall.ps1`，会停止并删除用户服务、删除安装目录和命令链接；用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 才一并删除。浏览器访问 `http://127.0.0.1:9495`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+- **Server（无图形环境）**：下载对应平台的 `.tar.gz` 或 `.zip` 压缩包，解压后直接运行 `kithd`，在同一目录用 `kith` 管理服务；也可在解压目录执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级（覆盖前会先停止已运行的 `kithd`，原为用户服务运行时升级后自动重新启动）。Unix 安装脚本会把 `kith`、`kithd` 链接到 `~/.local/bin` 并在需要时写入 shell 配置的 PATH（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"` 或开新终端）；Windows 会加入用户 PATH，需开新终端生效。卸载时在安装目录执行 `sh uninstall.sh` 或 `./uninstall.ps1`，会停止并删除用户服务、删除安装目录和命令链接；用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 才一并删除。浏览器访问 `http://127.0.0.1:9495`。跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+- **覆盖安装**：表结构未变化时，各平台桌面安装包和 Server 安装脚本均支持原地覆盖安装。Windows 安装程序和 Server 脚本会在替换文件前停止该目录中正在运行的 `kithd`；桌面端启动时若发现本机 `kithd` 版本与自身不一致且当前没有运行中的会话，会自动重启本机 `kithd`（有运行中会话或连接远程服务时保持原进程不变）。
 
 ## 从源码运行 / Run from source
 

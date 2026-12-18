@@ -142,14 +142,6 @@ pub struct CreatedSession {
     pub created_at: i64,
 }
 
-/// One pending-memory change requested by the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MemoryUpdate {
-    Confirm,
-    Reject,
-    Content(String),
-}
-
 /// Summary row from `GET /v1/sessions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {

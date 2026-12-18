@@ -23,8 +23,8 @@ use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
-    SetWorkModeResult, Transport, WorkMode,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
+    Transport, WorkMode,
 };
 use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -47,6 +47,14 @@ impl FetchSse {
         session: &SessionId,
     ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
         let path = format!("/v1/sessions/{session}/git-status");
+        self.json("GET", &path, None).await
+    }
+
+    pub async fn project_git_status(
+        &self,
+        project: &ProjectId,
+    ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
+        let path = format!("/v1/projects/{project}/git-status");
         self.json("GET", &path, None).await
     }
 
@@ -147,25 +155,6 @@ impl FetchSse {
         Ok(())
     }
 
-    pub async fn pending_memories(
-        &self,
-        session: Option<&SessionId>,
-    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
-        #[derive(serde::Deserialize)]
-        struct Body {
-            memories: Vec<kith_protocol::memory::MemoryRecord>,
-        }
-        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
-        if let Some(session) = session {
-            params.append("session_id", session.as_str());
-        }
-        let query: String = params.to_string().into();
-        let path =
-            if query.is_empty() { "/v1/memory/pending".to_owned() } else { format!("/v1/memory/pending?{query}") };
-        let body: Body = self.json("GET", &path, None).await?;
-        Ok(body.memories)
-    }
-
     pub async fn list_memories(
         &self,
         scope: kith_protocol::memory::MemoryScope,
@@ -195,13 +184,13 @@ impl FetchSse {
         self.json("GET", "/v1/version", None).await
     }
 
-    pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
-        let body = match update {
-            MemoryUpdate::Confirm => json!({"action":"confirm"}),
-            MemoryUpdate::Reject => json!({"action":"reject"}),
-            MemoryUpdate::Content(content) => json!({"content": content}),
-        };
-        self.request("PATCH", &format!("/v1/memory/{id}"), Some(body), None, None).await?;
+    pub async fn update_memory(&self, id: &str, content: &str) -> Result<(), ClientError> {
+        self.request("PATCH", &format!("/v1/memory/{id}"), Some(json!({"content": content})), None, None).await?;
+        Ok(())
+    }
+
+    pub async fn delete_memory(&self, id: &str) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/memory/{id}"), None, None, None).await?;
         Ok(())
     }
 

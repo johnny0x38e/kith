@@ -61,7 +61,6 @@ async fn owner_repositories_and_session_store_share_a_worker() {
                 source_session_id: Some(session_for_record.clone()),
                 source_entry_id: Some("entry".into()),
                 source_note: None,
-                confirmed_at: None,
                 created_at: 2,
                 updated_at: 2,
             })?;

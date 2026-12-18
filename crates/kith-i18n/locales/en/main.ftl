@@ -49,17 +49,10 @@ items-count = { $n ->
    *[other] { $n } items
 }
 
-memory-pending = { $n ->
-    [one] 1 memory is waiting for your confirmation
-   *[other] { $n } memories are waiting for your confirmation
-}
-memory-pending-empty = No memories waiting for confirmation.
 memory-edit = Edit
-memory-reject = Reject
 memory-save = Save
 memory-cancel = Cancel
 memory-edit-placeholder = Memory content
-memory-confirm = Confirm
 
 
 ## kithd error messages. The wire format carries a stable code plus params; the text is localized.
@@ -81,10 +74,17 @@ error-internal = Internal server error.
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
 app-connected = kithd connected
 link-connecting = Connecting…
-palette-search = Search commands or sessions
+palette-search-sessions = Search sessions…
+palette-search-commands = Search commands…
 palette-commands = Commands
 palette-slash-commands = Slash commands
 palette-empty = No matches
+palette-empty-switch-commands = Press Tab to search commands
+palette-empty-switch-sessions = Press Tab to search sessions
+palette-switch-tab = Switch tab
+palette-hint-navigate = Navigate
+palette-hint-confirm = Confirm
+palette-hint-close = Close
 palette-show-files = Show working directory files
 palette-toggle-theme = Switch theme
 palette-toggle-sidebar = Toggle session sidebar
@@ -129,14 +129,16 @@ session-checkpoint-uncommitted-warning = Warning: these files also have staged G
 session-checkpoint-restored = Reverted files to before turn { $turn }.
 
 sidebar-sessions = Sessions
-sidebar-no-project = No project
+sidebar-no-project = Kith Space
 sidebar-new-session = New session
 session-untitled = Untitled session
 settings-language = Interface language
 settings-appearance = Appearance
 settings-group-preferences = Preferences
-settings-group-workspace = Workspace
-settings-group-system = System
+settings-group-models = Models & usage
+settings-group-projects = Project management
+settings-group-extensions = Tools & extensions
+settings-group-system = Security & system
 settings-tab-preview = Content preview
 settings-conversation = Conversation
 settings-account = Account
@@ -191,7 +193,7 @@ settings-provider-status-plan = ChatGPT plan ({ $account })
 settings-provider-status-no-auth = No key required
 settings-provider-status-env = From { $env } environment variable
 settings-provider-key-both = Saved locally ({ $env } is also set)
-settings-provider-key-env-hint = Saved locally in credentials/api-keys.toml, or set { $env }.
+settings-provider-key-env-hint = You can also set { $env }.
 settings-provider-enabled-count = { $enabled } of { $total } enabled
 settings-provider-clear-key = Clear key
 settings-provider-delete = Delete provider
@@ -303,7 +305,6 @@ drawer-running = Running
 drawer-done = Done
 drawer-incomplete = Incomplete
 drawer-failed = Failed
-settings-memory-pending = Pending memories
 files-refresh = Refresh file tree
 files-no-cwd = This session has no working directory
 files-empty = Directory is empty
@@ -317,8 +318,6 @@ diff-soft-wrap = Soft wrap
 diff-loading = Loading diff…
 diff-binary = Binary file diff is not available.
 diff-empty = No text differences in this file.
-memory-scope-project = Project
-memory-scope-global = Global
 
 # Sidebar projects, main-area tabs and inline diffs (K-170–K-172)
 sidebar-projects = Projects
@@ -496,7 +495,7 @@ settings-sandbox-off = Off
 settings-sandbox-network = Sandbox network
 settings-sandbox-network-restricted = Restricted
 settings-sandbox-network-enabled = Enabled
-settings-sandbox-project = Project sandbox override
+settings-sandbox-project = Use sandbox
 settings-tab-general = General
 settings-tab-server = Server connection
 server-local = Local
@@ -518,7 +517,19 @@ settings-tab-model = Models
 settings-tab-usage = Usage
 settings-tab-permissions = Permissions
 settings-tab-plugins = Plugins
+settings-tab-tools = Built-in tools
+settings-tab-mcp = MCP servers
+settings-tab-skills = Skills
 settings-tab-memory = Memory
+settings-web-fetch = Web fetch
+settings-web-fetch-allowlist = Domain allowlist
+settings-web-fetch-allowlist-hint = Off allows any public domain; on restricts fetches to the domains below (supports *.example.com). Applies to new sessions.
+settings-web-fetch-domains = Allowed domains
+settings-web-fetch-domains-hint = Separate entries with commas or newlines (e.g. docs.rs, *.rust-lang.org).
+settings-web-fetch-clear = Clear
+settings-web-fetch-saved = Saved. Applies to new sessions.
+settings-mcp-placeholder = Configure global or project MCP servers in ~/.kith/mcp.json or .kith/mcp.json. Visual management is coming soon.
+settings-skills-placeholder = Global and project skills are loaded automatically. Inspect project skills under Projects; global skill management is coming soon.
 settings-tab-projects = Projects
 settings-tab-devices = Remote devices
 settings-tab-about = About
@@ -553,6 +564,9 @@ settings-skills-open-session = Open a session in this project to see its skills.
 settings-skills-empty = No skills found for this project.
 settings-skill-scope-global = global
 settings-skill-scope-project = project
+settings-about-app-desktop = Kith Desktop
+settings-about-app-web = Kith Web
+settings-about-daemon = kithd
 settings-about-version = kithd { $version }
 settings-about-version-unknown = Version unavailable
 settings-about-connected = Connected to kithd
@@ -566,7 +580,7 @@ model-enabled = Enabled
 model-filter-all = All
 model-configure = Configure model
 model-thinking = Reasoning
-model-reasoning-effort = Custom effort levels
+model-reasoning-custom = Custom
 model-effort-levels = Supported levels
 model-effort-default = Default level
 model-protocol = Protocol
@@ -579,7 +593,6 @@ model-cap-fast = Fast mode
 model-cap-supported = Supported
 model-cap-unsupported = Unsupported
 model-cap-unknown = Unknown
-model-cap-default = Default ({ $detected })
 model-context = Context window (tokens)
 model-output = Max output (tokens)
 model-reset-defaults = Reset defaults
@@ -746,3 +759,11 @@ cli-info-reachable = Connected
 cli-info-standalone = Standalone
 cli-opt-current-project = Change memory for the current project only.
 cli-info-hours-unsupported = This kithd does not support hourly expiry. Upgrade it or specify a whole number of days.
+
+# Startup draft bar and composer tray (K-225)
+tray-messages = Messages
+tray-todos = To-dos
+tray-tasks = Tasks
+tray-expand = Expand
+tray-collapse = Collapse
+draft-project-select = Choose project

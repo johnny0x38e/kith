@@ -217,7 +217,7 @@ impl Render for QuestionForm {
         );
 
         body.child(actions).when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_ui().text_color(theme.danger_foreground).child(err.clone()))
+            el.child(div().text_ui().text_color(theme.danger).child(err.clone()))
         })
     }
 }

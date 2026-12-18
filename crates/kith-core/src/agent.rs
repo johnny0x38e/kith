@@ -36,8 +36,9 @@ use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolRegistry, ToolSpec, UserQuestionBroker};
 use serde_json::Value;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -267,6 +268,8 @@ pub struct Agent {
     plugin_catalog_block: String,
     /// Prompt sections of effective eager plugins, placed after the work-mode section (K-158).
     pub plugin_prompt: String,
+    /// Runtime environment summary placed at the end of the system prompt to preserve prefix caching.
+    pub environment_prompt: String,
     /// OS sandbox copied into each shell invocation. Off until the service fills it from settings.
     pub sandbox: Arc<Mutex<kith_tools::SandboxRuntime>>,
 }
@@ -302,6 +305,7 @@ impl Agent {
             plugin_catalog: Arc::new(Vec::new()),
             plugin_catalog_block: String::new(),
             plugin_prompt: String::new(),
+            environment_prompt: String::new(),
             sandbox: Arc::new(Mutex::new(kith_tools::SandboxRuntime::off())),
         }
     }
@@ -790,11 +794,7 @@ impl Agent {
             session.memory_block.clear();
             return;
         };
-        let ctx = MemoryContext {
-            project: session.project_id.clone(),
-            auto_adopt: session.owner_config.memory.auto_adopt,
-            layers: self.memory_layers,
-        };
+        let ctx = MemoryContext { project: session.project_id.clone(), layers: self.memory_layers };
         let limit = self.memory_recall_limit.max(1);
         match provider.recall(&ctx, None, limit).await {
             Ok(items) => session.memory_block = render_memory_block(&items),
@@ -814,6 +814,7 @@ impl Agent {
             ("skills", session.skills_block.as_str()),
             ("plugins", self.plugin_catalog_block.as_str()),
             ("memory", session.memory_block.as_str()),
+            ("environment", self.environment_prompt.as_str()),
         ];
         sections.into_iter().filter(|(_, text)| !text.is_empty()).collect()
     }
@@ -2283,6 +2284,68 @@ impl UserQuestionBroker for EventEmittingQuestionBroker {
     }
 }
 
+fn utc_date_from_unix_secs(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Render the compact `# Environment` section placed at the end of the system prompt so stable
+/// prefix sections preserve prompt caching. Uses day granularity (UTC) instead of timestamps.
+pub fn render_environment_block(
+    cwd: &Path,
+    project_root: Option<&Path>,
+    has_project: bool,
+    sandbox: &kith_tools::SandboxRuntime,
+) -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    render_environment_block_at(cwd, project_root, has_project, sandbox, &utc_date_from_unix_secs(secs))
+}
+
+fn render_environment_block_at(
+    cwd: &Path,
+    project_root: Option<&Path>,
+    has_project: bool,
+    sandbox: &kith_tools::SandboxRuntime,
+    utc_date: &str,
+) -> String {
+    let sandbox_desc = if sandbox.enabled {
+        let network = match sandbox.network {
+            kith_protocol::owner::SandboxNetwork::Restricted => "restricted",
+            kith_protocol::owner::SandboxNetwork::Enabled => "enabled",
+        };
+        format!("enabled (network: {network})")
+    } else {
+        "off".to_owned()
+    };
+    let mut lines = vec![
+        "# Environment".to_owned(),
+        format!("- OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        format!("- Date: {utc_date} (UTC)"),
+        format!("- Working directory: {}", cwd.display()),
+    ];
+    if has_project {
+        if let Some(root) = project_root
+            && root != cwd
+        {
+            lines.push(format!("- Project root: {}", root.display()));
+        }
+    } else {
+        lines.push("- Project: none (standalone session)".to_owned());
+    }
+    lines.push(format!("- Shell sandbox: {sandbox_desc}"));
+    lines.join("\n")
+}
+
 fn render_memory_block(items: &[MemoryItem]) -> String {
     const MAX_MEMORY_BLOCK_BYTES: usize = 16 * 1024;
     if items.is_empty() {
@@ -3072,5 +3135,37 @@ mod tests {
         let audit_summary = records[0].output_summary.as_deref().unwrap();
         assert!(!audit_summary.contains(raw_key));
         assert!(!audit_summary.contains(raw_pem));
+    }
+
+    #[test]
+    fn environment_block_formats_utc_date_and_runtime_fields() {
+        assert_eq!(utc_date_from_unix_secs(0), "1970-01-01");
+        assert_eq!(utc_date_from_unix_secs(19_782 * 86_400), "2024-02-29");
+        assert_eq!(utc_date_from_unix_secs(20_805 * 86_400), "2026-12-18");
+
+        let mut sandbox = kith_tools::SandboxRuntime::off();
+        sandbox.enabled = true;
+        sandbox.network = kith_protocol::owner::SandboxNetwork::Restricted;
+        let block =
+            render_environment_block_at(Path::new("/repo/sub"), Some(Path::new("/repo")), true, &sandbox, "2026-12-18");
+        assert!(block.starts_with("# Environment\n"));
+        assert!(block.contains("- Date: 2026-12-18 (UTC)"));
+        assert!(block.contains("- Working directory: /repo/sub"));
+        assert!(block.contains("- Project root: /repo"));
+        assert!(block.contains("- Shell sandbox: enabled (network: restricted)"));
+
+        sandbox.network = kith_protocol::owner::SandboxNetwork::Enabled;
+        let online = render_environment_block_at(Path::new("/repo"), None, true, &sandbox, "2026-12-18");
+        assert!(online.contains("- Shell sandbox: enabled (network: enabled)"));
+
+        let standalone = render_environment_block_at(
+            Path::new("/tmp/scratch"),
+            None,
+            false,
+            &kith_tools::SandboxRuntime::off(),
+            "2026-12-18",
+        );
+        assert!(standalone.contains("- Project: none (standalone session)"));
+        assert!(standalone.contains("- Shell sandbox: off"));
     }
 }

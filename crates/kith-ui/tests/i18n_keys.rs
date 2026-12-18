@@ -24,7 +24,8 @@ struct Literal {
     text: String,
     /// The literal is the direct argument of `t(…)`.
     in_t_call: bool,
-    /// The literal is a GPUI element id: `Button::new("…")`, `.id("…")`, or `.id(("…", i))`.
+    /// The literal is a GPUI element id: `Button::new("…")`, `.id("…")`, `.id(("…", i))`,
+    /// or the id of a resizable group.
     element_id: bool,
 }
 
@@ -38,6 +39,8 @@ fn ends_with_element_id(before: &str) -> bool {
     let is_id_call = |s: &str| {
         s.ends_with("::new(")
             || s.ends_with(".id(")
+            || s.ends_with("h_resizable(")
+            || s.ends_with("v_resizable(")
             || s.ends_with("segment_button(")
             || s.ends_with("diff_wrap_button(")
             || s.ends_with("diff_mode_button(")
@@ -305,7 +308,6 @@ fn scan_finds_literal_and_helper_keys() {
         "chat-send",
         "mode-beast",
         "settings-rule-deny",
-        "memory-scope-global",
         "approval-risk-r3",
         "drawer-tab-changes",
         "drawer-tab-tasks",
@@ -326,11 +328,12 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         t("chat-send"); label(t(key)); s.t("not-a-call-key");
         let r = r#"raw-key "quoted""#;
         Button::new("chat-attach").id(("tool-row", i));
+        let split = h_resizable("split-pane").child(panel());
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, ["chat-send", "not-a-call-key", "raw-key \"quoted\"", "chat-attach", "tool-row"]);
+    assert_eq!(texts, ["chat-send", "not-a-call-key", "raw-key \"quoted\"", "chat-attach", "tool-row", "split-pane"]);
     assert!(lits[0].in_t_call);
     assert!(!lits[1].in_t_call, "method `.t(` is not the UI lookup");
-    assert!(!lits[0].element_id && lits[3].element_id && lits[4].element_id);
+    assert!(!lits[0].element_id && lits[3].element_id && lits[4].element_id && lits[5].element_id);
 }

@@ -13,23 +13,53 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- macOS packaging now creates DMGs with `diskutil image create from` when available and falls back to `hdiutil create` on older systems.
+- Reduced the gap after collapsed and empty projects in the sidebar.
 - Use `kith status` to check the daemon and `kith service status` to inspect the local user service. Run `kith service install --enable --now` to install, enable login startup and start immediately. Starting and stopping no longer change login startup.
 - Explore commands with `kith --help` and `kith service --help`. Device tokens move to `kith device add/list/revoke`, Web passwords to `kith password set/clear`. Use `kith auth status` for ChatGPT sign-in.
 - Run `kith paths` to see the user and application data directories. Credentials now live under `credentials/`. This preview does not migrate old databases or credentials. Reconfigure API keys and sign in again.
 - Configure MCP servers in `~/.kith/mcp.json` or a project's `.kith/mcp.json` using `mcpServers`. Project servers still require explicit approval.
 - On macOS, clicking Kith in the Dock reopens the main window after you close it.
 - The Windows desktop app now starts without a console window.
-- Windows and Linux have a separate title bar with File, Edit, View and Help menus. Search, tabs and the right panel toggle sit below the draggable area.
+- On Windows, shell commands, Git and plugin processes started by the background service no longer open a console window.
+- On Windows, the shell tool tries PowerShell 7, Windows PowerShell 5.1, then Git Bash. It tells the model which syntax to use and requests UTF-8 output from PowerShell.
+- The Windows sandbox now starts a restricted child to check that commands can run. If the check fails, Kith blocks the command and reports the error in `kith doctor`.
+- Windows and Linux have a separate title bar with File, Edit, View and Help menus. Search, tabs and the right panel toggle sit below the draggable area. The close button keeps its icon visible while hovered and pressed.
+- The run status and jump-to-latest overlay above the composer now uses the same full capsule shape as the Windows and Linux title bar search.
+- The run status above the composer no longer changes width on every tick: elapsed seconds use tabular digits and a two-digit readout.
+- Startup and New Session now open a vertically centered draft page with the composer and a bottom context bar to pick a project (or Kith Space, with its own `House` icon) and view the current Git branch before sending the first message; the bar hides once the conversation starts. Unassigned sessions are now labeled `Kith Space` (`Kith 空间` in Simplified Chinese) in the sidebar, command palette, and draft picker.
+- Active sessions now show pending messages, to-dos, and running subagent tasks in a unified tray attached above the composer, with small tabs when multiple categories are present, a folded progress summary (e.g. `1/4`) by default for to-dos, and scrolling beyond five rows.
+- The composer model selector now shows the provider icon, full model name on hover, a wider popover with a taller search field, and an always-visible reasoning effort trigger that resolves unset models to a concrete default level. In Settings → Models, known detected capabilities (reasoning, tool calling, image input, fast mode) are read-only; only unknown capabilities can be configured (`Custom` for reasoning, `Supported` / `Unsupported` for boolean flags).
+- Removed the pending-review confirmation workflow and `memory.auto_adopt` config key: memories written while a layer is enabled take effect immediately and can be edited inline or deleted in Settings → Memory and Settings → Projects.
+- Polished dialogs and settings UI: redesigned the command palette into a frameless dialog with horizontal Sessions (default) and Commands tabs (`Tab` to switch, `/` to jump to commands, project labels on sessions, icons and shortcuts on commands, and a keyboard-hint footer), vertically aligned dialog titles with their close icon, added footer action buttons to Rename / Add Project dialogs, moved the permission rules hint into a header info tooltip, unified Simplified Chinese terminology on「沙箱」, simplified per-project sandbox and global memory settings into switches, fixed project plugin tab counts, removed the duplicate global memory switch from Plugins, raised the settings modal max height to 760 px, adjusted first-launch window size to 1360×840 and default sidebar width to 280 px, and reorganized Settings into five groups (Preferences, Models & usage, Project management, Tools & extensions with Memory, Built-in tools [web search & web_fetch allowed domains], MCP servers, Skills placeholders, and Plugins, and Security & system).
+- Desktop now remembers the open state and widths of both the left sidebar and the right drawer across restarts in `window.json`.
+- Improved in-place overwrite installation: `kithd` now supports `--version` / `-V`; `GET /v1/sessions` includes `running_sessions`; the desktop app checks `/v1/version` on startup and restarts a local `kithd` whose version does not match only when no sessions are running (leaving active turns and remote connections untouched); Settings → About now displays both the client version and the connected `kithd` version; and the Windows installer and Server install scripts (`install.sh`, `install.ps1`) stop a running `kithd` before replacing files and restart the user service if it was running.
+- Wired and refined the core agent system prompt: `kithd` now loads the localized `prompt-core-system` (replacing the placeholder default), adds a cache-friendly trailing `# Environment` section (OS, UTC date, working directory, project scope, and shell sandbox state) inherited by subagents, strengthens `explore`/`general` subagent prompts, and clarifies tool descriptions for `edit`, `shell`, `todo`, and `task`.
 
 ### 简体中文
 
+- macOS 打包优先使用 `diskutil image create from` 创建 DMG，旧系统继续使用 `hdiutil create`。
+- 缩小侧栏中已折叠项目和空项目下方的间距。
 - 用 `kith status` 查看后台连接，用 `kith service status` 查询本机用户服务。执行 `kith service install --enable --now` 可安装服务、开启登录自启并立即启动。单独启停服务不再改变自启设置。
 - 新增中英文分层帮助。用 `kith device add/list/revoke` 管理设备令牌，`kith password set/clear` 管理 Web 口令，`kith auth status` 查看 ChatGPT 登录状态。
 - 新增 `kith paths` 查看用户目录和应用数据目录。凭据统一存放在 `credentials/`。预发布版不迁移旧数据库和凭据，需重新配置 API key 和登录。
 - 全局和项目的 MCP 服务分别在 `~/.kith/mcp.json` 和项目的 `.kith/mcp.json` 中用 `mcpServers` 配置。项目服务仍须显式开启。
 - macOS 关闭主窗口后，点击 Dock 上的 Kith 图标即可重新打开窗口。
 - Windows 桌面端启动时不再打开控制台窗口。
-- Windows 和 Linux 新增独立窗口栏，提供文件、编辑、视图和帮助菜单。搜索、标签页和右侧栏开关移到拖动区域下方。
+- Windows 上后台服务拉起的 shell 命令、Git 和插件进程不再弹出控制台窗口。
+- Windows 上的 shell 工具按顺序尝试 PowerShell 7、Windows PowerShell 5.1 和 Git Bash，告诉模型该用哪种语法，并将 PowerShell 输出设为 UTF-8。
+- Windows 沙箱现在会实际启动受限子进程，检查命令能否运行。探测失败时，Kith 会阻止命令，可用 `kith doctor` 查看原因。
+- Windows 和 Linux 新增独立窗口栏，提供文件、编辑、视图和帮助菜单。搜索、标签页和右侧栏开关移到拖动区域下方。关闭按钮在悬停和按下时仍显示图标。
+- 输入框上方的运行状态与「回到最新」浮层改为全圆角胶囊，与 Windows 和 Linux 窗口栏的搜索触发条一致。
+- 输入框上方的运行状态读数时不再每秒改变宽度：秒数使用等宽数字并补齐为两位数。
+- 启动页和「新建会话」改为垂直居中的草稿页，在输入框下方附着项目切换（默认「Kith 空间」配独立 `House` 图标，以及已有项目和添加项目入口）与选中 Git 项目时的只读当前分支显示，发出首条消息创建会话后自动隐藏底栏；侧栏分组与命令面板中的无项目会话文案也统一为「Kith 空间」（英文 `Kith Space`）。
+- 对话中输入框上方改用统一外框托盘承接待处理消息、待办和运行中的子任务：单类不显示标签栏且待办默认折叠显示进度（如 `1/4`），多类共存时以小标签切换并带折叠按钮，超过约 5 行内部滚动。
+- 优化输入框模型选择器与模型能力设置：模型按钮前方显示服务商品牌图标，悬停显示完整模型名，展开列表加宽并增高搜索框；支持思考的模型始终显示思考强度按钮，未单独设置时解析为具体默认档位；「设置 → 模型」行内编辑中，已识别的思考能力和工具调用 / 图片输入 / 快速模式只读展示，仅未知项可配置（思考能力提供「自定义」按钮，其余三项提供「支持 / 不支持」两项选择）。
+- 移除记忆待确认审核流程与 `memory.auto_adopt` 配置项：开启记忆层后写入直接生效，并在「设置 → 记忆」和「设置 → 项目 → 记忆」中支持行内编辑与删除。
+- 优化弹窗与设置细节：命令面板改为单层圆角浮窗与横向「会话（默认）/ 命令」标签（支持 `Tab` 键切换、输入 `/` 自动跳至命令，会话行右侧显示所属项目名，命令项补齐图标与快捷键，底部增加轻量快捷键提示）；修复会话右键弹窗标题与关闭按钮未水平居中对齐的问题，补全重命名 / 添加项目弹窗底部按钮并自动聚焦输入框；权限规则说明收进标题旁信息图标 tooltip；全项目中文术语统一为「沙箱」；项目设置中的「使用沙箱」和「使用全局记忆」改为开关并修复项目插件计数；插件页不再重复显示全局记忆开关；设置弹窗最大高度调至 760 px，首次启动默认窗口调至 1360×840、默认左侧栏宽调至 280 px，设置左侧导航重排为五组（偏好设置、模型与用量、项目管理、工具和扩展［记忆、内置工具（含网络搜索与网页抓取域名白名单）、MCP 服务器与技能占位、插件］、安全与系统）。
+- 桌面端在 `window.json` 中一并记住左右边栏的展开状态和拖拽宽度，重启后自动恢复。
+- 改进原地覆盖安装：`kithd` 新增 `--version` / `-V` 参数；`GET /v1/sessions` 返回 `running_sessions`；桌面端启动时检查本机 `/v1/version`，版本不一致且当前没有运行中会话时自动重启本机 `kithd`（有运行中会话或远程连接时保持不变）；「设置 → 关于」同时显示客户端版本与已连接的 `kithd` 版本；Windows 安装程序以及 Server 的 `install.sh` / `install.ps1` 在替换文件前先停止正在运行的 `kithd`，原为用户服务运行时覆盖完成后自动拉起。
+- 接入并优化 Agent 核心提示词：`kithd` 改为使用本地化的 `prompt-core-system`（修复原先只发送占位句的问题），在系统提示词末尾新增 `# Environment` 段（操作系统、UTC 日期、工作目录、项目范围和沙箱状态，子代理同步继承并保持前缀缓存稳定），强化 `explore`/`general` 子代理提示词，并细化 `edit`、`shell`、`todo` 与 `task` 的工具说明。
 
 ## [v0.1.0-alpha.7] - 2026-12-18
 
@@ -137,7 +167,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 - Desktop 提供各平台原生安装包（macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm`），Server 提供适合无图形环境的压缩包。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请换用新的 `KITH_HOME`。
 - `kithd` 默认端口由 `7433` 改为 `9495`：默认监听地址、CLI 与桌面端默认地址以及 `KITH_URL` 回退值都改用新端口，仍可用 `--listen` 或 `KITH_URL` 覆盖。
-- 权限模式简化为三种——请求批准（`ask`）、自动（`auto`）和 YOLO（`yolo`），并与 OS 沙盒联动。自动会直接放行项目内修改和沙盒内 shell 命令，其余 R2 操作交给分类器复核，高危操作仍会询问；沙盒关闭或不可用时退回分类器复核或询问。YOLO 从不弹窗，但仍遵守 deny 规则和受保护路径拒绝，沙盒生效时 shell 仍受沙盒约束。移除「仅规划」「自动接受编辑」「不询问」；CLI `--mode` 接受 `ask`、`auto`、`yolo`；分类器输出上限改为 512 token，按模型能力选择最省的思考档，无法判断时转人工审批。输入框和设置页的模式菜单会显示各模式说明，并在沙盒关闭时给出警告。
+- 权限模式简化为三种——请求批准（`ask`）、自动（`auto`）和 YOLO（`yolo`），并与 OS 沙箱联动。自动会直接放行项目内修改和沙箱内 shell 命令，其余 R2 操作交给分类器复核，高危操作仍会询问；沙箱关闭或不可用时退回分类器复核或询问。YOLO 从不弹窗，但仍遵守 deny 规则和受保护路径拒绝，沙箱生效时 shell 仍受沙箱约束。移除「仅规划」「自动接受编辑」「不询问」；CLI `--mode` 接受 `ask`、`auto`、`yolo`；分类器输出上限改为 512 token，按模型能力选择最省的思考档，无法判断时转人工审批。输入框和设置页的模式菜单会显示各模式说明，并在沙箱关闭时给出警告。
 - 对话流不再在模型流式输出时强制把视图拉回底部：只有停在底部时才继续跟随，向上滚动后会出现「回到最新」按钮。对话中的权限请求处理后会折叠成一行结果摘要，点击可再次展开。
 - 对话内容底部与输入框之间的留白增加到 48 px；侧栏纵向间距统一为三档（会话行之间 2 px、项目标题到会话 4 px、项目块之间 16 px）；侧栏运行中和等待审批的文字标签改为转圈/提示图标；右侧面板顶部标签改为图标按钮，变更移到第一个、文件移到第二个、Artifacts 保持在最后，中文界面下仍叫 Artifacts；左右边栏开关分别改用 `panel-left` 和 `panel-right` 图标，半屏预览开关改用双栏图标；输入框的权限模式触发器去掉常态胶囊背景，与模型、思考触发器统一；文件编辑器行号栏（gutter）底色改为与编辑区域一致，打开的文件在编辑器上方显示从项目根目录开始的相对路径。Command Code 与 DeepSeek 的服务商图标换成官方品牌 mark；「设置 → 通用 → 外观」新增代码变更标记选项：颜色 + +/-、仅颜色或仅 +/-。
 - 「设置 → 通用 → 外观」新增编辑器语法主题：Kith（默认）、Ayu、Flexoki、Catppuccin（Latte 与 Mocha）和 Gruvbox。主题自动跟随明暗模式，用于文件预览、差异和代码块，界面仍保持 Kith 配色。

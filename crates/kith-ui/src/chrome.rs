@@ -147,15 +147,10 @@ impl AppView {
     }
 
     fn navigation_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .items_center()
-            .flex_none()
-            .gap(px(2.))
-            .child(self.sidebar_toggle(cx))
-            .child(
-                tool(Button::new("workspace-search"), IconName::Search, "toolbar-search")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
-            )
+        h_flex().items_center().flex_none().gap(px(2.)).child(self.sidebar_toggle(cx)).child(
+            tool(Button::new("workspace-search"), IconName::Search, "toolbar-search")
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+        )
     }
 
     pub(super) fn navigation_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -452,6 +447,7 @@ mod tests {
             if SEPARATE_BAR {
                 let bar = window.find("window-bar").bounds();
                 assert!(bar.contains(&search.center()));
+                assert!((f32::from(search.center().x) - f32::from(bar.center().x)).abs() <= 0.5);
                 assert_eq!(search.center().y, bar.center().y);
                 assert!(left.contains(&window.find("work-mode-coding").bounds().center()));
             } else {
@@ -491,6 +487,7 @@ mod tests {
                 assert_eq!(bar.size.height, px(tokens::WINDOW_BAR_HEIGHT));
                 assert_eq!(bar.bottom(), workspace.top());
                 assert_eq!(sidebar.center().y, bar.center().y);
+                assert!((f32::from(search.center().x) - f32::from(bar.center().x)).abs() <= 0.5);
                 assert_eq!(search.center().y, bar.center().y);
                 assert!(bar.contains(&search.center()));
                 for id in ["menu-file", "menu-edit", "menu-view", "menu-help"] {

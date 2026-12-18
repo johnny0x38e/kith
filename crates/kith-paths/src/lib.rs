@@ -154,10 +154,27 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Start a console program without a visible console window.
+///
+/// `kithd` runs without a console (Windows service, logon task or the GUI-subsystem desktop
+/// entry), so a child such as PowerShell, `git` or a plugin server would otherwise allocate its
+/// own console and pop a window on the desktop.
+pub fn hide_console(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
+#[cfg(windows)]
 fn restrict_credentials(dir: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let system = variable("SystemRoot").ok_or(io::ErrorKind::NotFound)?.join("System32");
     let identity = Command::new(system.join("whoami.exe"))
         .args(["/user", "/fo", "csv", "/nh"])
@@ -210,6 +227,17 @@ mod tests {
             |paths| paths.data.clone(),
         );
         assert_eq!(default_data_home(), expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_console_programs_still_report_output() {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "echo kith"]);
+        hide_console(&mut command);
+        let output = command.output().expect("cmd runs");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "kith");
     }
 
     #[test]

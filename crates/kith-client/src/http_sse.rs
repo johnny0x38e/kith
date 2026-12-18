@@ -3,8 +3,8 @@
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, MemoryUpdate, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult,
-    SetWorkModeResult, Transport, WorkMode,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
+    Transport, WorkMode,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -59,6 +59,19 @@ impl HttpSseTransport {
         session: &SessionId,
     ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
         let path = format!("/v1/sessions/{session}/git-status");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn project_git_status(
+        &self,
+        project: &ProjectId,
+    ) -> Result<Option<kith_protocol::files::GitStatus>, ClientError> {
+        let path = format!("/v1/projects/{project}/git-status");
         let resp = self
             .with_auth(self.client.get(self.url(&path)))
             .send()
@@ -293,21 +306,6 @@ impl HttpSseTransport {
         Ok(())
     }
 
-    pub async fn pending_memories(
-        &self,
-        session: Option<&SessionId>,
-    ) -> Result<Vec<kith_protocol::memory::MemoryRecord>, ClientError> {
-        let mut req = self.with_auth(self.client.get(self.url("/v1/memory/pending")));
-        if let Some(session) = session {
-            req = req.query(&[("session_id", session.as_str())]);
-        }
-        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
-        let body: Value =
-            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
-        serde_json::from_value(body.get("memories").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|err| ClientError::Transport(err.to_string()))
-    }
-
     pub async fn list_memories(
         &self,
         scope: kith_protocol::memory::MemoryScope,
@@ -324,15 +322,20 @@ impl HttpSseTransport {
             .map_err(|err| ClientError::Transport(err.to_string()))
     }
 
-    pub async fn update_memory(&self, id: &str, update: &MemoryUpdate) -> Result<(), ClientError> {
-        let body = match update {
-            MemoryUpdate::Confirm => json!({"action":"confirm"}),
-            MemoryUpdate::Reject => json!({"action":"reject"}),
-            MemoryUpdate::Content(content) => json!({"content": content}),
-        };
+    pub async fn update_memory(&self, id: &str, content: &str) -> Result<(), ClientError> {
         let resp = self
             .with_auth(self.client.patch(self.url(&format!("/v1/memory/{id}"))))
-            .json(&body)
+            .json(&json!({"content": content}))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn delete_memory(&self, id: &str) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.delete(self.url(&format!("/v1/memory/{id}"))))
             .send()
             .await
             .map_err(|err| ClientError::Transport(err.to_string()))?;

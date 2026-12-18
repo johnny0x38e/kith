@@ -1393,7 +1393,7 @@ async fn session_title_archive_and_delete_routes() {
 }
 
 #[tokio::test]
-async fn pending_memories_can_be_edited_confirmed_and_rejected() {
+async fn memories_can_be_listed_edited_and_deleted() {
     use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
     use kith_store::owner_memory_repo::OwnerMemoryRepository;
 
@@ -1409,11 +1409,10 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
         content: format!("memory {id}"),
         tags: vec![],
         source: MemorySource::Agent,
-        status: MemoryStatus::PendingReview,
+        status: MemoryStatus::Active,
         source_session_id: None,
         source_entry_id: None,
         source_note: None,
-        confirmed_at: None,
         created_at: 1,
         updated_at: 1,
     };
@@ -1435,49 +1434,31 @@ async fn pending_memories_can_be_edited_confirmed_and_rejected() {
         .await
         .unwrap();
 
-    let (_, unassigned) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
-    let id = unassigned["id"].as_str().unwrap().to_owned();
-    let unassigned_url = format!("/v1/memory/pending?session_id={id}");
-    let (_, body) = send_json(&app, Method::GET, &unassigned_url, None, None).await;
+    let (status, _) = send_json(&app, Method::GET, "/v1/memory?scope=global", None, Some(false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send_json(&app, Method::GET, "/v1/memory?scope=global", None, None).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["memories"].as_array().unwrap().len(), 1);
     assert_eq!(body["memories"][0]["id"], "global-1");
-    env.sessions
-        .store()
-        .call(move |s| {
-            s.conn.execute("UPDATE sessions SET memory_global = 0 WHERE id = ?1", [id])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let (_, body) = send_json(&app, Method::GET, &unassigned_url, None, None).await;
-    assert_eq!(body["memories"], json!([]));
 
-    let url = format!("/v1/memory/pending?session_id={}", created.id);
-    let (status, _) = send_json(&app, Method::GET, &url, None, Some(false)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, body) = send_json(&app, Method::GET, &url, None, None).await;
+    let project_url = format!("/v1/memory?scope=project&project_id={project}");
+    let (status, body) = send_json(&app, Method::GET, &project_url, None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["memories"].as_array().unwrap().len(), 2);
+    assert_eq!(body["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(body["memories"][0]["id"], "project-1");
 
     let (status, _) =
         send_json(&app, Method::PATCH, "/v1/memory/global-1", Some(json!({"content":"edited global memory"})), None)
             .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
-    assert!(body["memories"].as_array().unwrap().iter().any(|memory| memory["content"] == "edited global memory"));
+    let (_, body) = send_json(&app, Method::GET, "/v1/memory?scope=global", None, None).await;
+    assert_eq!(body["memories"][0]["content"], "edited global memory");
 
-    let (status, _) =
-        send_json(&app, Method::PATCH, "/v1/memory/global-1", Some(json!({"action":"confirm"})), None).await;
+    let (status, _) = send_json(&app, Method::DELETE, "/v1/memory/project-1", None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) =
-        send_json(&app, Method::PATCH, "/v1/memory/project-1", Some(json!({"action":"reject"})), None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, body) = send_json(&app, Method::GET, &url, None, None).await;
+    let (_, body) = send_json(&app, Method::GET, &project_url, None, None).await;
     assert!(body["memories"].as_array().unwrap().is_empty());
 
-    let (status, body) = send_json(&app, Method::GET, "/v1/memory?scope=global", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["memories"].as_array().unwrap().len(), 1);
     let (status, _) = send_json(&app, Method::GET, "/v1/memory?scope=project", None, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, body) = send_json(
@@ -2078,6 +2059,34 @@ async fn git_status_uses_the_authenticated_sessions_worktree() {
 }
 
 #[tokio::test]
+async fn project_git_status_reads_registered_project_branch() {
+    let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
+    let app = env.app();
+    let repo = env.work.join("draft-repo");
+    std::fs::create_dir(&repo).unwrap();
+    let (status, project) = send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": repo})), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let url = format!("/v1/projects/{}/git-status", project["id"].as_str().unwrap());
+    assert_eq!(send_json(&app, Method::GET, &url, None, Some(false)).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(send_json(&app, Method::GET, &url, None, None).await, (StatusCode::OK, Value::Null));
+    assert_eq!(
+        send_json(&app, Method::GET, "/v1/projects/missing/git-status", None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-b", "feature"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (status, body) = send_json(&app, Method::GET, &url, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["branch"], "feature");
+}
+
+#[tokio::test]
 async fn desktop_browses_authenticated_server_files_within_session() {
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();
@@ -2228,7 +2237,6 @@ async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
                 source_session_id: None,
                 source_entry_id: None,
                 source_note: None,
-                confirmed_at: Some(1),
                 created_at: 1,
                 updated_at: 1,
             })
