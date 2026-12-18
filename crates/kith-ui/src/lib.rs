@@ -119,6 +119,7 @@ gpui_kit::assets::icon_assets!(
     KithExtraIcons,
     [
         ArrowLeftRight,
+        ArrowUpRight,
         Brain,
         Columns2,
         Diff,
@@ -132,6 +133,7 @@ gpui_kit::assets::icon_assets!(
         MessageSquare,
         MonitorSmartphone,
         PanelsTopLeft,
+        Pencil,
         Plug,
         Puzzle,
         Rows2,
@@ -189,6 +191,7 @@ mod gpui_app {
         }
         app.run(move |cx| {
             gpui_kit::init(cx);
+            super::palette::init(cx);
             super::notifications::init(cx);
             super::theme::init(cx);
             cx.bind_keys([
@@ -313,6 +316,7 @@ pub fn open_web(cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     i18n::apply_process_locale();
     theme::init(cx);
+    palette::init(cx);
     cx.bind_keys([
         KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None),
         KeyBinding::new(palette::DRAWER_SHORTCUT, palette::ToggleDrawer, None),
@@ -351,12 +355,16 @@ mod asset_tests {
         {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
-        for path in ["icons/maximize.svg", "icons/copy.svg", "icons/check.svg"] {
+        for path in ["icons/maximize.svg", "icons/copy.svg", "icons/check.svg", "icons/pencil.svg"] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
-        for path in
-            ["icons/arrow-left-right.svg", "icons/folder-tree.svg", "icons/message-square.svg", "icons/sun-moon.svg"]
-        {
+        for path in [
+            "icons/arrow-left-right.svg",
+            "icons/arrow-up-right.svg",
+            "icons/folder-tree.svg",
+            "icons/message-square.svg",
+            "icons/sun-moon.svg",
+        ] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         assert!(assets.load("icons/layers.svg").unwrap().is_some());

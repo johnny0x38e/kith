@@ -1964,18 +1964,16 @@ impl Agent {
                     self.ask_human(session, req, cancel).await
                 }
                 Some(auto) => {
-                    if session.messages.iter().any(|message| {
-                        message.role == Role::User && message.text().starts_with(crate::compaction::SUMMARY_PREFIX)
-                    }) {
+                    let transcript = classifier_transcript(&session.messages);
+                    if !transcript.iter().any(|message| message.role == Role::User) {
                         tracing::info!(
                             session = %session.id,
                             tool = %req.tool,
                             action = %req.action,
-                            "auto classifier skipped after compaction; asking user"
+                            "auto classifier has no user request to review; asking user"
                         );
                         return self.ask_human(session, req, cancel).await;
                     }
-                    let transcript = classifier_transcript(&session.messages);
                     let verdict = tokio::select! {
                         _ = cancel.cancelled() => {
                             tracing::info!(
@@ -2229,9 +2227,15 @@ impl Agent {
     }
 }
 
+/// Transcript handed to the auto classifier: real user text plus the model's tool calls.
+///
+/// Compaction summaries are dropped because the summarizer is the model itself; feeding the summary
+/// to the classifier as user text would let summarized tool output pose as a user request
+/// (docs §7.4). `authorize` falls back to the human when no user text is left to review.
 fn classifier_transcript(messages: &[Message]) -> Vec<Message> {
     messages
         .iter()
+        .filter(|message| !is_compaction_summary(message))
         .filter_map(|message| {
             let content: Vec<_> = message
                 .content
@@ -2247,6 +2251,11 @@ fn classifier_transcript(messages: &[Message]) -> Vec<Message> {
             (!content.is_empty()).then_some(Message { role: message.role, content })
         })
         .collect()
+}
+
+/// Compaction writes its summary as a user-role message; it is model output, not user intent.
+fn is_compaction_summary(message: &Message) -> bool {
+    message.role == Role::User && message.text().starts_with(crate::compaction::SUMMARY_PREFIX)
 }
 
 struct EventEmittingQuestionBroker {
@@ -2623,6 +2632,7 @@ mod tests {
         agent.approver = human.clone();
         let mut session =
             SessionState::new("s", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Auto, vec![]));
+        session.messages.push(Message::user_text("run the test suite"));
         let request = |risk| PermissionRequest {
             id: PermissionRequestId::new("p"),
             session_id: session.id.clone(),
@@ -2661,10 +2671,73 @@ mod tests {
         assert!(agent.authorize(&mut session, critical, &cancel, &mut kith_tools::SandboxRuntime::off()).await.is_ok());
         assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
         assert_eq!(human.0.load(Ordering::SeqCst), 2);
-        session.messages.push(Message::user_text(format!("{}summary", crate::compaction::SUMMARY_PREFIX)));
-        assert!(agent.authorize(&mut session, ordinary, &cancel, &mut kith_tools::SandboxRuntime::off()).await.is_ok());
-        assert_eq!(classifier.0.load(Ordering::SeqCst), 3);
-        assert_eq!(human.0.load(Ordering::SeqCst), 3);
+        // A compaction summary is model-written: it never reaches the classifier, and it does not turn
+        // auto review off for the rest of the session (docs §7.4).
+        session.messages.push(Message::user_text(format!("{}summarized work", crate::compaction::SUMMARY_PREFIX)));
+        assert!(
+            agent.authorize(&mut session, ordinary, &cancel, &mut kith_tools::SandboxRuntime::off()).await.is_err()
+        );
+        assert_eq!(classifier.0.load(Ordering::SeqCst), 4);
+        assert_eq!(human.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn classifier_transcript_drops_compaction_summary() {
+        let transcript = classifier_transcript(&[
+            Message::user_text(format!("{}earlier work", crate::compaction::SUMMARY_PREFIX)),
+            Message::user_text("fix the failing test"),
+        ]);
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].text(), "fix the failing test");
+    }
+
+    #[tokio::test]
+    async fn auto_classifier_without_user_text_asks_human() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Classifier(AtomicUsize);
+        #[async_trait::async_trait]
+        impl AutoApprover for Classifier {
+            async fn review(&self, _: &PermissionRequest, _: &[Message]) -> ClassifierVerdict {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ClassifierVerdict::Allow
+            }
+        }
+        struct Human(AtomicUsize);
+        #[async_trait::async_trait]
+        impl Approver for Human {
+            async fn ask(&self, _: PermissionRequest) -> PermissionReply {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                PermissionReply::AllowOnce
+            }
+        }
+        let (mut agent, _) = agent(vec![]);
+        let classifier = Arc::new(Classifier(AtomicUsize::new(0)));
+        let human = Arc::new(Human(AtomicUsize::new(0)));
+        agent.auto = Some(classifier.clone());
+        agent.approver = human.clone();
+        let mut session =
+            SessionState::new("s", std::env::temp_dir(), PermissionEngine::new(PermissionMode::Auto, vec![]));
+        // Compaction left only the summary: nothing the user actually asked for is left to review.
+        session.messages.push(Message::user_text(format!("{}earlier work", crate::compaction::SUMMARY_PREFIX)));
+        let request = PermissionRequest {
+            id: PermissionRequestId::new("p"),
+            session_id: session.id.clone(),
+            tool_call_id: ToolCallId::new("t"),
+            tool: "shell".into(),
+            action: "shell.exec".into(),
+            resource: "cmd".into(),
+            risk: Risk::Exec,
+            protected: false,
+            summary: String::new(),
+            subagent: None,
+        };
+        let resolved = agent
+            .authorize(&mut session, request, &CancellationToken::new(), &mut kith_tools::SandboxRuntime::off())
+            .await;
+        assert!(matches!(resolved, Ok(ResolvedBy::Human)));
+        assert_eq!(classifier.0.load(Ordering::SeqCst), 0);
+        assert_eq!(human.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

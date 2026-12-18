@@ -29,8 +29,9 @@ pub const TRAFFIC_LIGHT_INSET: f32 = 81.;
 /// First-launch window size; centered on the primary display.
 pub const WINDOW_DEFAULT_WIDTH: f32 = 1360.;
 pub const WINDOW_DEFAULT_HEIGHT: f32 = 840.;
-/// Smallest usable application window; keeps both sidebars and the conversation pane in view.
-pub const WINDOW_MIN_WIDTH: f32 = 960.;
+/// Smallest window that fits both sidebars and a split conversation preview.
+pub const WINDOW_MIN_WIDTH: f32 =
+    SIDEBAR_MIN_WIDTH + CONVERSATION_SPLIT_MIN_WIDTH + PREVIEW_MIN_WIDTH + DRAWER_MIN_WIDTH;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;
 pub const SIDEBAR_WIDTH: f32 = 280.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
@@ -51,11 +52,12 @@ pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
 
 /// Maximum width of the reply and composer before adding side padding.
-pub const CONVERSATION_CONTENT_WIDTH: f32 = 700.;
+pub const CONVERSATION_CONTENT_WIDTH: f32 = 760.;
 pub const CONVERSATION_PAD_X: f32 = 36.;
 pub const HISTORY_MIN_WIDTH: f32 = 640.;
-/// Minimum width of the conversation pane in split preview so the composer toolbar never wraps.
+/// Minimum width of the conversation pane, including in split preview.
 pub const CONVERSATION_SPLIT_MIN_WIDTH: f32 = 440.;
+pub const PREVIEW_MIN_WIDTH: f32 = 180.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 /// Breathing room between the last line of the conversation and the composer.
 pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
@@ -69,11 +71,13 @@ pub const RHYTHM_S: f32 = 16.;
 pub const RHYTHM_M: f32 = 20.;
 pub const RHYTHM_L: f32 = 32.;
 
-pub const TOOL_ROW_HEIGHT: f32 = 28.;
-pub const TOOL_ROW_RADIUS: f32 = LIST_ITEM_RADIUS;
+pub const TOOL_ROW_HEIGHT: f32 = 30.;
+pub const TOOL_ROW_RADIUS: f32 = CARD_RADIUS;
+pub const TOOL_ROW_GAP: f32 = SPACE_1;
 pub const TOOL_DETAIL_INDENT: f32 = 12.;
 pub const TOOL_DETAIL_MAX_HEIGHT: f32 = 320.;
-pub const THINKING_TICKER_HEIGHT: f32 = 72.;
+pub const THINKING_TICKER_FADE_HEIGHT: f32 = 16.;
+pub const THINKING_TICKER_HEIGHT: f32 = BODY_LINE_HEIGHT * 5. + THINKING_TICKER_FADE_HEIGHT;
 pub const INLINE_DIFF_LINE_HEIGHT: f32 = 22.;
 pub const INLINE_DIFF_CHROME: f32 = 48.;
 pub const INLINE_DIFF_MIN_HEIGHT: f32 = 120.;

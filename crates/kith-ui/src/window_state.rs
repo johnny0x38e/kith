@@ -305,7 +305,7 @@ mod tests {
         let WindowBounds::Fullscreen(bounds) = restored else { panic!("expected fullscreen bounds") };
         assert_eq!(bounds.origin.x.as_f32(), 1600.);
         assert_eq!(bounds.origin.y.as_f32(), 100.);
-        assert_eq!(bounds.size.width.as_f32(), 1000.);
+        assert_eq!(bounds.size.width.as_f32(), tokens::WINDOW_MIN_WIDTH);
         assert_eq!(bounds.size.height.as_f32(), 700.);
     }
 
@@ -315,7 +315,7 @@ mod tests {
         let saved = SavedWindowBounds { x: 2500., y: 200., width: 1000., height: 700., mode: SavedMode::Windowed };
         let restored = restored_bounds(&saved, &displays, Some(displays[0])).expect("restored bounds");
         let WindowBounds::Windowed(bounds) = restored else { panic!("expected windowed bounds") };
-        assert_eq!(bounds.origin.x.as_f32(), 440.);
+        assert_eq!(bounds.origin.x.as_f32(), 1440. - tokens::WINDOW_MIN_WIDTH);
         assert_eq!(bounds.origin.y.as_f32(), 200.);
     }
 

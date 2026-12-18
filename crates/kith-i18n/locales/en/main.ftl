@@ -6,6 +6,7 @@ app-tagline = Your coding assistant
 
 chat-placeholder = Ask anything...
 chat-send = Send
+chat-copy-code = Copy code
 chat-jump-latest = Jump to latest
 settings-busy-mode = Sending while a turn is running
 settings-busy-mode-hint = Steer at the next step, queue for the next turn, or interrupt to send now.
@@ -263,6 +264,24 @@ chat-image-unsupported-format = Use PNG, JPEG, GIF, or WebP images.
 chat-image-read-failed = Could not read the image.
 chat-image-remove = Remove image
 chat-image-broken = Image unavailable
+stream-open-single-diff = Open the latest change diff in a tab
+stream-files = File changes
+stream-tools = Tool calls
+stream-changes = changes
+stream-running = running
+stream-failed = failed
+stream-file-count = { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+stream-call-count = { $count ->
+    [one] { $count } call
+   *[other] { $count } calls
+}
+stream-change-count = { $count ->
+    [one] { $count } change
+   *[other] { $count } changes
+}
 queue-image = [image]
 approval-reason = Reason for denial (optional)
 approval-subagent = Subagent

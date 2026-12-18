@@ -12,7 +12,14 @@ use kith_protocol::ids::SessionId;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-actions!(kith, [OpenPalette, ToggleDrawer]);
+actions!(kith, [OpenPalette, ToggleDrawer, SwitchPaletteTab]);
+
+pub(super) fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", SwitchPaletteTab, Some("KithPalette > Input")),
+        KeyBinding::new("shift-tab", SwitchPaletteTab, Some("KithPalette > Input")),
+    ]);
+}
 
 pub(super) const SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
 pub(super) const DRAWER_SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-shift-b" } else { "ctrl-shift-b" };
@@ -328,13 +335,9 @@ impl Render for PaletteView {
 
         div()
             .w_full()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let m = event.keystroke.modifiers;
-                if event.keystroke.key == "tab" && !m.control && !m.platform && !m.alt {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    this.set_tab(this.tab.toggled(), window, cx);
-                }
+            .key_context("KithPalette")
+            .on_action(cx.listener(|this, _: &SwitchPaletteTab, window, cx| {
+                this.set_tab(this.tab.toggled(), window, cx);
             }))
             .child(command)
     }
@@ -506,6 +509,7 @@ mod tests {
     fn keyboard_search_opens_sessions_by_default_and_switches_to_commands_with_tab(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
+            super::init(cx);
             cx.bind_keys([KeyBinding::new(SHORTCUT, OpenPalette, None)]);
         });
         let (tx, mut commands) = unbounded();
@@ -557,7 +561,7 @@ mod tests {
         // Press Tab to switch to Commands tab and execute Toggle Sidebar.
         cx.simulate_keystrokes(SHORTCUT);
         cx.update(|w, cx| assert!(w.has_active_dialog(cx)));
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("tab shift-tab tab");
         cx.simulate_input(t("palette-toggle-sidebar").as_ref());
         cx.simulate_keystrokes("enter");
         cx.update(|_, cx| assert!(!app.read(cx).sidebar_open));

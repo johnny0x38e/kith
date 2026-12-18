@@ -171,7 +171,7 @@ impl AppView {
             line.before = text;
             line.new_file = line.before.is_none();
         }
-        self.tool_diffs.remove(&id);
+        self.forget_tool_diff(&id);
         if let Some(form) = self.approval.clone()
             && form.read(cx).request.tool_call_id == id
         {

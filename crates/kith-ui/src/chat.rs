@@ -1,11 +1,11 @@
 use super::app::AppView;
-use super::i18n::t;
+use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::DiffMode;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
@@ -20,7 +20,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
 use kith_protocol::event::TodoStatus;
-use kith_protocol::ids::ToolCallId;
 use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::owner::PreviewLayout;
 use kith_protocol::permission::PermissionMode;
@@ -190,7 +189,7 @@ impl AppView {
                             .size_range(px(tokens::CONVERSATION_SPLIT_MIN_WIDTH)..px(4000.))
                             .child(conversation),
                     )
-                    .child(resizable_panel().size_range(px(180.)..px(4000.)).child(preview)),
+                    .child(resizable_panel().size_range(px(tokens::PREVIEW_MIN_WIDTH)..px(4000.)).child(preview)),
             ),
         )
     }
@@ -251,6 +250,17 @@ impl AppView {
                 .child(line.name.clone())
                 .into_any_element()
         };
+        use gpui_kit::assets::IconName as ToolIcon;
+
+        let icon = match line.name.as_str() {
+            "read" => ToolIcon::FileText,
+            "glob" => ToolIcon::Folder,
+            "grep" => ToolIcon::Search,
+            "shell" => ToolIcon::SquareTerminal,
+            "web_fetch" | "web_search" => ToolIcon::Globe,
+            "task" => ToolIcon::Bot,
+            _ => ToolIcon::Wrench,
+        };
         let header = h_flex()
             .id(("tool-row", tool_ix))
             .test_support()
@@ -263,8 +273,10 @@ impl AppView {
             .px(px(tokens::SPACE_1))
             .rounded(px(tokens::TOOL_ROW_RADIUS))
             .cursor_pointer()
+            .px(px(tokens::SPACE_2))
             .hover(|this| this.bg(kit.overlay_hover))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool_row(tool_ix, cx)))
+            .child(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(title)
             .child(
                 div()
@@ -314,7 +326,11 @@ impl AppView {
         let kit = theme.kit();
         let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or(&line.detail).to_string();
         let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&path).to_string();
-        let diff = self.tool_diff(&line.id, cx);
+        let diff = if !line.error && (line.before.is_some() || (line.name == "write" && line.new_file)) {
+            self.inline_diff(&line.id, cx)
+        } else {
+            None
+        };
         let open = line.expanded;
         let group: SharedString = format!("file-{}", line.id).into();
         let toggle_id = line.id.clone();
@@ -329,6 +345,9 @@ impl AppView {
             .items_center()
             .gap(px(tokens::SPACE_2))
             .px(px(tokens::SPACE_2))
+            .rounded_tl(px(tokens::CARD_RADIUS))
+            .rounded_tr(px(tokens::CARD_RADIUS))
+            .when(!open, |header| header.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS)))
             .cursor_pointer()
             .hover(|this| this.bg(kit.overlay_hover))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -354,19 +373,19 @@ impl AppView {
                         .text_color(theme.muted_foreground),
                 ),
             )
-            .child(
+            .children(diff.as_ref().map(|_| {
                 Button::new(("file-card-tab", tool_ix))
                     .ghost()
                     .h(px(tokens::SPACE_6))
                     .w(px(tokens::SPACE_6))
                     .rounded(px(tokens::TOOL_ROW_RADIUS))
                     .icon(IconName::ExternalLink)
-                    .tooltip(t("tab-open-diff"))
+                    .tooltip(t("stream-open-single-diff"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_diff_tab(&tab_id, cx);
-                    })),
-            );
+                    }))
+            }));
         let mut card = v_flex()
             .w_full()
             .min_w_0()
@@ -379,60 +398,19 @@ impl AppView {
         if open {
             match diff {
                 Some(diff) => {
-                    let mode = diff.state.read(cx).mode();
-                    let unified = diff.state.clone();
-                    let split = diff.state.clone();
                     let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT
                         + tokens::INLINE_DIFF_CHROME)
                         .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
-                    card = card
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap(px(tokens::SPACE_1))
-                                .justify_end()
-                                .px(px(tokens::SPACE_2))
-                                .child(
-                                    super::main_tabs::diff_wrap_button(
-                                        ("inline-diff-wrap", tool_ix),
-                                        self.diff_soft_wrap,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diff_soft_wrap = !this.diff_soft_wrap;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    super::main_tabs::diff_mode_button(
-                                        ("inline-diff-unified", tool_ix),
-                                        DiffMode::Unified,
-                                        mode,
-                                    )
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        unified.update(cx, |state, cx| state.set_mode(DiffMode::Unified, cx));
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    super::main_tabs::diff_mode_button(
-                                        ("inline-diff-split", tool_ix),
-                                        DiffMode::Split,
-                                        mode,
-                                    )
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        split.update(cx, |state, cx| state.set_mode(DiffMode::Split, cx));
-                                        cx.notify();
-                                    })),
-                                ),
-                        )
-                        .child(
+                    card = card.child(
+                        div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
                             div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
                                 super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
-                                    .soft_wrap(self.diff_soft_wrap)
+                                    .border_0()
+                                    .soft_wrap(false)
                                     .size_full(),
                             ),
-                        );
+                        ),
+                    );
                 }
                 None => {
                     card = card.child(div().px(px(tokens::SPACE_2)).pb(px(tokens::SPACE_2)).child(
@@ -444,41 +422,152 @@ impl AppView {
         Some(card.into_any_element())
     }
 
+    fn flush_stream_group(&mut self, rows: &mut Vec<AnyElement>, tools: &mut Vec<usize>, cx: &mut Context<Self>) {
+        let indices = std::mem::take(tools);
+        let Some(&first) = indices.first() else { return };
+        let file_group = matches!(self.transcript.tools[first].name.as_str(), "edit" | "write");
+        let key = format!("group:{}", self.transcript.tools[first].id);
+        let open = self.stream_groups_open.contains(&key);
+        let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
+        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
+        let mut title = t(if file_group { "stream-files" } else { "stream-tools" }).to_string();
+        if file_group {
+            let mut paths = std::collections::HashSet::new();
+            let mut unknown = 0;
+            for &ix in &indices {
+                match self.transcript.tools[ix].input.get("path").and_then(serde_json::Value::as_str) {
+                    Some(path) if !path.is_empty() => {
+                        paths.insert(path);
+                    }
+                    _ => unknown += 1,
+                }
+            }
+            title.push_str(&format!(
+                " · {}",
+                t_args("stream-file-count", &[("count", ((paths.len() + unknown) as u32).into())])
+            ));
+        }
+        title.push_str(&format!(
+            " · {}",
+            t_args(
+                if file_group { "stream-change-count" } else { "stream-call-count" },
+                &[("count", (indices.len() as u32).into())],
+            )
+        ));
+        if running > 0 {
+            title.push_str(&format!(" · {} {}", running, t("stream-running")));
+        }
+        if failed > 0 {
+            title.push_str(&format!(" · {} {}", failed, t("stream-failed")));
+        }
+        let theme = cx.theme().clone();
+        let toggle = key.clone();
+        let header = h_flex()
+            .id(("stream-group", first))
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .cursor_pointer()
+            .text_ui()
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
+            .child(title)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.stream_groups_open.remove(&toggle) {
+                    this.stream_groups_open.insert(toggle.clone());
+                }
+                cx.notify();
+            }));
+        let mut group = v_flex().w_full().min_w_0().child(header);
+        if open && file_group {
+            let mut files: Vec<(String, Vec<usize>)> = Vec::new();
+            for ix in indices {
+                let line = &self.transcript.tools[ix];
+                let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+                if !path.is_empty()
+                    && let Some((_, calls)) = files.iter_mut().find(|(candidate, _)| *candidate == path)
+                {
+                    calls.push(ix);
+                } else {
+                    files.push((path, vec![ix]));
+                }
+            }
+            for (path, calls) in files {
+                let file_key = format!("file:{}", self.transcript.tools[calls[0]].id);
+                let file_open = self.stream_groups_open.contains(&file_key);
+                let toggle = file_key.clone();
+                let label = if path.is_empty() { self.transcript.tools[calls[0]].detail.clone() } else { path };
+                let latest = *calls.last().unwrap_or(&calls[0]);
+                let line = &self.transcript.tools[latest];
+                let tab_id = line.id.clone();
+                let has_diff = !line.error
+                    && (line.before.is_some() || (line.name == "write" && line.new_file))
+                    && self.inline_diff(&tab_id, cx).is_some();
+                let header = h_flex()
+                    .id(("stream-file", calls[0]))
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .cursor_pointer()
+                    .text_ui_small()
+                    .text_color(theme.foreground)
+                    .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(t_args("stream-change-count", &[("count", (calls.len() as u32).into())]))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.stream_groups_open.remove(&toggle) {
+                            this.stream_groups_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .children(has_diff.then(|| {
+                        Button::new(("stream-file-diff", latest))
+                            .ghost()
+                            .icon(IconName::ExternalLink)
+                            .tooltip(t("stream-open-single-diff"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_diff_tab(&tab_id, cx);
+                            }))
+                    }));
+                group = group.child(header);
+                if file_open {
+                    for ix in calls {
+                        if let Some(card) = self.render_tool_row(ix, cx) {
+                            group = group.child(card);
+                        }
+                    }
+                }
+            }
+        } else if open {
+            for ix in indices {
+                if let Some(card) = self.render_tool_row(ix, cx) {
+                    group = group.child(card);
+                }
+            }
+        }
+        rows.push(group.into_any_element());
+    }
+
+    fn push_stream_tool(
+        &mut self,
+        ix: usize,
+        rows: &mut Vec<AnyElement>,
+        tools: &mut Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_file = |ix: usize| matches!(self.transcript.tools[ix].name.as_str(), "edit" | "write");
+        if tools.first().is_some_and(|&first| is_file(first) != is_file(ix)) {
+            self.flush_stream_group(rows, tools, cx);
+        }
+        tools.push(ix);
+    }
+
     fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        type MessageRow = (Role, String, String, Vec<ToolCallId>, Vec<usize>);
-        let rows: Vec<MessageRow> = self
-            .transcript
-            .messages
-            .iter()
-            .map(|message| {
-                let calls = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::ToolUse { id, .. } => Some(id.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                let thought = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Thinking { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let images = message
-                    .content
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
-                    .collect();
-                (message.role, thought, message.text(), calls, images)
-            })
-            .collect();
+        let messages = self.transcript.messages.clone();
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
         let show_draft = !self.transcript.draft.is_empty();
@@ -503,16 +592,22 @@ impl AppView {
         }
 
         let mut history = Vec::new();
-        for (index, (role, thought, text, calls, images)) in rows.into_iter().enumerate() {
-            if !thought.trim().is_empty() {
-                let secs = self.thinking_secs.get(&index).copied();
-                column = column.child(
-                    div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(index, thought, false, secs, cx)),
-                );
-            }
-            if !text.is_empty() || !images.is_empty() {
-                column = match role {
-                    Role::User => {
+        let mut tool_rows: Vec<AnyElement> = Vec::new();
+        let mut pending_tools = Vec::new();
+        let mut extra_thinking = 0;
+        for (index, message) in messages.iter().enumerate() {
+            match message.role {
+                Role::User => {
+                    let text = message.text();
+                    let images = message
+                        .content
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
+                        .collect::<Vec<_>>();
+                    if !text.is_empty() || !images.is_empty() {
+                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                        column = pack_tool_rows(column, &mut tool_rows);
                         let content = self.user_message(index, &text, &images, &theme, &kit);
                         let bubble = div()
                             .w_full()
@@ -520,47 +615,93 @@ impl AppView {
                             .child(div().id(("history-message", index)).test_support().w_full().child(content));
                         let row = self.history.anchor(history.len(), self.chat_scroll.clone(), bubble);
                         history.push(index);
-                        column.child(row)
+                        column = column.child(row);
                     }
-                    Role::Assistant => column.child(div().w_full().min_w_0().child(reply_text(
-                        format!("msg-{index}"),
-                        text,
-                        &theme,
-                        &kit,
-                    ))),
-                };
-            }
-            for call in calls {
-                if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| line.id == call)
-                    && shown.insert(tool_ix)
-                    && let Some(card) = self.render_tool_row(tool_ix, cx)
-                {
-                    column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(card));
+                }
+                Role::Assistant => {
+                    let mut first_thinking = true;
+                    for (block_index, block) in message.content.iter().enumerate() {
+                        match block {
+                            ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                column = pack_tool_rows(column, &mut tool_rows);
+                                let key = if first_thinking {
+                                    first_thinking = false;
+                                    index
+                                } else {
+                                    extra_thinking += 1;
+                                    usize::MAX - extra_thinking
+                                };
+                                let secs = self.thinking_secs.get(&index).copied();
+                                column =
+                                    column.child(div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
+                                        key,
+                                        text.clone(),
+                                        false,
+                                        secs,
+                                        cx,
+                                    )));
+                            }
+                            ContentBlock::Text { text } if !text.is_empty() => {
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                column = pack_tool_rows(column, &mut tool_rows);
+                                column = column.child(div().w_full().min_w_0().child(reply_text(
+                                    format!("msg-{index}-{block_index}"),
+                                    text.clone(),
+                                    &theme,
+                                    &kit,
+                                )));
+                            }
+                            ContentBlock::ToolUse { id, .. } => {
+                                if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| &line.id == id)
+                                    && shown.insert(tool_ix)
+                                {
+                                    self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
+                                }
+                            }
+                            _ => {}
+                        }
+                        for (card_ix, anchor) in anchors.iter().enumerate() {
+                            if *anchor == Some((index, block_index))
+                                && let Some(card) = self.render_prompt_card(card_ix, cx)
+                            {
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                column = pack_tool_rows(column, &mut tool_rows);
+                                column = column.child(div().w_full().child(card));
+                            }
+                        }
+                    }
                 }
             }
-            for (card_ix, anchor) in anchors.iter().enumerate() {
-                if *anchor == Some(index)
-                    && let Some(card) = self.render_prompt_card(card_ix, cx)
-                {
-                    column = column.child(div().w_full().pt(px(tokens::RHYTHM_S)).child(card));
+            if message.role == Role::User {
+                for (card_ix, anchor) in anchors.iter().enumerate() {
+                    if anchor.is_some_and(|(message_index, _)| message_index == index)
+                        && let Some(card) = self.render_prompt_card(card_ix, cx)
+                    {
+                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                        column = pack_tool_rows(column, &mut tool_rows);
+                        column = column.child(div().w_full().child(card));
+                    }
                 }
             }
         }
         // Calls that started live before their assistant message landed.
         for tool_ix in 0..self.transcript.tools.len() {
-            if !shown.contains(&tool_ix)
-                && let Some(card) = self.render_tool_row(tool_ix, cx)
-            {
-                column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(card));
+            if !shown.contains(&tool_ix) {
+                self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
             }
         }
         for (card_ix, anchor) in anchors.iter().enumerate() {
             if anchor.is_none()
                 && let Some(card) = self.render_prompt_card(card_ix, cx)
             {
-                column = column.child(div().w_full().pt(px(tokens::RHYTHM_S)).child(card));
+                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                column = pack_tool_rows(column, &mut tool_rows);
+                column = column.child(div().w_full().child(card));
             }
         }
+        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+        column = pack_tool_rows(column, &mut tool_rows);
         if !self.transcript.thinking.trim().is_empty() {
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
@@ -575,13 +716,13 @@ impl AppView {
         }
         if show_draft {
             column = column.child(
-                div().w_full().min_w_0().child(
+                div().w_full().min_w_0().child(reply_with_code_actions(
                     TextView::new(&self.live)
                         .text_body()
                         .text_color(theme.foreground)
                         .style(reply_style(&kit))
                         .stream_fade(true),
-                ),
+                )),
             );
         }
         if let Some(notice) = notice {
@@ -925,6 +1066,8 @@ impl AppView {
                 QueuedKind::FollowUp => ("queue-follow", "queue-to-steer", QueuedKind::Steer),
             };
             let mut row = h_flex()
+                .id(("composer-message-row", key))
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .flex_none()
@@ -935,11 +1078,17 @@ impl AppView {
                 .py(px(3.))
                 .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
                 .text_ui_small()
-                .child(Button::new(("queue-kind", key)).small().ghost().label(t(label)).tooltip(t(hint)).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.queue_action(id, QueueAction::SetKind { kind: target }, cx);
-                    }),
-                ));
+                .child(
+                    Button::new(("queue-kind", key))
+                        .small()
+                        .ghost()
+                        .text_color(kit.text_faint)
+                        .label(t(label))
+                        .tooltip(t(hint))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.queue_action(id, QueueAction::SetKind { kind: target }, cx);
+                        })),
+                );
             if let Some((_, editor)) = self.queue_editor.as_ref().filter(|(row, _)| *row == id) {
                 let input = editor.clone();
                 row = row
@@ -983,16 +1132,24 @@ impl AppView {
                 };
                 row = row
                     .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(text))
-                    .child(Button::new(("queue-edit", key)).small().ghost().label(t("queue-edit")).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            let Some(message) = this.queued.iter().find(|m| m.id == id) else { return };
-                            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
-                            input.update(cx, |state, cx| state.set_value(&message.text, window, cx));
-                            input.focus_handle(cx).focus(window, cx);
-                            this.queue_editor = Some((id, input));
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        Button::new(("queue-edit", key))
+                            .small()
+                            .ghost()
+                            .icon(
+                                Icon::new(gpui_kit::assets::IconName::Pencil)
+                                    .transform(gpui::Transformation::scale(gpui::size(0.85, 0.85))),
+                            )
+                            .tooltip(t("queue-edit"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let Some(message) = this.queued.iter().find(|m| m.id == id) else { return };
+                                let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
+                                input.update(cx, |state, cx| state.set_value(&message.text, window, cx));
+                                input.focus_handle(cx).focus(window, cx);
+                                this.queue_editor = Some((id, input));
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Button::new(("queue-now", key))
                             .small()
@@ -1059,25 +1216,37 @@ impl AppView {
                 .when(item.status == TodoStatus::Completed, |el| el.line_through())
                 .child(item.content.clone());
             rows = rows.child(
-                h_flex()
-                    .id(("composer-todo-row", ix))
-                    .test_support()
+                div()
                     .w_full()
                     .min_w_0()
                     .flex_none()
-                    .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .px(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_1))
+                    .px(px(tokens::SPACE_1))
                     .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(kit.overlay_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_content(super::tabs::TabKind::Todo(todo_id.clone()), cx);
-                    }))
-                    .child(indicator)
-                    .child(label),
+                    .child(
+                        h_flex()
+                            .id(("composer-todo-row", ix))
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .flex_none()
+                            .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .px(px(tokens::SPACE_2))
+                            .py(px(3.))
+                            .child(indicator)
+                            .child(label)
+                            .child(
+                                Button::new(("composer-todo-open", ix))
+                                    .small()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::ArrowUpRight)
+                                    .tooltip(t("tab-open-diff"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_content(super::tabs::TabKind::Todo(todo_id.clone()), cx);
+                                    })),
+                            ),
+                    ),
             );
         }
         div()
@@ -1106,29 +1275,44 @@ impl AppView {
                 .unwrap_or(&line.detail)
                 .to_owned();
             rows = rows.child(
-                h_flex()
-                    .id(("composer-task-row", ix))
-                    .test_support()
+                div()
                     .w_full()
                     .min_w_0()
                     .flex_none()
-                    .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .px(px(tokens::SPACE_3))
-                    .py(px(tokens::SPACE_1))
+                    .px(px(tokens::SPACE_1))
                     .when(ix > 0, |row| row.border_t_1().border_color(kit.border_muted))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(kit.overlay_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_content(super::tabs::TabKind::Task(task_id.clone()), cx);
-                    }))
-                    .child(Spinner::new().xsmall().color(theme.primary))
                     .child(
-                        div().flex_1().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(title),
-                    )
-                    .child(
-                        div().flex_none().text_caption().text_color(theme.muted_foreground).child(t("drawer-running")),
+                        h_flex()
+                            .id(("composer-task-row", ix))
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .flex_none()
+                            .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .px(px(tokens::SPACE_2))
+                            .py(px(3.))
+                            .child(Spinner::new().xsmall().color(theme.primary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ui_small()
+                                    .text_color(theme.foreground)
+                                    .child(title),
+                            )
+                            .child(
+                                Button::new(("composer-task-open", ix))
+                                    .small()
+                                    .ghost()
+                                    .icon(gpui_kit::assets::IconName::ArrowUpRight)
+                                    .tooltip(t("tab-open-diff"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_content(super::tabs::TabKind::Task(task_id.clone()), cx);
+                                    })),
+                            ),
                     ),
             );
         }
@@ -1195,20 +1379,25 @@ impl AppView {
                         .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
                         .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
                         .items_center()
-                        .rounded(px(tokens::CONTROL_RADIUS))
-                        .border_1()
+                        .relative()
+                        .min_w(px(tokens::SPACE_8 + tokens::SPACE_4))
+                        .justify_center()
                         .cursor_pointer()
                         .text_caption()
                         .when(selected, |el| {
-                            el.bg(kit.layer_03)
-                                .border_color(theme.border)
-                                .text_color(theme.foreground)
-                                .font_weight(FontWeight::MEDIUM)
+                            el.text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left(px(tokens::SPACE_2))
+                                    .right(px(tokens::SPACE_2))
+                                    .h(px(2.))
+                                    .rounded_full()
+                                    .bg(theme.foreground.opacity(0.5)),
+                            )
                         })
                         .when(!selected, |el| {
-                            el.border_color(kit.border_muted)
-                                .text_color(theme.muted_foreground)
-                                .hover(|style| style.bg(kit.overlay_hover).text_color(theme.foreground))
+                            el.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tray_tab = Some(tab);
@@ -1254,17 +1443,10 @@ impl AppView {
                 .w_full()
                 .min_w_0()
                 .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
-                .px(px(tokens::SPACE_3))
+                .px(px(tokens::SPACE_2))
                 .py(px(tokens::SPACE_1))
                 .items_center()
                 .gap(px(tokens::SPACE_2))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .cursor_pointer()
-                .hover(|style| style.bg(kit.overlay_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tray_expanded = Some(!expanded);
-                    cx.notify();
-                }))
                 .child(
                     Icon::new(IconName::CircleCheck)
                         .size(px(tokens::ICON_SIZE_SMALL))
@@ -1291,11 +1473,20 @@ impl AppView {
                     _ => row.child(div().flex_1()),
                 })
                 .child(
-                    Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
+                    Button::new("composer-tray-toggle-button")
+                        .ghost()
+                        .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
+                        .tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tray_expanded = Some(!expanded);
+                            cx.notify();
+                        }))
                         .size(px(tokens::ICON_SIZE_SMALL))
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.muted_foreground)
+                        .size(px(tokens::COMPOSER_TRAY_ROW_HEIGHT)),
                 );
-            tray = tray.child(summary);
+            tray =
+                tray.child(div().w_full().flex_none().px(px(tokens::SPACE_1)).pt(px(tokens::SPACE_1)).child(summary));
             if expanded {
                 tray = tray
                     .child(div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(cx)));
@@ -1333,19 +1524,12 @@ impl AppView {
             .as_ref()
             .map(|project| project.name.clone().into())
             .unwrap_or_else(|| t("sidebar-no-project"));
-        let trigger_dir: SharedString = self
-            .draft_project
-            .as_ref()
-            .map(|project| project.root_path.clone().into())
-            .unwrap_or_else(|| space_dir.clone());
-        let trigger_tip: SharedString = format!("{} · {trigger_dir}", t("draft-project-select")).into();
         let project_button = Button::new("draft-project-picker")
             .ghost()
             .h(px(tokens::COMPOSER_FOOTER_HEIGHT))
             .pl(px(tokens::SPACE_2))
             .pr(px(tokens::SPACE_1_5))
             .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-            .tooltip(trigger_tip)
             .child(
                 h_flex()
                     .items_center()
@@ -1482,6 +1666,7 @@ impl AppView {
         let toolbar = h_flex()
             .w_full()
             .min_w_0()
+            .flex_wrap()
             .items_center()
             .gap(px(tokens::SPACE_1_5))
             .pt(px(tokens::SPACE_1))
@@ -1649,6 +1834,20 @@ impl AppView {
             )
             .into_any_element()
     }
+}
+
+/// Packs buffered tool rows into one tight stack so the stream gap only separates it from other blocks.
+fn pack_tool_rows<P: ParentElement>(column: P, rows: &mut Vec<AnyElement>) -> P {
+    if rows.is_empty() {
+        return column;
+    }
+    let group = v_flex()
+        .w_full()
+        .min_w_0()
+        .pt(px(tokens::SPACE_1))
+        .gap(px(tokens::TOOL_ROW_GAP))
+        .children(std::mem::take(rows));
+    column.child(group)
 }
 
 fn image_preview(
@@ -1912,6 +2111,7 @@ fn reply_style(kit: &KithTokens) -> TextViewStyle {
         .code_block(
             StyleRefinement::default()
                 .rounded(px(tokens::CODE_BLOCK_RADIUS))
+                .pt(px(44.))
                 .text_size(kit.code_size)
                 .line_height(kit.code_size * 1.55),
         )
@@ -1924,8 +2124,27 @@ fn reply_style(kit: &KithTokens) -> TextViewStyle {
         .inline_code(HighlightStyle { background_color: Some(kit.inline_code_background), ..Default::default() })
 }
 
+fn reply_with_code_actions(view: TextView) -> TextView {
+    view.code_block_actions(|block, _, cx| {
+        let copy = t("chat-copy-code");
+        h_flex()
+            .gap_1()
+            .text_ui_small()
+            .text_color(cx.theme().muted_foreground)
+            .when_some(block.lang().filter(|lang| !lang.is_empty()), |this, lang| this.child(lang))
+            .child(
+                Clipboard::new("copy-code").small().tooltip(copy.clone()).accessibility_label(copy).value(block.code()),
+            )
+    })
+}
+
 fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> TextView {
-    TextView::markdown(SharedString::from(id), text).text_body().text_color(theme.foreground).style(reply_style(kit))
+    reply_with_code_actions(
+        TextView::markdown(SharedString::from(id), text)
+            .text_body()
+            .text_color(theme.foreground)
+            .style(reply_style(kit)),
+    )
 }
 
 fn welcome_key(mode: kith_client::WorkMode) -> &'static str {
@@ -2175,6 +2394,35 @@ mod tests {
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
         });
+    }
+
+    #[gpui::test]
+    fn composer_shift_enter_inserts_newline_and_enter_sends(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.read(cx).composer.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+        });
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("second");
+        cx.update(|_, cx| assert_eq!(app.read(cx).composer.read(cx).value(), "first\nsecond"));
+        assert!(cmd_rx.try_recv().is_err());
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(cmd_rx.try_recv(), Ok(crate::live::UiCmd::StartSession { text, .. }) if text == "first\nsecond")
+        );
+        cx.update(|_, cx| assert!(app.read(cx).composer.read(cx).value().is_empty()));
     }
 
     #[gpui::test]
@@ -3037,8 +3285,8 @@ mod tests {
             assert!(window.try_find("composer-tray-toggle").is_some());
             assert!(window.try_find("composer-tray-todos").is_none());
 
-            // Clicking the summary row expands the todo list.
-            window.click("composer-tray-toggle", cx);
+            // The chevron button expands the todo list.
+            window.click("composer-tray-toggle-button", cx);
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-todos").is_some());
 
@@ -3066,11 +3314,13 @@ mod tests {
             assert!(window.try_find("composer-tray-tab-todos").is_some());
             assert!(window.try_find("composer-tray-tab-tasks").is_some());
             assert!(window.try_find("pending-messages").is_some());
+            let message_height = window.find(("composer-message-row", 1usize)).bounds().size.height;
 
             // Switching to tasks shows running task rows, and collapse hides the body.
             window.click("composer-tray-tab-tasks", cx);
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-tasks").is_some());
+            assert_eq!(window.find(("composer-task-row", 0usize)).bounds().size.height, message_height);
             window.click("composer-tray-collapse", cx);
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-tasks").is_none());
@@ -3079,6 +3329,7 @@ mod tests {
             window.click("composer-tray-tab-todos", cx);
             window.render_frame(cx);
             assert!(window.try_find("composer-tray-todos").is_some());
+            assert_eq!(window.find(("composer-todo-row", 0usize)).bounds().size.height, message_height);
         });
     }
 }

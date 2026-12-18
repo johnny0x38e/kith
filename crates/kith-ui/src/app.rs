@@ -130,6 +130,9 @@ pub struct AppView {
     pub(super) tray_expanded: Option<bool>,
     pub(super) transcript: Transcript,
     pub(super) tool_diffs: HashMap<ToolCallId, CachedToolDiff>,
+    /// Diffs drawn inside chat cards. They stay unified and unwrapped, so they keep their own state
+    /// instead of following the diff tab's layout. Cleared together with `tool_diffs`.
+    pub(super) inline_diffs: HashMap<ToolCallId, CachedToolDiff>,
     /// Main-area tabs per session (K-171); switching sessions swaps the set.
     pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
     /// Read-only file previews by absolute path, kept while their tabs may reopen.
@@ -151,6 +154,8 @@ pub struct AppView {
     run_ticker: Option<Task<()>>,
     /// Folded thinking blocks the owner opened, by message index; `usize::MAX` is the live block.
     pub(super) thinking_open: HashSet<usize>,
+    pub(super) thinking_ticker: Option<Rc<std::cell::RefCell<super::prompt_cards::ThinkingTickerState>>>,
+    pub(super) stream_groups_open: HashSet<String>,
     /// Resolved permission cards the owner expanded by hand; all start folded.
     pub(super) resolved_prompts_open: HashSet<String>,
     /// How long each reply thought, by message index, when measured live.
@@ -197,12 +202,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
         let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { secondary: false, .. } => this.send_message(window, cx),
+            InputEvent::PressEnter { secondary: false, shift: false } => this.send_message(window, cx),
             InputEvent::Focus | InputEvent::Blur => this.sync_composer_placeholder(window, cx),
             _ => {}
         });
@@ -341,6 +346,7 @@ impl AppView {
             tray_expanded: None,
             transcript: Transcript::default(),
             tool_diffs: HashMap::new(),
+            inline_diffs: HashMap::new(),
             tabs: HashMap::new(),
             file_previews: HashMap::new(),
             queued: Vec::new(),
@@ -357,6 +363,8 @@ impl AppView {
             git_pending: false,
             run_ticker: None,
             thinking_open: HashSet::new(),
+            thinking_ticker: None,
+            stream_groups_open: HashSet::new(),
             resolved_prompts_open: HashSet::new(),
             thinking_secs: HashMap::new(),
             settings: None,
@@ -784,7 +792,7 @@ impl AppView {
         self.git_diffs.clear();
         self.git_pending = false;
         self.transcript = Transcript::default();
-        self.tool_diffs.clear();
+        self.clear_tool_diffs();
         self.history = Default::default();
         self.queued.clear();
         self.queue_editor = None;
@@ -794,14 +802,43 @@ impl AppView {
         self.attachment_error = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
         self.resolved_prompts_open.clear();
+        self.stream_groups_open.clear();
         self.stick_bottom = true;
         self.scroll_to_bottom = true;
+    }
+
+    pub(super) fn forget_tool_diff(&mut self, id: &ToolCallId) {
+        self.tool_diffs.remove(id);
+        self.inline_diffs.remove(id);
+    }
+
+    fn clear_tool_diffs(&mut self) {
+        self.tool_diffs.clear();
+        self.inline_diffs.clear();
     }
 
     pub(super) fn tool_diff(&mut self, id: &ToolCallId, cx: &mut Context<Self>) -> Option<CachedToolDiff> {
         if let Some(cached) = self.tool_diffs.get(id) {
             return Some(cached.clone());
         }
+        let mode = self.diff_mode;
+        let cached = self.build_tool_diff(id, mode, cx)?;
+        self.tool_diffs.insert(id.clone(), cached.clone());
+        Some(cached)
+    }
+
+    /// Diff for the chat card: side-by-side layout is only offered by the diff tab, so the card always
+    /// stays unified and unwrapped and keeps no layout controls of its own.
+    pub(super) fn inline_diff(&mut self, id: &ToolCallId, cx: &mut Context<Self>) -> Option<CachedToolDiff> {
+        if let Some(cached) = self.inline_diffs.get(id) {
+            return Some(cached.clone());
+        }
+        let cached = self.build_tool_diff(id, DiffMode::Unified, cx)?;
+        self.inline_diffs.insert(id.clone(), cached.clone());
+        Some(cached)
+    }
+
+    fn build_tool_diff(&mut self, id: &ToolCallId, mode: DiffMode, cx: &mut Context<Self>) -> Option<CachedToolDiff> {
         let line = self.transcript.tool_by_id(id)?.clone();
         let cwd = self.file_tree.root();
         let read_disk = !self.file_tree.remote && line.output.is_none();
@@ -811,16 +848,12 @@ impl AppView {
         let tool_diff = diff::build_tool_diff(&line.name, &line.input, cwd, line.before.as_deref(), read_disk)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
         let line_count = tool_diff.patch.lines().count();
-        let mode = self.diff_mode;
         let state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_mode(mode, cx);
             state
         });
-        let cached =
-            CachedToolDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions, line_count };
-        self.tool_diffs.insert(id.clone(), cached.clone());
-        Some(cached)
+        Some(CachedToolDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions, line_count })
     }
 
     pub(super) fn build_approval_diff(
@@ -1460,7 +1493,7 @@ impl AppView {
                 self.history = Default::default();
                 self.queued.clear();
                 self.queue_editor = None;
-                self.tool_diffs.clear();
+                self.clear_tool_diffs();
                 self.transcript.apply_snapshot(&snap);
                 #[cfg(feature = "gpui")]
                 if self.server.remote {
@@ -1472,6 +1505,7 @@ impl AppView {
                 }
                 self.run_status = super::run_status::RunStatus::from_status(&snap.status);
                 self.thinking_open.clear();
+                self.thinking_ticker = None;
                 self.resolved_prompts_open.clear();
                 self.thinking_secs.clear();
                 let draft = self.transcript.draft.clone();
@@ -1485,6 +1519,9 @@ impl AppView {
                     && let Some(row) = self.sessions.iter_mut().find(|row| row.id == env.session_id)
                 {
                     row.title = Some(title.clone());
+                }
+                if matches!(env.event, kith_protocol::event::AgentEvent::TurnStarted { .. }) {
+                    self.thinking_ticker = None;
                 }
                 self.transcript.apply_event(&env);
                 self.run_status.apply(&env.event);
@@ -1512,6 +1549,9 @@ impl AppView {
                         .content
                         .iter()
                         .any(|block| matches!(block, kith_protocol::message::ContentBlock::Thinking { .. }));
+                    if thought {
+                        self.thinking_ticker = None;
+                    }
                     if let Some(ms) = self.run_status.last_thinking_ms.take()
                         && thought
                     {
@@ -1536,7 +1576,7 @@ impl AppView {
                     {
                         self.transcript.set_tool_before(tool_call_id, before);
                     }
-                    self.tool_diffs.remove(tool_call_id);
+                    self.forget_tool_diff(tool_call_id);
                 }
                 let draft = self.transcript.draft.clone();
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
@@ -1585,7 +1625,15 @@ impl Render for AppView {
         if super::chrome::SEPARATE_BAR {
             root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
         }
-        let content_min_width = if drawer_open { px(420. + tokens::DRAWER_MIN_WIDTH) } else { px(420.) };
+        let workspace_min_width =
+            tokens::CONVERSATION_SPLIT_MIN_WIDTH + if split_preview { tokens::PREVIEW_MIN_WIDTH } else { 0. };
+        let content_min_width = workspace_min_width + if drawer_open { tokens::DRAWER_MIN_WIDTH } else { 0. };
+        let available_width = window.viewport_size().width.as_f32();
+        let sidebar_max_width =
+            (available_width - content_min_width).clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+        let sidebar_width = if self.sidebar_open { self.sidebar_width.min(sidebar_max_width) } else { 0. };
+        let drawer_max_width = (available_width - sidebar_width - workspace_min_width)
+            .clamp(tokens::DRAWER_MIN_WIDTH, tokens::DRAWER_MAX_WIDTH);
         let mut workspace = v_flex().size_full().min_w_0();
         if !self.sidebar_open {
             workspace = workspace.rounded_bl(radii.bottom_left);
@@ -1613,11 +1661,11 @@ impl Render for AppView {
                     view.persist_panel_state();
                 });
             })
-            .child(resizable_panel().size_range(px(420.)..px(4000.)).child(workspace))
+            .child(resizable_panel().size_range(px(workspace_min_width)..px(4000.)).child(workspace))
             .child(
                 resizable_panel()
                     .size(px(self.drawer_width))
-                    .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(tokens::DRAWER_MAX_WIDTH))
+                    .size_range(px(tokens::DRAWER_MIN_WIDTH)..px(drawer_max_width))
                     .fixed()
                     .visible(drawer_open)
                     .child(self.render_drawer(window, cx)),
@@ -1657,7 +1705,7 @@ impl Render for AppView {
                     .child(
                         resizable_panel()
                             .size(px(self.sidebar_width))
-                            .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(tokens::SIDEBAR_MAX_WIDTH))
+                            .size_range(px(tokens::SIDEBAR_MIN_WIDTH)..px(sidebar_max_width))
                             .fixed()
                             .visible(self.sidebar_open)
                             .child(
@@ -1671,7 +1719,7 @@ impl Render for AppView {
                     )
                     .child(
                         resizable_panel()
-                            .size_range(content_min_width..px(4000.))
+                            .size_range(px(content_min_width)..px(4000.))
                             .child(content.child(workspace_split)),
                     ),
             ),

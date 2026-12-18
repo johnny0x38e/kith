@@ -13,6 +13,10 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Added a copy button to code blocks in assistant replies.
+- Fixed Tab switching in the command palette and Shift+Enter inserting a newline in the conversation composer.
+
+- The conversation stream groups consecutive `edit` / `write` calls separately from other tool calls, showing call counts and running or failed counts when present. File groups collect calls by path; expand a file to inspect individual calls and available diffs. The file row opens the latest call's diff when available, not a net diff. Thinking, message text, approvals and questions mark group boundaries.
 - macOS packaging now creates DMGs with `diskutil image create from` when available and falls back to `hdiutil create` on older systems.
 - Reduced the gap after collapsed and empty projects in the sidebar.
 - Use `kith status` to check the daemon and `kith service status` to inspect the local user service. Run `kith service install --enable --now` to install, enable login startup and start immediately. Starting and stopping no longer change login startup.
@@ -25,19 +29,31 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - On Windows, the shell tool tries PowerShell 7, Windows PowerShell 5.1, then Git Bash. It tells the model which syntax to use and requests UTF-8 output from PowerShell.
 - The Windows sandbox now starts a restricted child to check that commands can run. If the check fails, Kith blocks the command and reports the error in `kith doctor`.
 - Windows and Linux have a separate title bar with File, Edit, View and Help menus. Search, tabs and the right panel toggle sit below the draggable area. The close button keeps its icon visible while hovered and pressed.
+- The standard conversation and composer width is now 760 px, giving permission buttons and other content more room.
+- The composer tray uses consistent row heights across messages, to-dos, and running tasks, with a spinner indicating running tasks.
+- Added tool icons and horizontal padding to conversation tool rows.
+- Removed the extra spacing above permission and question cards in the conversation stream.
+- Sidebars now respect the minimum space for the conversation and split preview, and the composer toolbar wraps when space is tight. The minimum desktop window width is 1120 px.
+- The thinking ticker keeps the newest line in focus near the center, fades the upper and lower thirds, and scrolls smoothly as text wraps.
 - The run status and jump-to-latest overlay above the composer now uses the same full capsule shape as the Windows and Linux title bar search.
 - The run status above the composer no longer changes width on every tick: elapsed seconds use tabular digits and a two-digit readout.
 - Startup and New Session now open a vertically centered draft page with the composer and a bottom context bar to pick a project (or Kith Space, with its own `House` icon) and view the current Git branch before sending the first message; the bar hides once the conversation starts. Unassigned sessions are now labeled `Kith Space` (`Kith 空间` in Simplified Chinese) in the sidebar, command palette, and draft picker.
-- Active sessions now show pending messages, to-dos, and running subagent tasks in a unified tray attached above the composer, with small tabs when multiple categories are present, a folded progress summary (e.g. `1/4`) by default for to-dos, and scrolling beyond five rows.
+- Active sessions now show pending messages, to-dos, and running subagent tasks in a unified tray attached above the composer, with compact text tabs that size to their content when multiple categories are present, a folded progress summary (e.g. `1/4`) by default for to-dos, and scrolling beyond five rows. The to-do summary uses a chevron button to expand or collapse, and to-do and task rows use a chevron button to open details without highlighting the whole row. The queued row's kind toggle uses faint text and editing is an icon button.
+- The inline diff card for `edit` and `write` calls always shows the unified diff without wrapping and scrolls horizontally; its own layout and soft-wrap buttons are gone, since the right-side diff tab keeps both. The header's hover fill follows the card's rounded corners, and the diff content is inset to keep its square corners inside the frame.
 - The composer model selector now shows the provider icon, full model name on hover, a wider popover with a taller search field, and an always-visible reasoning effort trigger that resolves unset models to a concrete default level. In Settings → Models, known detected capabilities (reasoning, tool calling, image input, fast mode) are read-only; only unknown capabilities can be configured (`Custom` for reasoning, `Supported` / `Unsupported` for boolean flags).
 - Removed the pending-review confirmation workflow and `memory.auto_adopt` config key: memories written while a layer is enabled take effect immediately and can be edited inline or deleted in Settings → Memory and Settings → Projects.
 - Polished dialogs and settings UI: redesigned the command palette into a frameless dialog with horizontal Sessions (default) and Commands tabs (`Tab` to switch, `/` to jump to commands, project labels on sessions, icons and shortcuts on commands, and a keyboard-hint footer), vertically aligned dialog titles with their close icon, added footer action buttons to Rename / Add Project dialogs, moved the permission rules hint into a header info tooltip, unified Simplified Chinese terminology on「沙箱」, simplified per-project sandbox and global memory settings into switches, fixed project plugin tab counts, removed the duplicate global memory switch from Plugins, raised the settings modal max height to 760 px, adjusted first-launch window size to 1360×840 and default sidebar width to 280 px, and reorganized Settings into five groups (Preferences, Models & usage, Project management, Tools & extensions with Memory, Built-in tools [web search & web_fetch allowed domains], MCP servers, Skills placeholders, and Plugins, and Security & system).
 - Desktop now remembers the open state and widths of both the left sidebar and the right drawer across restarts in `window.json`.
 - Improved in-place overwrite installation: `kithd` now supports `--version` / `-V`; `GET /v1/sessions` includes `running_sessions`; the desktop app checks `/v1/version` on startup and restarts a local `kithd` whose version does not match only when no sessions are running (leaving active turns and remote connections untouched); Settings → About now displays both the client version and the connected `kithd` version; and the Windows installer and Server install scripts (`install.sh`, `install.ps1`) stop a running `kithd` before replacing files and restart the user service if it was running.
 - Wired and refined the core agent system prompt: `kithd` now loads the localized `prompt-core-system` (replacing the placeholder default), adds a cache-friendly trailing `# Environment` section (OS, UTC date, working directory, project scope, and shell sandbox state) inherited by subagents, strengthens `explore`/`general` subagent prompts, and clarifies tool descriptions for `edit`, `shell`, `todo`, and `task`.
+- Rewrote the README around installation and first use: the interface walkthrough moved to `docs/usage.md`, the local packaging guide moved to `docs/packaging.md`, API keys are described by `<KITH_HOME>` instead of a hard-coded path, and the preview note now points at `KITH_DATA_HOME` for carrying over a database.
 
 ### 简体中文
 
+- 为助手回复中的代码块添加复制按钮。
+- 修复命令面板中 Tab 切换标签，以及对话输入框中 Shift+Enter 换行。
+
+- 会话流将连续的 `edit` / `write` 调用和其他工具调用分别分组，显示调用数及运行中、失败的数量（如有）。文件组按路径聚合，展开文件可查看每次调用和可用的单次 diff。文件行在最近一次调用有可显示的 diff 时提供打开入口，显示的是该次 diff，不是净 diff。思考、消息正文、审批和提问会结束当前分组。
 - macOS 打包优先使用 `diskutil image create from` 创建 DMG，旧系统继续使用 `hdiutil create`。
 - 缩小侧栏中已折叠项目和空项目下方的间距。
 - 用 `kith status` 查看后台连接，用 `kith service status` 查询本机用户服务。执行 `kith service install --enable --now` 可安装服务、开启登录自启并立即启动。单独启停服务不再改变自启设置。
@@ -50,16 +66,24 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Windows 上的 shell 工具按顺序尝试 PowerShell 7、Windows PowerShell 5.1 和 Git Bash，告诉模型该用哪种语法，并将 PowerShell 输出设为 UTF-8。
 - Windows 沙箱现在会实际启动受限子进程，检查命令能否运行。探测失败时，Kith 会阻止命令，可用 `kith doctor` 查看原因。
 - Windows 和 Linux 新增独立窗口栏，提供文件、编辑、视图和帮助菜单。搜索、标签页和右侧栏开关移到拖动区域下方。关闭按钮在悬停和按下时仍显示图标。
+- 标准模式下的正文和输入框净宽增至 760px，为权限按钮等内容留出更多空间。
+- 统一输入框托盘中消息、待办和运行中任务的行高，任务使用转圈图标表示运行状态。
+- 会话工具行增加工具图标和左右内边距。
+- 移除会话流中权限和提问卡片重复的顶部留白。
+- 左右侧栏会为对话区和分屏预览保留最小空间，输入框工具栏空间不足时自动换行。桌面窗口最小宽度为 1120px。
+- 思考过程滚动窗口将最新一行聚焦在中部，上下三分之一逐渐淡化，文字换行时平滑滚动。
 - 输入框上方的运行状态与「回到最新」浮层改为全圆角胶囊，与 Windows 和 Linux 窗口栏的搜索触发条一致。
 - 输入框上方的运行状态读数时不再每秒改变宽度：秒数使用等宽数字并补齐为两位数。
 - 启动页和「新建会话」改为垂直居中的草稿页，在输入框下方附着项目切换（默认「Kith 空间」配独立 `House` 图标，以及已有项目和添加项目入口）与选中 Git 项目时的只读当前分支显示，发出首条消息创建会话后自动隐藏底栏；侧栏分组与命令面板中的无项目会话文案也统一为「Kith 空间」（英文 `Kith Space`）。
-- 对话中输入框上方改用统一外框托盘承接待处理消息、待办和运行中的子任务：单类不显示标签栏且待办默认折叠显示进度（如 `1/4`），多类共存时以小标签切换并带折叠按钮，超过约 5 行内部滚动。
+- 对话中输入框上方改用统一外框托盘承接待处理消息、待办和运行中的子任务：单类不显示标签栏且待办默认折叠显示进度（如 `1/4`），多类共存时以随内容调整宽度的文字标签切换并带折叠按钮，超过约 5 行内部滚动；待办摘要通过右侧箭头按钮展开或折叠，待办和任务行通过右侧箭头按钮打开详情，整行不再响应点击或悬停。排队行的类型切换用 faint 文字，编辑改为图标按钮。
+- 会话流里 edit / write 的内联 diff 卡片固定显示合并布局且不换行、超宽时横向滚动，并去掉卡片自带的布局与换行按钮；这两种切换保留在右侧 diff 标签。卡片标题的悬停底色与外框圆角一致，diff 内容也向内缩进，避免直角露出外框。
 - 优化输入框模型选择器与模型能力设置：模型按钮前方显示服务商品牌图标，悬停显示完整模型名，展开列表加宽并增高搜索框；支持思考的模型始终显示思考强度按钮，未单独设置时解析为具体默认档位；「设置 → 模型」行内编辑中，已识别的思考能力和工具调用 / 图片输入 / 快速模式只读展示，仅未知项可配置（思考能力提供「自定义」按钮，其余三项提供「支持 / 不支持」两项选择）。
 - 移除记忆待确认审核流程与 `memory.auto_adopt` 配置项：开启记忆层后写入直接生效，并在「设置 → 记忆」和「设置 → 项目 → 记忆」中支持行内编辑与删除。
 - 优化弹窗与设置细节：命令面板改为单层圆角浮窗与横向「会话（默认）/ 命令」标签（支持 `Tab` 键切换、输入 `/` 自动跳至命令，会话行右侧显示所属项目名，命令项补齐图标与快捷键，底部增加轻量快捷键提示）；修复会话右键弹窗标题与关闭按钮未水平居中对齐的问题，补全重命名 / 添加项目弹窗底部按钮并自动聚焦输入框；权限规则说明收进标题旁信息图标 tooltip；全项目中文术语统一为「沙箱」；项目设置中的「使用沙箱」和「使用全局记忆」改为开关并修复项目插件计数；插件页不再重复显示全局记忆开关；设置弹窗最大高度调至 760 px，首次启动默认窗口调至 1360×840、默认左侧栏宽调至 280 px，设置左侧导航重排为五组（偏好设置、模型与用量、项目管理、工具和扩展［记忆、内置工具（含网络搜索与网页抓取域名白名单）、MCP 服务器与技能占位、插件］、安全与系统）。
 - 桌面端在 `window.json` 中一并记住左右边栏的展开状态和拖拽宽度，重启后自动恢复。
 - 改进原地覆盖安装：`kithd` 新增 `--version` / `-V` 参数；`GET /v1/sessions` 返回 `running_sessions`；桌面端启动时检查本机 `/v1/version`，版本不一致且当前没有运行中会话时自动重启本机 `kithd`（有运行中会话或远程连接时保持不变）；「设置 → 关于」同时显示客户端版本与已连接的 `kithd` 版本；Windows 安装程序以及 Server 的 `install.sh` / `install.ps1` 在替换文件前先停止正在运行的 `kithd`，原为用户服务运行时覆盖完成后自动拉起。
 - 接入并优化 Agent 核心提示词：`kithd` 改为使用本地化的 `prompt-core-system`（修复原先只发送占位句的问题），在系统提示词末尾新增 `# Environment` 段（操作系统、UTC 日期、工作目录、项目范围和沙箱状态，子代理同步继承并保持前缀缓存稳定），强化 `explore`/`general` 子代理提示词，并细化 `edit`、`shell`、`todo` 与 `task` 的工具说明。
+- 重写 README，改为以安装和上手为主：界面操作说明移到 `docs/usage.md`，本地打包指南移到 `docs/packaging.md`，API key 路径改用 `<KITH_HOME>` 表示，预发布说明改为用 `KITH_DATA_HOME` 迁移数据。
 
 ## [v0.1.0-alpha.7] - 2026-12-18
 

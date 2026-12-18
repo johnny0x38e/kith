@@ -21,6 +21,12 @@
 
 ## 2026-12-18
 
+### README 重构与文档拆分
+
+- README 只留简介、安装、快速上手、先决条件与启动、配置 API key、`kith` 常用命令和文档索引（194 → 129 行）。界面操作说明新建为 [`docs/usage.md`](../usage.md)，本地构建与打包排错新建为 [`docs/packaging.md`](../packaging.md)，[`AGENTS.md`](../../AGENTS.md) §4 文档地图同步补这两行。
+- 修掉 README 里的错误和重复：预发布迁移从「指定新的 `KITH_HOME`」改为 `KITH_DATA_HOME`（数据库在 `<KITH_DATA_HOME>/database/`，只改 `KITH_HOME` 移不走），API key 和令牌路径改用 `<KITH_HOME>` 表示，模型页按钮名由不存在的「保存提供方」改为实际的「保存」；合并重复两遍的预发布不迁移、`kith doctor`、覆盖安装停 `kithd` 和 `wasm-bindgen` 安装步骤。
+- 同步中英 `CHANGELOG.md` 的 `## [Unreleased]`。
+
 ### 提交与验收
 
 - `deb6dd0` 一次性提交 102 个文件（+5561/−2000）并推到 `main`：用户目录与数据目录拆分、CLI 分层帮助与服务管理、Windows 沙箱与解释器选择、桌面草稿页与输入框托盘、核心提示词本地化、移除记忆复核流程、模型选择器信息与打包改进。

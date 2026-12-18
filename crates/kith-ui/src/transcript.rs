@@ -54,11 +54,11 @@ impl PromptCard {
         !matches!(self, PromptCard::Resolved(_))
     }
 
-    fn is_question(&self) -> bool {
+    pub(super) fn is_question(&self) -> bool {
         matches!(self, PromptCard::Question(_) | PromptCard::Resolved(PromptRecord::Question { .. }))
     }
 
-    fn tool_call(&self) -> Option<&ToolCallId> {
+    pub(super) fn tool_call(&self) -> Option<&ToolCallId> {
         match self {
             PromptCard::Permission(request) | PromptCard::Resolved(PromptRecord::Permission { request, .. }) => {
                 Some(&request.tool_call_id)
@@ -118,16 +118,16 @@ pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) ->
 /// Tool name whose calls raise a question card.
 const ASK_TOOL: &str = "ask_user";
 
-/// For each card, the index of the message it follows: the message holding the matching tool call
-/// for approvals, the n-th `ask_user` call for the n-th question. `None` puts the card at the end.
-pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<usize>> {
+/// For each card, the message and content block containing its tool call. Questions match the
+/// n-th `ask_user` call in order; `None` puts an unmatched card at the end.
+pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<(usize, usize)>> {
     let mut ask_calls = Vec::new();
     for (index, message) in messages.iter().enumerate() {
-        for block in &message.content {
+        for (block_index, block) in message.content.iter().enumerate() {
             if let ContentBlock::ToolUse { name, .. } = block
                 && name == ASK_TOOL
             {
-                ask_calls.push(index);
+                ask_calls.push((index, block_index));
             }
         }
     }
@@ -136,8 +136,12 @@ pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Ve
         .iter()
         .map(|card| {
             if let Some(call) = card.tool_call() {
-                return messages.iter().position(|message| {
-                    message.content.iter().any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call))
+                return messages.iter().enumerate().find_map(|(index, message)| {
+                    message
+                        .content
+                        .iter()
+                        .position(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == call))
+                        .map(|block_index| (index, block_index))
                 });
             }
             if card.is_question() {
@@ -353,7 +357,20 @@ impl Transcript {
     }
 
     fn push_message(&mut self, message: &Message) {
-        self.record_tools(message);
+        // A live ToolCall start can arrive before its assistant message. Reuse
+        // that row so its result and captured diff stay attached to the call.
+        let mut unrecorded = message.clone();
+        unrecorded.content.retain(|block| {
+            let ContentBlock::ToolUse { id, .. } = block else { return true };
+            let already_in_history = self.messages.iter().any(|previous| {
+                previous
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::ToolUse { id: previous_id, .. } if previous_id == id))
+            });
+            already_in_history || !self.tools.iter().any(|line| &line.id == id)
+        });
+        self.record_tools(&unrecorded);
         self.messages.push(message.clone());
         if message.role == Role::Assistant {
             self.draft.clear();
@@ -420,6 +437,70 @@ mod tests {
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(transcript.messages[0].text(), "hello");
         assert_eq!(transcript.last_seq, 3);
+    }
+
+    #[test]
+    fn live_tool_start_before_message_preserves_row_and_result() {
+        let mut transcript = Transcript::default();
+        let id = ToolCallId::new("call");
+        let item_id = ItemId::new("tool-item");
+        let input = serde_json::json!({"path": "file.txt", "content": "new"});
+        transcript.apply_event(&env(
+            1,
+            AgentEvent::ItemStarted {
+                item_id: item_id.clone(),
+                item: ItemStart::ToolCall { tool_call_id: id.clone(), name: "write".into(), input: input.clone() },
+            },
+        ));
+        transcript.set_tool_before(&id, "original".into());
+        transcript.tools[0].expanded = true;
+        let call = Message::assistant(vec![ContentBlock::ToolUse {
+            id: id.clone(),
+            name: "write".into(),
+            input: input.clone(),
+        }]);
+        transcript.apply_event(&env(
+            2,
+            AgentEvent::ItemCompleted {
+                item_id: ItemId::new("message-item"),
+                item: ItemDone::Message { entry: EntryId::new("call-entry"), message: call },
+            },
+        ));
+        assert_eq!(transcript.tools.len(), 1);
+        assert_eq!(transcript.tools[0].before.as_deref(), Some("original"));
+        assert!(transcript.tools[0].expanded);
+
+        let result = Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.clone(),
+                content: "full error".into(),
+                is_error: true,
+            }],
+        };
+        transcript.apply_event(&env(
+            3,
+            AgentEvent::ItemCompleted {
+                item_id: ItemId::new("result-item"),
+                item: ItemDone::Message { entry: EntryId::new("result-entry"), message: result },
+            },
+        ));
+        transcript.apply_event(&env(
+            4,
+            AgentEvent::ItemCompleted {
+                item_id,
+                item: ItemDone::ToolCall { tool_call_id: id.clone(), is_error: true, summary: "error".into() },
+            },
+        ));
+        assert_eq!(transcript.tools.len(), 1);
+        let line = &transcript.tools[0];
+        assert_eq!(line.id, id);
+        assert_eq!(line.input, input);
+        assert_eq!(line.before.as_deref(), Some("original"));
+        assert!(line.expanded);
+        assert_eq!(line.output.as_deref(), Some("full error"));
+        assert!(line.error);
+        assert_eq!(transcript.messages.len(), 2);
     }
 
     #[test]
@@ -887,19 +968,24 @@ mod tests {
                 input: serde_json::json!({}),
             }]),
             assistant("between"),
-            Message::assistant(vec![ContentBlock::ToolUse {
-                id: ToolCallId::new("c1"),
-                name: "shell".into(),
-                input: serde_json::json!({}),
-            }]),
+            Message::assistant(vec![
+                ContentBlock::ToolUse { id: ToolCallId::new("c1"), name: "shell".into(), input: serde_json::json!({}) },
+                ContentBlock::ToolUse { id: ToolCallId::new("b"), name: ASK_TOOL.into(), input: serde_json::json!({}) },
+                ContentBlock::ToolUse { id: ToolCallId::new("c2"), name: "shell".into(), input: serde_json::json!({}) },
+            ]),
         ];
         let prompts = vec![
             PromptCard::Permission(permission("p1", "c1")),
             PromptCard::Question(ask("q1")),
             PromptCard::Question(ask("q2")),
+            PromptCard::Permission(permission("p2", "c2")),
+            PromptCard::Question(ask("q3")),
             PromptCard::Permission(permission("p9", "missing")),
         ];
-        assert_eq!(prompt_anchors(&messages, &prompts), vec![Some(2), Some(0), None, None]);
+        assert_eq!(
+            prompt_anchors(&messages, &prompts),
+            vec![Some((2, 0)), Some((0, 0)), Some((2, 1)), Some((2, 2)), None, None]
+        );
     }
 
     #[test]

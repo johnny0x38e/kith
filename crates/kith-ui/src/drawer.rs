@@ -1353,7 +1353,8 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        // Expand both file cards in the conversation and verify diff rendering and mode toggle.
+        // Expand both file cards in the conversation: the inline card has no layout controls and always
+        // renders the unified, unwrapped diff.
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(app.read(cx).approval.is_none());
@@ -1361,20 +1362,20 @@ mod tests {
             window.click(("file-card-header", 0usize), cx);
             window.click(("file-card-header", 1usize), cx);
             window.render_frame(cx);
-            assert!(window.try_find(("inline-diff-split", 0usize)).is_some());
-            assert!(window.try_find(("inline-diff-split", 1usize)).is_some());
-            window.click(("inline-diff-split", 1usize), cx);
-            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
+            assert!(window.try_find(("inline-diff-view", 1usize)).is_some());
         });
         cx.run_until_parked();
 
         cx.update(|_, cx| {
             let view = app.read(cx);
-            let edit_cached = view.tool_diffs.get(&edit_call_id).unwrap();
+            let edit_cached = view.inline_diffs.get(&edit_call_id).unwrap();
             assert_eq!((edit_cached.additions, edit_cached.deletions), (1, 1));
-            let write_cached = view.tool_diffs.get(&write_call_id).unwrap();
+            let write_cached = view.inline_diffs.get(&write_call_id).unwrap();
             assert_eq!((write_cached.additions, write_cached.deletions), (1, 1));
-            assert_eq!(write_cached.state.read(cx).mode(), DiffMode::Split);
+            assert_eq!(write_cached.state.read(cx).mode(), DiffMode::Unified);
+            // The card keeps its own state, so the diff tab cache stays empty until the tab opens.
+            assert!(view.tool_diffs.is_empty());
         });
     }
 
@@ -1439,13 +1440,13 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
             assert!(window.try_find(("file-card-header", 0usize)).is_some());
-            assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_none());
             window.click(("file-card-header", 0usize), cx);
             window.render_frame(cx);
-            assert!(window.try_find(("inline-diff-split", 0usize)).is_some());
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
             window.click(("file-card-header", 0usize), cx);
             window.render_frame(cx);
-            assert!(window.try_find(("inline-diff-split", 0usize)).is_none());
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_none());
         });
 
         // A reconnect replays the snapshot; the card is rebuilt from history and can open its diff tab.

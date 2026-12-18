@@ -14,6 +14,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_i18n::FluentValue;
 use kith_protocol::event::PromptRecord;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 /// Key in `thinking_open` for the block still being written.
@@ -23,6 +25,100 @@ pub(super) const LIVE_THINKING: usize = usize::MAX;
 /// width so the status capsule keeps its size while the elapsed seconds tick.
 static TABULAR_NUMERALS: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
+
+/// Layout and animation state for the currently streaming thought.
+#[derive(Default)]
+pub(super) struct ThinkingTickerState {
+    text: String,
+    size: Option<Size<Pixels>>,
+    offset: f32,
+    elapsed: Option<Box<dyn Fn() -> f32>>,
+}
+
+struct ThinkingTickerText {
+    child: AnyElement,
+    state: Rc<RefCell<ThinkingTickerState>>,
+}
+
+impl Element for ThinkingTickerText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut state = self.state.borrow_mut();
+        let remaining = state.elapsed.as_ref().map_or(0., |elapsed| {
+            let progress = (elapsed() / 0.18).min(1.);
+            state.offset * (1. - progress).powi(2)
+        });
+        if cx.reduce_motion() {
+            state.elapsed = None;
+        } else if let Some(previous) = state.size {
+            if previous.width == bounds.size.width && bounds.size.height > previous.height {
+                // Keep at most one line of lag when several lines arrive at once.
+                let line_height = f32::from(window.rem_size()) * tokens::BODY_LINE_HEIGHT / tokens::BASE_REM;
+                state.offset = (remaining + f32::from(bounds.size.height - previous.height)).min(line_height);
+                let clock = cx.background_executor().clone();
+                let started = clock.now();
+                state.elapsed = Some(Box::new(move || clock.now().saturating_duration_since(started).as_secs_f32()));
+            } else if previous.width != bounds.size.width || bounds.size.height < previous.height {
+                state.elapsed = None;
+            }
+        }
+        state.size = Some(bounds.size);
+        let offset = state.elapsed.as_ref().map_or(0., |elapsed| {
+            let progress = (elapsed() / 0.18).min(1.);
+            state.offset * (1. - progress).powi(2)
+        });
+        if offset > 0.01 {
+            window.request_animation_frame();
+        } else {
+            state.elapsed = None;
+        }
+        drop(state);
+        window.with_element_offset(point(px(0.), px(offset)), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
 
 impl AppView {
     pub(super) fn render_prompt_card(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -84,6 +180,7 @@ impl AppView {
                 );
             let mut card_el = v_flex()
                 .id(("inline-card", ix))
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .p(px(tokens::SPACE_3))
@@ -161,6 +258,7 @@ impl AppView {
         Some(
             v_flex()
                 .id(("inline-card", ix))
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .gap(px(tokens::SPACE_2))
@@ -251,21 +349,48 @@ impl AppView {
             .text_body()
             .text_color(theme.muted_foreground)
             .whitespace_normal()
-            .child(text);
+            .child(text.clone());
         let mut block = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         match view {
             ThinkingView::Collapsed => {}
             ThinkingView::Full => block = block.child(body),
             ThinkingView::Ticker => {
+                let state = self.thinking_ticker.get_or_insert_with(Default::default).clone();
+                {
+                    let mut state = state.borrow_mut();
+                    if !text.starts_with(&state.text) {
+                        *state = ThinkingTickerState::default();
+                    }
+                    state.text = text;
+                }
+                let ticker_body = ThinkingTickerText { child: body.flex_none().into_any_element(), state };
+                let fade_height = rems(tokens::THINKING_TICKER_HEIGHT / 3. / tokens::BASE_REM);
+                let fade_color = theme.background;
                 block = block.child(
                     div()
                         .id("thought-ticker")
-                        .flex()
-                        .flex_col()
-                        .h(px(tokens::THINKING_TICKER_HEIGHT))
+                        .relative()
+                        .h(rems(tokens::THINKING_TICKER_HEIGHT / tokens::BASE_REM))
                         .overflow_hidden()
-                        .justify_end()
-                        .child(body),
+                        .child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .justify_end()
+                                .py(rems(tokens::THINKING_TICKER_FADE_HEIGHT / 2. / tokens::BASE_REM))
+                                .child(ticker_body),
+                        )
+                        .child(div().absolute().top_0().left_0().right_0().h(fade_height).bg(linear_gradient(
+                            180.,
+                            linear_color_stop(fade_color, 0.),
+                            linear_color_stop(fade_color.opacity(0.), 1.),
+                        )))
+                        .child(div().absolute().bottom_0().left_0().right_0().h(fade_height).bg(linear_gradient(
+                            180.,
+                            linear_color_stop(fade_color.opacity(0.), 0.),
+                            linear_color_stop(fade_color, 1.),
+                        ))),
                 );
             }
         }
@@ -546,6 +671,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn consecutive_resolved_permissions_use_stream_spacing(cx: &mut TestAppContext) {
+        let (_app, cx, updates, _commands) = open(cx);
+        let resolved = ["r1", "r2"]
+            .into_iter()
+            .map(|id| PromptRecord::Permission {
+                request: request(id),
+                allowed: true,
+                by: ResolvedBy::Human,
+                reply: Some(PermissionReply::AllowOnce),
+            })
+            .collect();
+        updates.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], resolved)))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let first = window.find(("inline-card", 0usize)).bounds();
+            let second = window.find(("inline-card", 1usize)).bounds();
+            assert_eq!(second.top() - first.bottom(), gpui_kit::px(crate::theme::tokens::RHYTHM_S));
+        });
+    }
+
+    #[gpui::test]
     fn standard_width_aligns_messages_and_composer(cx: &mut TestAppContext) {
         use gpui_kit::{px, size};
         let (app, cx, updates, _commands) = open(cx);
@@ -559,9 +706,9 @@ mod tests {
             let column = window.find("conversation-column").bounds();
             let composer = window.find("composer").bounds();
             assert_eq!(column.left(), composer.left());
-            assert_eq!(column.size.width, px(772.));
+            assert_eq!(column.size.width, px(832.));
             assert_eq!(composer.size.width, column.size.width);
-            assert_eq!(window.find("composer-input-frame").bounds().size.width, px(700.));
+            assert_eq!(window.find("composer-input-frame").bounds().size.width, px(760.));
             app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::owner::ConversationWidth::Full, cx));
             window.render_frame(cx);
             let pane = window.find("conversation-pane").bounds();
