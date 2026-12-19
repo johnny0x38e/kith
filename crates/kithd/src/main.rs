@@ -9,12 +9,10 @@
 //!   /v1/plugins/*, /v1/memory/*, /v1/admin/*
 
 use kithd::auth::{
-    AuthConfig, DEFAULT_LISTEN_ADDR, DEFAULT_REMOTE_LISTEN_ADDR, ListenConfig, load_or_create_token,
-    normalize_allowed_host, resolve_tls_paths,
+    AuthConfig, DEFAULT_LISTEN_ADDR, ListenConfig, load_or_create_token, normalize_allowed_host, resolve_tls_paths,
 };
 use kithd::routes::{AppState, api_router_with_web};
 use kithd::session::{SessionManager, SessionManagerConfig};
-use kithd::tls::{load_tls_acceptor, serve_tls};
 use kithd::{PidFileGuard, load_provider_registry, open_and_reconcile_store};
 use std::ffi::OsStr;
 use std::net::{IpAddr, SocketAddr};
@@ -179,24 +177,32 @@ async fn main() -> anyhow::Result<()> {
         cli.allow_remote || matches!(std::env::var("KITHD_ALLOW_REMOTE").as_deref(), Ok("1" | "true" | "yes"));
     let allow_insecure_http = cli.allow_insecure_http
         || matches!(std::env::var("KITHD_ALLOW_INSECURE_HTTP").as_deref(), Ok("1" | "true" | "yes"));
-    let default_listen = if allow_remote { DEFAULT_REMOTE_LISTEN_ADDR } else { DEFAULT_LISTEN_ADDR };
-    let addr: SocketAddr =
-        cli.listen.or_else(|| std::env::var("KITHD_LISTEN").ok()).unwrap_or_else(|| default_listen.into()).parse()?;
+    let requested: SocketAddr = cli
+        .listen
+        .or_else(|| std::env::var("KITHD_LISTEN").ok())
+        .unwrap_or_else(|| DEFAULT_LISTEN_ADDR.into())
+        .parse()?;
+    let port = requested.port();
+    let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
     let tls_cert = cli.tls_cert.or_else(|| std::env::var_os("KITHD_TLS_CERT").map(PathBuf::from));
     let tls_key = cli.tls_key.or_else(|| std::env::var_os("KITHD_TLS_KEY").map(PathBuf::from));
-    let use_default_tls = !addr.ip().is_loopback() && !allow_insecure_http;
-    let tls = resolve_tls_paths(&home, tls_cert, tls_key, use_default_tls).map_err(anyhow::Error::msg)?;
+    let tls = resolve_tls_paths(&home, tls_cert.clone(), tls_key.clone(), allow_remote && !allow_insecure_http)
+        .map_err(anyhow::Error::msg)?;
     let has_auth = !token.trim().is_empty();
-    ListenConfig { addr, allow_remote, tls: tls.clone(), allow_insecure_http, has_auth }
+    ListenConfig { addr: loopback, allow_remote: false, tls: None, allow_insecure_http: false, has_auth }
         .validate()
         .map_err(anyhow::Error::msg)?;
-    let tls_acceptor = match &tls {
-        Some(paths) => {
-            tracing::info!(cert = %paths.cert_path.display(), "loaded TLS certificate");
-            Some(load_tls_acceptor(&paths.cert_path, &paths.key_path).map_err(anyhow::Error::msg)?)
+    if allow_remote {
+        ListenConfig {
+            addr: SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)),
+            allow_remote: true,
+            tls: tls.clone(),
+            allow_insecure_http,
+            has_auth,
         }
-        None => None,
-    };
+        .validate()
+        .map_err(anyhow::Error::msg)?;
+    }
 
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
@@ -208,8 +214,7 @@ async fn main() -> anyhow::Result<()> {
         .or_else(source_web_dir)
         .unwrap_or_else(|| kith_paths::data(&home).join("web"));
     let mut auth = AuthConfig::with_store(token, store);
-    auth.set_tls_enabled(tls_acceptor.is_some());
-    auth.set_allow_ip_hosts(allow_remote && !addr.ip().is_loopback());
+    auth.set_allow_ip_hosts(false);
     let mut allowed_hosts = Vec::new();
     for raw in cli
         .allowed_hosts
@@ -222,47 +227,46 @@ async fn main() -> anyhow::Result<()> {
             allowed_hosts.push(host);
         }
     }
-    let mut origins: Vec<String> = std::env::var("KITHD_CORS_ORIGINS")
+    let origins: Vec<String> = std::env::var("KITHD_CORS_ORIGINS")
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect();
-    if !addr.ip().is_loopback() && !addr.ip().is_unspecified() {
-        let host = match addr.ip() {
+    if !requested.ip().is_loopback() && !requested.ip().is_unspecified() {
+        let host = match requested.ip() {
             IpAddr::V6(ip) => format!("[{ip}]"),
             IpAddr::V4(ip) => ip.to_string(),
         };
         if !allowed_hosts.iter().any(|value| value.eq_ignore_ascii_case(&host)) {
             allowed_hosts.push(host);
         }
-        if addr.port() != 0 {
-            let scheme = if tls_acceptor.is_some() { "https" } else { "http" };
-            let origin = format!("{scheme}://{addr}");
-            if !origins.iter().any(|value| value.eq_ignore_ascii_case(&origin)) {
-                origins.push(origin);
-            }
-        }
     }
     auth.allowed_hosts = allowed_hosts;
     auth.set_allowed_origins(origins).map_err(anyhow::Error::msg)?;
-    let app = api_router_with_web(AppState::new(sessions.clone()), auth, web_dir);
+    let state = AppState::new(sessions.clone());
+    let app = api_router_with_web(state.clone(), auth.clone(), web_dir);
+    let remote = kithd::listen::RemoteAccess::new(kithd::listen::RemoteAccessConfig {
+        home: home.clone(),
+        port,
+        loopback_url: format!("http://{loopback}"),
+        app: app.clone(),
+        auth,
+        tls_cert,
+        tls_key,
+        cli_locked: false,
+    });
+    let _ = state.remote.set(remote.clone());
+    remote.start_if_requested(allow_remote, allow_insecure_http).await.map_err(anyhow::Error::msg)?;
 
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind(loopback).await?;
     let _pid_guard = PidFileGuard::acquire(&home)?;
-    if !addr.ip().is_loopback() && tls_acceptor.is_none() {
-        tracing::warn!(%addr, "serving plaintext HTTP; tokens and conversation content can be read on the network");
-    }
-    let serve_res = if let Some(acceptor) = tls_acceptor {
-        tracing::info!(%addr, pid = std::process::id(), tls = true, "kithd listening");
-        serve_tls(listener, acceptor, app, shutdown()).await
-    } else {
-        tracing::info!(%addr, pid = std::process::id(), tls = false, "kithd listening");
-        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(shutdown())
-            .await
-    };
+    tracing::info!(%loopback, pid = std::process::id(), tls = false, "kithd listening");
+    let serve_res = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown())
+        .await;
+    remote.shutdown().await;
     sessions.plugins().shutdown().await;
     serve_res?;
     Ok(())

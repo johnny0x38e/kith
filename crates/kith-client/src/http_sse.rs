@@ -185,6 +185,28 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn remote_access(&self) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/remote")))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn update_remote_access(
+        &self,
+        req: &kith_protocol::remote::UpdateRemoteAccessRequest,
+    ) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/remote")))
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn list_projects(&self) -> Result<Vec<Project>, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/projects")))

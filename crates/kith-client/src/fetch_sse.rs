@@ -184,6 +184,18 @@ impl FetchSse {
         self.json("GET", "/v1/version", None).await
     }
 
+    pub async fn remote_access(&self) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {
+        self.json("GET", "/v1/remote", None).await
+    }
+
+    pub async fn update_remote_access(
+        &self,
+        req: &kith_protocol::remote::UpdateRemoteAccessRequest,
+    ) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {
+        let body = serde_json::to_value(req).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("PUT", "/v1/remote", Some(body)).await
+    }
+
     pub async fn update_memory(&self, id: &str, content: &str) -> Result<(), ClientError> {
         self.request("PATCH", &format!("/v1/memory/{id}"), Some(json!({"content": content})), None, None).await?;
         Ok(())

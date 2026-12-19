@@ -102,6 +102,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   state/desktop/window.json       窗口位置、尺寸、最大化和全屏状态
   state/desktop/server.json       旧版 Desktop 的本机或远程模式及上次远程地址
   state/desktop/servers.json      Desktop 保存的远程服务列表：id、名称、地址；不含令牌（K-228）
+  state/remote.json               本机受管远程入口：是否开放、是否重启后恢复、HTTP 或 HTTPS（K-232）
   state/desktop/ui.json           Desktop 的界面偏好（K-229）
   state/service/com.github.johnny0x38e.kithd.plist  macOS 手动启动所用的服务定义
   state/service/kithd-task.xml    Windows 计划任务定义

@@ -105,6 +105,10 @@ impl AppView {
             page.project_tab = ProjectDetailTab::General;
         }
         self.select_settings_tab(tab, cx);
+        #[cfg(feature = "gpui")]
+        if tab == SettingsTab::Devices {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
+        }
         if newly_opened {
             self.settings_focus.focus(window, cx);
         }
@@ -119,6 +123,10 @@ impl AppView {
             page.project_tab = ProjectDetailTab::General;
         }
         self.select_settings_tab(tab, cx);
+        #[cfg(feature = "gpui")]
+        if tab == SettingsTab::Devices {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
+        }
     }
 
     /// Switch tabs and load what the new tab lists.
@@ -1299,7 +1307,11 @@ impl AppView {
                 },
             ));
         }
-        vec![settings_card(theme, kit, t("settings-devices"), rows)]
+        let mut cards = Vec::new();
+        #[cfg(feature = "gpui")]
+        cards.push(settings_card(theme, kit, t("server-allow-others"), self.local_remote_rows(theme, cx)));
+        cards.push(settings_card(theme, kit, t("settings-devices"), rows));
+        cards
     }
 
     fn about_cards(&self, _page: &SettingsPage, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
@@ -2126,11 +2138,11 @@ pub(super) fn settings_empty_row(theme: &Theme, text: SharedString) -> AnyElemen
 
 pub(super) fn settings_row(
     theme: &Theme,
-    title: impl Into<SharedString>,
+    title: impl IntoElement,
     description: Option<SharedString>,
     control: AnyElement,
 ) -> AnyElement {
-    settings_row_content(theme, title.into(), description, control)
+    settings_row_content(theme, title, description, control)
 }
 
 fn settings_row_content(

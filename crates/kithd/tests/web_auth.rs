@@ -440,6 +440,10 @@ async fn device_token_lifecycle_issue_use_for_api_and_cookie_then_revoke() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let cookie = set_cookie.split(';').next().unwrap();
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", Some(origin), Some(cookie), None)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     let resp =
         app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some("local-token"))).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -450,4 +454,113 @@ async fn device_token_lifecycle_issue_use_for_api_and_cookie_then_revoke() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+async fn store_app() -> (Router, StoreHandle) {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let manager = SessionManager::new(store.clone(), SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let auth = AuthConfig::with_store("local-token", store.clone());
+    (api_router_with_auth(AppState::new(manager), auth), store)
+}
+
+async fn issue_device(app: &Router, label: &str) -> kith_protocol::auth::IssuedDeviceToken {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/auth/devices")
+        .header(header::HOST, "127.0.0.1:19495")
+        .header(header::AUTHORIZATION, "Bearer local-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(format!(r#"{{"label":"{label}"}}"#)))
+        .unwrap();
+    let resp = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+async fn login_cookie(app: &Router, origin: &str, bearer: &str) -> String {
+    let resp =
+        app.clone().oneshot(request(Method::POST, "/v1/auth/session", Some(origin), None, Some(bearer))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    resp.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn revoking_device_closes_derived_sessions_and_streams_without_affecting_others() {
+    let (app, _store) = store_app().await;
+    let origin = "http://127.0.0.1:19495";
+    let phone = issue_device(&app, "phone").await;
+    let laptop = issue_device(&app, "laptop").await;
+
+    let phone_cookie = login_cookie(&app, origin, &phone.token).await;
+    let laptop_cookie = login_cookie(&app, origin, &laptop.token).await;
+    let local_cookie = login_cookie(&app, origin, "local-token").await;
+
+    let phone_cookie_stream =
+        app.clone().oneshot(request(Method::GET, "/v1/events", Some(origin), Some(&phone_cookie), None)).await.unwrap();
+    assert_eq!(phone_cookie_stream.status(), StatusCode::OK);
+    let mut phone_cookie_stream = phone_cookie_stream.into_body().into_data_stream();
+
+    let phone_bearer_stream =
+        app.clone().oneshot(request(Method::GET, "/v1/events", None, None, Some(&phone.token))).await.unwrap();
+    assert_eq!(phone_bearer_stream.status(), StatusCode::OK);
+    let mut phone_bearer_stream = phone_bearer_stream.into_body().into_data_stream();
+
+    let laptop_stream = app
+        .clone()
+        .oneshot(request(Method::GET, "/v1/events", Some(origin), Some(&laptop_cookie), None))
+        .await
+        .unwrap();
+    assert_eq!(laptop_stream.status(), StatusCode::OK);
+    let mut laptop_stream = laptop_stream.into_body().into_data_stream();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), laptop_stream.next()).await.unwrap();
+    assert!(first.is_some(), "laptop stream should send the initial session list");
+
+    let revoke_path = format!("/v1/auth/devices/{}", phone.device.id);
+    let resp =
+        app.clone().oneshot(request(Method::DELETE, &revoke_path, None, None, Some("local-token"))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while phone_cookie_stream.next().await.is_some() {}
+    })
+    .await
+    .expect("revoked cookie stream should close");
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while phone_bearer_stream.next().await.is_some() {}
+    })
+    .await
+    .expect("revoked device stream should close");
+
+    let resp = app
+        .clone()
+        .oneshot(request(Method::GET, "/v1/sessions", Some(origin), Some(&phone_cookie), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some(&phone.token))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = app
+        .clone()
+        .oneshot(request(Method::GET, "/v1/sessions", Some(origin), Some(&laptop_cookie), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp =
+        app.clone().oneshot(request(Method::GET, "/v1/sessions", None, None, Some(&laptop.token))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = app
+        .clone()
+        .oneshot(request(Method::GET, "/v1/sessions", Some(origin), Some(&local_cookie), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = app.oneshot(request(Method::GET, "/v1/sessions", None, None, Some("local-token"))).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let still_open = tokio::time::timeout(std::time::Duration::from_millis(200), laptop_stream.next()).await;
+    assert!(still_open.is_err(), "other device stream should stay open");
 }

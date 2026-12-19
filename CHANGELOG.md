@@ -13,6 +13,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Desktop → Settings → Remote devices lists each candidate remote address on its own row with a copy button. Closing the local remote entrance disconnects that entrance immediately, including open event streams, so the switch can be turned off.
+
+- Desktop → Settings → Server connection lists this computer, services on other computers, and the add-remote form. The local remote entrance switch lives on Settings → Remote devices with device tokens. Remote transport and candidate addresses appear only while remote access is open.
+
+- Desktop → Settings → Server connection can open or close the local `kithd` remote entrance, choose whether it reopens after restart, and pick HTTPS or HTTP. HTTP shows a plaintext warning. The local loopback address stays available either way. SSH tunnels and reverse proxies are unchanged.
+
+- Revoking a device token also ends the browser sessions created with that token and closes its active event streams. Other devices, the local token, and password login keep working.
+
 - Desktop keeps a connection to every saved service at the same time. Switching the shown service restores that service's open session, tabs, file previews, and unsent draft, and does not disconnect the others. When more than one service is saved, the sidebar groups projects and sessions by service, and the session title shows the current service. Each connected service uses one summary event stream (`GET /v1/events`) for session status changes, pending approvals, and finished turns; a service that does not offer that stream falls back to periodic list refresh.
 
 - Desktop can save several remote services. Settings → Server connection lists the local `kithd` and each saved service with connect, test, edit, and remove actions, and the sidebar status menu switches between them. Each service keeps its own device token in `credentials/remote/services/<id>.json`, bound to its address; the list itself is stored in `state/desktop/servers.json` on this Desktop only. Desktop starts connected to the local `kithd`; a remote service saved by an earlier version is imported into the list.
@@ -67,6 +75,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Rewrote the README around installation and first use: the interface walkthrough moved to `docs/usage.md`, the local packaging guide moved to `docs/packaging.md`, API keys are described by `<KITH_HOME>` instead of a hard-coded path, and the preview note now points at `KITH_DATA_HOME` for carrying over a database.
 
 ### 简体中文
+
+- 「设置 → 远程设备」把每个候选地址单独列出，并提供复制按钮。关闭本机远程入口会立刻断开该入口上的连接，包括仍打开的事件流，开关可以关掉。
+
+- 「设置 → 服务器连接」只保留这台电脑、其他电脑上的服务和添加远程服务。本机远程入口开关改到「设置 → 远程设备」，与设备令牌放在一起。远程传输和候选地址只在远程入口打开后显示。
+
+- 「设置 → 服务器连接」可以开关本机 `kithd` 的远程入口，选择重启后是否恢复，以及 HTTPS 或 HTTP。选择 HTTP 时会提示明文风险。回环地址始终可用。SSH 隧道和反向代理不受影响。
+
+- 撤销设备令牌时，用该令牌换取的浏览器会话和仍打开的事件流一并失效。其他设备、本机 token 和口令登录继续可用。
 
 - Desktop 同时保持与每台已保存服务的连接。切换当前显示的服务会恢复该服务打开的会话、标签页、文件预览和未发送草稿，其他服务不断开。保存了多台服务时，侧栏按服务分组显示项目和会话，会话标题标明当前服务。每台已连接服务用一条汇总事件流（`GET /v1/events`）推送会话状态变化、待审批和回合结束；服务不提供该事件流时退回定时刷新列表。
 

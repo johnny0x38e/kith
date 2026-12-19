@@ -11,9 +11,10 @@ use hyper_util::server::conn::auto::Builder;
 use std::future::Future;
 use std::io::{self, BufReader};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::task::AbortHandle;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
@@ -57,6 +58,7 @@ pub async fn serve_tls(
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     tokio::pin!(shutdown);
+    let connections = Mutex::new(Vec::<AbortHandle>::new());
     loop {
         let accepted = tokio::select! {
             biased;
@@ -72,7 +74,7 @@ pub async fn serve_tls(
         };
         let acceptor = acceptor.clone();
         let app = app.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let tls_stream = match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                 Ok(Ok(stream)) => stream,
                 Ok(Err(err)) => {
@@ -90,6 +92,7 @@ pub async fn serve_tls(
                 async move {
                     let mut req = req.map(Body::new);
                     req.extensions_mut().insert(ConnectInfo(peer_addr));
+                    req.extensions_mut().insert(crate::auth::SecureTransport);
                     app.oneshot(req).await
                 }
             });
@@ -98,6 +101,10 @@ pub async fn serve_tls(
                 tracing::debug!(%peer_addr, %err, "TLS HTTP connection ended with error");
             }
         });
+        connections.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle.abort_handle());
+    }
+    for handle in connections.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain(..) {
+        handle.abort();
     }
     Ok(())
 }

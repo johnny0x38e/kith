@@ -1,9 +1,8 @@
 //! HTTP/JSON routes for `kithd` (docs §2.3).
 
 use crate::auth::{
-    AuthConfig, BrowserSession, auth_methods, clear_owner_password, create_web_session, delete_web_session,
-    issue_device, list_devices, revoke_device, security_and_auth_middleware, set_owner_password,
-    web_security_middleware,
+    AuthConfig, AuthLifetime, auth_methods, clear_owner_password, create_web_session, delete_web_session, issue_device,
+    list_devices, revoke_device, security_and_auth_middleware, set_owner_password, web_security_middleware,
 };
 use crate::plugins::{PluginSummary, PluginToggleState};
 use crate::session::{
@@ -45,11 +44,12 @@ use tower_http::services::{ServeDir, ServeFile};
 pub struct AppState {
     pub(crate) login: crate::oauth::LoginSlot,
     pub sessions: SessionManager,
+    pub remote: std::sync::Arc<std::sync::OnceLock<crate::listen::RemoteAccess>>,
 }
 
 impl AppState {
     pub fn new(sessions: SessionManager) -> Self {
-        Self { sessions, login: Default::default() }
+        Self { sessions, login: Default::default(), remote: std::sync::Arc::new(std::sync::OnceLock::new()) }
     }
 }
 
@@ -392,6 +392,7 @@ fn api_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(move || version(started)))
         .route("/v1/config", get(owner_config).put(save_owner_config))
+        .route("/v1/remote", get(remote_status).put(update_remote_status))
         .route("/v1/search/config", get(web_search_settings).put(save_web_search_settings))
         .route("/v1/rules", get(list_rules).post(create_rule))
         .route("/v1/rules/{id}", delete(delete_rule).put(update_rule))
@@ -482,6 +483,23 @@ async fn web_session_status() -> Response {
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+async fn remote_status(
+    State(state): State<AppState>,
+) -> Result<Json<kith_protocol::remote::RemoteAccessStatus>, ApiError> {
+    let remote =
+        state.remote.get().ok_or_else(|| ApiError::NotFound("remote entrance control is unavailable".into()))?;
+    Ok(Json(remote.status()))
+}
+
+async fn update_remote_status(
+    State(state): State<AppState>,
+    Json(req): Json<kith_protocol::remote::UpdateRemoteAccessRequest>,
+) -> Result<Json<kith_protocol::remote::RemoteAccessStatus>, ApiError> {
+    let remote =
+        state.remote.get().ok_or_else(|| ApiError::NotFound("remote entrance control is unavailable".into()))?;
+    remote.apply(req).await.map(Json).map_err(ApiError::BadRequest)
 }
 
 async fn version(started: std::time::Instant) -> Json<Value> {
@@ -1102,7 +1120,7 @@ async fn session_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<EventsQuery>,
-    browser_session: Option<Extension<BrowserSession>>,
+    auth_lifetime: Option<Extension<AuthLifetime>>,
     headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let after_seq = parse_last_event_id(&headers, &query)?;
@@ -1110,17 +1128,17 @@ async fn session_events(
     let sub = state.sessions.subscribe(&session_id, after_seq).await?;
 
     let stream = stream::unfold(
-        (sub, session_id, false, browser_session.map(|Extension(session)| session)),
-        |(mut sub, session_id, ended, browser_session)| async move {
+        (sub, session_id, false, auth_lifetime.map(|Extension(lifetime)| lifetime)),
+        |(mut sub, session_id, ended, auth_lifetime)| async move {
             if ended {
                 return None;
             }
-            let result = if let Some(session) = &browser_session {
+            let result = if let Some(lifetime) = &auth_lifetime {
                 tokio::select! {
                     biased;
-                    _ = session.closed() => return None,
+                    _ = lifetime.closed() => return None,
                     result = sub.recv() => {
-                        if !session.is_active() { return None; }
+                        if !lifetime.is_active() { return None; }
                         result
                     }
                 }
@@ -1138,12 +1156,12 @@ async fn session_events(
                                 .data(json!({ "session_id": session_id, "reason": "serialization_error" }).to_string())
                         }
                     };
-                    Some((Ok(event), (sub, session_id, false, browser_session)))
+                    Some((Ok(event), (sub, session_id, false, auth_lifetime)))
                 }
                 Err(SubscriptionError::ResyncRequired { skipped }) => {
                     let payload = json!({ "session_id": session_id, "skipped": skipped });
                     let event = Event::default().event("resync").data(payload.to_string());
-                    Some((Ok(event), (sub, session_id, true, browser_session)))
+                    Some((Ok(event), (sub, session_id, true, auth_lifetime)))
                 }
                 Err(SubscriptionError::Closed) => None,
             }
@@ -1159,13 +1177,13 @@ async fn session_events(
 /// with a [`SummaryChange`] when a session starts or ends a turn, waits for approval, or is renamed.
 async fn service_events(
     State(state): State<AppState>,
-    browser_session: Option<Extension<BrowserSession>>,
+    auth_lifetime: Option<Extension<AuthLifetime>>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let changes = state.sessions.subscribe_summary();
     let sessions = summary_sessions(&state).await?;
     let stream = stream::unfold(
-        (state, changes, Some(sessions), browser_session.map(|Extension(session)| session), false),
-        |(state, mut changes, first, browser_session, ended)| async move {
+        (state, changes, Some(sessions), auth_lifetime.map(|Extension(lifetime)| lifetime), false),
+        |(state, mut changes, first, auth_lifetime, ended)| async move {
             if ended {
                 return None;
             }
@@ -1174,14 +1192,14 @@ async fn service_events(
                     .event("sessions")
                     .json_data(serde_json::json!({ "sessions": sessions }))
                     .unwrap_or_else(|_| Event::default());
-                return Some((Ok(event), (state, changes, None, browser_session, false)));
+                return Some((Ok(event), (state, changes, None, auth_lifetime, false)));
             }
-            let received = if let Some(session) = &browser_session {
+            let received = if let Some(lifetime) = &auth_lifetime {
                 tokio::select! {
                     biased;
-                    _ = session.closed() => return None,
+                    _ = lifetime.closed() => return None,
                     result = changes.recv() => {
-                        if !session.is_active() { return None; }
+                        if !lifetime.is_active() { return None; }
                         result
                     }
                 }
@@ -1214,7 +1232,7 @@ async fn service_events(
                 },
                 Err(broadcast::error::RecvError::Closed) => (Event::default().comment("closed"), true),
             };
-            Some((Ok(event), (state, changes, None, browser_session, ended)))
+            Some((Ok(event), (state, changes, None, auth_lifetime, ended)))
         },
     );
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))

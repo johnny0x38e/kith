@@ -21,6 +21,7 @@ pub mod permission;
 pub mod plugins;
 pub mod provider;
 pub mod reasoning;
+pub mod remote;
 pub mod usage;
 pub mod work_mode;
 

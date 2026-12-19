@@ -116,6 +116,8 @@ pub(super) enum UiCmd {
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
+    RefreshRemote,
+    UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
     CreateDevice {
         label: String,
     },
@@ -214,6 +216,7 @@ pub(super) enum UiUpdate {
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
+    RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -575,6 +578,25 @@ async fn apply_cmd(
         UiCmd::RefreshDevices => {
             if let Err(err) = publish_devices(client, out).await {
                 out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshRemote => {
+            match client.remote_access().await {
+                Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(err) => out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::UpdateRemote(req) => {
+            match client.update_remote_access(&req).await {
+                Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(err) => {
+                    out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err))));
+                    if let Ok(status) = client.remote_access().await {
+                        out.send(UiUpdate::RemoteAccess(Ok(status)));
+                    }
+                }
             }
             CmdEffect::Stay
         }
@@ -1305,7 +1327,12 @@ async fn pool_loop(
     while let Some(cmd) = cmds.next().await {
         match cmd {
             PoolCmd::Ui(cmd) => {
-                if let Some(link) = links.get(&active) {
+                let key = if matches!(cmd, UiCmd::RefreshRemote | UiCmd::UpdateRemote(_)) {
+                    LOCAL_SERVICE
+                } else {
+                    active.as_str()
+                };
+                if let Some(link) = links.get(key) {
                     let _ = link.unbounded_send(LinkCmd::Ui(cmd));
                 }
             }

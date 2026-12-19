@@ -17,6 +17,7 @@ pub const UI_PREFS: &str = "state/desktop/ui.json";
 pub const SERVER: &str = "state/desktop/server.json";
 
 pub const SERVERS: &str = "state/desktop/servers.json";
+pub const REMOTE_ACCESS: &str = "state/remote.json";
 pub const SERVICE: &str = "state/service/kithd-task.xml";
 pub const DATABASE: &str = "database/kith.db";
 pub const PID: &str = "run/kithd.pid";

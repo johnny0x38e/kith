@@ -1,12 +1,14 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
-use super::settings::{action_button, settings_card, settings_row};
+use super::settings::{action_button, settings_card, settings_row, settings_switch};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
@@ -613,43 +615,44 @@ impl AppView {
     pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let status_text = |key: &str| match self.service_status.get(key) {
-            Some(ServiceStatus::Connected) => t("settings-provider-connected").to_string(),
-            Some(ServiceStatus::Failed(error)) => error.clone(),
-            None => String::new(),
-        };
-        let current_id = self.server.id.clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let local_current = !self.server.remote;
-        rows.push(settings_row(
+        let local_card = settings_card(
             &theme,
-            t("server-local"),
-            Some(SharedString::from(status_text("")))
-                .filter(|s| !s.is_empty())
-                .or(Some(Endpoint::default().base_url.into())),
-            h_flex()
-                .gap(px(tokens::SPACE_2))
-                .child(
-                    action_button(Button::new("service-test-local"))
-                        .label(t("settings-provider-test"))
-                        .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
-                )
-                .child(
-                    action_button(Button::new("service-connect-local"))
-                        .label(if local_current { t("server-current") } else { t("server-connect") })
-                        .disabled(local_current)
-                        .on_click(cx.listener(|this, _, window, cx| this.switch_server(None, window, cx))),
-                )
-                .into_any_element(),
-        ));
+            &kit,
+            t("server-this-computer"),
+            vec![settings_row(
+                &theme,
+                t("server-local"),
+                match self.service_status.get("") {
+                    Some(ServiceStatus::Failed(error)) => Some(error.clone().into()),
+                    _ => None,
+                },
+                h_flex()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        action_button(Button::new("service-test-local"))
+                            .label(t("settings-provider-test"))
+                            .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
+                    )
+                    .into_any_element(),
+            )],
+        );
+        let mut remote_rows: Vec<AnyElement> = Vec::new();
+        if self.services.is_empty() {
+            remote_rows.push(settings_row(
+                &theme,
+                t("server-other-empty"),
+                Some(t("server-other-computers-hint").into()),
+                div().into_any_element(),
+            ));
+        }
         for service in &self.services {
             let id = service.id.clone();
-            let current = current_id.as_deref() == Some(id.as_str());
-            let status = status_text(&id);
-            let description =
-                if status.is_empty() { service.url.clone() } else { format!("{} · {status}", service.url) };
-            let (connect_id, test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone(), id.clone());
-            rows.push(settings_row(
+            let description = match self.service_status.get(&id) {
+                Some(ServiceStatus::Failed(error)) => format!("{} · {error}", service.url),
+                _ => service.url.clone(),
+            };
+            let (test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
+            remote_rows.push(settings_row(
                 &theme,
                 SharedString::from(service.label()),
                 Some(description.into()),
@@ -676,18 +679,10 @@ impl AppView {
                                 this.remove_service(remove_id.clone(), window, cx)
                             })),
                     )
-                    .child(
-                        action_button(Button::new(SharedString::from(format!("service-connect-{id}"))))
-                            .label(if current { t("server-current") } else { t("server-connect") })
-                            .disabled(current)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.switch_server(Some(connect_id.clone()), window, cx)
-                            })),
-                    )
                     .into_any_element(),
             ));
         }
-        let list = settings_card(&theme, &kit, t("server-services"), rows);
+        let others_card = settings_card(&theme, &kit, t("server-other-computers"), remote_rows);
 
         let mut form_rows = vec![
             settings_row(
@@ -704,8 +699,11 @@ impl AppView {
             ),
             settings_row(
                 &theme,
-                t("server-token"),
-                Some(t("server-hint")),
+                div()
+                    .id("server-token-label")
+                    .tooltip(|window, cx| Tooltip::new(t("server-hint")).build(window, cx))
+                    .child(t("server-token")),
+                None,
                 Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
             ),
         ];
@@ -771,9 +769,156 @@ impl AppView {
         let title = if editing { t("server-edit-service") } else { t("server-add") };
         v_flex()
             .gap(px(tokens::SPACE_4))
-            .child(list)
+            .child(local_card)
+            .child(others_card)
             .child(settings_card(&theme, &kit, title, form_rows))
             .into_any_element()
+    }
+
+    pub(super) fn local_remote_rows(
+        &self,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        let Some(status) = &self.local_remote else {
+            rows.push(settings_row(
+                theme,
+                t("server-remote-access"),
+                Some(self.local_remote_error.clone().unwrap_or_else(|| t("server-remote-loading").to_string()).into()),
+                div().into_any_element(),
+            ));
+            return rows;
+        };
+        let enabled = status.enabled;
+        let scheme = status.scheme;
+        let tls_available = status.tls_available;
+        rows.push(settings_row(
+            theme,
+            t("server-remote-access"),
+            Some(self.local_remote_error.clone().unwrap_or_else(|| t("server-allow-others-hint").to_string()).into()),
+            settings_switch("local-remote-enabled", enabled, cx, move |this, value, _, cx| {
+                if value && scheme == kith_protocol::remote::RemoteScheme::Https && !tls_available {
+                    this.local_remote_error = Some(t("server-remote-tls-missing").to_string());
+                    cx.notify();
+                    return;
+                }
+                this.local_remote_error = None;
+                if !value && let Some(status) = &mut this.local_remote {
+                    status.enabled = false;
+                    status.candidate_urls.clear();
+                }
+                let _ =
+                    this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
+                        enabled: Some(value),
+                        scheme: Some(scheme),
+                        ..Default::default()
+                    }));
+                cx.notify();
+            }),
+        ));
+        rows.push(settings_row(
+            theme,
+            t("server-remote-restore"),
+            Some(t("server-remote-restore-hint").into()),
+            settings_switch("local-remote-restore", status.restore_on_start, cx, |this, value, _, cx| {
+                if let Some(status) = &mut this.local_remote {
+                    status.restore_on_start = value;
+                }
+                let _ =
+                    this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
+                        restore_on_start: Some(value),
+                        ..Default::default()
+                    }));
+                cx.notify();
+            }),
+        ));
+        rows.push(settings_row(
+            theme,
+            t("server-remote-scheme"),
+            Some(
+                if scheme == kith_protocol::remote::RemoteScheme::Http {
+                    t("server-insecure")
+                } else if !tls_available {
+                    t("server-remote-tls-missing")
+                } else {
+                    t("server-remote-scheme-hint")
+                }
+                .into(),
+            ),
+            h_flex()
+                .gap(px(tokens::SPACE_2))
+                .child(
+                    action_button(Button::new("local-remote-https"))
+                        .label("HTTPS")
+                        .disabled(scheme == kith_protocol::remote::RemoteScheme::Https)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.local_remote_error = None;
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
+                                kith_protocol::remote::UpdateRemoteAccessRequest {
+                                    scheme: Some(kith_protocol::remote::RemoteScheme::Https),
+                                    ..Default::default()
+                                },
+                            ));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    action_button(Button::new("local-remote-http"))
+                        .label("HTTP")
+                        .disabled(scheme == kith_protocol::remote::RemoteScheme::Http)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.local_remote_error = None;
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
+                                kith_protocol::remote::UpdateRemoteAccessRequest {
+                                    scheme: Some(kith_protocol::remote::RemoteScheme::Http),
+                                    ..Default::default()
+                                },
+                            ));
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        ));
+        if enabled {
+            let addresses = if status.candidate_urls.is_empty() {
+                div().text_color(theme.muted_foreground).child(t("server-remote-no-address")).into_any_element()
+            } else {
+                let copy = t("server-remote-copy-address");
+                let mut list = v_flex().gap(px(tokens::SPACE_1)).items_end();
+                for (index, url) in status.candidate_urls.iter().enumerate() {
+                    list = list.child(
+                        h_flex()
+                            .gap(px(tokens::SPACE_2))
+                            .items_center()
+                            .child(div().text_color(theme.muted_foreground).child(url.clone()))
+                            .child(
+                                Clipboard::new(SharedString::from(format!("copy-remote-address-{index}")))
+                                    .small()
+                                    .tooltip(copy.clone())
+                                    .accessibility_label(copy.clone())
+                                    .value(url.clone()),
+                            ),
+                    );
+                }
+                list.into_any_element()
+            };
+            rows.push(settings_row(
+                theme,
+                t("server-remote-addresses"),
+                Some(t("server-remote-addresses-hint").into()),
+                addresses,
+            ));
+        }
+        if let Some(error) = &status.error {
+            rows.push(settings_row(
+                theme,
+                t("server-remote-error"),
+                Some(error.clone().into()),
+                div().into_any_element(),
+            ));
+        }
+        rows
     }
 }
 

@@ -117,6 +117,10 @@ pub struct AppView {
     pub(super) web_search: kith_protocol::owner::WebSearchSettings,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
+    #[cfg(feature = "gpui")]
+    pub(super) local_remote: Option<kith_protocol::remote::RemoteAccessStatus>,
+    #[cfg(feature = "gpui")]
+    pub(super) local_remote_error: Option<String>,
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
     pub(super) providers: ProviderSettings,
@@ -373,6 +377,10 @@ impl AppView {
             web_search: kith_protocol::owner::WebSearchSettings::default(),
             rules: Vec::new(),
             devices: Vec::new(),
+            #[cfg(feature = "gpui")]
+            local_remote: None,
+            #[cfg(feature = "gpui")]
+            local_remote_error: None,
             plugins: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
@@ -1276,6 +1284,10 @@ impl AppView {
             self.apply_update(epoch, update, window, cx);
             return;
         }
+        if matches!(update, UiUpdate::RemoteAccess(_)) {
+            self.apply_update(epoch, update, window, cx);
+            return;
+        }
         if let UiUpdate::Sessions(sessions) = &update {
             #[cfg(feature = "gpui")]
             self.notify_service_status_changes(&service, sessions, window, cx);
@@ -1308,20 +1320,21 @@ impl AppView {
             return;
         }
         // Session snapshots and events belong to one open; list and config updates belong to the service.
-        if epoch != self.epoch
-            && !matches!(
-                update,
-                UiUpdate::Sessions(_)
-                    | UiUpdate::Projects(_)
-                    | UiUpdate::Link(_)
-                    | UiUpdate::OwnerConfig(_)
-                    | UiUpdate::ProviderSettings(_)
-                    | UiUpdate::Rules(_)
-                    | UiUpdate::Devices(_)
-                    | UiUpdate::WebSearchSettings(_)
-                    | UiUpdate::Version(_)
-            )
-        {
+        let service_update = matches!(
+            update,
+            UiUpdate::Sessions(_)
+                | UiUpdate::Projects(_)
+                | UiUpdate::Link(_)
+                | UiUpdate::OwnerConfig(_)
+                | UiUpdate::ProviderSettings(_)
+                | UiUpdate::Rules(_)
+                | UiUpdate::Devices(_)
+                | UiUpdate::WebSearchSettings(_)
+                | UiUpdate::Version(_)
+        );
+        #[cfg(feature = "gpui")]
+        let service_update = service_update || matches!(update, UiUpdate::RemoteAccess(_));
+        if epoch != self.epoch && !service_update {
             return;
         }
         match update {
@@ -1482,6 +1495,17 @@ impl AppView {
                     }
                 }
             }
+            #[cfg(feature = "gpui")]
+            UiUpdate::RemoteAccess(result) => match result {
+                Ok(status) => {
+                    self.local_remote = Some(status);
+                    self.local_remote_error = None;
+                }
+                Err(err) if err.contains("HTTPS requires tls/") || err.contains("tls/cert.pem") => {
+                    self.local_remote_error = Some(t("server-remote-tls-missing").to_string());
+                }
+                Err(err) => self.local_remote_error = Some(err),
+            },
             UiUpdate::Devices(devices) => {
                 if let Some(page) = &mut self.settings
                     && let Some(Ok(issued)) = &page.device_result

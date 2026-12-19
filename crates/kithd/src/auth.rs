@@ -276,7 +276,7 @@ pub struct AuthConfig {
     pub allowed_hosts: Vec<String>,
     /// When `true`, accept any IPv4 or bracketed IPv6 literal in the `Host` header (remote mode).
     /// Domain names still require explicit entries in `allowed_hosts` to block DNS rebinding.
-    allow_ip_hosts: bool,
+    allow_ip_hosts: Arc<std::sync::atomic::AtomicBool>,
     /// Extra allowed `Origin` values (e.g. `https://kith.example.com`) in addition to loopback.
     allowed_origins: Vec<String>,
     /// When `true`, `kithd` is serving over TLS and all session cookies include `; Secure`.
@@ -285,6 +285,8 @@ pub struct AuthConfig {
     store: Option<StoreHandle>,
     rate_limiter: Arc<LoginRateLimiter>,
     web_sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
+    /// Per-device cancellation used to close Bearer event streams after revoke.
+    device_lives: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 impl AuthConfig {
@@ -292,12 +294,13 @@ impl AuthConfig {
         Self {
             local_token: token.into(),
             allowed_hosts: Vec::new(),
-            allow_ip_hosts: false,
+            allow_ip_hosts: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             allowed_origins: Vec::new(),
             tls_enabled: false,
             store: None,
             rate_limiter: Arc::new(LoginRateLimiter::new(DEFAULT_MAX_LOGIN_FAILURES, DEFAULT_LOGIN_WINDOW)),
             web_sessions: Arc::new(Mutex::new(HashMap::new())),
+            device_lives: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -314,8 +317,12 @@ impl AuthConfig {
     /// Allow raw IPv4 and bracketed IPv6 literals in the `Host` header without listing them in
     /// `allowed_hosts`. Only enable this when `kithd` is explicitly serving on a non-loopback
     /// address; domain names still require `allowed_hosts` to prevent DNS rebinding.
-    pub fn set_allow_ip_hosts(&mut self, allow: bool) {
-        self.allow_ip_hosts = allow;
+    pub fn set_allow_ip_hosts(&self, allow: bool) {
+        self.allow_ip_hosts.store(allow, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn allow_ip_hosts(&self) -> bool {
+        self.allow_ip_hosts.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn with_rate_limit(mut self, max_failures: u32, window: Duration) -> Self {
@@ -324,31 +331,30 @@ impl AuthConfig {
     }
 
     pub async fn verify_bearer(&self, token: &str) -> bool {
+        self.authenticate_bearer(token).await.is_some()
+    }
+
+    async fn authenticate_bearer(&self, token: &str) -> Option<BearerKind> {
         if !self.local_token.is_empty() && constant_time_eq(token.as_bytes(), self.local_token.as_bytes()) {
-            return true;
+            return Some(BearerKind::Local);
         }
         if !token.starts_with(DEVICE_TOKEN_PREFIX) {
-            return false;
+            return None;
         }
-        let Some(store) = &self.store else {
-            return false;
-        };
+        let store = self.store.as_ref()?;
         let hash = hash_device_token(token);
         let now = now_ms();
         let found = store
             .call(move |s| CredentialRepository::new(&s.conn).find_active_device_by_hash(&hash, now))
             .await
             .ok()
-            .flatten();
-        if let Some(record) = found {
-            let id = record.id;
-            let _ = store.send(move |s| {
-                let _ = CredentialRepository::new(&s.conn).touch_last_used(&id, now);
-            });
-            true
-        } else {
-            false
-        }
+            .flatten()?;
+        let id = found.id;
+        let touch_id = id.clone();
+        let _ = store.send(move |s| {
+            let _ = CredentialRepository::new(&s.conn).touch_last_used(&touch_id, now);
+        });
+        Some(BearerKind::Device(id))
     }
 
     pub async fn has_owner_password(&self) -> bool {
@@ -371,7 +377,12 @@ impl AuthConfig {
         &self.allowed_origins
     }
 
-    fn create_web_session(&self) -> Result<String, Response> {
+    fn create_web_session(&self, source: SessionSource) -> Result<String, Response> {
+        if let SessionSource::Device(id) = &source
+            && !self.device_lifetime(id).is_active()
+        {
+            return Err(unauthorized_response("valid credentials required"));
+        }
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "random number generator failed")
@@ -385,7 +396,7 @@ impl AuthConfig {
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "session storage unavailable")
         })?;
         let now = Instant::now();
-        sessions.retain(|_, session| session.expires_at > now);
+        sessions.retain(|_, session| session.is_active());
         if sessions.len() >= 1024 {
             return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "too many browser sessions"));
         }
@@ -394,15 +405,22 @@ impl AuthConfig {
             BrowserSession {
                 expires_at: now + Duration::from_secs(SESSION_MAX_AGE),
                 revoked: CancellationToken::new(),
+                source: source.clone(),
             },
         );
+        drop(sessions);
+        if let SessionSource::Device(id) = &source
+            && !self.device_lifetime(id).is_active()
+        {
+            self.remove_web_session(&token);
+            return Err(unauthorized_response("valid credentials required"));
+        }
         Ok(token)
     }
 
     fn get_web_session(&self, token: &str) -> Option<BrowserSession> {
         let mut sessions = self.web_sessions.lock().ok()?;
-        let now = Instant::now();
-        sessions.retain(|_, session| session.expires_at > now);
+        sessions.retain(|_, session| session.is_active());
         sessions.get(token).cloned()
     }
 
@@ -413,13 +431,86 @@ impl AuthConfig {
             session.revoked.cancel();
         }
     }
+
+    fn device_lifetime(&self, device_id: &str) -> AuthLifetime {
+        let mut lives = self.device_lives.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revoked = lives.entry(device_id.to_owned()).or_default().clone();
+        AuthLifetime { expires_at: None, revoked }
+    }
+
+    /// Invalidate browser sessions and Bearer streams that belong to `device_id`.
+    fn invalidate_device(&self, device_id: &str) {
+        self.device_lifetime(device_id).revoked.cancel();
+        if let Ok(mut sessions) = self.web_sessions.lock() {
+            sessions.retain(|_, session| {
+                if session.source.device_id() == Some(device_id) {
+                    session.revoked.cancel();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
 }
+
+/// Credential that created a browser session.
+#[derive(Clone, PartialEq, Eq)]
+enum SessionSource {
+    Local,
+    Password,
+    Device(String),
+}
+
+impl SessionSource {
+    fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::Device(id) => Some(id),
+            Self::Local | Self::Password => None,
+        }
+    }
+}
+
+enum BearerKind {
+    Local,
+    Device(String),
+}
+
+/// Lifetime of an authenticated request that may outlive a single HTTP round-trip.
+#[derive(Clone)]
+pub struct AuthLifetime {
+    expires_at: Option<Instant>,
+    revoked: CancellationToken,
+}
+
+impl AuthLifetime {
+    pub fn is_active(&self) -> bool {
+        self.expires_at.is_none_or(|expires_at| expires_at > Instant::now()) && !self.revoked.is_cancelled()
+    }
+
+    pub async fn closed(&self) {
+        match self.expires_at {
+            Some(expires_at) => {
+                tokio::select! {
+                    _ = self.revoked.cancelled() => {}
+                    _ = tokio::time::sleep_until(expires_at.into()) => {}
+                }
+            }
+            None => self.revoked.cancelled().await,
+        }
+    }
+}
+
+/// Marker inserted on TLS connections so session cookies can set `Secure` per listener.
+#[derive(Clone, Copy, Debug)]
+pub struct SecureTransport;
 
 /// Lifetime of a browser-authenticated request.
 #[derive(Clone)]
 pub struct BrowserSession {
     expires_at: Instant,
     revoked: CancellationToken,
+    source: SessionSource,
 }
 
 impl BrowserSession {
@@ -432,6 +523,10 @@ impl BrowserSession {
             _ = self.revoked.cancelled() => {}
             _ = tokio::time::sleep_until(self.expires_at.into()) => {}
         }
+    }
+
+    fn lifetime(&self) -> AuthLifetime {
+        AuthLifetime { expires_at: Some(self.expires_at), revoked: self.revoked.clone() }
     }
 }
 
@@ -484,9 +579,12 @@ fn enforce_owner_only_file(path: &Path) -> std::io::Result<()> {
 
 /// Validate the origin and host of requests for public web assets.
 pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request<Body>, next: Next) -> Response {
-    if let Err(resp) =
-        validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts, cfg.allow_ip_hosts)
-    {
+    if let Err(resp) = validate_host(
+        req.headers(),
+        req.uri().authority().map(|a| a.as_str()),
+        &cfg.allowed_hosts,
+        cfg.allow_ip_hosts(),
+    ) {
         return resp;
     }
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
@@ -501,9 +599,12 @@ pub async fn security_and_auth_middleware(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let Err(resp) =
-        validate_host(req.headers(), req.uri().authority().map(|a| a.as_str()), &cfg.allowed_hosts, cfg.allow_ip_hosts)
-    {
+    if let Err(resp) = validate_host(
+        req.headers(),
+        req.uri().authority().map(|a| a.as_str()),
+        &cfg.allowed_hosts,
+        cfg.allow_ip_hosts(),
+    ) {
         return resp;
     }
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
@@ -518,23 +619,28 @@ pub async fn security_and_auth_middleware(
     let is_public = (*req.method() == Method::GET && matches!(path, "/healthz" | "/v1/version" | "/v1/auth/methods"))
         || (*req.method() == Method::POST && path == "/v1/auth/session");
     if !is_public {
-        let valid_bearer = match extract_bearer(req.headers()) {
-            Some(token) => cfg.verify_bearer(token).await,
-            None => false,
+        let bearer = match extract_bearer(req.headers()) {
+            Some(token) => cfg.authenticate_bearer(token).await,
+            None => None,
         };
-        if !valid_bearer {
-            if !req.headers().contains_key(header::AUTHORIZATION)
-                && let Some(session) =
-                    extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
-            {
-                if let Err(resp) = validate_cookie_origin(req.headers(), req.method(), &cfg.allowed_origins) {
-                    return resp;
+        if let Some(kind) = bearer {
+            if let BearerKind::Device(id) = kind {
+                let lifetime = cfg.device_lifetime(&id);
+                if !lifetime.is_active() {
+                    return unauthorized_response("missing or invalid credentials");
                 }
-                req.extensions_mut().insert(session);
-                cookie_authenticated = true;
-            } else {
-                return unauthorized_response("missing or invalid credentials");
+                req.extensions_mut().insert(lifetime);
             }
+        } else if !req.headers().contains_key(header::AUTHORIZATION)
+            && let Some(session) = extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
+        {
+            if let Err(resp) = validate_cookie_origin(req.headers(), req.method(), &cfg.allowed_origins) {
+                return resp;
+            }
+            req.extensions_mut().insert(session.lifetime());
+            cookie_authenticated = true;
+        } else {
+            return unauthorized_response("missing or invalid credentials");
         }
     }
 
@@ -838,8 +944,17 @@ pub async fn revoke_device(State(cfg): State<AuthConfig>, AxumPath(id): AxumPath
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "credential storage unavailable");
     };
     let now = now_ms();
-    match store.call(move |s| CredentialRepository::new(&s.conn).revoke_device(&id, now)).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+    match store
+        .call({
+            let id = id.clone();
+            move |s| CredentialRepository::new(&s.conn).revoke_device(&id, now)
+        })
+        .await
+    {
+        Ok(true) => {
+            cfg.invalidate_device(&id);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(ErrorEnvelope { error: ErrorPayload::new(ErrorCode::NotFound, "device token not found") }),
@@ -870,6 +985,7 @@ pub async fn clear_owner_password(State(cfg): State<AuthConfig>) -> Response {
 pub async fn create_web_session(
     State(cfg): State<AuthConfig>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    secure_transport: Option<Extension<SecureTransport>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -884,10 +1000,14 @@ pub async fn create_web_session(
         return rate_limited_response(retry_after);
     }
 
-    let authenticated = if headers.contains_key(header::AUTHORIZATION) {
+    let source = if headers.contains_key(header::AUTHORIZATION) {
         match extract_bearer(&headers) {
-            Some(token) => cfg.verify_bearer(token).await,
-            None => false,
+            Some(token) => match cfg.authenticate_bearer(token).await {
+                Some(BearerKind::Local) => Some(SessionSource::Local),
+                Some(BearerKind::Device(id)) => Some(SessionSource::Device(id)),
+                None => None,
+            },
+            None => None,
         }
     } else if !body.is_empty() {
         let Ok(parsed) = serde_json::from_slice::<CreateWebSessionRequest>(&body) else {
@@ -914,31 +1034,32 @@ pub async fn create_web_session(
                     let _ = store.send(move |s| {
                         let _ = CredentialRepository::new(&s.conn).touch_last_used(OWNER_PASSWORD_ID, ts);
                     });
-                    true
+                    Some(SessionSource::Password)
                 } else {
-                    false
+                    None
                 }
             } else {
-                false
+                None
             }
         } else {
-            false
+            None
         }
     } else {
-        false
+        None
     };
 
-    if !authenticated {
+    let Some(source) = source else {
         cfg.rate_limiter.record_failure(&client_key, now);
         return unauthorized_response("valid credentials required");
-    }
+    };
 
     cfg.rate_limiter.reset(&client_key);
-    let token = match cfg.create_web_session() {
+    let token = match cfg.create_web_session(source) {
         Ok(token) => token,
         Err(response) => return response,
     };
     let secure = cfg.tls_enabled
+        || secure_transport.is_some()
         || headers
             .get(header::ORIGIN)
             .and_then(|value| value.to_str().ok())
@@ -958,11 +1079,16 @@ pub async fn create_web_session(
 }
 
 /// Revoke a browser session and remove its cookie.
-pub async fn delete_web_session(State(cfg): State<AuthConfig>, headers: HeaderMap) -> Response {
+pub async fn delete_web_session(
+    State(cfg): State<AuthConfig>,
+    secure_transport: Option<Extension<SecureTransport>>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(token) = extract_session_cookie(&headers) {
         cfg.remove_web_session(token);
     }
     let secure = cfg.tls_enabled
+        || secure_transport.is_some()
         || headers
             .get(header::ORIGIN)
             .and_then(|value| value.to_str().ok())
@@ -1234,7 +1360,7 @@ mod tests {
     #[tokio::test]
     async fn expired_browser_session_is_rejected_and_stream_lifetime_ends() {
         let auth = AuthConfig::local("token");
-        let token = auth.create_web_session().unwrap();
+        let token = auth.create_web_session(SessionSource::Local).unwrap();
         let mut session = auth.get_web_session(&token).unwrap();
         session.expires_at = Instant::now() - Duration::from_millis(1);
         auth.web_sessions.lock().unwrap().insert(token.clone(), session.clone());
