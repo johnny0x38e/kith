@@ -7,7 +7,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -220,7 +219,7 @@ impl AppView {
                 .min_h_0()
                 .px(px(tokens::SPACE_3))
                 .py(px(tokens::SPACE_3))
-                .text_ui()
+                .text_empty()
                 .text_color(theme.muted_foreground)
                 .child(t("drawer-git-clean"));
             return v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(empty).into_any_element();
@@ -507,7 +506,7 @@ impl AppView {
                 .overflow_y_scroll()
                 .px(px(tokens::SPACE_3))
                 .py(px(tokens::SPACE_3))
-                .text_ui()
+                .text_empty()
                 .text_color(theme.muted_foreground)
                 .child(t(key))
         } else {
@@ -538,7 +537,7 @@ impl AppView {
                 .min_h_0()
                 .px(px(tokens::SPACE_3))
                 .py(px(tokens::SPACE_3))
-                .text_ui()
+                .text_empty()
                 .text_color(theme.muted_foreground)
                 .child(t("files-no-cwd"));
             return v_flex().flex_1().min_h_0().w_full().child(header).child(body).into_any_element();
@@ -554,7 +553,7 @@ impl AppView {
                 .min_h_0()
                 .px(px(tokens::SPACE_3))
                 .py(px(tokens::SPACE_3))
-                .text_ui()
+                .text_empty()
                 .text_color(theme.muted_foreground)
                 .child(t("files-empty"))
                 .into_any_element()
@@ -674,7 +673,7 @@ impl AppView {
             .items_center()
             .gap(px(tokens::SPACE_1_5))
             .when(!tooltip_path.is_empty(), |el| {
-                el.tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+                el.tooltip(move |window, cx| crate::tooltip::caption_tooltip(tooltip_path.clone(), window, cx))
             })
             .child(Icon::new(IconName::FolderOpen).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(

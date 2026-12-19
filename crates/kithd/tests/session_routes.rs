@@ -1625,6 +1625,25 @@ async fn fork_session_from_any_entry_clones_prefix_independently() {
     assert_eq!(orig_after.messages[2].text(), "prompt two");
     assert_eq!(orig_after.messages[3].text(), "reply two");
 
+    // Forking before the second user prompt keeps only the first turn and leaves the prompt out.
+    let second_prompt = snap.entries[2].id.clone();
+    let (status, body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/sessions/{}/fork", original.id),
+        Some(json!({ "from_entry": second_prompt, "before": true })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let before_fork: CreateSessionResponse = serde_json::from_value(body).unwrap();
+    let (_, body) = send_json(&app, Method::GET, &format!("/v1/sessions/{}", before_fork.id), None, None).await;
+    let before_snap: SessionSnapshot = serde_json::from_value(body).unwrap();
+    assert_eq!(before_snap.messages.len(), 2);
+    assert_eq!(before_snap.messages[0].text(), "prompt one");
+    assert_eq!(before_snap.messages[1].text(), "reply one");
+    assert_eq!(snap.entries[2].text, "prompt two");
+
     // Forking without `from_entry` clones the full current leaf.
     let (status, body) =
         send_json(&app, Method::POST, &format!("/v1/sessions/{}/fork", original.id), Some(json!({})), None).await;

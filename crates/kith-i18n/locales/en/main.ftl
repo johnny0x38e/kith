@@ -75,7 +75,6 @@ error-plugin-error = The plugin failed.
 error-internal = Internal server error.
 
 ## Desktop and web chrome. Keep these in lockstep with the keys `kith-ui` looks up.
-app-connected = kithd connected
 link-connecting = Connecting…
 palette-search-sessions = Search sessions…
 palette-search-commands = Search commands…
@@ -115,28 +114,31 @@ session-unarchive = Unarchive
 session-delete = Delete
 session-delete-hint = This permanently deletes the session and its messages.
 session-compact = Compact context
+session-compacted = Compacted history ({ $before } -> { $after } tokens).
+session-compact-empty = Nothing to compact yet.
 session-fork = Fork session
 session-fork-from = Fork from an earlier point
+session-dialog-session = Session
 session-checkpoints = File checkpoints
 session-details-loading = Loading…
 session-entries-empty = No earlier entries are available to fork.
 session-checkpoints-empty = This session has no file checkpoints yet.
-session-checkpoint-turn = Turn { $turn }
 session-restore-file = Restore
 session-checkpoint-rewind = Rewind
 session-checkpoint-confirm = Confirm rewind
 session-checkpoint-cancel = Cancel
-session-checkpoint-preview = Will revert these files to before turn { $turn }:
+session-checkpoint-preview = Will revert these files:
 session-checkpoint-conflict = Cannot rewind: files were modified outside Kith and will not be overwritten.
 session-checkpoint-uncommitted-warning = Warning: these files also have staged Git changes:
-session-checkpoint-restored = Reverted files to before turn { $turn }.
+session-checkpoint-restored = Reverted these files.
 
 sidebar-sessions = Sessions
-sidebar-no-project = Kith Space
+sidebar-no-project = Sessions
+draft-no-project = No project
 sidebar-new-session = New session
+settings-hint = Details
 session-untitled = Untitled session
 settings-language = Interface language
-settings-language-hint = Stored on this device or browser; switching services does not change it.
 settings-appearance = Appearance
 settings-group-preferences = Preferences
 settings-group-models = Models & usage
@@ -151,9 +153,7 @@ settings-fonts-code = Font sizes and syntax colors
 settings-layout = Layout
 settings-code-diff = Code diffs
 settings-diff-layout = Default view
-settings-diff-wrap-hint = Wrap long lines to fit the view. Turn off to scroll horizontally.
 settings-conversation-width = Conversation width
-settings-conversation-width-hint = Standard keeps the reading column centered; full width uses the whole middle area.
 settings-conversation-standard = Standard
 settings-conversation-full = Full width
 settings-default-models = Default models
@@ -335,7 +335,7 @@ tool-output = Result
 diff-preview = Changes
 diff-mode-unified = Unified
 diff-mode-split = Split
-diff-soft-wrap = Soft wrap
+diff-soft-wrap = Wrap
 diff-loading = Loading diff…
 diff-binary = Binary file diff is not available.
 diff-empty = No text differences in this file.
@@ -345,16 +345,13 @@ sidebar-projects = Projects
 sidebar-add-project = Add project
 sidebar-add-project-placeholder = /path/to/project
 sidebar-add-project-hint = Enter a directory on the machine running kithd.
-sidebar-more = More
 sidebar-project-settings = Project settings
 project-delete = Remove project
 project-delete-title = Remove this project?
-project-delete-hint = This permanently deletes the project, its sessions, project memory, and project rules from Kith. Files on disk are not deleted.
+project-delete-hint = Removing a project deletes all of its sessions and memory, but does not delete the project itself.
 session-delete-title = Delete this session?
 settings-ui-size = Interface font size
-settings-ui-size-hint = Navigation, conversations and settings. Default 14 px.
 settings-code-size = Code font size
-settings-code-size-hint = File previews, diffs, code blocks and tool output. Default 13 px.
 settings-preview-layout = Open content in
 settings-preview-hint = Standalone view uses the conversation area. Side by side shows both panes. Drag the divider to resize them.
 preview-full = Standalone
@@ -404,8 +401,7 @@ settings-thinking = Thinking display
 settings-thinking-expanded = Expanded
 settings-thinking-collapse = Fold when done
 settings-thinking-ticker = Scrolling window
-settings-diff-changes = Diff change markers
-settings-diff-changes-hint = How changed lines stand out: colored backgrounds with +/- signs, color only, or +/- only.
+settings-diff-changes = Change markers
 settings-diff-both = Color and +/-
 settings-diff-color = Color only
 settings-diff-signs = +/- only
@@ -519,7 +515,26 @@ settings-sandbox-network-enabled = Enabled
 settings-sandbox-project = Use sandbox
 settings-tab-general = General
 settings-tab-server = Server connection
-server-local = Local
+server-this-mac = This Mac
+server-this-pc = This PC
+server-alert-approval = { $service } · { $count ->
+    [one] 1 waiting for approval
+   *[other] { $count } waiting for approval
+}
+server-alert-approval-detail = { $count ->
+    [one] 1 waiting for approval
+   *[other] { $count } waiting for approval
+}
+server-alert-link = { $service } · Connection failed
+server-alert-link-detail = Connection failed
+server-alert-session-error = { $service } · { $count ->
+    [one] 1 session error
+   *[other] { $count } session errors
+}
+server-alert-session-error-detail = { $count ->
+    [one] 1 session error
+   *[other] { $count } session errors
+}
 server-remote = Remote
 server-manage = Manage connections…
 server-url = Server address
@@ -543,14 +558,15 @@ server-cancel = Cancel
 server-browse = Browse folders
 server-parent = Parent directory
 server-use = Add this directory
-server-this-computer = This computer
-server-allow-others = Let other devices reach this computer
-server-allow-others-hint = When on, other devices can use a device token to reach sessions on this computer. SSH tunnels and reverse proxies are not controlled by this switch.
-server-other-computers = Services on other computers
+server-this-computer = This Computer
+server-this-device = This Device
+server-allow-others = Let other devices connect to me
+server-allow-others-hint = When on, other devices can use a device token to reach sessions on this device. SSH tunnels and reverse proxies are not controlled by this switch.
+server-other-computers = Services on other devices
 server-other-computers-hint = Desktop can stay connected to these services. Use the service menu at the bottom of the sidebar to change which one is shown.
-server-other-empty = No other computer has been added
+server-other-empty = No other device has been added
 server-remote-access = Open remote access
-server-remote-access-hint = When on, other devices can reach Kith on this computer at the addresses below. SSH tunnels and reverse proxies are not controlled by this switch.
+server-remote-access-hint = When on, other devices can reach Kith on this device at the addresses below. SSH tunnels and reverse proxies are not controlled by this switch.
 server-remote-restore = Restore remote access after restart
 server-remote-restore-hint = Off by default. When on, the next start reopens the remote entrance.
 server-remote-scheme = Remote transport
@@ -580,18 +596,25 @@ settings-web-fetch-saved = Saved. Applies to new sessions.
 settings-mcp-placeholder = Configure global or project MCP servers in ~/.kith/mcp.json or .kith/mcp.json. Visual management is coming soon.
 settings-skills-placeholder = Global and project skills are loaded automatically. Inspect project skills under Projects; global skill management is coming soon.
 settings-tab-projects = Projects
+settings-tab-archive = Archive
+settings-archive-search = Search archived sessions
+settings-archive-all-projects = All projects
+settings-archive-no-project = No project
+settings-archive-empty = No archived sessions.
+settings-archive-count = { $count ->
+    [one] { $count } session
+   *[other] { $count } sessions
+}
 settings-tab-devices = Remote devices
 settings-tab-about = About
 settings-language-system = Follow system
 settings-color = Color mode
 settings-accent-color = Theme color
-settings-accent-color-hint = Coordinates surfaces, sidebar tint, and accents across light and dark modes.
 settings-accent-ink = Ink
 settings-accent-vermilion = Vermilion
 settings-accent-slate = Slate
 settings-accent-sage = Sage
 settings-editor-theme = Editor theme
-settings-editor-theme-hint = Syntax colors for file previews, diffs, and code blocks. Follows light and dark mode.
 settings-app-icon = App icon
 settings-icon-flying = Flying swallow
 settings-icon-perched = Young swallow

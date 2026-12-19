@@ -14,7 +14,6 @@ use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -590,10 +589,12 @@ impl AppView {
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
         let show_draft = !self.transcript.draft.is_empty();
-        let notice: Option<SharedString> = if !self.transcript.notice.is_empty() {
-            Some(self.transcript.notice.clone().into())
+        let notice: Option<(SharedString, bool)> = if let Some((text, error)) = &self.compact_notice {
+            Some((text.clone().into(), *error))
+        } else if !self.transcript.notice.is_empty() {
+            Some((self.transcript.notice.clone().into(), true))
         } else {
-            self.transcript.stop_reason.and_then(stop_notice_key).map(t)
+            self.transcript.stop_reason.and_then(stop_notice_key).map(|key| (t(key), true))
         };
         let side = tokens::CONVERSATION_PAD_X;
         let mut column = v_flex()
@@ -745,9 +746,10 @@ impl AppView {
                 )),
             );
         }
-        if let Some(notice) = notice {
-            column = column
-                .child(div().id("conversation-notice").test_support().text_ui().text_color(theme.danger).child(notice));
+        if let Some((notice, error)) = notice {
+            let color = if error { theme.danger } else { theme.muted_foreground };
+            column =
+                column.child(div().id("conversation-notice").test_support().text_ui().text_color(color).child(notice));
         }
 
         if self.transcript.messages.is_empty()
@@ -757,6 +759,7 @@ impl AppView {
             && self.transcript.stop_reason.and_then(stop_notice_key).is_none()
             && self.transcript.prompts.is_empty()
             && self.transcript.thinking.is_empty()
+            && self.compact_notice.is_none()
             && !self.run_status.is_running()
         {
             let key = welcome_key(self.workspace);
@@ -1031,7 +1034,7 @@ impl AppView {
     }
 
     fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.run_status.is_running();
+        let running = self.run_status.is_running() && !self.run_status.is_compacting();
         if running && self.composer.read(cx).value().trim().is_empty() {
             let id = self.current.clone();
             Button::new("stop")
@@ -1541,7 +1544,7 @@ impl AppView {
             .draft_project
             .as_ref()
             .map(|project| project.name.clone().into())
-            .unwrap_or_else(|| t("sidebar-no-project"));
+            .unwrap_or_else(|| t("draft-no-project"));
         let project_button = Button::new("draft-project-picker")
             .ghost()
             .h(px(tokens::COMPOSER_FOOTER_HEIGHT))
@@ -1570,7 +1573,7 @@ impl AppView {
             )
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 let none_view = view.clone();
-                let space_label = t("sidebar-no-project");
+                let space_label = t("draft-no-project");
                 let space_tip = space_dir.clone();
                 let space_render_label = space_label.clone();
                 menu = menu.check_side(gpui_kit::component::Side::Right).item(
@@ -1581,7 +1584,7 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .tooltip(move |window, cx| crate::tooltip::caption_tooltip(tip.clone(), window, cx))
                             .child(space_render_label.clone())
                     })
                     .accessibility_label(space_label)
@@ -1606,7 +1609,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                .tooltip(move |window, cx| crate::tooltip::caption_tooltip(tip.clone(), window, cx))
                                 .child(item_render_label.clone())
                         })
                         .accessibility_label(item_label)

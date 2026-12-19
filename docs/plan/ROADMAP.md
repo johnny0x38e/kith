@@ -124,6 +124,7 @@
 - 桌面端平台（2026-12-08）：M3 覆盖 macOS、Linux 和 Windows。
 - 内置终端（`K-061`，2026-12-09）：采用完整交互式 PTY 方案——`kithd` 用 `portable-pty` + WebSocket（按 Q4 在需要时引入），`kith-ui` 用 `libghostty-vt` 做 VT 仿真（外包薄 trait 以解耦底层库）并用 GPUI 渲染；用户交互终端与内置 `shell` 工具分离（`shell` 另补 `ItemDelta::ToolOutput` 实时输出）。无下游任务依赖，往后放，不阻塞 M3 收口。 右侧终端面板的界面方案见 §2.12。
 - 仓库 `johnny0x38e/kith`，私有；`main` 保持线性历史；代码和文档在 bot 电脑、Johnny 的 Mac 和 GitHub 三边保持一致。
+- 桌面多服务侧栏（2026-12-19，Johnny 决定）：侧栏只显示当前 `kithd` 的项目和会话，底部切换服务后内容跟着刷新。其他服务的待审批、连接失败和会话出错，在左下角服务按钮上方用一张小卡片提示；点击后切到该服务，有对应会话时打开该会话。运行中只在服务菜单里显示。
 
 ### 2.2 主循环 L1–L11（2026-12-07 全部采纳，详见 `docs/research/agent-loop.md` §6）
 

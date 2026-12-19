@@ -13,6 +13,25 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Settings → Project management → Archive lists archived sessions, with a project filter, archive time, unarchive, and delete. The sidebar and session summary stream no longer show archived sessions after a restart.
+- Hovering a sidebar session shows the current activity when the session is busy, or the full title when it is idle.
+- Compacting a session from the sidebar menu shows a spinner in front of that session's title, even when another session is open. Compact runs in the background, so other sessions can still be opened while it finishes. Compacting the open session also shows Compacting context above the composer, then reports the token counts, an empty history, or the error under the conversation.
+- File checkpoint and fork-from-history dialogs show the current session title in a labeled bar, separate from the list below.
+- New Session in the sidebar uses the same text style as Manage connections in the service menu.
+- Dialog titles are 15px semibold. Settings page titles and the session title use the 14px medium title style. Empty-state messages use the 13px secondary style.
+- Fork from history lists user prompts only. The new session keeps the history before that prompt and puts the original text back in the composer so it can be rewritten.
+- File checkpoint dialogs list each checkpoint as a collapsed panel titled with that turn's message. Expanding a panel shows the changed files, one path per line, relative to the session directory when possible.
+- Session and project dialogs leave 12px between the title and the content. Their action buttons are 30px tall, matching Settings controls.
+- The sidebar service card uses the 12px card radius, matching other cards. The settings button beside it keeps the 8px control radius.
+- Sessions without a project are listed under Sessions in the sidebar. The draft picker and title bar call this choice No project.
+- The divider between the sidebar and the conversation is hidden until the boundary is hovered or dragged.
+- The sidebar brand mark and New Session are left-aligned with the Sessions and Projects labels.
+- New Session follows the current session. If that session belongs to a project, the new session is created in the same project. On the draft page, or when the current session has no project, the new session also has no project.
+- The sidebar lists Sessions above Projects. Both section rows can be expanded and collapsed, and those rows are a little taller with 14px labels. A chevron sits beside the name, and hovering the row no longer paints the whole row. Add project uses the folder-plus-corner icon. Project rows no longer show a More button; right-click still opens project settings and remove. Collapsing Projects hides every project; each project can still be collapsed on its own.
+- Settings rows keep titles and controls on one line. Helper text that is not obvious from the label sits in an info-icon tooltip styled like the default permission-mode help. Status, paths, and errors stay visible under the title. Settings labels for wrap and change markers are now Wrap and Change markers.
+- When Desktop has more than one service, the sidebar shows only the current service's projects and sessions. Switching services at the bottom refreshes that list. Approvals, connection failures, and session errors on other services appear in a card above the service button; clicking a row switches to that service and opens the related session when there is one. Running sessions show only in the service menu.
+- The session title no longer repeats the current service name. The sidebar footer and service menu show each service as a card: a larger colored operating-system mark in a circular frame, the service name, and the `kithd` version. The rows are a little taller. The local service is named This Mac, This PC, or This Computer from the machine's operating system. Settings uses This Device, Services on other devices, and Let other devices connect to me. Hovering the card shows the full address and the operating-system name. Connection status is the dot on the frame. `GET /v1/version` now includes `os_id` and `os`.
+
 - Desktop → Settings → Remote devices lists each candidate remote address on its own row with a copy button. Closing the local remote entrance disconnects that entrance immediately, including open event streams, so the switch can be turned off.
 
 - Desktop → Settings → Server connection lists this computer, services on other computers, and the add-remote form. The local remote entrance switch lives on Settings → Remote devices with device tokens. Remote transport and candidate addresses appear only while remote access is open.
@@ -21,7 +40,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 - Revoking a device token also ends the browser sessions created with that token and closes its active event streams. Other devices, the local token, and password login keep working.
 
-- Desktop keeps a connection to every saved service at the same time. Switching the shown service restores that service's open session, tabs, file previews, and unsent draft, and does not disconnect the others. When more than one service is saved, the sidebar groups projects and sessions by service, and the session title shows the current service. Each connected service uses one summary event stream (`GET /v1/events`) for session status changes, pending approvals, and finished turns; a service that does not offer that stream falls back to periodic list refresh.
+- Desktop keeps a connection to every saved service at the same time. Switching the shown service restores that service's open session, tabs, file previews, and unsent draft, and does not disconnect the others. When more than one service is saved, the sidebar shows the current service's projects and sessions, and the session title shows the current service. Each connected service uses one summary event stream (`GET /v1/events`) for session status changes, pending approvals, and finished turns; a service that does not offer that stream falls back to periodic list refresh.
 
 - Desktop can save several remote services. Settings → Server connection lists the local `kithd` and each saved service with connect, test, edit, and remove actions, and the sidebar status menu switches between them. Each service keeps its own device token in `credentials/remote/services/<id>.json`, bound to its address; the list itself is stored in `state/desktop/servers.json` on this Desktop only. Desktop starts connected to the local `kithd`; a remote service saved by an earlier version is imported into the list.
 
@@ -76,6 +95,25 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 「设置 → 项目管理 → 归档」列出已归档会话，可按项目过滤，并显示归档时间、取消归档和删除。重启后侧栏和会话汇总流不再显示已归档会话。
+- 悬停侧栏会话时，会话忙碌则显示当前活动，空闲则显示完整标题。
+- 从侧栏压缩会话时，该会话标题前显示转圈，即使当前打开的是另一个会话。压缩在后台进行，期间仍可打开其他会话。压缩当前会话时，输入框上方也显示「正在压缩上下文」；结束后在对话下方写出压缩前后的 token 数，或没有可压缩历史、失败的说明。
+- 文件检查点和历史分叉弹窗用带「会话」标签的浅底条显示当前会话标题，和下面的列表分开。
+- 侧栏「新建会话」改用与服务菜单「管理连接…」相同的文字样式。
+- 弹窗标题为 15px 半粗。设置页标题和会话标题为 14px 中等字重。无内容占位统一为 13px 次要文字。
+- 从历史节点分叉只列出用户提问。新会话保留该提问之前的历史，并把原文放回输入框，改完再发。
+- 文件检查点弹窗把每个检查点做成默认折叠的面板，标题用该轮消息。展开后列出改动文件，每行一个路径，能相对会话目录时显示相对路径。
+- 会话和项目弹窗的标题与内容之间留 12px。底部操作按钮高 30px，与设置页控件一致。
+- 侧栏底部的服务卡片改用 12px 卡片圆角，与其他卡片一致。旁边的设置按钮仍用 8px 控件圆角。
+- 没有项目的会话列在侧栏「会话」下。草稿页下拉和标题栏把这一选择叫「无项目会话」。
+- 侧栏和对话区之间平时不画竖线，悬停或拖动边界时才显示拖动手柄。
+- 侧栏品牌标识和「新建会话」与下方「会话」「项目」的文字左缘对齐。
+- 「新建会话」跟随当前会话。当前会话属于某个项目时，新会话建在该项目下；草稿页或当前会话没有项目时，新会话也没有项目。
+- 侧栏把「会话」放在「项目」上方。这两行都可以展开和折叠，行高也更高一些，字号改为 14。名称右侧有折叠箭头，悬停时不再铺整行底色。「添加项目」改用 folder-plus-corner 图标。项目行不再显示「更多」按钮，右键仍可打开项目设置和移除项目。折叠「项目」会收起全部项目；每个项目仍可单独折叠。
+- 设置行只保留标题和控件。标签本身不够直观的说明放在信息图标 tooltip 里，样式与默认权限模式的说明一致。状态、路径和错误仍显示在标题下方。内容预览里的「软换行」改为「换行」，「代码变更标记」改为「变更标记」。
+- Desktop 有多台服务时，侧栏只显示当前服务的项目和会话。底部切换服务后列表跟着刷新。其他服务的待审批、连接失败和会话出错会出现在服务按钮上方的提示卡片里；点击一行会切到该服务，有对应会话时打开该会话。运行中只在服务菜单里显示。
+- 会话标题不再重复当前服务名。侧栏底部和服务菜单用卡片显示每台服务：加大的圆形头像框里放彩色操作系统标识，旁边是服务名和 `kithd` 版本。行高也加大了一些。本机服务按系统显示为「这台 Mac」「这台 PC」或「这台电脑」。设置里改为「这台设备」「其他设备上的服务」和「让其他设备连接我」。悬停卡片时显示完整地址和操作系统名称。连接状态用头像框上的圆点表示。`GET /v1/version` 增加 `os_id` 和 `os`。
+
 - 「设置 → 远程设备」把每个候选地址单独列出，并提供复制按钮。关闭本机远程入口会立刻断开该入口上的连接，包括仍打开的事件流，开关可以关掉。
 
 - 「设置 → 服务器连接」只保留这台电脑、其他电脑上的服务和添加远程服务。本机远程入口开关改到「设置 → 远程设备」，与设备令牌放在一起。远程传输和候选地址只在远程入口打开后显示。
@@ -84,7 +122,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 - 撤销设备令牌时，用该令牌换取的浏览器会话和仍打开的事件流一并失效。其他设备、本机 token 和口令登录继续可用。
 
-- Desktop 同时保持与每台已保存服务的连接。切换当前显示的服务会恢复该服务打开的会话、标签页、文件预览和未发送草稿，其他服务不断开。保存了多台服务时，侧栏按服务分组显示项目和会话，会话标题标明当前服务。每台已连接服务用一条汇总事件流（`GET /v1/events`）推送会话状态变化、待审批和回合结束；服务不提供该事件流时退回定时刷新列表。
+- Desktop 同时保持与每台已保存服务的连接。切换当前显示的服务会恢复该服务打开的会话、标签页、文件预览和未发送草稿，其他服务不断开。保存了多台服务时，侧栏显示当前服务的项目和会话，会话标题标明当前服务。每台已连接服务用一条汇总事件流（`GET /v1/events`）推送会话状态变化、待审批和回合结束；服务不提供该事件流时退回定时刷新列表。
 
 - Desktop 可以保存多台远程服务。「设置 → 服务器连接」列出本机 `kithd` 和每台已保存的服务，可连接、测试、编辑或移除；侧栏状态菜单可在它们之间切换。每台服务的设备令牌单独保存在 `credentials/remote/services/<id>.json`，并与该服务地址绑定；服务列表只存在本机 Desktop 的 `state/desktop/servers.json`。Desktop 启动时连接本机 `kithd`；旧版本保存的远程服务会导入列表。
 

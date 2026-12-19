@@ -5,13 +5,13 @@ use super::model_picker::ModelPickerPopover;
 use super::provider_icon::provider_icon;
 use super::settings::{
     action_button, choice, dropdown_trigger, provider_name, segment_bar, segment_button, settings_card,
-    settings_card_with_header, settings_choice_button, settings_empty_row, settings_row, settings_switch,
+    settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_row,
+    settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -297,7 +297,7 @@ impl AppView {
 
     pub(super) fn usage_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
         let row = |key, usage| {
-            settings_row(
+            settings_detail_row(
                 theme,
                 t(key),
                 Some(super::settings::usage_line(t(key).as_str(), usage)),
@@ -756,7 +756,7 @@ impl AppView {
         if option.id == "openai" && state.openai_auth == OpenAiAuthTab::Plan {
             let account = option.plan_account.as_deref();
             if let Some(email) = account {
-                rows.push(settings_row(
+                rows.push(settings_detail_row(
                     theme,
                     "ChatGPT",
                     Some(SharedString::from(format!("{email} · {}", t("plan-active")))),
@@ -875,7 +875,7 @@ impl AppView {
                         ),
                     ));
                 } else if option.custom {
-                    rows.push(settings_row(
+                    rows.push(settings_detail_row(
                         theme,
                         t("settings-provider-base-url"),
                         Some(SharedString::from(format!(
@@ -893,24 +893,45 @@ impl AppView {
 
                 let show_key = if option.editable { state.edit_require_key } else { option.require_api_key };
                 if show_key {
-                    let key_hint = if option.has_stored_key && option.key_from_env {
-                        t_args("settings-provider-key-both", &[("env", option.api_key_env.as_str().into())])
+                    let key_input = Input::new(&state.api_key)
+                        .mask_toggle()
+                        .w(px(tokens::SETTINGS_CONTROL_WIDTH))
+                        .into_any_element();
+                    if option.has_stored_key && option.key_from_env {
+                        rows.push(settings_detail_row(
+                            theme,
+                            t("settings-api-key"),
+                            Some(t_args("settings-provider-key-both", &[("env", option.api_key_env.as_str().into())])),
+                            key_input,
+                        ));
                     } else if option.has_stored_key {
-                        t("settings-api-key-placeholder")
+                        rows.push(settings_detail_row(
+                            theme,
+                            t("settings-api-key"),
+                            Some(t("settings-api-key-placeholder")),
+                            key_input,
+                        ));
                     } else if option.key_from_env {
-                        t_args("settings-provider-status-env", &[("env", option.api_key_env.as_str().into())])
+                        rows.push(settings_detail_row(
+                            theme,
+                            t("settings-api-key"),
+                            Some(t_args(
+                                "settings-provider-status-env",
+                                &[("env", option.api_key_env.as_str().into())],
+                            )),
+                            key_input,
+                        ));
                     } else {
-                        t_args("settings-provider-key-env-hint", &[("env", option.api_key_env.as_str().into())])
-                    };
-                    rows.push(settings_row(
-                        theme,
-                        t("settings-api-key"),
-                        Some(key_hint),
-                        Input::new(&state.api_key)
-                            .mask_toggle()
-                            .w(px(tokens::SETTINGS_CONTROL_WIDTH))
-                            .into_any_element(),
-                    ));
+                        rows.push(settings_row(
+                            theme,
+                            t("settings-api-key"),
+                            Some(t_args(
+                                "settings-provider-key-env-hint",
+                                &[("env", option.api_key_env.as_str().into())],
+                            )),
+                            key_input,
+                        ));
+                    }
                 }
 
                 let mut left_actions = h_flex().gap(px(tokens::SPACE_2)).items_center();
@@ -1296,7 +1317,7 @@ impl AppView {
                         .gap(px(tokens::SPACE_1))
                         .text_caption()
                         .text_color(kit.text_faint)
-                        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+                        .tooltip(move |window, cx| crate::tooltip::caption_tooltip(tooltip_text.clone(), window, cx))
                         .child(
                             Icon::new(gpui_kit::assets::IconName::Layers)
                                 .size(px(tokens::ICON_SIZE_SMALL - 1.))
@@ -1312,7 +1333,7 @@ impl AppView {
                         .id(("model-thinking", index))
                         .flex()
                         .items_center()
-                        .tooltip(move |window, cx| Tooltip::new(thinking_tip.clone()).build(window, cx))
+                        .tooltip(move |window, cx| crate::tooltip::caption_tooltip(thinking_tip.clone(), window, cx))
                         .child(
                             Icon::new(gpui_kit::assets::IconName::Brain)
                                 .size(px(tokens::ICON_SIZE_SMALL))

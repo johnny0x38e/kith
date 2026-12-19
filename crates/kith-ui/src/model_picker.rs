@@ -280,7 +280,7 @@ impl RenderOnce for ModelPickerPopover {
                     .empty(|_, _, cx| {
                         div()
                             .p(px(tokens::SPACE_3))
-                            .text_ui_small()
+                            .text_empty()
                             .text_color(cx.theme().muted_foreground)
                             .child(t("model-empty"))
                     });

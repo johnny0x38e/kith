@@ -758,9 +758,18 @@ impl HttpSseTransport {
         session: &SessionId,
         from_entry: Option<&EntryId>,
     ) -> Result<CreatedSession, ClientError> {
+        self.fork_session_at(session, from_entry, false).await
+    }
+
+    pub async fn fork_session_at(
+        &self,
+        session: &SessionId,
+        from_entry: Option<&EntryId>,
+        before: bool,
+    ) -> Result<CreatedSession, ClientError> {
         let resp = self
             .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/fork"))))
-            .json(&json!({ "from_entry": from_entry }))
+            .json(&json!({ "from_entry": from_entry, "before": before }))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;

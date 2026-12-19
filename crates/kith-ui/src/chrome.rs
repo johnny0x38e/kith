@@ -97,7 +97,7 @@ fn tab(container: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div>
         .cursor_pointer()
         .text_ui()
         .text_color(if selected { theme.foreground } else { theme.muted_foreground })
-        .when(selected, |el| el.bg(kit.row_active).text_ui_medium())
+        .when(selected, |el| el.bg(kit.row_active).text_title())
         .when(!selected, |el| el.hover(|style| style.bg(kit.overlay_hover).text_color(theme.foreground)))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
@@ -174,22 +174,19 @@ impl AppView {
 
     fn session_title_contents(&self, theme: &Theme, compact: bool) -> Div {
         let row = h_flex().min_w_0().items_center().gap(px(tokens::SPACE_2));
-        let Some(session) = self.current_session() else {
-            let row = row.child(super::app_icon::preview(self.ui_prefs.app_icon, 18.)).child(t("app-name"));
-            #[cfg(feature = "gpui")]
-            if let Some(service) = self.shown_service_label() {
-                return row
-                    .child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground))
-                    .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(service));
+        let session = self.current_session();
+        let project = match session {
+            Some(session) => {
+                session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id))
             }
-            return row;
+            None => self.draft_project.as_ref(),
         };
-        let project = session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id));
-        let branch = self.git_status.as_ref().map(|status| status.branch.as_str()).filter(|name| !name.is_empty());
-        #[cfg(feature = "gpui")]
-        let service = self.shown_service_label();
-        #[cfg(not(feature = "gpui"))]
-        let service: Option<String> = None;
+        let space = match session {
+            Some(session) => session.project_id.is_none(),
+            None => self.draft_project.is_none(),
+        };
+        let branch =
+            session.and(self.git_status.as_ref()).map(|status| status.branch.as_str()).filter(|name| !name.is_empty());
         let context = |icon: IconName, name: &str| {
             h_flex()
                 .min_w_0()
@@ -199,15 +196,19 @@ impl AppView {
                 .child(Icon::new(icon).size(px(13.)))
                 .child(div().min_w_0().max_w(px(112.)).truncate().child(name.to_owned()))
         };
-        row.children(service.as_deref().map(|name| context(IconName::Server, name)))
-            .children(project.map(|project| context(IconName::Folder, &project.name)))
+        let space_label = t("draft-no-project");
+        row.when(space, |row| row.child(context(IconName::House, space_label.as_ref())))
+            .when_some(project, |row, project| row.child(context(IconName::Folder, &project.name)))
             .children(branch.map(|name| context(IconName::GitBranch, name)))
-            .when(service.is_some() || project.is_some() || branch.is_some(), |row| {
-                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground))
+            .when_some(session, |row, session| {
+                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground)).child(
+                    div()
+                        .min_w_0()
+                        .when(compact, |title| title.max_w(px(154.)))
+                        .truncate()
+                        .child(session_label(session)),
+                )
             })
-            .child(
-                div().min_w_0().when(compact, |title| title.max_w(px(154.))).truncate().child(session_label(session)),
-            )
     }
 
     fn session_title_tab(&self, theme: &Theme, visible: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,7 +229,7 @@ impl AppView {
             .h(px(tokens::TAB_HEIGHT))
             .items_center()
             .px(px(tokens::SPACE_2))
-            .text_ui_medium()
+            .text_title()
             .text_color(theme.foreground)
             .child(self.session_title_contents(theme, false))
     }
@@ -255,7 +256,7 @@ impl AppView {
             .items_center()
             .when(!self.sidebar_open && !SEPARATE_BAR, |row| row.child(self.navigation_controls(cx)));
         if self.current.is_none() {
-            row = row.child(div().flex_1().min_w_0().truncate().text_ui_medium().child(t("app-name")));
+            row = row.child(self.session_title_static(&theme)).child(div().flex_1());
         } else {
             let visible = self.current_tabs().is_some_and(|tabs| tabs.visible);
             let has_tabs = self.current_tabs().is_some_and(|tabs| !tabs.tabs.is_empty());

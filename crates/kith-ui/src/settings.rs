@@ -4,6 +4,7 @@ use super::app::AppView;
 use super::chat::{PERMISSION_MODES, mode_desc_key, mode_key, permission_mode_menu};
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
+use super::session_actions::session_label;
 use super::settings_config::{SETTINGS_TABS, SettingsTab};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::base::FocusTrapElement as _;
@@ -13,16 +14,17 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_client::SessionSummary;
 use kith_protocol::owner::{
     AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DiffLayout, DisplayPrefs, EditorTheme, PreviewLayout,
     SandboxNetwork,
 };
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,9 @@ pub(super) struct SettingsPage {
     pub(super) web_fetch_domains: Entity<TextareaState>,
     pub(super) web_fetch_status: Option<String>,
     pub(super) error: Option<String>,
+    pub(super) archive_search: Entity<InputState>,
+    /// `None` shows every project. `Some(None)` shows sessions with no project.
+    pub(super) archive_filter: Option<Option<kith_protocol::ids::ProjectId>>,
 }
 
 /// Three-state toggle buttons: on, off, and inherit the next layer.
@@ -150,6 +155,9 @@ impl AppView {
             }
             SettingsTab::Plugins => self.refresh_plugins(),
             SettingsTab::Projects => self.refresh_project_settings(),
+            SettingsTab::Archive => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListArchivedSessions);
+            }
             _ => {}
         }
         cx.notify();
@@ -170,6 +178,7 @@ impl AppView {
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("tvly-…"));
+        let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-archive-search")));
         let initial_domains = self.owner_config.web_fetch.allowed_domains.join("\n");
         let web_fetch_domains = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).auto_grow(2, 5).placeholder("docs.rs, *.rust-lang.org");
@@ -196,6 +205,8 @@ impl AppView {
             web_fetch_status: None,
             rule_editor: None,
             error: None,
+            archive_search,
+            archive_filter: None,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
@@ -464,7 +475,7 @@ impl AppView {
                                 .flex_none()
                                 .px(px(tokens::SPACE_5))
                                 .items_center()
-                                .child(div().text_heading_3().child(t("sidebar-settings"))),
+                                .child(div().text_title().child(t("sidebar-settings"))),
                         )
                         .child(
                             v_flex()
@@ -497,7 +508,7 @@ impl AppView {
                                 .pr(px(tokens::SPACE_2 + 2.))
                                 .items_center()
                                 .justify_between()
-                                .child(div().id("settings-title").test_support().text_heading_2().child(title))
+                                .child(div().id("settings-title").test_support().text_title().child(title))
                                 .child(
                                     Button::new("settings-close-modal")
                                         .ghost()
@@ -581,6 +592,7 @@ impl AppView {
             SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
             SettingsTab::Projects => self.project_cards(page, theme, kit, cx),
+            SettingsTab::Archive => self.archive_cards(page, theme, kit, cx),
             SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
             SettingsTab::Tools => self.tools_cards(page, theme, kit, cx),
             SettingsTab::Mcp => self.mcp_cards(theme, kit),
@@ -772,7 +784,7 @@ impl AppView {
         let general_rows = vec![settings_row(
             theme,
             t("settings-language"),
-            Some(t("settings-language-hint")),
+            None,
             settings_segmented_control("setting-language", kit, languages),
         )];
         #[cfg(feature = "gpui")]
@@ -800,7 +812,7 @@ impl AppView {
                     settings_row(
                         theme,
                         t("settings-conversation-width"),
-                        Some(t("settings-conversation-width-hint")),
+                        None,
                         settings_segmented_control("setting-width", kit, widths),
                     ),
                     settings_row(
@@ -898,12 +910,7 @@ impl AppView {
                         None,
                         settings_segmented_control("setting-color", kit, colors),
                     ),
-                    settings_row(
-                        theme,
-                        t("settings-accent-color"),
-                        Some(t("settings-accent-color-hint")),
-                        self.accent_picker(theme, cx),
-                    ),
+                    settings_row(theme, t("settings-accent-color"), None, self.accent_picker(theme, cx)),
                     settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
                 ],
             ),
@@ -912,22 +919,12 @@ impl AppView {
                 kit,
                 t("settings-fonts-code"),
                 vec![
-                    settings_row(
-                        theme,
-                        t("settings-ui-size"),
-                        Some(t("settings-ui-size-hint")),
-                        self.size_control(false, cx),
-                    ),
-                    settings_row(
-                        theme,
-                        t("settings-code-size"),
-                        Some(t("settings-code-size-hint")),
-                        self.size_control(true, cx),
-                    ),
+                    settings_row(theme, t("settings-ui-size"), None, self.size_control(false, cx)),
+                    settings_row(theme, t("settings-code-size"), None, self.size_control(true, cx)),
                     settings_row(
                         theme,
                         t("settings-editor-theme"),
-                        Some(t("settings-editor-theme-hint")),
+                        None,
                         settings_choice_button("setting-editor-theme", editor_label, editor_themes, kit),
                     ),
                 ],
@@ -1010,7 +1007,7 @@ impl AppView {
                     settings_row(
                         theme,
                         t("diff-soft-wrap"),
-                        Some(t("settings-diff-wrap-hint")),
+                        None,
                         settings_switch("setting-diff-wrap", display.diff_soft_wrap, cx, |this, value, _, cx| {
                             let prefs = DisplayPrefs { diff_soft_wrap: value, ..this.ui_prefs.display };
                             this.save_display_prefs(prefs, cx);
@@ -1019,7 +1016,7 @@ impl AppView {
                     settings_row(
                         theme,
                         t("settings-diff-changes"),
-                        Some(t("settings-diff-changes-hint")),
+                        None,
                         settings_segmented_control("setting-diff-changes", kit, diff_styles),
                     ),
                 ],
@@ -1069,14 +1066,14 @@ impl AppView {
         let sandbox_row = |row: AnyElement| {
             if beast { div().w_full().opacity(0.55).child(row).into_any_element() } else { row }
         };
+        let sandbox_setting = if beast {
+            settings_detail_row(theme, t("settings-sandbox"), Some(t("mode-beast-sandbox-off")), sandbox)
+        } else {
+            settings_row(theme, t("settings-sandbox"), Some(t("settings-sandbox-hint")), sandbox)
+        };
         let permission_rows = vec![
             settings_mode_row(theme, self.owner_config.permissions.mode, default_select),
-            sandbox_row(settings_row(
-                theme,
-                t("settings-sandbox"),
-                Some(if beast { t("mode-beast-sandbox-off") } else { t("settings-sandbox-hint") }),
-                sandbox,
-            )),
+            sandbox_row(sandbox_setting),
             sandbox_row(settings_row(
                 theme,
                 t("settings-sandbox-network"),
@@ -1327,14 +1324,24 @@ impl AppView {
             kit,
             t("settings-tab-about"),
             vec![
-                settings_row(
+                settings_detail_row(
                     theme,
                     app_label,
                     Some(app_version.into()),
                     super::app_icon::preview(self.ui_prefs.app_icon, 40.).into_any_element(),
                 ),
-                settings_row(theme, t("settings-about-daemon"), Some(daemon_version.into()), div().into_any_element()),
-                settings_row(theme, t("settings-about-connected"), Some(connection.into()), div().into_any_element()),
+                settings_detail_row(
+                    theme,
+                    t("settings-about-daemon"),
+                    Some(daemon_version.into()),
+                    div().into_any_element(),
+                ),
+                settings_detail_row(
+                    theme,
+                    t("settings-about-connected"),
+                    Some(connection.into()),
+                    div().into_any_element(),
+                ),
             ],
         )]
     }
@@ -1364,13 +1371,15 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let search_status_hint = if self.web_search.key_from_env {
-            t("settings-web-search-status-env")
+        let search_status = if self.web_search.key_from_env {
+            Some(t("settings-web-search-status-env"))
         } else if self.web_search.has_stored_key {
-            t("settings-web-search-status-stored")
+            Some(t("settings-web-search-status-stored"))
         } else {
-            t("settings-web-search-status-unset")
+            None
         };
+        let search_hint = (!self.web_search.key_from_env && !self.web_search.has_stored_key)
+            .then_some(t("settings-web-search-status-unset"));
         let mut search_controls = h_flex()
             .gap(px(tokens::SPACE_1))
             .items_center()
@@ -1389,12 +1398,11 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
             );
         }
-        let mut search_rows = vec![settings_row(
-            theme,
-            t("settings-web-search-key"),
-            Some(search_status_hint),
-            search_controls.into_any_element(),
-        )];
+        let mut search_rows = vec![if let Some(status) = search_status {
+            settings_detail_row(theme, t("settings-web-search-key"), Some(status), search_controls.into_any_element())
+        } else {
+            settings_row(theme, t("settings-web-search-key"), search_hint, search_controls.into_any_element())
+        }];
         if let Some((message, is_error)) = &page.search_status {
             search_rows.push(
                 div()
@@ -1451,15 +1459,11 @@ impl AppView {
                     .py(px(tokens::SETTINGS_ROW_PAD_Y))
                     .gap(px(tokens::SPACE_2))
                     .child(
-                        v_flex()
-                            .gap(px(tokens::SPACE_0_5))
+                        h_flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_1))
                             .child(div().text_ui().text_color(theme.foreground).child(t("settings-web-fetch-domains")))
-                            .child(
-                                div()
-                                    .text_ui_small()
-                                    .text_color(theme.muted_foreground)
-                                    .child(t("settings-web-fetch-domains-hint")),
-                            ),
+                            .child(settings_hint(t("settings-web-fetch-domains-hint"), theme)),
                     )
                     .child(Textarea::new(&page.web_fetch_domains).rounded(px(tokens::TEXTAREA_RADIUS)).max_h(px(120.)))
                     .child(actions)
@@ -1563,7 +1567,7 @@ impl AppView {
                     .collect();
                 control = control.child(settings_segmented_control(format!("plugin-global-{index}"), kit, choices));
             }
-            rows.push(settings_row(
+            rows.push(settings_detail_row(
                 theme,
                 SharedString::from(plugin.id.clone()),
                 Some(
@@ -1581,6 +1585,210 @@ impl AppView {
             rows.push(settings_empty_row(theme, t("settings-plugins-empty")));
         }
         vec![settings_card(theme, kit, t("settings-plugins"), rows)]
+    }
+
+    fn archive_cards(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let query = page.archive_search.read(cx).value().trim().to_lowercase();
+        let filter = page.archive_filter.clone();
+        let mut visible: Vec<_> = self
+            .archived_sessions
+            .iter()
+            .filter(|session| session.work_mode == self.workspace)
+            .filter(|session| match &filter {
+                None => true,
+                Some(None) => session.project_id.is_none(),
+                Some(Some(project)) => session.project_id.as_ref() == Some(project),
+            })
+            .filter(|session| query.is_empty() || session_label_text(session).to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        visible.sort_by(|left, right| right.archived_at.cmp(&left.archived_at));
+
+        let filter_label = match &filter {
+            None => t("settings-archive-all-projects"),
+            Some(None) => t("settings-archive-no-project"),
+            Some(Some(id)) => self
+                .projects
+                .iter()
+                .find(|project| &project.id == id)
+                .map(|project| SharedString::from(project.name.clone()))
+                .unwrap_or_else(|| t("settings-archive-all-projects")),
+        };
+        let view = cx.entity();
+        let projects = self.projects.clone();
+        let controls = h_flex()
+            .w_full()
+            .max_w(px(tokens::SETTINGS_CARD_WIDTH))
+            .gap(px(tokens::SPACE_2))
+            .items_center()
+            .child(div().flex_1().min_w_0().child(Input::new(&page.archive_search)))
+            .child(dropdown_trigger("archive-project-filter", filter_label, kit).dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                {
+                    let view = view.clone();
+                    let filter = filter.clone();
+                    move |menu, _, _| {
+                        let view_all = view.clone();
+                        let view_none = view.clone();
+                        let mut menu = menu
+                            .item(
+                                PopupMenuItem::new(t("settings-archive-all-projects"))
+                                    .checked(filter.is_none())
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view_all.update(cx, |this, cx| {
+                                            if let Some(page) = &mut this.settings {
+                                                page.archive_filter = None;
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t("settings-archive-no-project"))
+                                    .checked(matches!(filter, Some(None)))
+                                    .on_click({
+                                        let view_none = view_none.clone();
+                                        move |_, _, cx| {
+                                            let _ = view_none.update(cx, |this, cx| {
+                                                if let Some(page) = &mut this.settings {
+                                                    page.archive_filter = Some(None);
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            );
+                        for project in &projects {
+                            let view = view.clone();
+                            let id = project.id.clone();
+                            let selected = matches!(&filter, Some(Some(current)) if current == &id);
+                            menu = menu.item(PopupMenuItem::new(project.name.clone()).checked(selected).on_click(
+                                move |_, _, cx| {
+                                    let id = id.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        if let Some(page) = &mut this.settings {
+                                            page.archive_filter = Some(Some(id));
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }
+                },
+            ))
+            .into_any_element();
+
+        let mut cards = vec![controls];
+        if visible.is_empty() {
+            cards.push(settings_card(
+                theme,
+                kit,
+                t("settings-tab-archive"),
+                vec![settings_empty_row(theme, t("settings-archive-empty"))],
+            ));
+            return cards;
+        }
+
+        let mut groups: Vec<(Option<kith_protocol::ids::ProjectId>, Vec<SessionSummary>)> = Vec::new();
+        for project in &self.projects {
+            let rows: Vec<_> =
+                visible.iter().filter(|session| session.project_id.as_ref() == Some(&project.id)).cloned().collect();
+            if !rows.is_empty() {
+                groups.push((Some(project.id.clone()), rows));
+            }
+        }
+        let unassigned: Vec<_> = visible.iter().filter(|session| session.project_id.is_none()).cloned().collect();
+        if !unassigned.is_empty() {
+            groups.push((None, unassigned));
+        }
+
+        for (project_id, rows) in groups {
+            let title = match &project_id {
+                Some(id) => self
+                    .projects
+                    .iter()
+                    .find(|project| &project.id == id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| t("settings-archive-no-project").to_string()),
+                None => t("settings-archive-no-project").to_string(),
+            };
+            let count = t_args("settings-archive-count", &[("count", kith_i18n::FluentValue::from(rows.len() as u32))]);
+            let count = div().text_caption().text_color(kit.text_faint).child(count).into_any_element();
+            let mut items = Vec::new();
+            for (index, session) in rows.into_iter().enumerate() {
+                items.push(self.archive_row(session, index, kit, cx));
+            }
+            cards.push(settings_card_with_header(theme, kit, title, Some(count), items));
+        }
+        cards
+    }
+
+    fn archive_row(
+        &self,
+        session: SessionSummary,
+        index: usize,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = session_label_text(&session);
+        let when = session.archived_at.map(format_archive_time).unwrap_or_default();
+        let unarchive_id = session.id.clone();
+        let delete_session = session.clone();
+        h_flex()
+            .id(("archive-row", index))
+            .test_support()
+            .w_full()
+            .min_h(px(tokens::SETTINGS_ROW_TALL_HEIGHT))
+            .items_center()
+            .justify_between()
+            .gap(px(tokens::SPACE_3))
+            .py(px(tokens::SETTINGS_ROW_PAD_Y))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().text_ui_medium().truncate().child(title))
+                    .child(div().text_caption().text_color(kit.text_faint).child(when)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        Button::new(("archive-unarchive", index))
+                            .outline()
+                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .rounded(px(tokens::RADIUS_MD))
+                            .label(t("session-unarchive"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::ArchiveSession {
+                                    id: unarchive_id.clone(),
+                                    archived: false,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("archive-delete", index))
+                            .danger()
+                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .rounded(px(tokens::RADIUS_MD))
+                            .label(t("session-delete"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_delete_session(delete_session.clone(), window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn project_cards(
@@ -1896,7 +2104,7 @@ impl AppView {
                     description.push_str(" · ");
                 }
                 description.push_str(&skill.source);
-                rows.push(settings_row(
+                rows.push(settings_detail_row(
                     theme,
                     SharedString::from(skill.name.clone()),
                     Some(format!("{scope} · {description}").into()),
@@ -2030,31 +2238,37 @@ fn settings_mode_row(
     current: PermissionMode,
     on_select: super::chat::PermissionModeSelectHandler,
 ) -> AnyElement {
-    let label = h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-default-mode")).child(
-        h_flex()
-            .id("setting-default-mode-help")
-            .p(px(tokens::SPACE_1))
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
-            .tooltip(|window, cx| {
-                Tooltip::element(|_, cx| {
-                    v_flex().gap(px(tokens::SPACE_1)).text_caption().text_color(cx.theme().muted_foreground).children(
-                        PERMISSION_MODES
-                            .map(|mode| div().child(format!("{}  {}", t(mode_key(mode)), t(mode_desc_key(mode))))),
+    let label =
+        h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-default-mode")).child(
+            h_flex()
+                .id("setting-default-mode-help")
+                .p(px(tokens::SPACE_1))
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
+                .tooltip(|window, cx| {
+                    super::tooltip::caption_tooltip_element(
+                        |_, cx| {
+                            v_flex()
+                                .gap(px(tokens::SPACE_1))
+                                .text_caption()
+                                .text_color(cx.theme().muted_foreground)
+                                .children(PERMISSION_MODES.map(|mode| {
+                                    div().child(format!("{}  {}", t(mode_key(mode)), t(mode_desc_key(mode))))
+                                }))
+                                .into_any_element()
+                        },
+                        window,
+                        cx,
                     )
-                })
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_2))
-                .build(window, cx)
-            }),
-    );
+                }),
+        );
     let control = dropdown_trigger("setting-default-mode", t(mode_key(current)), &theme.kit())
         .icon(super::chat::mode_icon(current))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             permission_mode_menu(menu, current, Rc::clone(&on_select))
         })
         .into_any_element();
-    settings_row_content(theme, label, None, control)
+    settings_row_content(theme, label, None, None, control)
 }
 
 pub(super) fn settings_switch(
@@ -2130,7 +2344,7 @@ pub(super) fn settings_empty_row(theme: &Theme, text: SharedString) -> AnyElemen
         .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
         .items_center()
         .py(px(tokens::SPACE_2))
-        .text_ui_small()
+        .text_empty()
         .text_color(theme.muted_foreground)
         .child(text)
         .into_any_element()
@@ -2139,20 +2353,53 @@ pub(super) fn settings_empty_row(theme: &Theme, text: SharedString) -> AnyElemen
 pub(super) fn settings_row(
     theme: &Theme,
     title: impl IntoElement,
-    description: Option<SharedString>,
+    hint: Option<SharedString>,
     control: AnyElement,
 ) -> AnyElement {
-    settings_row_content(theme, title, description, control)
+    settings_row_content(theme, title, hint, None, control)
+}
+
+pub(super) fn settings_detail_row(
+    theme: &Theme,
+    title: impl IntoElement,
+    detail: Option<SharedString>,
+    control: AnyElement,
+) -> AnyElement {
+    settings_row_content(theme, title, None, detail, control)
+}
+
+pub(super) fn settings_hint(hint: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
+    let hint = hint.into();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hint.hash(&mut hasher);
+    let id = SharedString::from(format!("setting-hint-{:x}", hasher.finish()));
+    h_flex()
+        .id(id)
+        .flex_none()
+        .p(px(tokens::SPACE_1))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .text_color(theme.muted_foreground)
+        .hover(|style| style.bg(theme.accent))
+        .aria_label(t("settings-hint"))
+        .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
+        .tooltip(move |window, cx| super::tooltip::caption_tooltip(hint.clone(), window, cx))
 }
 
 fn settings_row_content(
     theme: &Theme,
     title: impl IntoElement,
-    description: Option<SharedString>,
+    hint: Option<SharedString>,
+    detail: Option<SharedString>,
     control: AnyElement,
 ) -> AnyElement {
     let faint = theme.kit().text_faint;
-    let min_height = if description.is_some() { tokens::SETTINGS_ROW_TALL_HEIGHT } else { tokens::SETTINGS_ROW_HEIGHT };
+    let min_height = if detail.is_some() { tokens::SETTINGS_ROW_TALL_HEIGHT } else { tokens::SETTINGS_ROW_HEIGHT };
+    let title = h_flex()
+        .items_center()
+        .gap(px(tokens::SPACE_1))
+        .min_w_0()
+        .child(div().min_w_0().child(title))
+        .when_some(hint, |row, hint| row.child(settings_hint(hint, theme)));
     h_flex()
         .w_full()
         .min_h(px(min_height))
@@ -2166,9 +2413,7 @@ fn settings_row_content(
                 .min_w_0()
                 .gap(px(tokens::SPACE_0_5))
                 .child(div().text_ui_medium().child(title))
-                .when_some(description, |column, description| {
-                    column.child(div().text_caption().text_color(faint).child(description))
-                }),
+                .when_some(detail, |column, detail| column.child(div().text_caption().text_color(faint).child(detail))),
         )
         .child(div().flex_none().child(control))
         .into_any_element()
@@ -2190,6 +2435,36 @@ fn accent_key(accent: AccentColor) -> &'static str {
         AccentColor::Vermilion => "settings-accent-vermilion",
         AccentColor::Slate => "settings-accent-slate",
         AccentColor::Sage => "settings-accent-sage",
+    }
+}
+
+fn session_label_text(session: &SessionSummary) -> String {
+    session_label(session)
+}
+
+fn format_archive_time(ms: i64) -> String {
+    let Ok(utc) = time::OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)) else {
+        return String::new();
+    };
+    let local = time::UtcOffset::current_local_offset().map(|offset| utc.to_offset(offset)).unwrap_or(utc);
+    if super::i18n::ui_locale().starts_with("zh") {
+        format!(
+            "{}年{}月{}日，{:02}:{:02}",
+            local.year(),
+            u8::from(local.month()),
+            local.day(),
+            local.hour(),
+            local.minute()
+        )
+    } else {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            local.year(),
+            u8::from(local.month()),
+            local.day(),
+            local.hour(),
+            local.minute()
+        )
     }
 }
 

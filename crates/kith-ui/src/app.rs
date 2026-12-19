@@ -108,9 +108,14 @@ pub struct AppView {
     pub(super) scroll_to_bottom: bool,
     pub(super) link: String,
     pub(super) sessions: Vec<SessionSummary>,
+    pub(super) archived_sessions: Vec<SessionSummary>,
     pub(super) projects: Vec<Project>,
     /// Projects folded in the sidebar (K-170).
     pub(super) collapsed_projects: HashSet<kith_protocol::ids::ProjectId>,
+    /// Whether Kith Space is folded in the sidebar.
+    pub(super) collapsed_space: bool,
+    /// Whether the Projects section is folded in the sidebar.
+    pub(super) collapsed_project_list: bool,
     pub(super) owner_config: OwnerConfig,
     /// Interface preferences of this device or browser (K-229); never taken from a service.
     pub(super) ui_prefs: super::ui_prefs::UiPrefs,
@@ -160,6 +165,12 @@ pub struct AppView {
     pub(super) question: Option<Entity<QuestionForm>>,
     /// Status line above the composer (K-174).
     pub(super) run_status: super::run_status::RunStatus,
+    /// Result of the latest manual compact, shown under the conversation.
+    pub(super) compact_notice: Option<(String, bool)>,
+    /// Sessions whose manual compact is still in flight, including ones that are not open.
+    pub(super) compacting: HashSet<SessionId>,
+    /// Session status before a manual compact, restored when that compact ends.
+    compact_restore: HashMap<SessionId, String>,
     pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
@@ -370,8 +381,11 @@ impl AppView {
             inactive: InactiveWorkspace::default(),
             initialized: false,
             sessions: Vec::new(),
+            archived_sessions: Vec::new(),
             projects: Vec::new(),
             collapsed_projects: HashSet::new(),
+            collapsed_space: false,
+            collapsed_project_list: false,
             owner_config: OwnerConfig::default(),
             ui_prefs: super::ui_prefs::load(),
             web_search: kith_protocol::owner::WebSearchSettings::default(),
@@ -412,6 +426,9 @@ impl AppView {
             approval: None,
             question: None,
             run_status: Default::default(),
+            compact_notice: None,
+            compacting: HashSet::new(),
+            compact_restore: HashMap::new(),
             has_project: false,
             git_status: None,
             git_diffs: HashMap::new(),
@@ -643,6 +660,7 @@ impl AppView {
         self.current_usage = Default::default();
         self.current_project_usage = Default::default();
         self.run_status = Default::default();
+        self.compact_notice = None;
         self.link.clear();
         self.file_tree.set_root(None);
         if let Some(id) = resume
@@ -688,25 +706,19 @@ impl AppView {
         }
     }
 
-    /// Label of the service a session belongs to, when Desktop is showing more than one.
+    /// Sessions of the shown service, including the other work mode.
     #[cfg(feature = "gpui")]
-    pub(super) fn shown_service_label(&self) -> Option<String> {
-        if self.services.is_empty() {
-            return None;
-        }
-        Some(if !self.server.remote {
-            t("server-local").to_string()
-        } else if self.server.name.trim().is_empty() {
-            self.server.url.clone()
-        } else {
-            self.server.name.clone()
-        })
+    pub(super) fn shown_service_sessions(&self) -> Vec<SessionSummary> {
+        let mut sessions = self.sessions.clone();
+        sessions.extend(self.inactive.sessions.iter().cloned());
+        sessions
     }
 
     #[cfg(feature = "gpui")]
     pub(super) fn service_label(&self, key: &str) -> String {
         if key.is_empty() {
-            t("server-local").to_string()
+            let os_id = self.service_views.get(key).map(|view| view.os_id.as_str()).unwrap_or("");
+            local_service_name(os_id)
         } else {
             self.services
                 .iter()
@@ -720,11 +732,18 @@ impl AppView {
     pub(super) fn capture_service_view(&self, cx: &App) -> super::connection::ServiceView {
         let mut sessions = self.sessions.clone();
         sessions.extend(self.inactive.sessions.iter().cloned());
-        let summary = self.service_views.get(&live::service_key(&self.server)).is_some_and(|view| view.summary);
+        let cached = self.service_views.get(&live::service_key(&self.server));
+        let summary = cached.is_some_and(|view| view.summary);
+        let version = cached.map(|view| view.version.clone()).unwrap_or_default();
+        let os_id = cached.map(|view| view.os_id.clone()).unwrap_or_default();
+        let os = cached.map(|view| view.os.clone()).unwrap_or_default();
         super::connection::ServiceView {
             sessions,
             projects: self.projects.clone(),
             link: self.link.clone(),
+            version,
+            os_id,
+            os,
             summary,
             current: self.current.clone(),
             draft: self.composer.read(cx).value().to_string(),
@@ -736,6 +755,8 @@ impl AppView {
             attachments: self.attachments.clone(),
             tabs: self.tabs.clone(),
             collapsed_projects: self.collapsed_projects.clone(),
+            collapsed_space: self.collapsed_space,
+            collapsed_project_list: self.collapsed_project_list,
             inactive_current: self.inactive.current.clone(),
             inactive_draft: self.inactive.draft.clone(),
             inactive_draft_project: self.inactive.draft_project.clone(),
@@ -762,6 +783,8 @@ impl AppView {
         self.link = view.link;
         self.tabs = view.tabs;
         self.collapsed_projects = view.collapsed_projects;
+        self.collapsed_space = view.collapsed_space;
+        self.collapsed_project_list = view.collapsed_project_list;
         self.draft_project = view.draft_project;
         self.draft_git_branch = view.draft_git_branch;
         self.draft_permission_mode = view.draft_permission_mode;
@@ -958,7 +981,10 @@ impl AppView {
     }
 
     pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.new_session_for_project(None, cx);
+        let project = self.current_session().and_then(|session| {
+            session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id).cloned())
+        });
+        self.new_session_for_project(project, cx);
     }
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
@@ -1000,6 +1026,7 @@ impl AppView {
         self.attachments.clear();
         self.attachment_error = None;
         self.live.update(cx, |state, cx| state.set_text("", cx));
+        self.compact_notice = None;
         self.resolved_prompts_open.clear();
         self.stream_groups_open.clear();
         self.stick_bottom = true;
@@ -1160,6 +1187,49 @@ impl AppView {
         }
     }
 
+    /// Mark `id` as compacting as soon as the owner asks, even when another session is open.
+    pub(super) fn begin_session_compact(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.compacting.insert(id.clone());
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == *id) {
+            self.compact_restore.entry(id.clone()).or_insert_with(|| row.status.clone());
+            row.status = "running".into();
+        }
+        if self.current.as_ref() == Some(id) {
+            self.compact_notice = None;
+            self.run_status.begin_compacting();
+            self.sync_run_ticker(cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_compact_finished(&mut self, session: SessionId, result: Result<kith_client::CompactResult, String>) {
+        self.compacting.remove(&session);
+        if let Some(previous) = self.compact_restore.remove(&session)
+            && let Some(row) = self.sessions.iter_mut().find(|row| row.id == session)
+        {
+            row.status = previous;
+        }
+        if self.current.as_ref() != Some(&session) {
+            return;
+        }
+        self.run_status.finish_compacting();
+        self.compact_notice = Some(match result {
+            Ok(outcome) if outcome.compacted => (
+                t_args(
+                    "session-compacted",
+                    &[
+                        ("before", kith_i18n::FluentValue::from(outcome.tokens_before)),
+                        ("after", kith_i18n::FluentValue::from(outcome.tokens_after)),
+                    ],
+                )
+                .to_string(),
+                false,
+            ),
+            Ok(_) => (t("session-compact-empty").to_string(), false),
+            Err(message) => (message, true),
+        });
+    }
+
     /// Count the status line's seconds while a turn runs.
     fn sync_run_ticker(&mut self, cx: &mut Context<Self>) {
         if !self.run_status.is_running() {
@@ -1240,6 +1310,7 @@ impl AppView {
         if self.cmd_tx.unbounded_send(cmd).is_err() {
             self.link = t("settings-link-closed").to_string();
         }
+        self.compact_notice = None;
         self.stick_bottom = true;
         self.scroll_to_bottom = true;
         cx.notify();
@@ -1271,13 +1342,22 @@ impl AppView {
                     return;
                 }
                 UiUpdate::Sessions(sessions) => {
-                    self.service_views.entry(service.clone()).or_default().sessions = sessions.clone();
+                    self.service_views.entry(service.clone()).or_default().sessions =
+                        sessions.iter().filter(|session| session.archived_at.is_none()).cloned().collect();
                 }
                 UiUpdate::Projects(projects) => {
                     self.service_views.entry(service.clone()).or_default().projects = projects.clone();
                 }
                 UiUpdate::Link(link) => {
                     self.service_views.entry(service.clone()).or_default().link = link.clone();
+                }
+                UiUpdate::HostInfo { version, os_id, os } => {
+                    let entry = self.service_views.entry(service).or_default();
+                    entry.version = version.clone();
+                    entry.os_id = os_id.clone();
+                    entry.os = os.clone();
+                    cx.notify();
+                    return;
                 }
                 _ => {}
             }
@@ -1289,12 +1369,15 @@ impl AppView {
             return;
         }
         if let UiUpdate::Sessions(sessions) = &update {
+            let sessions: Vec<_> = sessions.iter().filter(|session| session.archived_at.is_none()).cloned().collect();
             #[cfg(feature = "gpui")]
-            self.notify_service_status_changes(&service, sessions, window, cx);
+            self.notify_service_status_changes(&service, &sessions, window, cx);
         }
         let entry = self.service_views.entry(service.clone()).or_default();
         match update {
-            UiUpdate::Sessions(sessions) => entry.sessions = sessions,
+            UiUpdate::Sessions(sessions) => {
+                entry.sessions = sessions.into_iter().filter(|session| session.archived_at.is_none()).collect();
+            }
             UiUpdate::Projects(projects) => entry.projects = projects,
             UiUpdate::Link(link) => {
                 entry.link = link.clone();
@@ -1308,6 +1391,18 @@ impl AppView {
                 );
             }
             UiUpdate::SummaryAvailable(available) => entry.summary = available,
+            UiUpdate::HostInfo { version, os_id, os } => {
+                entry.version = version;
+                entry.os_id = os_id;
+                entry.os = os;
+            }
+            UiUpdate::CompactStarted(session) => {
+                self.compacting.insert(session);
+            }
+            UiUpdate::CompactFinished { session, .. } => {
+                self.compacting.remove(&session);
+                self.compact_restore.remove(&session);
+            }
             _ => {}
         }
         cx.notify();
@@ -1331,7 +1426,12 @@ impl AppView {
                 | UiUpdate::Devices(_)
                 | UiUpdate::WebSearchSettings(_)
                 | UiUpdate::Version(_)
+                | UiUpdate::CompactStarted(_)
+                | UiUpdate::CompactFinished { .. }
+                | UiUpdate::ArchivedSessions(_)
         );
+        #[cfg(feature = "gpui")]
+        let service_update = service_update || matches!(update, UiUpdate::HostInfo { .. });
         #[cfg(feature = "gpui")]
         let service_update = service_update || matches!(update, UiUpdate::RemoteAccess(_));
         if epoch != self.epoch && !service_update {
@@ -1433,6 +1533,7 @@ impl AppView {
             }
             UiUpdate::Link(message) => self.link = message,
             UiUpdate::Created(id) => self.current = Some(id),
+            UiUpdate::ComposerPrefill(text) => self.prefill_composer(text, window, cx),
             UiUpdate::StartFailed { text, images, error } => {
                 self.link = error;
                 if self.current.is_none() {
@@ -1668,6 +1769,14 @@ impl AppView {
                     self.daemon_version = Some(version);
                 }
             }
+            #[cfg(feature = "gpui")]
+            UiUpdate::HostInfo { version, os_id, os } => {
+                let key = live::service_key(&self.server);
+                let entry = self.service_views.entry(key).or_default();
+                entry.version = version;
+                entry.os_id = os_id;
+                entry.os = os;
+            }
             UiUpdate::MemoryAction(result) => match result {
                 Ok(()) => {
                     self.editing_memory = None;
@@ -1739,6 +1848,7 @@ impl AppView {
             },
             UiUpdate::Sessions(rows) => {
                 self.initialized = true;
+                let rows: Vec<_> = rows.into_iter().filter(|session| session.archived_at.is_none()).collect();
                 #[cfg(feature = "gpui")]
                 self.notify_status_changes(&rows, window, cx);
                 (self.sessions, self.inactive.sessions) = rows.into_iter().partition(|s| s.work_mode == self.workspace);
@@ -1794,7 +1904,9 @@ impl AppView {
                     }
                     self.refresh_preview();
                 }
-                self.run_status = super::run_status::RunStatus::from_status(&snap.status);
+                if !(self.run_status.is_compacting() && snap.status == "running") {
+                    self.run_status = super::run_status::RunStatus::from_status(&snap.status);
+                }
                 self.thinking_open.clear();
                 self.thinking_ticker = None;
                 self.resolved_prompts_open.clear();
@@ -1873,6 +1985,16 @@ impl AppView {
                 self.live.update(cx, |state, cx| state.set_text(&draft, cx));
                 #[cfg(feature = "gpui")]
                 self.notify_event(&env, window, cx);
+            }
+            UiUpdate::ArchivedSessions(rows) => self.archived_sessions = rows,
+            UiUpdate::CompactStarted(session) => self.begin_session_compact(&session, cx),
+            UiUpdate::CompactFinished { session, result } => {
+                let reload =
+                    self.current.as_ref() == Some(&session) && matches!(&result, Ok(outcome) if outcome.compacted);
+                self.apply_compact_finished(session.clone(), result);
+                if reload {
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id: session, epoch: self.epoch });
+                }
             }
             #[cfg(feature = "gpui")]
             UiUpdate::SummaryAvailable(_) | UiUpdate::FromService(_, _) => {}
@@ -1989,9 +2111,7 @@ impl Render for AppView {
                 view.persist_panel_state();
             });
         });
-        if super::chrome::SEPARATE_BAR {
-            main_split = main_split.with_handle_appearance(borderless_resize_handle_appearance());
-        }
+        main_split = main_split.with_handle_appearance(borderless_resize_handle_appearance());
         root = root.child(
             div().flex_1().min_h_0().child(
                 main_split
@@ -2017,6 +2137,21 @@ impl Render for AppView {
                     ),
             ),
         );
+        #[cfg(feature = "gpui")]
+        if !self.sidebar_open {
+            let alerts = self.other_service_alerts();
+            if !alerts.is_empty() {
+                let theme = cx.theme().clone();
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(tokens::SPACE_2))
+                        .bottom(px(tokens::SPACE_2))
+                        .w(px(tokens::SIDEBAR_MIN_WIDTH))
+                        .child(self.render_service_alert_card(&alerts, &theme, cx)),
+                );
+            }
+        }
         if let Some(page) = self.settings.as_ref() {
             root = root.child(self.render_settings_modal(page, window, cx));
         }
@@ -2031,7 +2166,6 @@ impl Render for AppView {
 const HANDLE_INDICATOR_THICKNESS: Pixels = px(3.);
 
 /// Matches gpui-kit's resize handle hover/drag pill without painting a resting hairline.
-/// Used on Windows and Linux so the divider does not extend past the workspace's top-left corner radius.
 fn borderless_resize_handle_appearance() -> ResizeHandleRenderer {
     Rc::new(|handle: &ResizeHandleContext, window: &mut Window, cx: &mut App| {
         let axis = handle.axis();
@@ -2163,4 +2297,31 @@ fn sync_web_ime_position(window: &mut Window, cx: &mut App) {
     let _ = style.set_property("height", &format!("{h}px"));
     let _ = style.set_property("pointer-events", "none");
     LAST_IME_RECT.with(|cell| cell.set(Some(rect)));
+}
+
+/// Local Desktop service name: This Mac, This PC, or This Computer.
+#[cfg(feature = "gpui")]
+pub(super) fn local_service_name(os_id: &str) -> String {
+    let id = if os_id.is_empty() { client_os_id() } else { os_id };
+    match id {
+        "macos" | "darwin" | "apple" => t("server-this-mac").to_string(),
+        "windows" => t("server-this-pc").to_string(),
+        _ => t("server-this-computer").to_string(),
+    }
+}
+
+#[cfg(feature = "gpui")]
+fn client_os_id() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        ""
+    }
 }

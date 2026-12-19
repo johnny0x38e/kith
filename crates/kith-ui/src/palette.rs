@@ -296,7 +296,7 @@ impl Render for PaletteView {
                     .items_center()
                     .gap(px(tokens::SPACE_1))
                     .py(px(tokens::SPACE_6))
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("palette-empty")))
+                    .child(div().text_empty().text_color(theme.muted_foreground).child(t("palette-empty")))
                     .child(div().text_caption().text_color(kit.text_faint).child(t(empty_hint_key)))
             })
             .on_confirm(move |path, window, cx| {
@@ -356,7 +356,7 @@ impl AppView {
             return;
         }
 
-        let no_project_label = t("sidebar-no-project");
+        let no_project_label = t("draft-no-project");
         let mut palette_sessions: Vec<(Option<String>, SessionSummary, SharedString)> = Vec::new();
         let shown_projects: HashMap<_, _> =
             self.projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();

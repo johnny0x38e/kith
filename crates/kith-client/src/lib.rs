@@ -189,6 +189,9 @@ pub struct EntrySummary {
     pub id: EntryId,
     pub kind: String,
     pub preview: String,
+    /// Full message text for restoring a forked prompt. Empty for non-message entries.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// Response from `POST /v1/sessions/{id}/compact`.
@@ -291,6 +294,12 @@ pub struct DaemonVersion {
     pub version: String,
     pub protocol: u32,
     pub plugin_api: u32,
+    /// OS id such as `fedora`, `macos`, or `windows`. Absent on older daemons.
+    #[serde(default)]
+    pub os_id: Option<String>,
+    /// Human-readable OS name, for example `Fedora Linux 45 (Workstation Edition)`.
+    #[serde(default)]
+    pub os: Option<String>,
 }
 
 /// Summary row returned by `GET /v1/plugins` and `POST /v1/plugins/{id}/{enable,disable,reload}`.

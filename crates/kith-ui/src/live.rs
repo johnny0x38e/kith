@@ -7,7 +7,7 @@
 use super::connection::Server;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use kith_client::{ClientError, HttpSseTransport, SessionSnapshot, SessionSummary};
+use kith_client::{ClientError, CompactResult, HttpSseTransport, SessionSnapshot, SessionSummary};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
@@ -140,6 +140,7 @@ pub(super) enum UiCmd {
         id: SessionId,
         archived: bool,
     },
+    ListArchivedSessions,
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
     AddProject(String),
@@ -149,6 +150,8 @@ pub(super) enum UiCmd {
     ForkSession {
         id: SessionId,
         from_entry: Option<EntryId>,
+        before: bool,
+        prompt: Option<String>,
     },
     SessionDetails {
         id: SessionId,
@@ -190,6 +193,7 @@ pub(super) enum UiUpdate {
     },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
+    ComposerPrefill(String),
     StartFailed {
         text: String,
         images: Vec<kith_protocol::message::ImageAttachment>,
@@ -213,6 +217,12 @@ pub(super) enum UiUpdate {
     },
     ScopedMemories(Vec<MemoryRecord>),
     Version(Result<String, String>),
+    /// Version and OS reported by one service's `GET /v1/version`.
+    HostInfo {
+        version: String,
+        os_id: String,
+        os: String,
+    },
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
@@ -231,6 +241,12 @@ pub(super) enum UiUpdate {
     Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
+    CompactStarted(SessionId),
+    CompactFinished {
+        session: SessionId,
+        result: Result<CompactResult, String>,
+    },
+    ArchivedSessions(Vec<SessionSummary>),
     /// Whether the connected service offers the summary stream.
     SummaryAvailable(bool),
     /// An update from one service connection in the desktop pool (K-230).
@@ -285,16 +301,34 @@ async fn publish_devices(client: &HttpSseTransport, out: &LinkOut) -> Result<(),
     Ok(())
 }
 
+async fn publish_host_info(client: &HttpSseTransport, out: &LinkOut) {
+    if let Ok(info) = client.version().await {
+        out.send(UiUpdate::HostInfo {
+            version: info.version,
+            os_id: info.os_id.unwrap_or_default(),
+            os: info.os.unwrap_or_default(),
+        });
+    }
+}
+
 async fn publish_sessions(client: &HttpSseTransport, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Projects(client.list_projects().await?));
     publish_rules(client, out).await?;
     let sessions = client.list_sessions(None, Some(50)).await?;
     out.send(UiUpdate::Sessions(sessions));
+    publish_archived(client, out).await;
     Ok(())
+}
+
+async fn publish_archived(client: &HttpSseTransport, out: &LinkOut) {
+    if let Ok(rows) = client.list_sessions_with_archived(None, true, Some(500)).await {
+        out.send(UiUpdate::ArchivedSessions(rows.into_iter().filter(|row| row.archived_at.is_some()).collect()));
+    }
 }
 
 async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
+    publish_host_info(client, out).await;
     out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
     publish_rules(client, out).await?;
     publish_providers(client, out).await?;
@@ -654,28 +688,39 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
-        UiCmd::CompactSession(id) => match client.compact_session(&id).await {
-            Ok(_) if current.as_ref() == Some(&id) => CmdEffect::Reopen,
-            Ok(_) => CmdEffect::Stay,
-            Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                CmdEffect::Stay
-            }
-        },
-        UiCmd::ForkSession { id, from_entry } => match client.fork_session(&id, from_entry.as_ref()).await {
-            Ok(forked) => {
-                if let Err(err) = publish_sessions(client, out).await {
-                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+        UiCmd::ListArchivedSessions => {
+            publish_archived(client, out).await;
+            CmdEffect::Stay
+        }
+        UiCmd::CompactSession(id) => {
+            out.send(UiUpdate::CompactStarted(id.clone()));
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client.compact_session(&id).await.map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::CompactFinished { session: id, result });
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ForkSession { id, from_entry, before, prompt } => {
+            match client.fork_session_at(&id, from_entry.as_ref(), before).await {
+                Ok(forked) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    }
+                    out.send(UiUpdate::Created(forked.id.clone()));
+                    if let Some(prompt) = prompt {
+                        out.send(UiUpdate::ComposerPrefill(prompt));
+                    }
+                    *current = Some(forked.id);
+                    CmdEffect::Reopen
                 }
-                out.send(UiUpdate::Created(forked.id.clone()));
-                *current = Some(forked.id);
-                CmdEffect::Reopen
+                Err(err) => {
+                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    CmdEffect::Stay
+                }
             }
-            Err(err) => {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                CmdEffect::Stay
-            }
-        },
+        }
         UiCmd::SessionDetails { id, request, reply } => {
             let result = request.load(client, &id).await;
             let _ = reply.unbounded_send(result.map_err(|err| super::i18n::localize_client_error(&err)));
@@ -756,6 +801,7 @@ async fn apply_cmd(
                         out.send(UiUpdate::Link(String::new()));
                     }
                     out.send(UiUpdate::SessionDeleted(id));
+                    publish_archived(client, out).await;
                 }
                 Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
@@ -768,6 +814,7 @@ async fn apply_cmd(
                     Ok(sessions) => {
                         *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
+                        publish_archived(client, out).await;
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::SessionDeleted(id));
                         CmdEffect::Reopen
@@ -1531,6 +1578,7 @@ async fn background_loop(tx: UnboundedSender<(u64, UiUpdate)>, server: Server) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
+        publish_host_info(&client, &out).await;
         out.send(UiUpdate::Link(String::new()));
         watch_lists(client, tx.clone(), 0).await;
     }

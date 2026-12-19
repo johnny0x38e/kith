@@ -25,7 +25,7 @@ struct Literal {
     /// The literal is the direct argument of `t(…)`.
     in_t_call: bool,
     /// The literal is a GPUI element id: `Button::new("…")`, `.id("…")`, `.id(("…", i))`,
-    /// or the id of a resizable group.
+    /// the id of a resizable group, or the first argument of a helper such as `service_card`.
     element_id: bool,
 }
 
@@ -44,6 +44,7 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("segment_button(")
             || s.ends_with("diff_wrap_button(")
             || s.ends_with("diff_mode_button(")
+            || s.ends_with("service_card(")
     };
     let trimmed = before.trim_end();
     // `("id", index)`: the call paren is followed by a tuple paren.
@@ -329,11 +330,25 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         let r = r#"raw-key "quoted""#;
         Button::new("chat-attach").id(("tool-row", i));
         let split = h_resizable("split-pane").child(panel());
+        service_card("server-footer-card", row, theme, border);
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, ["chat-send", "not-a-call-key", "raw-key \"quoted\"", "chat-attach", "tool-row", "split-pane"]);
+    assert_eq!(
+        texts,
+        [
+            "chat-send",
+            "not-a-call-key",
+            "raw-key \"quoted\"",
+            "chat-attach",
+            "tool-row",
+            "split-pane",
+            "server-footer-card"
+        ]
+    );
     assert!(lits[0].in_t_call);
     assert!(!lits[1].in_t_call, "method `.t(` is not the UI lookup");
-    assert!(!lits[0].element_id && lits[3].element_id && lits[4].element_id && lits[5].element_id);
+    assert!(
+        !lits[0].element_id && lits[3].element_id && lits[4].element_id && lits[5].element_id && lits[6].element_id
+    );
 }

@@ -1,13 +1,12 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
-use super::settings::{action_button, settings_card, settings_row, settings_switch};
+use super::settings::{action_button, settings_card, settings_detail_row, settings_row, settings_switch};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -618,10 +617,10 @@ impl AppView {
         let local_card = settings_card(
             &theme,
             &kit,
-            t("server-this-computer"),
-            vec![settings_row(
+            t("server-this-device"),
+            vec![settings_detail_row(
                 &theme,
-                t("server-local"),
+                self.service_label(""),
                 match self.service_status.get("") {
                     Some(ServiceStatus::Failed(error)) => Some(error.clone().into()),
                     _ => None,
@@ -641,7 +640,7 @@ impl AppView {
             remote_rows.push(settings_row(
                 &theme,
                 t("server-other-empty"),
-                Some(t("server-other-computers-hint").into()),
+                Some(t("server-other-computers-hint")),
                 div().into_any_element(),
             ));
         }
@@ -652,7 +651,7 @@ impl AppView {
                 _ => service.url.clone(),
             };
             let (test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
-            remote_rows.push(settings_row(
+            remote_rows.push(settings_detail_row(
                 &theme,
                 SharedString::from(service.label()),
                 Some(description.into()),
@@ -701,7 +700,7 @@ impl AppView {
                 &theme,
                 div()
                     .id("server-token-label")
-                    .tooltip(|window, cx| Tooltip::new(t("server-hint")).build(window, cx))
+                    .tooltip(|window, cx| crate::tooltip::caption_tooltip(t("server-hint"), window, cx))
                     .child(t("server-token")),
                 None,
                 Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
@@ -782,7 +781,7 @@ impl AppView {
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let Some(status) = &self.local_remote else {
-            rows.push(settings_row(
+            rows.push(settings_detail_row(
                 theme,
                 t("server-remote-access"),
                 Some(self.local_remote_error.clone().unwrap_or_else(|| t("server-remote-loading").to_string()).into()),
@@ -793,34 +792,38 @@ impl AppView {
         let enabled = status.enabled;
         let scheme = status.scheme;
         let tls_available = status.tls_available;
-        rows.push(settings_row(
-            theme,
-            t("server-remote-access"),
-            Some(self.local_remote_error.clone().unwrap_or_else(|| t("server-allow-others-hint").to_string()).into()),
-            settings_switch("local-remote-enabled", enabled, cx, move |this, value, _, cx| {
-                if value && scheme == kith_protocol::remote::RemoteScheme::Https && !tls_available {
-                    this.local_remote_error = Some(t("server-remote-tls-missing").to_string());
-                    cx.notify();
-                    return;
-                }
-                this.local_remote_error = None;
-                if !value && let Some(status) = &mut this.local_remote {
-                    status.enabled = false;
-                    status.candidate_urls.clear();
-                }
-                let _ =
-                    this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
-                        enabled: Some(value),
-                        scheme: Some(scheme),
-                        ..Default::default()
-                    }));
+        let remote_access = settings_switch("local-remote-enabled", enabled, cx, move |this, value, _, cx| {
+            if value && scheme == kith_protocol::remote::RemoteScheme::Https && !tls_available {
+                this.local_remote_error = Some(t("server-remote-tls-missing").to_string());
                 cx.notify();
-            }),
-        ));
+                return;
+            }
+            this.local_remote_error = None;
+            if !value && let Some(status) = &mut this.local_remote {
+                status.enabled = false;
+                status.candidate_urls.clear();
+            }
+            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
+                enabled: Some(value),
+                scheme: Some(scheme),
+                ..Default::default()
+            }));
+            cx.notify();
+        });
+        if let Some(error) = &self.local_remote_error {
+            rows.push(settings_detail_row(theme, t("server-remote-access"), Some(error.clone().into()), remote_access));
+        } else {
+            rows.push(settings_row(
+                theme,
+                t("server-remote-access"),
+                Some(t("server-allow-others-hint")),
+                remote_access,
+            ));
+        }
         rows.push(settings_row(
             theme,
             t("server-remote-restore"),
-            Some(t("server-remote-restore-hint").into()),
+            Some(t("server-remote-restore-hint")),
             settings_switch("local-remote-restore", status.restore_on_start, cx, |this, value, _, cx| {
                 if let Some(status) = &mut this.local_remote {
                     status.restore_on_start = value;
@@ -833,53 +836,61 @@ impl AppView {
                 cx.notify();
             }),
         ));
-        rows.push(settings_row(
-            theme,
-            t("server-remote-scheme"),
-            Some(
-                if scheme == kith_protocol::remote::RemoteScheme::Http {
-                    t("server-insecure")
-                } else if !tls_available {
-                    t("server-remote-tls-missing")
-                } else {
-                    t("server-remote-scheme-hint")
-                }
-                .into(),
-            ),
-            h_flex()
-                .gap(px(tokens::SPACE_2))
-                .child(
-                    action_button(Button::new("local-remote-https"))
-                        .label("HTTPS")
-                        .disabled(scheme == kith_protocol::remote::RemoteScheme::Https)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.local_remote_error = None;
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
-                                kith_protocol::remote::UpdateRemoteAccessRequest {
-                                    scheme: Some(kith_protocol::remote::RemoteScheme::Https),
-                                    ..Default::default()
-                                },
-                            ));
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    action_button(Button::new("local-remote-http"))
-                        .label("HTTP")
-                        .disabled(scheme == kith_protocol::remote::RemoteScheme::Http)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.local_remote_error = None;
-                            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
-                                kith_protocol::remote::UpdateRemoteAccessRequest {
-                                    scheme: Some(kith_protocol::remote::RemoteScheme::Http),
-                                    ..Default::default()
-                                },
-                            ));
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        ));
+        let scheme_control = h_flex()
+            .gap(px(tokens::SPACE_2))
+            .child(
+                action_button(Button::new("local-remote-https"))
+                    .label("HTTPS")
+                    .disabled(scheme == kith_protocol::remote::RemoteScheme::Https)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local_remote_error = None;
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
+                            kith_protocol::remote::UpdateRemoteAccessRequest {
+                                scheme: Some(kith_protocol::remote::RemoteScheme::Https),
+                                ..Default::default()
+                            },
+                        ));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button(Button::new("local-remote-http"))
+                    .label("HTTP")
+                    .disabled(scheme == kith_protocol::remote::RemoteScheme::Http)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.local_remote_error = None;
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
+                            kith_protocol::remote::UpdateRemoteAccessRequest {
+                                scheme: Some(kith_protocol::remote::RemoteScheme::Http),
+                                ..Default::default()
+                            },
+                        ));
+                        cx.notify();
+                    })),
+            )
+            .into_any_element();
+        if scheme == kith_protocol::remote::RemoteScheme::Http {
+            rows.push(settings_detail_row(
+                theme,
+                t("server-remote-scheme"),
+                Some(t("server-insecure")),
+                scheme_control,
+            ));
+        } else if !tls_available {
+            rows.push(settings_detail_row(
+                theme,
+                t("server-remote-scheme"),
+                Some(t("server-remote-tls-missing")),
+                scheme_control,
+            ));
+        } else {
+            rows.push(settings_row(
+                theme,
+                t("server-remote-scheme"),
+                Some(t("server-remote-scheme-hint")),
+                scheme_control,
+            ));
+        }
         if enabled {
             let addresses = if status.candidate_urls.is_empty() {
                 div().text_color(theme.muted_foreground).child(t("server-remote-no-address")).into_any_element()
@@ -906,12 +917,12 @@ impl AppView {
             rows.push(settings_row(
                 theme,
                 t("server-remote-addresses"),
-                Some(t("server-remote-addresses-hint").into()),
+                Some(t("server-remote-addresses-hint")),
                 addresses,
             ));
         }
         if let Some(error) = &status.error {
-            rows.push(settings_row(
+            rows.push(settings_detail_row(
                 theme,
                 t("server-remote-error"),
                 Some(error.clone().into()),
@@ -928,6 +939,9 @@ pub(super) struct ServiceView {
     pub sessions: Vec<kith_client::SessionSummary>,
     pub projects: Vec<kith_protocol::model::Project>,
     pub link: String,
+    pub version: String,
+    pub os_id: String,
+    pub os: String,
     pub summary: bool,
     pub current: Option<kith_protocol::ids::SessionId>,
     pub draft: String,
@@ -939,6 +953,8 @@ pub(super) struct ServiceView {
     pub attachments: Vec<kith_protocol::message::ImageAttachment>,
     pub tabs: std::collections::HashMap<kith_protocol::ids::SessionId, super::tabs::SessionTabs>,
     pub collapsed_projects: std::collections::HashSet<kith_protocol::ids::ProjectId>,
+    pub collapsed_space: bool,
+    pub collapsed_project_list: bool,
     pub inactive_current: Option<kith_protocol::ids::SessionId>,
     pub inactive_draft: String,
     pub inactive_draft_project: Option<kith_protocol::model::Project>,

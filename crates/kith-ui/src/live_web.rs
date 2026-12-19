@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 
 /// How often the session list is refreshed for sidebar status badges, in milliseconds.
 const STATUS_POLL_MS: u32 = 3000;
-use kith_client::{ClientError, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
+use kith_client::{ClientError, CompactResult, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::event::EventEnvelope;
@@ -129,6 +129,7 @@ pub(super) enum UiCmd {
         id: SessionId,
         archived: bool,
     },
+    ListArchivedSessions,
     DeleteSession(SessionId),
     /// Register a directory on the kithd machine as a project (K-170).
     AddProject(String),
@@ -138,6 +139,8 @@ pub(super) enum UiCmd {
     ForkSession {
         id: SessionId,
         from_entry: Option<EntryId>,
+        before: bool,
+        prompt: Option<String>,
     },
     SessionDetails {
         id: SessionId,
@@ -167,6 +170,7 @@ pub(super) enum UiUpdate {
     GitDiff { session: SessionId, path: String, staged: bool, diff: Option<kith_protocol::files::GitDiff> },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
+    ComposerPrefill(String),
     StartFailed { text: String, images: Vec<kith_protocol::message::ImageAttachment>, error: String },
     Project(Project),
     ProjectAdded(Project),
@@ -197,6 +201,9 @@ pub(super) enum UiUpdate {
     Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
+    CompactStarted(SessionId),
+    CompactFinished { session: SessionId, result: Result<CompactResult, String> },
+    ArchivedSessions(Vec<SessionSummary>),
 }
 
 struct LinkOut {
@@ -268,7 +275,14 @@ async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), Client
     publish_rules(client, out).await?;
     let sessions = client.list_sessions(None, Some(50)).await?;
     out.send(UiUpdate::Sessions(sessions));
+    publish_archived(client, out).await;
     Ok(())
+}
+
+async fn publish_archived(client: &FetchSse, out: &LinkOut) {
+    if let Ok(rows) = client.list_sessions_with_archived(None, true, Some(500)).await {
+        out.send(UiUpdate::ArchivedSessions(rows.into_iter().filter(|row| row.archived_at.is_some()).collect()));
+    }
 }
 
 async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
@@ -620,34 +634,52 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::CompactSession(id) => match client.compact_session(&id).await {
-            Ok(_) if current.as_ref() == Some(&id) => CmdEffect::Reopen,
-            Ok(_) => CmdEffect::Stay,
-            Err(err) => {
-                if matches!(err, ClientError::Unauthorized) {
-                    reload_login();
+        UiCmd::ListArchivedSessions => {
+            publish_archived(client, out).await;
+            CmdEffect::Stay
+        }
+        UiCmd::CompactSession(id) => {
+            out.send(UiUpdate::CompactStarted(id.clone()));
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                match client.compact_session(&id).await {
+                    Ok(result) => reply.send(UiUpdate::CompactFinished { session: id, result: Ok(result) }),
+                    Err(err) => {
+                        if matches!(err, ClientError::Unauthorized) {
+                            reload_login();
+                        }
+                        reply.send(UiUpdate::CompactFinished {
+                            session: id,
+                            result: Err(super::i18n::localize_client_error(&err)),
+                        });
+                    }
                 }
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                CmdEffect::Stay
-            }
-        },
-        UiCmd::ForkSession { id, from_entry } => match client.fork_session(&id, from_entry.as_ref()).await {
-            Ok(forked) => {
-                if let Err(err) = publish_sessions(client, out).await {
-                    report_error(out, err);
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ForkSession { id, from_entry, before, prompt } => {
+            match client.fork_session_at(&id, from_entry.as_ref(), before).await {
+                Ok(forked) => {
+                    if let Err(err) = publish_sessions(client, out).await {
+                        report_error(out, err);
+                    }
+                    out.send(UiUpdate::Created(forked.id.clone()));
+                    if let Some(prompt) = prompt {
+                        out.send(UiUpdate::ComposerPrefill(prompt));
+                    }
+                    *current = Some(forked.id);
+                    CmdEffect::Reopen
                 }
-                out.send(UiUpdate::Created(forked.id.clone()));
-                *current = Some(forked.id);
-                CmdEffect::Reopen
-            }
-            Err(err) => {
-                if matches!(err, ClientError::Unauthorized) {
-                    reload_login();
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                    CmdEffect::Stay
                 }
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                CmdEffect::Stay
             }
-        },
+        }
         UiCmd::SessionDetails { id, request, reply } => {
             let result = request.load(client, &id).await;
             if matches!(&result, Err(ClientError::Unauthorized)) {
@@ -729,6 +761,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                         out.send(UiUpdate::Sessions(sessions));
                         out.send(UiUpdate::Link(String::new()));
                     }
+                    publish_archived(client, out).await;
                     out.send(UiUpdate::SessionDeleted(id));
                 }
                 Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
@@ -742,6 +775,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                     Ok(sessions) => {
                         *current = sessions.first().map(|row| row.id.clone());
                         out.send(UiUpdate::Sessions(sessions));
+                        publish_archived(client, out).await;
                         out.send(UiUpdate::Link(String::new()));
                         out.send(UiUpdate::SessionDeleted(id));
                         CmdEffect::Reopen

@@ -268,10 +268,14 @@ impl Store {
 
     /// Fork `source_session` at `from_entry` (or its current leaf when `None`), creating a new
     /// independent session with a cloned root-to-target entry branch (K-139).
+    ///
+    /// When `before` is true, `from_entry` is required and the clone stops before that entry, so a
+    /// user prompt can be rewritten in the new session.
     pub fn fork_session(
         &self,
         source_session: &SessionId,
         from_entry: Option<&EntryId>,
+        before: bool,
         new_session_id: &SessionId,
         now: i64,
     ) -> Result<crate::owner_session_repo::OwnerSession> {
@@ -280,11 +284,20 @@ impl Store {
         let source = crate::owner_session_repo::OwnerSessionRepository::new(&self.conn)
             .get(source_session)?
             .ok_or(StoreError::NotFound("session"))?;
+        if before && from_entry.is_none() {
+            return Err(StoreError::Invalid("before requires from_entry".into()));
+        }
         let target_leaf = from_entry.cloned().or_else(|| source.leaf_entry_id.clone());
-        let branch = match &target_leaf {
+        let mut branch = match &target_leaf {
             Some(leaf) => self.load_branch_entries(source_session, leaf)?,
             None => Vec::new(),
         };
+        if before {
+            if branch.last().map(|entry| &entry.id) != from_entry {
+                return Err(StoreError::NotFound("entry"));
+            }
+            branch.pop();
+        }
 
         let tx = self.conn.unchecked_transaction()?;
         let forked_title = source.title.as_ref().map(|t| format!("{t} (fork)"));

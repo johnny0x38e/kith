@@ -1,24 +1,29 @@
 use super::app::AppView;
-use super::i18n::t;
+use super::i18n::{t, t_args};
 use super::live::UiCmd;
-use super::session_actions::{DetailRequest, dialog_header, session_label};
+use super::session_actions::{
+    DetailRequest, dialog_action_button, dialog_alert_description, dialog_alert_title, dialog_header, session_label,
+};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Side;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
-use gpui_kit::component::{ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Collapsible, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{SessionSummary, WorkMode};
-use kith_protocol::ids::ProjectId;
+use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::model::Project;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// What a session row shows next to its title.
@@ -28,7 +33,40 @@ pub(super) enum SessionBadge {
     WaitingApproval,
 }
 
-pub(super) fn session_badge(session: &SessionSummary) -> Option<SessionBadge> {
+/// Hover text for a session row: the current activity, or the full title when idle.
+pub(super) fn session_hover_tip(
+    session: &SessionSummary,
+    compacting: &HashSet<SessionId>,
+    phase: Option<&super::run_status::Phase>,
+) -> SharedString {
+    if compacting.contains(&session.id) {
+        return t("run-compacting");
+    }
+    if let Some(phase) = phase {
+        return match phase {
+            super::run_status::Phase::Working => t("run-working"),
+            super::run_status::Phase::Thinking => t("run-thinking"),
+            super::run_status::Phase::Responding => t("run-responding"),
+            super::run_status::Phase::Tool(name) => {
+                t_args("run-tool", &[("tool", kith_i18n::FluentValue::from(name.as_str()))])
+            }
+            super::run_status::Phase::WaitingApproval => t("run-waiting-approval"),
+            super::run_status::Phase::WaitingAnswer => t("run-waiting-answer"),
+            super::run_status::Phase::Compacting => t("run-compacting"),
+            super::run_status::Phase::Retrying => t("run-retrying"),
+        };
+    }
+    match session.status.as_str() {
+        "waiting_permission" => t("run-waiting-approval"),
+        "running" => t("run-working"),
+        _ => session_label(session).into(),
+    }
+}
+
+pub(super) fn session_badge(session: &SessionSummary, compacting: &HashSet<SessionId>) -> Option<SessionBadge> {
+    if compacting.contains(&session.id) {
+        return Some(SessionBadge::Running);
+    }
     match session.status.as_str() {
         "running" => Some(SessionBadge::Running),
         "waiting_permission" => Some(SessionBadge::WaitingApproval),
@@ -37,15 +75,29 @@ pub(super) fn session_badge(session: &SessionSummary) -> Option<SessionBadge> {
 }
 
 /// Counts shown on a collapsed project row: (running, waiting for approval).
-pub(super) fn project_badges(sessions: &[SessionSummary], project: &ProjectId) -> (usize, usize) {
+pub(super) fn project_badges(
+    sessions: &[SessionSummary],
+    project: &ProjectId,
+    compacting: &HashSet<SessionId>,
+) -> (usize, usize) {
     sessions.iter().filter(|session| session.project_id.as_ref() == Some(project)).fold(
         (0, 0),
-        |(run, wait), session| match session_badge(session) {
+        |(run, wait), session| match session_badge(session, compacting) {
             Some(SessionBadge::Running) => (run + 1, wait),
             Some(SessionBadge::WaitingApproval) => (run, wait + 1),
             None => (run, wait),
         },
     )
+}
+
+pub(super) fn space_badges(sessions: &[SessionSummary], compacting: &HashSet<SessionId>) -> (usize, usize) {
+    sessions.iter().filter(|session| session.project_id.is_none()).fold((0, 0), |(run, wait), session| {
+        match session_badge(session, compacting) {
+            Some(SessionBadge::Running) => (run + 1, wait),
+            Some(SessionBadge::WaitingApproval) => (run, wait + 1),
+            None => (run, wait),
+        }
+    })
 }
 
 /// Compact status icon matching the run-status line: spinner while running, alert while waiting.
@@ -76,20 +128,31 @@ fn badge_indicator(badge: SessionBadge, count: Option<usize>, theme: &Theme) -> 
     }
 }
 
+type SectionHeader = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
+
+#[derive(Clone)]
+struct SessionRows {
+    rows: Vec<SessionSummary>,
+    service: Option<String>,
+    view: WeakEntity<AppView>,
+}
+
 #[derive(Clone)]
 struct SidebarSection {
     header: Option<(SharedString, SidebarMenuItem)>,
-    sessions: Option<SidebarMenu>,
+    custom_header: Option<SectionHeader>,
+    sessions: Option<SessionRows>,
+    sessions_collapsed: bool,
 }
 
 impl Collapsible for SidebarSection {
     fn collapsed(mut self, collapsed: bool) -> Self {
-        self.sessions = self.sessions.map(|menu| menu.collapsed(collapsed));
+        self.sessions_collapsed = collapsed;
         self
     }
 
     fn is_collapsed(&self) -> bool {
-        self.sessions.as_ref().is_some_and(|menu| menu.is_collapsed())
+        self.sessions.is_some() && self.sessions_collapsed
     }
 }
 
@@ -103,14 +166,28 @@ impl SidebarSection {
         let header_group = format!("{id}-group");
         let header_menu = format!("{id}-header");
         let sessions_menu = format!("{id}-sessions");
-        let header = self.header.map(|(group, item)| {
-            div().id(header_group).w_full().group(group).child(SidebarMenu::new().child(item).w_full().render(
-                header_menu,
-                window,
-                cx,
-            ))
+        let header = if let Some(render) = self.custom_header {
+            Some(div().id(header_group).w_full().child(render(window, cx)).into_any_element())
+        } else {
+            self.header.map(|(group, item)| {
+                div()
+                    .id(header_group)
+                    .w_full()
+                    .group(group)
+                    .child(SidebarMenu::new().child(item).w_full().render(header_menu, window, cx))
+                    .into_any_element()
+            })
+        };
+        let sessions = self.sessions.filter(|_| !self.sessions_collapsed).map(|list| {
+            let mut column = v_flex().id(sessions_menu).w_full().gap(px(tokens::SIDEBAR_SESSION_GAP));
+            if let Some(app) = list.view.upgrade() {
+                let app = app.read(cx);
+                for session in &list.rows {
+                    column = column.child(app.session_item(session, list.service.clone(), &list.view, cx));
+                }
+            }
+            column
         });
-        let sessions = self.sessions.map(|menu| menu.w_full().render(sessions_menu, window, cx));
         v_flex()
             .w_full()
             .gap(px(tokens::SIDEBAR_SESSIONS_GAP))
@@ -158,20 +235,17 @@ struct SidebarSectionGroup {
     label: SharedString,
     suffix: Option<SectionSuffix>,
     collapsed: bool,
+    show_header: bool,
     blocks: SidebarBlocks,
 }
 
 impl SidebarSectionGroup {
     fn new(label: impl Into<SharedString>, blocks: SidebarBlocks) -> Self {
-        Self { label: label.into(), suffix: None, collapsed: false, blocks }
+        Self { label: label.into(), suffix: None, collapsed: false, show_header: true, blocks }
     }
 
-    fn suffix<F, S>(mut self, builder: F) -> Self
-    where
-        F: Fn(&mut Window, &mut App) -> S + 'static,
-        S: IntoElement,
-    {
-        self.suffix = Some(Rc::new(move |window, cx| builder(window, cx).into_any_element()));
+    fn hide_header(mut self) -> Self {
+        self.show_header = false;
         self
     }
 }
@@ -191,7 +265,7 @@ impl SidebarItem for SidebarSectionGroup {
     fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id: ElementId = id.into();
         let theme = cx.theme().clone();
-        let SidebarSectionGroup { label, suffix, collapsed, blocks } = self;
+        let SidebarSectionGroup { label, suffix, collapsed, show_header, blocks } = self;
         let header = h_flex()
             .w_full()
             .h(px(tokens::SIDEBAR_GROUP_HEADER_HEIGHT))
@@ -221,7 +295,7 @@ impl SidebarItem for SidebarSectionGroup {
             .role(Role::Group)
             .aria_label(label)
             .w_full()
-            .when(!collapsed, |this| this.child(header))
+            .when(show_header && !collapsed, |this| this.child(header))
             .child(blocks.collapsed(collapsed).render(format!("{id}-0"), window, cx))
     }
 }
@@ -278,19 +352,22 @@ impl AppView {
             .w_full()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .pl(px(tokens::SPACE_1_5))
+            .pl(px(tokens::SPACE_3))
             .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 26.))
             .child(mode_trigger)
     }
 
     pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        #[cfg(not(feature = "gpui"))]
         let kit = theme.kit();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let view = cx.entity().downgrade();
         let groups = self.sidebar_groups(&view, &theme, cx);
 
+        #[cfg(not(feature = "gpui"))]
         let connecting = self.link == t("link-connecting").as_ref();
+        #[cfg(not(feature = "gpui"))]
         let dot = if self.link_is_error() {
             kit.status_unreachable
         } else if connecting {
@@ -298,41 +375,27 @@ impl AppView {
         } else {
             kit.status_healthy
         };
-        #[cfg(feature = "gpui")]
-        let server_name = if !self.server.remote {
-            t("server-local").to_string()
-        } else if self.server.name.trim().is_empty() {
-            self.server.url.clone()
-        } else {
-            self.server.name.clone()
-        };
         #[cfg(not(feature = "gpui"))]
         let server_name = t("app-name").to_string();
         #[cfg(feature = "gpui")]
         let status = {
             let menu_view = view.clone();
-            let services: Vec<(String, String)> =
-                self.services.iter().map(|service| (service.id.clone(), service.label())).collect();
+            let menu_rows = self.service_menu_rows();
             let current_id = self.server.id.clone();
+            let current_row = menu_rows
+                .iter()
+                .find(|row| row.id.as_deref() == current_id.as_deref())
+                .cloned()
+                .unwrap_or_else(|| menu_rows[0].clone());
             Button::new("server-status")
                 .ghost()
                 .w_full()
-                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                .h(px(tokens::SIDEBAR_SERVICE_CARD_HEIGHT))
                 .justify_start()
                 .px(px(tokens::SPACE_1))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .tooltip(if self.link.is_empty() { t("app-connected") } else { self.link.clone().into() })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .justify_start()
-                        .gap(px(tokens::SPACE_2))
-                        .items_center()
-                        .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
-                        .child(div().min_w_0().truncate().text_ui().child(server_name)),
-                )
-                .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, &services, current_id.as_deref()))
+                .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+                .child(service_card("server-footer-card", &current_row, cx.theme(), cx.theme().sidebar))
+                .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, &menu_rows, current_id.as_deref()))
                 .into_any_element()
         };
         #[cfg(not(feature = "gpui"))]
@@ -357,17 +420,16 @@ impl AppView {
             .items_center()
             .rounded(px(tokens::NAV_ITEM_RADIUS))
             .cursor_pointer()
-            .text_ui_small()
-            .font_weight(FontWeight::MEDIUM)
+            .text_sm()
             .text_color(theme.foreground)
             .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
             .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
             .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(t("sidebar-new-session"));
         let header = if super::chrome::SEPARATE_BAR {
-            div().w_full().px_2().child(new_session)
+            div().w_full().child(new_session)
         } else {
-            div().w_full().px_2().pt_2().child(
+            div().w_full().pt_2().child(
                 v_flex()
                     .w_full()
                     .gap(px(tokens::SIDEBAR_WORKSPACE_GAP))
@@ -375,6 +437,12 @@ impl AppView {
                     .child(new_session),
             )
         };
+        #[cfg(feature = "gpui")]
+        let alerts = self.other_service_alerts();
+        #[cfg(feature = "gpui")]
+        let alert_card = (!alerts.is_empty()).then(|| self.render_service_alert_card(&alerts, &theme, cx));
+        #[cfg(not(feature = "gpui"))]
+        let alert_card: Option<AnyElement> = None;
         Sidebar::new("sidebar")
             .border_r_0()
             .w_full()
@@ -383,19 +451,26 @@ impl AppView {
             .children(groups)
             .footer(
                 div().w_full().p_2().child(
-                    h_flex()
+                    v_flex()
                         .w_full()
-                        .gap(px(tokens::SPACE_1))
-                        .items_center()
-                        .child(div().flex_1().min_w_0().child(status))
+                        .gap(px(tokens::SPACE_2))
+                        .when_some(alert_card, |footer, card| footer.child(card))
                         .child(
-                            Button::new("settings")
-                                .ghost()
-                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .icon(IconName::Settings)
-                                .tooltip(t("sidebar-settings"))
-                                .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+                            h_flex()
+                                .w_full()
+                                .gap(px(tokens::SPACE_1))
+                                .items_center()
+                                .child(div().flex_1().min_w_0().child(status))
+                                .child(
+                                    Button::new("settings")
+                                        .ghost()
+                                        .rounded(px(tokens::CONTROL_RADIUS))
+                                        .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                        .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                                        .icon(IconName::Settings)
+                                        .tooltip(t("sidebar-settings"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
+                                ),
                         ),
                 ),
             )
@@ -408,62 +483,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<SidebarSectionGroup> {
         #[cfg(feature = "gpui")]
-        if !self.services.is_empty() {
-            let mut groups = Vec::new();
-            let mut keys = vec![(None, super::live::LOCAL_SERVICE.to_owned(), t("server-local").to_string())];
-            keys.extend(
-                self.services.iter().map(|service| (Some(service.id.clone()), service.id.clone(), service.label())),
-            );
-            for (service_id, key, label) in keys {
-                groups.extend(self.service_sidebar_groups(service_id, &key, &label, view, theme, cx));
-            }
-            return groups;
+        {
+            let key = super::live::service_key(&self.server);
+            return self.project_sidebar_groups(self.server.id.clone(), &key, view, theme, cx);
         }
+        #[cfg(not(feature = "gpui"))]
         self.project_sidebar_groups(None, "", view, theme, cx)
-    }
-
-    #[cfg(feature = "gpui")]
-    fn service_sidebar_groups(
-        &self,
-        service_id: Option<String>,
-        key: &str,
-        label: &str,
-        view: &WeakEntity<Self>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<SidebarSectionGroup> {
-        let kit = theme.kit();
-        let (sessions, _, link) = self.lists_for_service(key);
-        let connecting = link == t("link-connecting").as_ref();
-        let failed = !link.is_empty() && !connecting;
-        let dot = if failed {
-            kit.status_unreachable
-        } else if connecting || link.is_empty() && sessions.is_empty() && self.lists_for_service(key).1.is_empty() {
-            kit.status_unknown
-        } else {
-            kit.status_healthy
-        };
-        let waiting = sessions.iter().filter(|session| session.status == "waiting_permission").count();
-        let running = sessions.iter().filter(|session| session.status == "running").count();
-        let header_theme = theme.clone();
-        let mut groups =
-            vec![SidebarSectionGroup::new(label.to_owned(), SidebarBlocks { sections: Vec::new() }).suffix(
-                move |_, _| {
-                    let badge_theme = header_theme.clone();
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
-                        .when(running > 0, |row| {
-                            row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
-                        })
-                        .when(waiting > 0, |row| {
-                            row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
-                        })
-                },
-            )];
-        groups.extend(self.project_sidebar_groups(service_id, key, view, theme, cx));
-        groups
     }
 
     fn lists_for_service(&self, key: &str) -> (Vec<SessionSummary>, Vec<Project>, String) {
@@ -500,6 +525,38 @@ impl AppView {
         }
     }
 
+    fn space_collapsed(&self, key: &str) -> bool {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            if key == shown {
+                return self.collapsed_space;
+            }
+            return self.service_views.get(key).is_some_and(|view| view.collapsed_space);
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            let _ = key;
+            self.collapsed_space
+        }
+    }
+
+    fn project_list_collapsed(&self, key: &str) -> bool {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            if key == shown {
+                return self.collapsed_project_list;
+            }
+            return self.service_views.get(key).is_some_and(|view| view.collapsed_project_list);
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            let _ = key;
+            self.collapsed_project_list
+        }
+    }
+
     fn project_sidebar_groups(
         &self,
         service_id: Option<String>,
@@ -511,138 +568,237 @@ impl AppView {
         let key = key.to_owned();
         let (sessions, projects, _) = self.lists_for_service(&key);
         let mut sections = Vec::new();
-        for (project_ix, project) in projects.iter().enumerate() {
-            let collapsed = self.project_collapsed(&key, &project.id);
-            let (running, waiting) = project_badges(&sessions, &project.id);
-            let toggle_id = project.id.clone();
-            let toggle_service = service_id.clone();
-            let suffix_project = project.clone();
-            let menu_project = project.clone();
-            let suffix_view = view.clone();
-            let menu_view = view.clone();
-            let new_service = service_id.clone();
-            let more_service = service_id.clone();
-            let menu_service = service_id.clone();
-            let suffix_key = key.clone();
-            let actions_group: SharedString = format!("project-actions-{key}-{}", project.id).into();
-            let suffix_group = actions_group.clone();
-            let header_theme = theme.clone();
-            let header = SidebarMenuItem::new(project.name.clone())
-                .id(SharedString::from(format!("project-{key}-{}", project.id)))
-                .rounded(px(tokens::NAV_ITEM_RADIUS))
-                .px(px(tokens::SPACE_3))
-                .icon(
-                    Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
-                        .text_color(theme.muted_foreground),
-                )
-                .label_style(StyleRefinement::default().text_color(theme.muted_foreground))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_project_on_service(toggle_service.clone(), &toggle_id, cx)
-                }))
-                .suffix(move |_, _| {
-                    let new_project = suffix_project.clone();
-                    let new_view = suffix_view.clone();
-                    let more_project = suffix_project.clone();
-                    let more_view = suffix_view.clone();
-                    let badge_theme = header_theme.clone();
-                    let new_service = new_service.clone();
-                    let more_service = more_service.clone();
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .when(collapsed && running > 0, |row| {
-                            row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
-                        })
-                        .when(collapsed && waiting > 0, |row| {
-                            row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
-                        })
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .invisible()
-                                .group_hover(suffix_group.clone(), |style| style.visible())
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "project-new-session-{suffix_key}-{project_ix}"
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Plus)
-                                    .tooltip(t("sidebar-new-session"))
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let project = new_project.clone();
-                                        let service = new_service.clone();
-                                        let _ = new_view.update(cx, |this, cx| {
-                                            #[cfg(feature = "gpui")]
-                                            this.focus_service(service, window, cx);
-                                            #[cfg(not(feature = "gpui"))]
-                                            let _ = (&service, window);
-                                            this.new_session_for_project(Some(project), cx);
-                                        });
-                                    }),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("project-more-{suffix_key}-{project_ix}")))
+        let list_collapsed = self.project_list_collapsed(&key);
+        if !list_collapsed {
+            for (project_ix, project) in projects.iter().enumerate() {
+                let collapsed = self.project_collapsed(&key, &project.id);
+                let (running, waiting) = project_badges(&sessions, &project.id, &self.compacting);
+                let toggle_id = project.id.clone();
+                let toggle_service = service_id.clone();
+                let suffix_project = project.clone();
+                let menu_project = project.clone();
+                let suffix_view = view.clone();
+                let menu_view = view.clone();
+                let new_service = service_id.clone();
+                let menu_service = service_id.clone();
+                let suffix_key = key.clone();
+                let actions_group: SharedString = format!("project-actions-{key}-{}", project.id).into();
+                let suffix_group = actions_group.clone();
+                let header_theme = theme.clone();
+                let header = SidebarMenuItem::new(project.name.clone())
+                    .id(SharedString::from(format!("project-{key}-{}", project.id)))
+                    .rounded(px(tokens::NAV_ITEM_RADIUS))
+                    .px(px(tokens::SPACE_3))
+                    .icon(
+                        Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
+                            .text_color(theme.muted_foreground),
+                    )
+                    .label_style(StyleRefinement::default().text_color(theme.muted_foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_project_on_service(toggle_service.clone(), &toggle_id, cx)
+                    }))
+                    .suffix(move |_, _| {
+                        let new_project = suffix_project.clone();
+                        let new_view = suffix_view.clone();
+                        let badge_theme = header_theme.clone();
+                        let new_service = new_service.clone();
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .when(collapsed && running > 0, |row| {
+                                row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
+                            })
+                            .when(collapsed && waiting > 0, |row| {
+                                row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
+                            })
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .invisible()
+                                    .group_hover(suffix_group.clone(), |style| style.visible())
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "project-new-session-{suffix_key}-{project_ix}"
+                                        )))
                                         .ghost()
                                         .xsmall()
-                                        .icon(gpui_kit::assets::IconName::Ellipsis)
-                                        .tooltip(t("sidebar-more"))
-                                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                            project_more_menu(menu, &more_view, &more_project, more_service.clone())
+                                        .icon(IconName::Plus)
+                                        .tooltip(t("sidebar-new-session"))
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let project = new_project.clone();
+                                            let service = new_service.clone();
+                                            let _ = new_view.update(cx, |this, cx| {
+                                                #[cfg(feature = "gpui")]
+                                                this.focus_service(service, window, cx);
+                                                #[cfg(not(feature = "gpui"))]
+                                                let _ = (&service, window);
+                                                this.new_session_for_project(Some(project), cx);
+                                            });
                                         }),
-                                ),
-                        )
-                })
-                .context_menu(move |menu, _, _| project_menu(menu, &menu_view, &menu_project, menu_service.clone()));
-            let project_sessions = if collapsed {
-                None
-            } else {
-                let mut menu = None;
-                for session in sessions.iter().filter(|session| session.project_id.as_ref() == Some(&project.id)) {
-                    let rows = menu.unwrap_or_else(|| SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP)));
-                    menu = Some(rows.child(self.session_item(session, service_id.clone(), view, cx)));
-                }
-                menu
-            };
-            sections.push(SidebarSection { header: Some((actions_group, header)), sessions: project_sessions });
+                                    ),
+                            )
+                    })
+                    .context_menu(move |menu, _, _| {
+                        project_menu(menu, &menu_view, &menu_project, menu_service.clone())
+                    });
+                let project_sessions = if collapsed {
+                    None
+                } else {
+                    let rows: Vec<_> = sessions
+                        .iter()
+                        .filter(|session| session.project_id.as_ref() == Some(&project.id))
+                        .cloned()
+                        .collect();
+                    (!rows.is_empty()).then(|| SessionRows { rows, service: service_id.clone(), view: view.clone() })
+                };
+                sections.push(SidebarSection {
+                    header: Some((actions_group, header)),
+                    custom_header: None,
+                    sessions: project_sessions,
+                    sessions_collapsed: false,
+                });
+            }
         }
         let unassigned: Vec<SessionSummary> =
             sessions.iter().filter(|session| session.project_id.is_none()).cloned().collect();
         let add_project_view = view.clone();
         let add_service = service_id.clone();
         let add_id = if key.is_empty() { "add-project".to_owned() } else { format!("add-project-{key}") };
-        let mut groups =
-            vec![SidebarSectionGroup::new(t("sidebar-projects"), SidebarBlocks { sections }).suffix(move |_, _| {
-                let add_view = add_project_view.clone();
-                let add_service = add_service.clone();
-                Button::new(SharedString::from(add_id.clone()))
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Plus)
-                    .tooltip(t("sidebar-add-project"))
-                    .on_click(move |_, window, cx| {
-                        let service = add_service.clone();
-                        let _ = add_view.update(cx, |this, cx| {
-                            #[cfg(feature = "gpui")]
-                            this.focus_service(service, window, cx);
-                            #[cfg(not(feature = "gpui"))]
-                            let _ = &service;
-                            this.add_project(window, cx);
-                        });
-                    })
-            })];
+        let mut groups = Vec::new();
         if !unassigned.is_empty() {
-            let mut unlisted = SidebarMenu::new().gap(px(tokens::SIDEBAR_SESSION_GAP));
-            for session in &unassigned {
-                unlisted = unlisted.child(self.session_item(session, service_id.clone(), view, cx));
-            }
-            groups.push(SidebarSectionGroup::new(
-                t("sidebar-no-project"),
-                SidebarBlocks { sections: vec![SidebarSection { header: None, sessions: Some(unlisted) }] },
-            ));
+            let collapsed = self.space_collapsed(&key);
+            let (running, waiting) = space_badges(&sessions, &self.compacting);
+            let toggle_service = service_id.clone();
+            let header_theme = theme.clone();
+            let header_id = SharedString::from(format!("space-{key}"));
+            let header_view = view.clone();
+            let header: SectionHeader = Rc::new(move |_, _| {
+                let toggle_view = header_view.clone();
+                let toggle_service = toggle_service.clone();
+                let badge_theme = header_theme.clone();
+                h_flex()
+                    .id(header_id.clone())
+                    .w_full()
+                    .h(px(tokens::SIDEBAR_SECTION_ROW_HEIGHT))
+                    .px(px(tokens::SPACE_3))
+                    .gap(px(tokens::SPACE_2))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_ui()
+                    .text_color(badge_theme.muted_foreground)
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            toggle_view.update(cx, |this, cx| this.toggle_space_on_service(toggle_service.clone(), cx));
+                    })
+                    .child(div().min_w_0().truncate().child(t("sidebar-no-project")))
+                    .child(
+                        Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(badge_theme.muted_foreground),
+                    )
+                    .child(div().flex_1())
+                    .when(collapsed && running > 0, |row| {
+                        row.child(badge_indicator(SessionBadge::Running, Some(running), &badge_theme))
+                    })
+                    .when(collapsed && waiting > 0, |row| {
+                        row.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &badge_theme))
+                    })
+                    .into_any_element()
+            });
+            let space_sessions = if collapsed {
+                None
+            } else {
+                Some(SessionRows { rows: unassigned, service: service_id.clone(), view: view.clone() })
+            };
+            groups.push(
+                SidebarSectionGroup::new(
+                    t("sidebar-no-project"),
+                    SidebarBlocks {
+                        sections: vec![SidebarSection {
+                            header: None,
+                            custom_header: Some(header),
+                            sessions: space_sessions,
+                            sessions_collapsed: false,
+                        }],
+                    },
+                )
+                .hide_header(),
+            );
         }
+        let toggle_service = service_id.clone();
+        let projects_id = SharedString::from(format!("projects-{key}"));
+        let projects_view = view.clone();
+        let projects_theme = theme.clone();
+        let projects_label = t("sidebar-projects");
+        let projects_header_label = projects_label.clone();
+        let projects_header: SectionHeader = Rc::new(move |_, _| {
+            let toggle_view = projects_view.clone();
+            let toggle_service = toggle_service.clone();
+            let add_view = add_project_view.clone();
+            let add_service = add_service.clone();
+            let add_id = add_id.clone();
+            let theme = projects_theme.clone();
+            let collapsed = list_collapsed;
+            let projects_label = projects_header_label.clone();
+            h_flex()
+                .id(projects_id.clone())
+                .w_full()
+                .h(px(tokens::SIDEBAR_SECTION_ROW_HEIGHT))
+                .px(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_2))
+                .items_center()
+                .cursor_pointer()
+                .text_ui()
+                .text_color(theme.muted_foreground)
+                .on_click(move |_, _, cx| {
+                    let _ = toggle_view
+                        .update(cx, |this, cx| this.toggle_project_list_on_service(toggle_service.clone(), cx));
+                })
+                .child(div().min_w_0().truncate().child(projects_label.clone()))
+                .child(
+                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                        .flex_none()
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(theme.muted_foreground),
+                )
+                .child(div().flex_1())
+                .child(
+                    div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                        Button::new(add_id)
+                            .ghost()
+                            .xsmall()
+                            .icon(
+                                Icon::default()
+                                    .data(include_bytes!("../assets/folder-plus-corner.svg"))
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .tooltip(t("sidebar-add-project"))
+                            .on_click(move |_, window, cx| {
+                                let service = add_service.clone();
+                                let _ = add_view.update(cx, |this, cx| {
+                                    #[cfg(feature = "gpui")]
+                                    this.focus_service(service, window, cx);
+                                    #[cfg(not(feature = "gpui"))]
+                                    let _ = &service;
+                                    this.add_project(window, cx);
+                                });
+                            }),
+                    ),
+                )
+                .into_any_element()
+        });
+        let mut project_sections = vec![SidebarSection {
+            header: None,
+            custom_header: Some(projects_header),
+            sessions: None,
+            sessions_collapsed: false,
+        }];
+        project_sections.append(&mut sections);
+        groups
+            .push(SidebarSectionGroup::new(projects_label, SidebarBlocks { sections: project_sections }).hide_header());
         groups
     }
 
@@ -651,8 +807,8 @@ impl AppView {
         session: &SessionSummary,
         service: Option<String>,
         view: &WeakEntity<Self>,
-        cx: &mut Context<Self>,
-    ) -> SidebarMenuItem {
+        cx: &App,
+    ) -> impl IntoElement {
         let id = session.id.clone();
         let service_key = service.clone().unwrap_or_default();
         let active = {
@@ -665,32 +821,53 @@ impl AppView {
                 self.current.as_ref() == Some(&session.id)
             }
         };
-        let badge = session_badge(session);
-        let badge_theme = cx.theme().clone();
+        let badge = session_badge(session, &self.compacting);
+        let phase = active.then_some(self.run_status.phase.as_ref()).flatten();
+        let tip = session_hover_tip(session, &self.compacting, phase);
+        let theme = cx.theme().clone();
         let menu_session = session.clone();
         let menu_view = view.clone();
+        let click_view = view.clone();
         let click_service = service.clone();
-        SidebarMenuItem::new(session_label(session))
+        let click_id = id.clone();
+        // Keep the title where the old 32px indent put it, and leave a one-icon slot in front.
+        let indent = tokens::SIDEBAR_SESSION_INDENT - tokens::ICON_SIZE_SMALL - tokens::SPACE_1_5;
+        h_flex()
             .id(SharedString::from(format!("session-{service_key}-{}", session.id)))
-            .rounded(px(tokens::NAV_ITEM_RADIUS))
-            .pl(px(tokens::SIDEBAR_SESSION_INDENT))
+            .w_full()
+            .h(px(28.))
+            .pl(px(indent))
             .pr(px(tokens::SPACE_3))
-            .active(active)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                #[cfg(feature = "gpui")]
-                this.open_session_on_service(click_service.clone(), id.clone(), window, cx);
-                #[cfg(not(feature = "gpui"))]
-                {
-                    let _ = (&click_service, window);
-                    this.open_session(id.clone(), cx);
-                }
-            }))
-            .suffix(move |_, _| {
-                h_flex()
-                    .gap(px(tokens::SPACE_1))
-                    .items_center()
-                    .when_some(badge, |row, badge| row.child(badge_indicator(badge, None, &badge_theme)))
+            .gap(px(tokens::SPACE_1_5))
+            .items_center()
+            .rounded(px(tokens::NAV_ITEM_RADIUS))
+            .cursor_pointer()
+            .text_sm()
+            .when(active, |row| row.font_medium().bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .hover(|row| row.bg(theme.sidebar_accent.opacity(0.8)).text_color(theme.sidebar_accent_foreground))
+            .on_click(move |_, window, cx| {
+                let _ = click_view.update(cx, |this, cx| {
+                    #[cfg(feature = "gpui")]
+                    this.open_session_on_service(click_service.clone(), click_id.clone(), window, cx);
+                    #[cfg(not(feature = "gpui"))]
+                    {
+                        let _ = (&click_service, window);
+                        this.open_session(click_id.clone(), cx);
+                    }
+                });
             })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(tokens::ICON_SIZE_SMALL))
+                    .h(px(tokens::ICON_SIZE_SMALL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(badge, |slot, badge| slot.child(badge_indicator(badge, None, &theme))),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(session_label(session)))
+            .tooltip(move |window, cx| super::tooltip::caption_tooltip(tip.clone(), window, cx))
             .context_menu(move |menu, _, _| session_menu(menu, &menu_view, &menu_session, service.clone()))
     }
 
@@ -713,6 +890,42 @@ impl AppView {
         if !self.collapsed_projects.remove(project) {
             self.collapsed_projects.insert(project.clone());
         }
+        cx.notify();
+    }
+
+    fn toggle_space_on_service(&mut self, service: Option<String>, cx: &mut Context<Self>) {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            let key = service.clone().unwrap_or_default();
+            if !key.is_empty() && key != shown {
+                let view = self.service_views.entry(key).or_default();
+                view.collapsed_space = !view.collapsed_space;
+                cx.notify();
+                return;
+            }
+        }
+        #[cfg(not(feature = "gpui"))]
+        let _ = service;
+        self.collapsed_space = !self.collapsed_space;
+        cx.notify();
+    }
+
+    fn toggle_project_list_on_service(&mut self, service: Option<String>, cx: &mut Context<Self>) {
+        #[cfg(feature = "gpui")]
+        {
+            let shown = super::live::service_key(&self.server);
+            let key = service.clone().unwrap_or_default();
+            if !key.is_empty() && key != shown {
+                let view = self.service_views.entry(key).or_default();
+                view.collapsed_project_list = !view.collapsed_project_list;
+                cx.notify();
+                return;
+            }
+        }
+        #[cfg(not(feature = "gpui"))]
+        let _ = service;
+        self.collapsed_project_list = !self.collapsed_project_list;
         cx.notify();
     }
 
@@ -766,16 +979,14 @@ impl AppView {
                     .footer(
                         DialogFooter::new()
                             .child(
-                                Button::new("add-project-cancel")
+                                dialog_action_button(Button::new("add-project-cancel"))
                                     .ghost()
-                                    .small()
                                     .label(t("session-checkpoint-cancel"))
                                     .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
                             .child(
-                                Button::new("add-project-confirm")
+                                dialog_action_button(Button::new("add-project-confirm"))
                                     .primary()
-                                    .small()
                                     .label(t("sidebar-add-project"))
                                     .on_click(move |_, window, cx| {
                                         let path = submit_input.read(cx).value().trim().to_string();
@@ -835,22 +1046,25 @@ impl AppView {
                 .footer(
                     DialogFooter::new()
                         .child(
-                            Button::new("rename-cancel")
+                            dialog_action_button(Button::new("rename-cancel"))
                                 .ghost()
-                                .small()
                                 .label(t("session-checkpoint-cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(Button::new("rename-confirm").primary().small().label(t("session-rename")).on_click(
-                            move |_, window, cx| {
-                                let title = submit_input.read(cx).value().trim().to_string();
-                                if title.is_empty() {
-                                    return;
-                                }
-                                let _ = submit_tx.unbounded_send(UiCmd::RenameSession { id: submit_id.clone(), title });
-                                window.close_dialog(cx);
-                            },
-                        )),
+                        .child(
+                            dialog_action_button(Button::new("rename-confirm"))
+                                .primary()
+                                .label(t("session-rename"))
+                                .on_click(move |_, window, cx| {
+                                    let title = submit_input.read(cx).value().trim().to_string();
+                                    if title.is_empty() {
+                                        return;
+                                    }
+                                    let _ =
+                                        submit_tx.unbounded_send(UiCmd::RenameSession { id: submit_id.clone(), title });
+                                    window.close_dialog(cx);
+                                }),
+                        ),
                 )
                 .on_ok(move |_, _, cx| {
                     let title = input.read(cx).value().trim().to_string();
@@ -876,15 +1090,31 @@ impl AppView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let tx = tx.clone();
             let id = id.clone();
+            let confirm_tx = tx.clone();
+            let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
-                .title(t("session-delete-title"))
-                .description(format!("{label}\n{}", t("session-delete-hint")))
+                .title(dialog_alert_title(t("session-delete-title")))
+                .description(dialog_alert_description(format!("{label}\n{}", t("session-delete-hint"))))
                 .confirm()
-                .ok_variant(ButtonVariant::Danger)
-                .ok_text(t("session-delete"))
-                .cancel_text(t("session-checkpoint-cancel"))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            dialog_action_button(Button::new("session-delete-cancel"))
+                                .label(t("session-checkpoint-cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            dialog_action_button(Button::new("session-delete-confirm"))
+                                .danger()
+                                .label(t("session-delete"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = confirm_tx.unbounded_send(UiCmd::DeleteSession(confirm_id.clone()));
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
                 .on_ok(move |_, _, _| {
                     let _ = tx.unbounded_send(UiCmd::DeleteSession(id.clone()));
                     true
@@ -900,15 +1130,31 @@ impl AppView {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let tx = tx.clone();
             let id = id.clone();
+            let confirm_tx = tx.clone();
+            let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
-                .title(t("project-delete-title"))
-                .description(format!("{name} ({path})\n{}", t("project-delete-hint")))
+                .title(dialog_alert_title(t("project-delete-title")))
+                .description(dialog_alert_description(format!("{name} ({path})\n{}", t("project-delete-hint"))))
                 .confirm()
-                .ok_variant(ButtonVariant::Danger)
-                .ok_text(t("project-delete"))
-                .cancel_text(t("session-checkpoint-cancel"))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            dialog_action_button(Button::new("project-delete-cancel"))
+                                .label(t("session-checkpoint-cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            dialog_action_button(Button::new("project-delete-confirm"))
+                                .danger()
+                                .label(t("project-delete"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = confirm_tx.unbounded_send(UiCmd::DeleteProject(confirm_id.clone()));
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
                 .on_ok(move |_, _, _| {
                     let _ = tx.unbounded_send(UiCmd::DeleteProject(id.clone()));
                     true
@@ -919,6 +1165,355 @@ impl AppView {
     pub(super) fn link_is_error(&self) -> bool {
         !self.link.is_empty() && self.link != t("link-connecting").as_ref()
     }
+
+    #[cfg(feature = "gpui")]
+    pub(super) fn other_service_alerts(&self) -> Vec<ServiceAlert> {
+        if self.services.is_empty() {
+            return Vec::new();
+        }
+        let shown = super::live::service_key(&self.server);
+        let mut alerts = Vec::new();
+        let mut keys = vec![(None, super::live::LOCAL_SERVICE.to_owned())];
+        keys.extend(self.services.iter().map(|service| (Some(service.id.clone()), service.id.clone())));
+        for (service_id, key) in keys {
+            if key == shown {
+                continue;
+            }
+            let (sessions, _, link) = self.cached_service_lists(&key);
+            let label = self.service_label(&key);
+            if link_failed(&link) {
+                alerts.push(ServiceAlert {
+                    service_id: service_id.clone(),
+                    session: None,
+                    label: label.clone().into(),
+                    detail: t("server-alert-link-detail"),
+                    text: t_args("server-alert-link", &[("service", label.as_str().into())]),
+                    tone: ServiceAlertTone::Danger,
+                });
+            }
+            let waiting: Vec<_> =
+                sessions.iter().filter(|session| session.status == "waiting_permission").cloned().collect();
+            if let Some(session) = waiting.first() {
+                alerts.push(ServiceAlert {
+                    service_id: service_id.clone(),
+                    session: Some(session.id.clone()),
+                    label: label.clone().into(),
+                    detail: t_args("server-alert-approval-detail", &[("count", (waiting.len() as u32).into())]),
+                    text: t_args(
+                        "server-alert-approval",
+                        &[("service", label.as_str().into()), ("count", (waiting.len() as u32).into())],
+                    ),
+                    tone: ServiceAlertTone::Warning,
+                });
+            }
+            let failed: Vec<_> = sessions.iter().filter(|session| session.status == "error").cloned().collect();
+            if let Some(session) = failed.first() {
+                alerts.push(ServiceAlert {
+                    service_id,
+                    session: Some(session.id.clone()),
+                    label: label.clone().into(),
+                    detail: t_args("server-alert-session-error-detail", &[("count", (failed.len() as u32).into())]),
+                    text: t_args(
+                        "server-alert-session-error",
+                        &[("service", label.as_str().into()), ("count", (failed.len() as u32).into())],
+                    ),
+                    tone: ServiceAlertTone::Danger,
+                });
+            }
+        }
+        alerts
+    }
+
+    #[cfg(feature = "gpui")]
+    fn cached_service_lists(&self, key: &str) -> (Vec<SessionSummary>, Vec<Project>, String) {
+        let shown = super::live::service_key(&self.server);
+        if key == shown {
+            return (self.shown_service_sessions(), self.projects.clone(), self.link.clone());
+        }
+        let view = self.service_views.get(key).cloned().unwrap_or_default();
+        (view.sessions, view.projects, view.link)
+    }
+
+    #[cfg(feature = "gpui")]
+    fn service_menu_rows(&self) -> Vec<ServiceMenuRow> {
+        let mut rows = vec![self.service_menu_row(
+            None,
+            super::live::LOCAL_SERVICE,
+            self.service_label(super::live::LOCAL_SERVICE),
+        )];
+        rows.extend(
+            self.services
+                .iter()
+                .map(|service| self.service_menu_row(Some(service.id.clone()), &service.id, service.label())),
+        );
+        rows
+    }
+
+    #[cfg(feature = "gpui")]
+    fn service_menu_row(&self, id: Option<String>, key: &str, label: String) -> ServiceMenuRow {
+        let (sessions, projects, link) = self.cached_service_lists(key);
+        let view = self.service_views.get(key);
+        let endpoint = if key.is_empty() {
+            kith_client::Endpoint::default().base_url
+        } else {
+            self.services
+                .iter()
+                .find(|service| service.id == key)
+                .map(|service| service.url.clone())
+                .unwrap_or_default()
+        };
+        ServiceMenuRow {
+            id,
+            label,
+            link,
+            endpoint,
+            version: view.map(|view| view.version.clone()).unwrap_or_default(),
+            os_id: view.map(|view| view.os_id.clone()).unwrap_or_default(),
+            os: view.map(|view| view.os.clone()).unwrap_or_default(),
+            running: sessions.iter().filter(|session| session.status == "running").count(),
+            waiting: sessions.iter().filter(|session| session.status == "waiting_permission").count(),
+            empty: sessions.is_empty() && projects.is_empty(),
+        }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(super) fn render_service_alert_card(
+        &self,
+        alerts: &[ServiceAlert],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kit = theme.kit();
+        let mut card = v_flex()
+            .id("service-alerts")
+            .test_support()
+            .w_full()
+            .gap(px(tokens::SPACE_0_5))
+            .p(px(tokens::SPACE_1))
+            .rounded(px(tokens::CARD_RADIUS))
+            .border_1()
+            .border_color(kit.border_muted)
+            .bg(kit.layer_01);
+        for (index, alert) in alerts.iter().enumerate() {
+            let service_id = alert.service_id.clone();
+            let session = alert.session.clone();
+            let tone = match alert.tone {
+                ServiceAlertTone::Warning => theme.warning_foreground,
+                ServiceAlertTone::Danger => theme.danger,
+            };
+            card = card.child(
+                h_flex()
+                    .id(("service-alert", index))
+                    .test_support()
+                    .w_full()
+                    .min_h(px(tokens::SIDEBAR_ROW_HEIGHT + tokens::SPACE_4))
+                    .px(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_1))
+                    .gap(px(tokens::SPACE_2))
+                    .items_center()
+                    .rounded(px(tokens::NAV_ITEM_RADIUS))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
+                    .aria_label(alert.text.clone())
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::CircleAlert)
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(tone),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_ui_small()
+                                    .text_color(theme.foreground)
+                                    .child(alert.label.clone()),
+                            )
+                            .child(div().truncate().text_caption().text_color(tone).child(alert.detail.clone())),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_service_alert(service_id.clone(), session.clone(), window, cx);
+                    })),
+            );
+        }
+        card.into_any_element()
+    }
+
+    #[cfg(feature = "gpui")]
+    fn open_service_alert(
+        &mut self,
+        service_id: Option<String>,
+        session: Option<SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = session {
+            self.open_session_on_service(service_id, session, window, cx);
+        } else {
+            self.switch_server(service_id, window, cx);
+        }
+    }
+}
+
+#[cfg(feature = "gpui")]
+#[derive(Clone)]
+pub(super) struct ServiceAlert {
+    service_id: Option<String>,
+    session: Option<SessionId>,
+    label: SharedString,
+    detail: SharedString,
+    text: SharedString,
+    tone: ServiceAlertTone,
+}
+
+#[cfg(feature = "gpui")]
+#[derive(Clone, Copy)]
+enum ServiceAlertTone {
+    Warning,
+    Danger,
+}
+
+#[cfg(feature = "gpui")]
+#[derive(Clone)]
+struct ServiceMenuRow {
+    id: Option<String>,
+    label: String,
+    link: String,
+    endpoint: String,
+    version: String,
+    os_id: String,
+    os: String,
+    running: usize,
+    waiting: usize,
+    empty: bool,
+}
+
+#[cfg(feature = "gpui")]
+fn link_failed(link: &str) -> bool {
+    !link.is_empty() && link != t("link-connecting").as_ref()
+}
+
+#[cfg(feature = "gpui")]
+fn service_card_label(row: &ServiceMenuRow) -> String {
+    let mut parts = vec![row.label.clone()];
+    let url = service_endpoint_url(&row.endpoint);
+    if !url.is_empty() {
+        parts.push(url);
+    }
+    if !row.version.is_empty() {
+        parts.push(format!("kithd {}", row.version));
+    }
+    if !row.os.is_empty() {
+        parts.push(row.os.clone());
+    }
+    parts.join(" · ")
+}
+
+#[cfg(feature = "gpui")]
+fn service_endpoint_url(endpoint: &str) -> String {
+    endpoint.trim_end_matches('/').to_owned()
+}
+
+#[cfg(feature = "gpui")]
+fn service_card(id: impl Into<ElementId>, row: &ServiceMenuRow, theme: &Theme, border: Hsla) -> impl IntoElement {
+    let kit = theme.kit();
+    let connecting = row.link == t("link-connecting").as_ref();
+    let failed = link_failed(&row.link);
+    let unknown = connecting || row.link.is_empty() && row.empty;
+    let dot = if failed {
+        kit.status_unreachable
+    } else if unknown {
+        kit.status_unknown
+    } else {
+        kit.status_healthy
+    };
+    let url = service_endpoint_url(&row.endpoint);
+    let os = row.os.clone();
+    let version = if row.version.is_empty() { String::new() } else { format!("kithd {}", row.version) };
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .when(!url.is_empty() || !os.is_empty(), |card| {
+            card.tooltip(move |window, cx| {
+                let url = url.clone();
+                let os = os.clone();
+                super::tooltip::caption_tooltip_element(
+                    move |_, cx| {
+                        v_flex()
+                            .gap(px(tokens::SPACE_0_5))
+                            .when(!url.is_empty(), |tip| {
+                                tip.child(
+                                    div().text_caption().text_color(cx.theme().muted_foreground).child(url.clone()),
+                                )
+                            })
+                            .when(!os.is_empty(), |tip| {
+                                tip.child(
+                                    div().text_caption().text_color(cx.theme().muted_foreground).child(os.clone()),
+                                )
+                            })
+                            .into_any_element()
+                    },
+                    window,
+                    cx,
+                )
+            })
+        })
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .size(px(tokens::SIDEBAR_SERVICE_AVATAR))
+                .rounded_full()
+                .bg(kit.layer_01)
+                .border_1()
+                .border_color(kit.border_muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(super::os_icon::os_icon(&row.os_id, tokens::SIDEBAR_SERVICE_ICON, theme.foreground))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(-1.))
+                        .bottom(px(-1.))
+                        .size(px(tokens::SIDEBAR_SERVICE_STATUS))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(border)
+                        .bg(dot),
+                ),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(tokens::SPACE_1))
+                .child(
+                    div()
+                        .truncate()
+                        .text_ui_small()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(row.label.clone()),
+                )
+                .when(!version.is_empty(), |text| {
+                    text.child(
+                        div().min_w_0().truncate().text_caption().text_color(theme.muted_foreground).child(version),
+                    )
+                }),
+        )
 }
 
 fn work_mode_mark(mode: WorkMode, color: Hsla) -> impl IntoElement {
@@ -960,15 +1555,6 @@ fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project, 
             this.new_session_for_project(Some(project), cx);
         });
     }));
-    project_settings_and_remove(menu, view.clone(), project.clone(), service)
-}
-
-fn project_more_menu(
-    menu: PopupMenu,
-    view: &WeakEntity<AppView>,
-    project: &Project,
-    service: Option<String>,
-) -> PopupMenu {
     project_settings_and_remove(menu, view.clone(), project.clone(), service)
 }
 
@@ -1059,8 +1645,26 @@ fn session_menu(
             this.rename_session_dialog(rename_session.clone(), window, cx);
         });
     }))
-    .item(action("session-compact", UiCmd::CompactSession(id.clone())))
-    .item(action("session-fork", UiCmd::ForkSession { id: id.clone(), from_entry: None }))
+    .item({
+        let compact_view = view.clone();
+        let compact_service = service.clone();
+        let compact_id = id.clone();
+        PopupMenuItem::new(t("session-compact")).on_click(move |_, window, cx| {
+            let _ = compact_view.update(cx, |this, cx| {
+                #[cfg(feature = "gpui")]
+                this.focus_service(compact_service.clone(), window, cx);
+                #[cfg(not(feature = "gpui"))]
+                let _ = (&compact_service, window);
+                if this.cmd_tx.unbounded_send(UiCmd::CompactSession(compact_id.clone())).is_err() {
+                    this.link = t("settings-link-closed").to_string();
+                    cx.notify();
+                } else {
+                    this.begin_session_compact(&compact_id, cx);
+                }
+            });
+        })
+    })
+    .item(action("session-fork", UiCmd::ForkSession { id: id.clone(), from_entry: None, before: false, prompt: None }))
     .item(details("session-fork-from", DetailRequest::Entries))
     .item(details("session-checkpoints", DetailRequest::Checkpoints))
     .separator()
@@ -1083,24 +1687,49 @@ fn session_menu(
 fn server_menu(
     menu: PopupMenu,
     view: &WeakEntity<AppView>,
-    services: &[(String, String)],
+    rows: &[ServiceMenuRow],
     current_id: Option<&str>,
 ) -> PopupMenu {
-    let local_view = view.clone();
-    let mut menu = menu.item(PopupMenuItem::new(t("server-local")).checked(current_id.is_none()).on_click(
-        move |_, window, cx| {
-            let _ = local_view.update(cx, |this, cx| this.switch_server(None, window, cx));
-        },
-    ));
-    for (id, label) in services {
+    let mut menu = menu.min_w(px(320.));
+    for row in rows {
         let service_view = view.clone();
-        let target = id.clone();
-        menu = menu.item(PopupMenuItem::new(label.clone()).checked(current_id == Some(id.as_str())).on_click(
-            move |_, window, cx| {
+        let target = row.id.clone();
+        let checked = match &row.id {
+            Some(id) => current_id == Some(id.as_str()),
+            None => current_id.is_none(),
+        };
+        let running = row.running;
+        let waiting = row.waiting;
+        let row_for_card = row.clone();
+        let card_id = row.id.as_ref().map(|id| format!("server-menu-card-{id}"));
+        let accessibility = service_card_label(row);
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                let theme = cx.theme().clone();
+                let card = match card_id.clone() {
+                    Some(id) => service_card(id, &row_for_card, &theme, theme.popover).into_any_element(),
+                    None => {
+                        service_card("server-menu-card-local", &row_for_card, &theme, theme.popover).into_any_element()
+                    }
+                };
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_1_5))
+                    .child(card)
+                    .when(running > 0, |item| item.child(badge_indicator(SessionBadge::Running, Some(running), &theme)))
+                    .when(waiting > 0, |item| {
+                        item.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &theme))
+                    })
+            })
+            .accessibility_label(accessibility)
+            .checked(checked)
+            .on_click(move |_, window, cx| {
                 let target = target.clone();
-                let _ = service_view.update(cx, |this, cx| this.switch_server(Some(target), window, cx));
-            },
-        ));
+                let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));
+            }),
+        );
     }
     let manage_view = view.clone();
     menu.separator().item(PopupMenuItem::new(t("server-manage")).on_click(move |_, window, cx| {
@@ -1123,10 +1752,48 @@ mod tests {
     #[test]
     fn only_visible_sessions_add_a_project_gap() {
         use crate::theme::tokens::*;
-        let mut section = super::SidebarSection { header: None, sessions: None };
+        let mut section =
+            super::SidebarSection { header: None, custom_header: None, sessions: None, sessions_collapsed: false };
         assert_eq!(section.gap_after(), SIDEBAR_SESSION_GAP);
-        section.sessions = Some(super::SidebarMenu::new());
+        section.sessions =
+            Some(super::SessionRows { rows: Vec::new(), service: None, view: WeakEntity::new_invalid() });
         assert_eq!(section.gap_after(), SIDEBAR_PROJECT_GAP);
+    }
+
+    #[test]
+    fn compacting_session_shows_running_badge() {
+        let session = SessionSummary {
+            id: SessionId::new("b"),
+            project_id: None,
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut compacting = std::collections::HashSet::new();
+        compacting.insert(session.id.clone());
+        assert_eq!(super::session_badge(&session, &compacting), Some(super::SessionBadge::Running));
+        assert_eq!(super::session_badge(&session, &std::collections::HashSet::new()), None);
+        assert_eq!(super::session_hover_tip(&session, &compacting, None), t("run-compacting"));
+        assert_eq!(super::session_hover_tip(&session, &std::collections::HashSet::new(), None), t("session-untitled"));
+        let mut running = session.clone();
+        running.status = "running".into();
+        running.title = Some("Long session title".into());
+        assert_eq!(super::session_hover_tip(&running, &std::collections::HashSet::new(), None), t("run-working"));
+        assert_eq!(
+            super::session_hover_tip(
+                &running,
+                &std::collections::HashSet::new(),
+                Some(&crate::run_status::Phase::Tool("read".into()))
+            ),
+            t_args("run-tool", &[("tool", kith_i18n::FluentValue::from("read"))])
+        );
     }
 
     #[test]
@@ -1269,7 +1936,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn new_session_only_uses_an_explicitly_selected_project(cx: &mut TestAppContext) {
+    fn new_session_follows_the_current_project(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (tx, mut commands) = unbounded();
         let (_updates, rx) = unbounded();
@@ -1310,25 +1977,25 @@ mod tests {
                 view.current = Some(SessionId::new("session-a"));
                 view.new_session(cx);
                 assert!(view.current.is_none());
-                assert!(view.draft_project.is_none());
-                view.send_text("no project".into(), cx);
+                assert_eq!(view.draft_project.as_ref(), Some(&project));
+                view.send_text("with project".into(), cx);
             });
         });
         assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCmd::StartSession { project: None, mode: kith_client::WorkMode::Coding, .. })
+            Ok(UiCmd::StartSession { project: Some(started), mode: kith_client::WorkMode::Coding, .. })
+                if started == project
         ));
         cx.update(|_, cx| {
             app.update(cx, |view, cx| {
-                view.new_session_for_project(Some(project.clone()), cx);
-                assert_eq!(view.draft_project.as_ref(), Some(&project));
-                view.send_text("with project".into(), cx);
+                view.new_session(cx);
+                assert!(view.draft_project.is_none());
+                view.send_text("no project".into(), cx);
             });
         });
         let drained: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
-        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::ProjectGitStatus(id) if id == &project.id)));
-        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::StartSession { project: Some(p), .. } if p == &project)));
+        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::StartSession { project: None, .. })));
     }
 
     #[gpui::test]

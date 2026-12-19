@@ -167,7 +167,7 @@ impl AppView {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_ui()
+                .text_empty()
                 .text_color(theme.muted_foreground)
                 .child(IconName::SquareTerminal)
                 .child(t("drawer-terminal-empty"))
@@ -190,7 +190,7 @@ impl AppView {
                     );
                 } else {
                     body = body.child(
-                        div().text_ui().text_color(theme.muted_foreground).child(t("files-preview-unavailable")),
+                        div().text_empty().text_color(theme.muted_foreground).child(t("files-preview-unavailable")),
                     );
                 }
                 body.into_any_element()
@@ -385,5 +385,5 @@ fn unavailable(cx: &mut Context<AppView>) -> AnyElement {
 }
 
 fn diff_status_message(key: &str, cx: &mut Context<AppView>) -> AnyElement {
-    div().p(px(tokens::SPACE_4)).text_ui().text_color(cx.theme().muted_foreground).child(t(key)).into_any_element()
+    div().p(px(tokens::SPACE_4)).text_empty().text_color(cx.theme().muted_foreground).child(t(key)).into_any_element()
 }

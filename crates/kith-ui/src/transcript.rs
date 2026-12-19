@@ -240,7 +240,12 @@ impl Transcript {
                     if preview.is_empty() && message.has_images() {
                         preview = "[image]".into();
                     }
-                    self.entries.push(EntrySummary { id: entry.clone(), kind: kind.to_owned(), preview });
+                    self.entries.push(EntrySummary {
+                        id: entry.clone(),
+                        kind: kind.to_owned(),
+                        preview,
+                        text: message.text(),
+                    });
                 }
             }
             AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
@@ -790,7 +795,12 @@ mod tests {
             leaf_entry_id: Some(EntryId::new("e1")),
             last_event_seq: 1,
             messages: vec![Message::user_text("hi")],
-            entries: vec![EntrySummary { id: EntryId::new("e1"), kind: "user".into(), preview: "hi".into() }],
+            entries: vec![EntrySummary {
+                id: EntryId::new("e1"),
+                kind: "user".into(),
+                preview: "hi".into(),
+                text: "hi".into(),
+            }],
             usage: Default::default(),
             project_usage: Default::default(),
             pending_permissions: vec![],

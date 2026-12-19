@@ -92,6 +92,9 @@ pub struct EntrySummary {
     pub id: EntryId,
     pub kind: String,
     pub preview: String,
+    /// Full message text for restoring a forked prompt. Empty for non-message entries.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// Outcome of a manual compaction request (`POST /v1/sessions/{id}/compact`).
@@ -1952,16 +1955,22 @@ impl SessionManager {
 
     /// Fork `session_id` at `from_entry` (or its current leaf when `None`), returning the new
     /// independent session's metadata (K-139).
+    ///
+    /// `before` clones the history before `from_entry` instead of through it.
     pub async fn fork_session(
         &self,
         session_id: &SessionId,
         from_entry: Option<EntryId>,
+        before: bool,
     ) -> Result<SessionMeta, SessionError> {
         let source_id = session_id.clone();
         let new_id = Self::next_session_id()?;
         let now = now_ms();
-        let meta =
-            self.inner.store.call(move |s| s.fork_session(&source_id, from_entry.as_ref(), &new_id, now)).await?;
+        let meta = self
+            .inner
+            .store
+            .call(move |s| s.fork_session(&source_id, from_entry.as_ref(), before, &new_id, now))
+            .await?;
         self.notify_summary(SummaryChange::list(meta.id.clone()));
         Ok(meta)
     }
@@ -2626,7 +2635,11 @@ fn summarize_entry(entry: &Entry) -> EntrySummary {
     };
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(80).collect();
-    EntrySummary { id: entry.id.clone(), kind, preview }
+    let text = match &entry.kind {
+        EntryKind::Message(msg) => msg.text(),
+        _ => String::new(),
+    };
+    EntrySummary { id: entry.id.clone(), kind, preview, text }
 }
 
 fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLimits) {

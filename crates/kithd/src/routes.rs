@@ -128,6 +128,9 @@ pub struct ListCheckpointsResponse {
 pub struct ForkSessionRequest {
     #[serde(default)]
     pub from_entry: Option<EntryId>,
+    /// When true, copy history before `from_entry` instead of through it.
+    #[serde(default)]
+    pub before: bool,
 }
 
 /// Response body for `POST /v1/sessions/{id}/interrupt`.
@@ -503,6 +506,7 @@ async fn update_remote_status(
 }
 
 async fn version(started: std::time::Instant) -> Json<Value> {
+    let (os_id, os) = crate::host::host_os();
     Json(json!({
         "name": "kithd",
         "uptime_seconds": started.elapsed().as_secs(),
@@ -510,6 +514,8 @@ async fn version(started: std::time::Instant) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "protocol": kith_protocol::PROTOCOL_VERSION,
         "plugin_api": kith_plugin_api::manifest::PLUGIN_API_VERSION,
+        "os_id": os_id,
+        "os": os,
     }))
 }
 
@@ -1017,8 +1023,8 @@ async fn fork_session(
     Path(id): Path<String>,
     body: Option<Json<ForkSessionRequest>>,
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
-    let from_entry = body.and_then(|Json(req)| req.from_entry);
-    let meta = state.sessions.fork_session(&SessionId::new(id), from_entry).await?;
+    let (from_entry, before) = body.map(|Json(req)| (req.from_entry, req.before)).unwrap_or((None, false));
+    let meta = state.sessions.fork_session(&SessionId::new(id), from_entry, before).await?;
     Ok((
         StatusCode::CREATED,
         Json(CreateSessionResponse {
@@ -1239,7 +1245,7 @@ async fn service_events(
 }
 
 async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiError> {
-    let metas = state.sessions.list_sessions_with_archived(None, true, 200).await?;
+    let metas = state.sessions.list_sessions_with_archived(None, false, 200).await?;
     Ok(metas
         .into_iter()
         .map(|m| SessionSummary {
@@ -1463,5 +1469,7 @@ mod tests {
         let Json(v) = version(std::time::Instant::now()).await;
         assert!(v["uptime_seconds"].is_u64());
         assert_eq!(v["protocol"], kith_protocol::PROTOCOL_VERSION);
+        assert!(v["os_id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert!(v["os"].as_str().is_some_and(|name| !name.is_empty()));
     }
 }

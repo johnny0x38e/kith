@@ -289,7 +289,7 @@ impl AppView {
                             }
                         })),
                 );
-            rows.push(settings_row(theme, title, Some(detail.into()), controls.into_any_element()));
+            rows.push(settings_detail_row(theme, title, Some(detail.into()), controls.into_any_element()));
         }
         let header_title = h_flex().items_center().gap(px(tokens::SPACE_1)).child(t("settings-rules")).child(
             h_flex()
@@ -297,7 +297,7 @@ impl AppView {
                 .p(px(tokens::SPACE_1))
                 .text_color(theme.muted_foreground)
                 .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
-                .tooltip(|window, cx| Tooltip::new(t("settings-rule-hint")).build(window, cx)),
+                .tooltip(|window, cx| crate::tooltip::caption_tooltip(t("settings-rule-hint"), window, cx)),
         );
         settings_card_with_header(theme, kit, header_title, add, rows)
     }

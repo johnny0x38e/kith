@@ -1,11 +1,14 @@
 use super::app::AppView;
-use super::i18n::{t, t_args};
+use super::i18n::t;
 use super::live::UiCmd;
-use crate::theme::{KithTextStyle as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::collapsible::Collapsible;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(not(feature = "gpui"))]
@@ -13,18 +16,23 @@ use kith_client::FetchSse as Client;
 #[cfg(feature = "gpui")]
 use kith_client::HttpSseTransport as Client;
 use kith_client::{ClientError, EntrySummary, SessionSummary};
-use kith_i18n::FluentValue;
 use kith_protocol::checkpoint::{CheckpointFileAction, CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::ids::{CheckpointId, SessionId};
+use std::collections::HashSet;
+use std::path::Path;
 
 /// Dialog header row that keeps the title and close icon vertically centered on one baseline.
+///
+/// The dialog body already leaves 8px under the title; this padding brings the gap to
+/// [`tokens::DIALOG_TITLE_GAP`].
 pub(super) fn dialog_header(title: SharedString) -> impl IntoElement {
     h_flex()
         .w_full()
         .items_center()
         .justify_between()
         .gap(px(tokens::SPACE_2))
-        .child(div().min_w_0().truncate().child(title))
+        .pb(px(tokens::DIALOG_TITLE_GAP - tokens::SPACE_2))
+        .child(div().min_w_0().truncate().text_dialog_title().child(title))
         .child(
             Button::new("dialog-close")
                 .small()
@@ -34,6 +42,46 @@ pub(super) fn dialog_header(title: SharedString) -> impl IntoElement {
         )
 }
 
+/// Action button sized like Settings controls, for dialog footers and in-dialog actions.
+pub(super) fn dialog_action_button(button: Button) -> Button {
+    button
+        .small()
+        .h(px(tokens::DIALOG_ACTION_HEIGHT))
+        .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+        .rounded(px(tokens::CONTROL_RADIUS))
+}
+
+/// Extra space under an alert title. AlertDialog already leaves 4px; this brings the gap to
+/// [`tokens::DIALOG_TITLE_GAP`].
+pub(super) fn dialog_alert_description(text: impl Into<SharedString>) -> impl IntoElement {
+    div().pt(px(tokens::DIALOG_TITLE_GAP - tokens::SPACE_1)).child(text.into())
+}
+
+/// Alert titles use the shared overlay title style instead of the kit's 16px default.
+pub(super) fn dialog_alert_title(title: SharedString) -> impl IntoElement {
+    div().text_dialog_title().child(title)
+}
+
+/// Shared empty-state copy for dialogs and panels.
+pub(super) fn empty_placeholder(text: SharedString, color: Hsla) -> impl IntoElement {
+    div().text_empty().text_color(color).child(text)
+}
+
+/// Session name shown under a detail-dialog title, set off from the list below.
+fn dialog_session_banner(name: String, theme: &Theme, kit: KithTokens) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .px(px(tokens::SPACE_2))
+        .py(px(tokens::SPACE_1_5))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .bg(kit.layer_01)
+        .child(div().flex_none().text_caption().text_color(theme.muted_foreground).child(t("session-dialog-session")))
+        .child(div().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(name))
+}
+
 pub(super) fn session_label(session: &SessionSummary) -> String {
     session
         .title
@@ -41,6 +89,53 @@ pub(super) fn session_label(session: &SessionSummary) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_else(|| t("session-untitled").to_string(), str::to_owned)
+}
+
+/// Show a checkpoint path relative to the session directory when it sits inside that directory.
+fn display_checkpoint_path(path: &str, cwd: Option<&str>) -> String {
+    let Some(cwd) = cwd.map(str::trim).filter(|value| !value.is_empty()) else {
+        return path.to_owned();
+    };
+    Path::new(path)
+        .strip_prefix(cwd)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// History fork lists user prompts only. Tool results are stored as user entries.
+fn fork_entry_visible(entry: &EntrySummary) -> bool {
+    entry.kind == "user" && entry.preview != "[tool result]"
+}
+
+fn fork_prompt(entry: &EntrySummary) -> String {
+    if !entry.text.trim().is_empty() {
+        entry.text.clone()
+    } else if entry.preview == "[image]" {
+        String::new()
+    } else {
+        entry.preview.clone()
+    }
+}
+
+fn checkpoint_file_row(
+    id: impl Into<ElementId>,
+    path: impl Into<String>,
+    cwd: Option<String>,
+    color: Hsla,
+    prefix: Option<SharedString>,
+) -> impl IntoElement {
+    let full = path.into();
+    let label = display_checkpoint_path(&full, cwd.as_deref());
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .gap(px(tokens::SPACE_2))
+        .tooltip(move |window, cx| crate::tooltip::caption_tooltip(full.clone(), window, cx))
+        .when_some(prefix, |row, prefix| row.child(div().flex_none().text_ui_small().text_color(color).child(prefix)))
+        .child(div().min_w_0().truncate().text_ui_small().text_color(color).child(label))
 }
 
 #[derive(Clone, Debug)]
@@ -71,11 +166,13 @@ impl DetailRequest {
 
 struct DetailDialog {
     session: SessionId,
+    cwd: Option<String>,
     tx: UnboundedSender<UiCmd>,
     data: Option<SessionDetails>,
     loading: bool,
     error: Option<String>,
     status: Option<SharedString>,
+    expanded_checkpoints: HashSet<CheckpointId>,
 }
 
 impl AppView {
@@ -95,22 +192,24 @@ impl AppView {
         let content = cx.new(|cx| {
             let mut dialog = DetailDialog {
                 session: session.id.clone(),
+                cwd: session.cwd.clone(),
                 tx: self.cmd_tx.clone(),
                 data: None,
                 loading: false,
                 error: None,
                 status: None,
+                expanded_checkpoints: HashSet::new(),
             };
             dialog.request(request, cx);
             dialog
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .w(px(tokens::SESSION_DETAIL_WIDTH))
                 .rounded(px(tokens::DIALOG_RADIUS))
                 .close_button(false)
                 .title(dialog_header(title.clone()))
-                .child(div().truncate().text_ui_small().child(name.clone()))
+                .child(div().pb(px(tokens::SPACE_3)).child(dialog_session_banner(name.clone(), cx.theme(), cx.kit())))
                 .child(content.clone())
         });
     }
@@ -137,7 +236,7 @@ impl DetailDialog {
                 this.loading = false;
                 match result {
                     Ok(SessionDetails::Restore(result)) if result.applied => {
-                        this.status = Some(t_args("session-checkpoint-restored", &[("turn", result.turn.into())]));
+                        this.status = Some(t("session-checkpoint-restored"));
                         this.data = None;
                         this.request(DetailRequest::Checkpoints, cx);
                     }
@@ -154,6 +253,13 @@ impl DetailDialog {
         self.status = None;
         self.request(DetailRequest::Restore { checkpoint, dry_run }, cx);
     }
+
+    fn toggle_checkpoint(&mut self, checkpoint: CheckpointId, cx: &mut Context<Self>) {
+        if !self.expanded_checkpoints.remove(&checkpoint) {
+            self.expanded_checkpoints.insert(checkpoint);
+        }
+        cx.notify();
+    }
 }
 
 impl Render for DetailDialog {
@@ -164,68 +270,132 @@ impl Render for DetailDialog {
             .when_some(self.status.clone(), |body, text| body.child(div().text_ui_small().child(text)))
             .when_some(self.error.clone(), |body, error| body.child(div().text_color(cx.theme().danger).child(error)));
         if self.loading {
-            return body.child(t("session-details-loading"));
+            return body.child(empty_placeholder(t("session-details-loading"), cx.theme().muted_foreground));
         }
         match self.data.as_ref() {
             None => body,
-            Some(SessionDetails::Entries(entries)) => body
-                .when(entries.is_empty(), |body| body.child(t("session-entries-empty")))
-                .children(entries.iter().enumerate().map(|(idx, entry)| {
-                    let entry_id = entry.id.clone();
-                    let label = format!("{} · {}  {}", idx + 1, entry.kind, entry.preview);
-                    h_flex().gap_2().items_center().child(div().flex_1().min_w_0().truncate().child(label)).child(
-                        Button::new(("fork-entry", idx)).small().label(t("session-fork")).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                let cmd =
-                                    UiCmd::ForkSession { id: this.session.clone(), from_entry: Some(entry_id.clone()) };
-                                if this.tx.unbounded_send(cmd).is_ok() {
-                                    window.close_dialog(cx);
-                                } else {
-                                    this.error = Some(t("settings-link-closed").to_string());
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    )
-                })),
-            Some(SessionDetails::Checkpoints(checkpoints)) => body
-                .when(checkpoints.is_empty(), |body| body.child(t("session-checkpoints-empty")))
-                .children(checkpoints.iter().enumerate().map(|(idx, cp)| {
-                    let cp_id = cp.id.clone();
-                    let turn = t_args("session-checkpoint-turn", &[("turn", cp.turn.into())]);
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().child(format!("{turn}  {}", cp.prompt_preview)))
-                                .child(
-                                    div()
-                                        .text_ui_small()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(cp.files.join(", ")),
-                                ),
-                        )
-                        .child(
-                            Button::new(("rewind-checkpoint", idx))
-                                .small()
-                                .label(t("session-checkpoint-rewind"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_checkpoint_restore(cp_id.clone(), true, cx);
-                                })),
-                        )
-                })),
+            Some(SessionDetails::Entries(entries)) => {
+                let visible: Vec<_> = entries.iter().filter(|entry| fork_entry_visible(entry)).collect();
+                body.gap(px(tokens::SPACE_2))
+                    .when(visible.is_empty(), |body| {
+                        body.child(empty_placeholder(t("session-entries-empty"), cx.theme().muted_foreground))
+                    })
+                    .children(visible.into_iter().enumerate().map(|(idx, entry)| {
+                        let entry_id = entry.id.clone();
+                        let prompt = fork_prompt(entry);
+                        let preview = if entry.preview.trim().is_empty() {
+                            t("session-untitled")
+                        } else {
+                            entry.preview.clone().into()
+                        };
+                        h_flex()
+                            .w_full()
+                            .gap(px(tokens::SPACE_2))
+                            .items_center()
+                            .child(div().flex_1().min_w_0().truncate().text_ui().child(preview))
+                            .child(
+                                dialog_action_button(Button::new(("fork-entry", idx)))
+                                    .label(t("session-fork"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let cmd = UiCmd::ForkSession {
+                                            id: this.session.clone(),
+                                            from_entry: Some(entry_id.clone()),
+                                            before: true,
+                                            prompt: Some(prompt.clone()),
+                                        };
+                                        if this.tx.unbounded_send(cmd).is_ok() {
+                                            window.close_dialog(cx);
+                                        } else {
+                                            this.error = Some(t("settings-link-closed").to_string());
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                    }))
+            }
+            Some(SessionDetails::Checkpoints(checkpoints)) => {
+                let cwd = self.cwd.clone();
+                let muted = cx.theme().muted_foreground;
+                body.gap(px(tokens::SPACE_1))
+                    .when(checkpoints.is_empty(), |body| {
+                        body.child(empty_placeholder(t("session-checkpoints-empty"), cx.theme().muted_foreground))
+                    })
+                    .children(checkpoints.iter().enumerate().map(|(idx, cp)| {
+                        let toggle_id = cp.id.clone();
+                        let rewind_id = cp.id.clone();
+                        let open = self.expanded_checkpoints.contains(&cp.id);
+                        let cwd = cwd.clone();
+                        let prompt = if cp.prompt_preview.trim().is_empty() {
+                            t("session-untitled")
+                        } else {
+                            cp.prompt_preview.clone().into()
+                        };
+                        Collapsible::new()
+                            .w_full()
+                            .open(open)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(tokens::SPACE_2))
+                                    .items_center()
+                                    .child(
+                                        h_flex()
+                                            .id(("checkpoint-toggle", idx))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(tokens::SPACE_1_5))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_checkpoint(toggle_id.clone(), cx);
+                                            }))
+                                            .child(
+                                                Icon::new(if open {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                })
+                                                .flex_none()
+                                                .size(px(tokens::ICON_SIZE_SMALL))
+                                                .text_color(muted),
+                                            )
+                                            .child(div().min_w_0().truncate().text_ui().child(prompt)),
+                                    )
+                                    .child(
+                                        dialog_action_button(Button::new(("rewind-checkpoint", idx)))
+                                            .label(t("session-checkpoint-rewind"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.request_checkpoint_restore(rewind_id.clone(), true, cx);
+                                            })),
+                                    ),
+                            )
+                            .content(
+                                v_flex()
+                                    .w_full()
+                                    .gap(px(tokens::SPACE_1))
+                                    .pt(px(tokens::SPACE_1_5))
+                                    .pl(px(tokens::ICON_SIZE_SMALL + tokens::SPACE_1_5))
+                                    .children(cp.files.iter().enumerate().map(|(file_idx, path)| {
+                                        checkpoint_file_row(
+                                            ("checkpoint-file", idx * 1000 + file_idx),
+                                            path.clone(),
+                                            cwd.clone(),
+                                            muted,
+                                            None,
+                                        )
+                                    })),
+                            )
+                    }))
+            }
             Some(SessionDetails::Restore(result)) => {
                 let preview = result.clone();
                 let cp_id = preview.checkpoint_id.clone();
                 let has_conflicts = !preview.conflicts.is_empty();
-                let heading = if has_conflicts {
-                    t("session-checkpoint-conflict")
-                } else {
-                    t_args("session-checkpoint-preview", &[("turn", FluentValue::from(u64::from(preview.turn)))])
-                };
+                let cwd = self.cwd.clone();
+                let muted = cx.theme().muted_foreground;
+                let danger = cx.theme().danger;
+                let heading =
+                    if has_conflicts { t("session-checkpoint-conflict") } else { t("session-checkpoint-preview") };
                 body.child(
                     v_flex()
                         .p_3()
@@ -240,22 +410,36 @@ impl Render for DetailDialog {
                                 .text_color(if has_conflicts { cx.theme().danger } else { cx.theme().foreground })
                                 .child(heading),
                         )
-                        .children(preview.conflicts.into_iter().map(|c| {
-                            div()
-                                .text_ui_small()
-                                .text_color(cx.theme().danger)
-                                .child(format!("- {}: {}", c.path, c.detail))
+                        .children(preview.conflicts.into_iter().enumerate().map(|(idx, conflict)| {
+                            v_flex()
+                                .gap(px(tokens::SPACE_0_5))
+                                .child(checkpoint_file_row(
+                                    ("checkpoint-conflict", idx),
+                                    conflict.path,
+                                    cwd.clone(),
+                                    danger,
+                                    None,
+                                ))
+                                .child(div().text_caption().text_color(danger).child(conflict.detail))
                         }))
                         .when(!has_conflicts, |box_el| {
+                            let cwd = cwd.clone();
                             box_el
-                                .children(preview.planned.into_iter().map(|item| {
+                                .children(preview.planned.into_iter().enumerate().map(|(idx, item)| {
                                     let tag = match item.action {
                                         CheckpointFileAction::Restore => t("session-restore-file"),
                                         CheckpointFileAction::Delete => t("session-delete"),
                                     };
-                                    div().text_ui_small().child(format!("[{tag}] {}", item.path))
+                                    checkpoint_file_row(
+                                        ("checkpoint-plan", idx),
+                                        item.path,
+                                        cwd.clone(),
+                                        muted,
+                                        Some(tag),
+                                    )
                                 }))
                                 .when(!preview.uncommitted_warnings.is_empty(), |w_el| {
+                                    let cwd = cwd.clone();
                                     w_el.child(
                                         div()
                                             .text_ui_small()
@@ -263,10 +447,15 @@ impl Render for DetailDialog {
                                             .child(t("session-checkpoint-uncommitted-warning")),
                                     )
                                     .children(
-                                        preview
-                                            .uncommitted_warnings
-                                            .into_iter()
-                                            .map(|path| div().text_ui_small().child(format!("- {path}"))),
+                                        preview.uncommitted_warnings.into_iter().enumerate().map(|(idx, path)| {
+                                            checkpoint_file_row(
+                                                ("checkpoint-uncommitted", idx),
+                                                path,
+                                                cwd.clone(),
+                                                muted,
+                                                None,
+                                            )
+                                        }),
                                     )
                                 })
                         })
@@ -275,8 +464,7 @@ impl Render for DetailDialog {
                                 .gap_2()
                                 .when(!has_conflicts, |row| {
                                     row.child(
-                                        Button::new("confirm-checkpoint-rewind")
-                                            .small()
+                                        dialog_action_button(Button::new("confirm-checkpoint-rewind"))
                                             .danger()
                                             .label(t("session-checkpoint-confirm"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -285,8 +473,7 @@ impl Render for DetailDialog {
                                     )
                                 })
                                 .child(
-                                    Button::new("cancel-checkpoint-rewind")
-                                        .small()
+                                    dialog_action_button(Button::new("cancel-checkpoint-rewind"))
                                         .label(t("session-checkpoint-cancel"))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.request(DetailRequest::Checkpoints, cx)),
@@ -296,5 +483,37 @@ impl Render for DetailDialog {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_checkpoint_path;
+    use kith_client::EntrySummary;
+
+    #[test]
+    fn checkpoint_paths_inside_the_session_directory_are_shown_relative() {
+        assert_eq!(
+            display_checkpoint_path(
+                "/Users/johnny/code/personal/kith/docs/plan/TASKS.md",
+                Some("/Users/johnny/code/personal/kith")
+            ),
+            "docs/plan/TASKS.md"
+        );
+        assert_eq!(display_checkpoint_path("/tmp/other.md", Some("/Users/johnny/code/personal/kith")), "/tmp/other.md");
+        assert_eq!(display_checkpoint_path("/tmp/other.md", None), "/tmp/other.md");
+    }
+
+    #[test]
+    fn fork_list_hides_tool_and_thinking_entries() {
+        let entry = |kind: &str, preview: &str| EntrySummary {
+            id: kith_protocol::ids::EntryId::new("e1"),
+            kind: kind.into(),
+            preview: preview.into(),
+            text: preview.into(),
+        };
+        assert!(!super::fork_entry_visible(&entry("user", "[tool result]")));
+        assert!(!super::fork_entry_visible(&entry("assistant", "确认了")));
+        assert!(super::fork_entry_visible(&entry("user", "请继续")));
     }
 }

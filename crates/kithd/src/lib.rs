@@ -3,6 +3,7 @@
 pub mod auth;
 mod files;
 mod git;
+pub(crate) mod host;
 pub mod listen;
 pub mod logging;
 mod oauth;

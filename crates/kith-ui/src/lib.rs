@@ -43,6 +43,8 @@ mod model_picker;
 mod model_settings;
 #[cfg(feature = "gpui")]
 mod notifications;
+#[cfg(feature = "gpui")]
+mod os_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
 #[cfg(any(feature = "gpui", feature = "web"))]
@@ -66,6 +68,8 @@ mod sidebar;
 #[cfg(feature = "gpui")]
 mod spike;
 mod tabs;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod tooltip;
 mod transcript;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod ui_prefs;
@@ -122,6 +126,7 @@ gpui_kit::assets::icon_assets!(
     [
         ArrowLeftRight,
         ArrowUpRight,
+        Archive,
         Brain,
         Columns2,
         Diff,

@@ -44,6 +44,21 @@ impl RunStatus {
         self.phase.is_some()
     }
 
+    pub(super) fn is_compacting(&self) -> bool {
+        self.phase == Some(Phase::Compacting)
+    }
+
+    /// Show compacting immediately; the compact request can outlast the first event.
+    pub(super) fn begin_compacting(&mut self) {
+        self.set(Some(Phase::Compacting));
+    }
+
+    pub(super) fn finish_compacting(&mut self) {
+        if self.is_compacting() {
+            self.set(None);
+        }
+    }
+
     pub(super) fn tick(&mut self, delta_ms: u64) {
         if self.phase.is_some() {
             self.elapsed_ms = self.elapsed_ms.saturating_add(delta_ms);
@@ -154,6 +169,10 @@ mod tests {
         assert_eq!(status.phase, Some(Phase::Working));
         status.apply(&AgentEvent::ItemStarted { item_id: ItemId::new("c"), item: ItemStart::Compaction });
         assert_eq!(status.phase, Some(Phase::Compacting));
+        status.begin_compacting();
+        assert!(status.is_compacting());
+        status.finish_compacting();
+        assert!(!status.is_running());
         status.apply(&AgentEvent::TurnFinished { reason: StopReason::EndTurn });
         assert!(!status.is_running());
         status.tick(5000);

@@ -516,7 +516,21 @@ impl FetchSse {
         session: &SessionId,
         from_entry: Option<&EntryId>,
     ) -> Result<CreatedSession, ClientError> {
-        self.json("POST", &format!("/v1/sessions/{session}/fork"), Some(json!({ "from_entry": from_entry }))).await
+        self.fork_session_at(session, from_entry, false).await
+    }
+
+    pub async fn fork_session_at(
+        &self,
+        session: &SessionId,
+        from_entry: Option<&EntryId>,
+        before: bool,
+    ) -> Result<CreatedSession, ClientError> {
+        self.json(
+            "POST",
+            &format!("/v1/sessions/{session}/fork"),
+            Some(json!({ "from_entry": from_entry, "before": before })),
+        )
+        .await
     }
 
     pub async fn list_checkpoints(&self, session: &SessionId) -> Result<Vec<CheckpointSummary>, ClientError> {

@@ -42,6 +42,8 @@ pub const SIDEBAR_WORKSPACE_HEIGHT: f32 = SIDEBAR_ROW_HEIGHT + 4.;
 pub const SIDEBAR_WORKSPACE_GAP: f32 = 16.;
 /// Compact section header height keeps New session closer to the Projects heading.
 pub const SIDEBAR_GROUP_HEADER_HEIGHT: f32 = 24.;
+/// Kith Space and Projects section rows in the sidebar.
+pub const SIDEBAR_SECTION_ROW_HEIGHT: f32 = 36.;
 pub const SIDEBAR_WORKSPACE_MENU_WIDTH: f32 = 184.;
 /// Collapsed and empty projects use the same spacing as session rows.
 /// Only a visible session list adds the full gap before the next project.
@@ -50,6 +52,12 @@ pub const SIDEBAR_SESSIONS_GAP: f32 = 4.;
 pub const SIDEBAR_PROJECT_GAP: f32 = 16.;
 pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
+/// Current-service card in the sidebar footer and service menu.
+pub const SIDEBAR_SERVICE_CARD_HEIGHT: f32 = 60.;
+pub const SIDEBAR_SERVICE_CARD_RADIUS: f32 = CARD_RADIUS;
+pub const SIDEBAR_SERVICE_AVATAR: f32 = 40.;
+pub const SIDEBAR_SERVICE_ICON: f32 = 24.;
+pub const SIDEBAR_SERVICE_STATUS: f32 = 10.;
 
 /// Maximum width of the reply and composer before adding side padding.
 pub const CONVERSATION_CONTENT_WIDTH: f32 = 760.;
@@ -124,6 +132,8 @@ pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 760.;
 pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
 pub const DIALOG_RADIUS: f32 = RADIUS_2XL;
 pub const DIALOG_WIDTH: f32 = 480.;
+/// Space between a dialog title and the content under it.
+pub const DIALOG_TITLE_GAP: f32 = 12.;
 pub const PALETTE_WIDTH: f32 = 720.;
 pub const SESSION_DETAIL_WIDTH: f32 = 640.;
 pub const SETTINGS_MODAL_RADIUS: f32 = DIALOG_RADIUS;
@@ -137,9 +147,11 @@ pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 46.;
 pub const SETTINGS_ROW_COMPACT_HEIGHT: f32 = 46.;
 /// Standard single-line setting row height (switches, dropdowns, inputs, action footers).
 pub const SETTINGS_ROW_HEIGHT: f32 = 54.;
-/// Two-line row height (settings with a description, provider rows, project rows).
+/// Two-line row height (visible detail text, provider rows, project rows).
 pub const SETTINGS_ROW_TALL_HEIGHT: f32 = 64.;
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 30.;
+/// Dialog action buttons match settings-page controls.
+pub const DIALOG_ACTION_HEIGHT: f32 = SETTINGS_CONTROL_HEIGHT;
 pub const SETTINGS_CHOICE_HEIGHT: f32 = 28.;
 pub const SETTINGS_CHOICE_PADDING: f32 = 10.;
 pub const SETTINGS_SEGMENT_INSET: f32 = 2.;
@@ -217,6 +229,21 @@ pub trait KithTextStyle: Styled + Sized {
 
     fn text_ui_medium(self) -> Self {
         self.text_size(rems(UI_SIZE / BASE_REM)).line_height(rems(UI_LINE_HEIGHT / BASE_REM)).font_weight(W530)
+    }
+
+    /// Settings page titles and the session title.
+    fn text_title(self) -> Self {
+        self.text_ui_medium()
+    }
+
+    /// Dialog titles.
+    fn text_dialog_title(self) -> Self {
+        self.text_heading_2()
+    }
+
+    /// Empty-state and placeholder copy.
+    fn text_empty(self) -> Self {
+        self.text_ui_small()
     }
 
     fn text_ui_small(self) -> Self {
