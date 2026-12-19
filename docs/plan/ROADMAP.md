@@ -199,6 +199,10 @@ Johnny 试用 alpha 后的一批决定。任务编号和细节见 [`TASKS.md`](T
 
 平台、CPU 架构、签名方式和安装格式可以不同。增减安装包类别或必带组件前，先由 Johnny 确认并更新本节，再调整构建和发布流程。
 
+关于 Desktop 安装包的 CLI `PATH` 接入（2026-12-20 补充）：Linux（`.deb` / `.rpm`）已将 `kith` 装入 `/usr/bin/`，Windows 安装向导默认勾选「Add kith CLI to PATH」，二者装完即可在终端直接使用 `kith`；macOS 的 `.dmg` 拖拽安装无法执行安装脚本，后续在 Desktop 菜单栏或应用设置里提供「安装 `kith` 命令行工具」入口（将 `Kith.app/Contents/MacOS/kith` 软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`），发布 Homebrew Cask 时也可通过 `binary` 自动配置。
+
+关于 Server 安装脚本的交互引导（2026-12-20 补充）：`install.sh` 与 `install.ps1` 在交互终端下采用欢迎页 + 确认安装（`y/n`）流程，首次安装完成后询问是否立即注册并启动后台服务；选是则直接执行 `kith service install --enable --now`，选否则提示后续通过该命令启动（覆盖升级且旧服务正在运行时，替换后自动重启，不再重复追问）。`install.sh` 通过读取 `/dev/tty` 同时兼容 `curl ... | sh` 交互引导；在无 TTY 环境或传入 `--yes` / `--start` / `--no-start`（Windows 对应 `-Yes` / `-Start` / `-NoStart`）时走静默安装，不阻塞 CI 与自动化脚本。
+
 ### 2.9 预发布与 Beta 准入（2026-12-14）
 
 `v0.1.0-alpha.1` 保留原标签。`v0.1.0-alpha.2` 纳入 K-184 和 K-157，通过 GitHub Actions 发布两类安装包，用真实项目验证日常开发体验。2026-12-15 发布 `v0.1.0-alpha.3`（K-185–K-190）和 `v0.1.0-alpha.4`（K-191–K-196、K-198，Desktop 改为各平台原生安装包）。2026-12-16 发布 `v0.1.0-alpha.5`（K-199–K-200 及模型选择器、项目设置两级分页、侧栏与输入框细节打磨）和 `v0.1.0-alpha.6`（默认端口 `9495`、三档权限模式、编辑器语法主题、卡片键盘操作、窗口状态记忆、内置 `shell` 工具改名与界面打磨）。2026-12-18 发布 `v0.1.0-alpha.7`（`web_search`、系统代理与 TUN Fake-IP、Command Code 思考参数、长思考停止修复、Auto 分类器按回合选模型）。2026-12-19 发布 `v0.1.0-alpha.8`（Desktop 多服务与按服务侧栏、本机远程入口开关与设备撤销、归档管理、后台压缩、设置说明收进 tooltip、侧栏折叠、文件检查点与历史分叉弹窗）。K-157 从暂缓提前到本轮，K-106 仍负责签名、公证与自动更新。
@@ -273,6 +277,47 @@ CLI 分开管理用户服务、远程设备、Web 口令和 ChatGPT 登录。服
 ### 2.19 Desktop 同时连接多台服务（2026-12-19，Johnny 确认）
 
 Desktop 直接一对多连接多台 `kithd`，数据留在各自服务。Web 维持一个页面连一台 `kithd`。界面偏好归当前设备。设计与任务见 [multi-service.md](multi-service.md)。→ K-227–K-235
+
+### 2.20 设置侧栏与远程访问管理边界（2026-12-20，Johnny 决定）
+
+#### kithd 认证权限边界
+
+- **问题**：`crates/kithd/src/auth.rs` 与 `routes.rs` 中，`GET`/`POST /v1/auth/devices`、`DELETE /v1/auth/devices/{id}` 和 `PUT`/`DELETE /v1/auth/password` 只检查请求是否已通过鉴权，`kith_dev_` 设备令牌也能调用。泄露的远程设备令牌因此可以签发新的长期令牌（绕过 K-233 的撤销），也可以修改或清除 owner 口令，从而长期接管这台 `kithd`。
+- **决定**：`/v1/auth/devices*`（`GET`/`POST`/`DELETE`）和 `/v1/auth/password`（`PUT`/`DELETE`）全部只接受本机 daemon token。
+- 严格按凭据类型判断，不能只凭请求来自 loopback IP 或 UDS 放行，避免 `127.0.0.1` 上的反向代理绕过限制。
+- 这些设备与口令管理端点完全拒绝 `kith_dev_` 设备令牌，也不接受由设备令牌换取的浏览器会话。
+- 以后如果 Web 需要管理 owner 口令，单独通过 owner 口令登录的会话 Cookie 处理，不放给 `kith_dev_`。
+
+#### 设置侧栏的命名与分组
+
+设置侧栏按「客户端本地」和「当前 `kithd`」分成上下两段。
+
+- **改名**：
+    - 「服务器连接」（Server connection）改为「服务列表」（Services），仅桌面端。
+    - 「远程设备」（Remote devices）改为「远程访问」（Remote access）。
+    - 「工具和扩展」改为「工具与扩展」（Tools & extensions）。
+- **`busy_mode` 移到客户端本地**：从 `kithd` 的 `OwnerConfig` 移到客户端本地的 `ui_prefs`。`kithd` 从不读取 `owner_config.busy_mode`，每次发消息都由客户端在请求里带上 `busy_mode`；`kith` CLI 也不使用它。移走后，「通用」和整个「应用」组都只保存客户端本地偏好。
+- **分组**：
+    - **应用**（App）：客户端本地，切换服务不变。
+        - 通用（General）
+        - 外观（Appearance）
+        - 内容预览（Content preview）
+        - 服务列表（Services，仅桌面端）：客户端本地保存的连接清单，不管当前选中哪台 `kithd`，看到的都是同一份。
+    - 分隔线，带一行轻量标签显示当前选中的服务。本机服务复用现有按平台区分的 `server-this-*` 文案（「这台 Mac」「这台 PC」「这台电脑」「这台设备」），例如「当前服务：这台 Mac」；远程服务显示「当前服务：<服务名>」。界面文案不写「本机」。
+    - 分隔线以下都随当前 `kithd` 切换，连接本机服务或远程服务都可以管理，只有「远程访问」例外：
+        - **模型与用量**（Models & usage）：模型（Models）、用量（Usage）
+        - **项目管理**（Project management）：项目（Projects）、归档（Archive）
+        - **工具与扩展**（Tools & extensions）：记忆（Memory）、内置工具（Built-in tools）、MCP 服务器（MCP servers）、技能（Skills）、插件（Plugins）
+        - **安全与访问**（Security & access）：权限（Permissions）、远程访问（Remote access）
+    - 底部分隔线：
+        - 关于（About）：只读，显示本机客户端版本，以及当前 `kithd` 的版本和连接状态。
+
+#### 连接远程 `kithd` 时的「远程访问」页
+
+- 「远程访问」只在当前连接的是本机 `kithd` 时可以管理，包括远程监听开关、owner 口令和设备令牌的签发与吊销。
+- 当前连接的是远程 `kithd` 时，不显示本机的远程监听开关，也不显示远端的设备列表、签发或吊销。
+- 整页只显示一张提示卡：当前连接的是远程服务「<服务名>」，远程访问和设备令牌只能在该目标机器上通过桌面端或 `kith` CLI 管理。卡片附一个一键切回本机服务的按钮，同样复用 `server-this-*` 文案，例如「切回这台 Mac」。
+- 界面上的这个限制与上面的 `kithd` 认证权限边界一致。
 
 ## 3. 里程碑
 

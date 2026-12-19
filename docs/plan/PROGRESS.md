@@ -3,20 +3,29 @@
 > 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
 > 接手先读下面的「当前状态」（不超过 10 行的现状，不放已完成任务清单），再看 [`TASKS.md`](TASKS.md)。本文只留最近两天的日志，更早的按日期段原文移到 `archive/`：[2026-12-17](archive/PROGRESS-2026-12-17.md)、[2026-12-16](archive/PROGRESS-2026-12-16.md)、[2026-12-09 至 2026-12-15](archive/PROGRESS-2026-12-09_15.md)、[2026-12-06 至 2026-12-08](archive/PROGRESS-2026-12-06_08.md)。日志里的章节引用是写日志时的编号，之后 ROADMAP 和 architecture 做过重排，不再逐条回改。时间用 Asia/Singapore（UTC+8）。
 
-## 当前状态（2026-12-19）
+## 当前状态（2026-12-20）
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-232、K-233、K-235 已验证通过。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-216–K-222、K-224–K-226 共 10 项已验证通过并归档，当前没有 `doing` 任务。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 用 `v0.1.0-alpha.8` 的安装包做 Windows 验收（K-224、K-216–K-222），再做 K-212。K-213 与 K-179 排期未定。
+1. 先做 MCP 和技能的管理，随后按 K-236 → K-237 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排期未定。
 
 **阻塞**：没有。
 
 ---
+
+## 2026-12-20
+
+### 验收归档与后续任务
+
+- Johnny 确认 K-216–K-222、K-224–K-226 共 10 项没有问题，均改为 `done` 并原文移入 [归档](archive/TASKS-done.md)。实现提交：K-216–K-220 在 `dd82e41`，K-221、K-222、K-224、K-225 在 `deb6dd0`，K-226 在 `5336448`。
+- [ROADMAP §2.20](ROADMAP.md#220-设置侧栏与远程访问管理边界2026-12-20johnny-决定) 记录 `kithd` 认证权限边界、设置侧栏命名与分组，以及连接远程 `kithd` 时的「远程访问」页；[§2.8](ROADMAP.md#28-安装包) 补充 macOS 安装 `kith` 命令行工具和 Server 安装脚本的交互引导。[multi-service.md](multi-service.md) 改为设备授权和 owner 口令只能在该 `kithd` 所在机器上管理。
+- 新增 K-236 `kithd` 认证权限收口、K-237 设置侧栏重构与 `busy_mode` 迁回本地、K-238 macOS CLI 接入与 Server 交互式安装，以及 K-239 Windows 扩展路径导致 `cmd.exe` 切换工作目录（实测 Windows Server 2022 时发现）。统计：共 247 个，done 191，doing 0，todo 34。
+- `TASKS.md` 改为按执行顺序从上到下排列（近期执行队列 10 项 → 后续/排期未定 24 项 → 暂缓 → 已取消）。
 
 ## 2026-12-19
 
