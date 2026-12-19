@@ -11,8 +11,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+## [v0.1.0-alpha.8] - 2026-12-19
+
 ### English
 
+- Download Desktop for the full app (`.dmg` on macOS, `-setup.exe` on Windows, `.deb` / `.rpm` on Linux) or Server for headless use. Both include `kithd`, `kith`, and the compiled Web client. These builds lack publisher signatures and macOS notarization. Pre-release data is not migrated; point `KITH_DATA_HOME` at a fresh application data directory for this release.
 - Settings → Project management → Archive lists archived sessions, with a project filter, archive time, unarchive, and delete. The sidebar and session summary stream no longer show archived sessions after a restart.
 - Hovering a sidebar session shows the current activity when the session is busy, or the full title when it is idle.
 - Compacting a session from the sidebar menu shows a spinner in front of that session's title, even when another session is open. Compact runs in the background, so other sessions can still be opened while it finishes. Compacting the open session also shows Compacting context above the composer, then reports the token counts, an empty history, or the error under the conversation.
@@ -95,6 +98,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Desktop 提供各平台原生安装包（macOS `.dmg`、Windows `-setup.exe`、Linux `.deb` / `.rpm`），Server 提供适合无图形环境的压缩包。两者都带 `kithd`、`kith` 和预编译的 Web 客户端。内测包没有发行者签名或 macOS 公证。预发布版不迁移旧数据，请把 `KITH_DATA_HOME` 指向新的应用数据目录。
 - 「设置 → 项目管理 → 归档」列出已归档会话，可按项目过滤，并显示归档时间、取消归档和删除。重启后侧栏和会话汇总流不再显示已归档会话。
 - 悬停侧栏会话时，会话忙碌则显示当前活动，空闲则显示完整标题。
 - 从侧栏压缩会话时，该会话标题前显示转圈，即使当前打开的是另一个会话。压缩在后台进行，期间仍可打开其他会话。压缩当前会话时，输入框上方也显示「正在压缩上下文」；结束后在对话下方写出压缩前后的 token 数，或没有可压缩历史、失败的说明。
