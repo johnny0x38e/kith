@@ -1,20 +1,37 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
-use super::live::{self, kith_home};
-use super::settings::{action_button, choice, settings_card, settings_row, settings_segmented_control};
+use super::live::{self, UiCmd, kith_home};
+use super::settings::{action_button, settings_card, settings_row};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Profile {
-    remote: bool,
+/// One saved remote service. The token is kept apart, in `credentials/remote/services/<id>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ServiceProfile {
+    id: String,
+    #[serde(default)]
+    name: String,
+    url: String,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct ServiceList {
+    #[serde(default)]
+    services: Vec<ServiceProfile>,
+}
+
+/// Single-server profile written by earlier Desktop versions (`state/desktop/server.json`).
+#[derive(serde::Deserialize)]
+struct LegacyProfile {
     url: String,
 }
 
@@ -24,7 +41,36 @@ struct DeviceCredential {
     token: String,
 }
 
-fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+/// A saved remote service with its token, as shown in settings and the sidebar menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SavedService {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    token: String,
+}
+
+impl SavedService {
+    pub fn label(&self) -> String {
+        if self.name.trim().is_empty() { self.url.clone() } else { self.name.clone() }
+    }
+
+    pub(super) fn server(&self) -> Server {
+        Server {
+            id: Some(self.id.clone()),
+            name: self.name.clone(),
+            remote: true,
+            url: self.url.clone(),
+            token: self.token.clone(),
+        }
+    }
+
+    fn usable(&self) -> bool {
+        HttpSseTransport::server_origin(&self.url).is_some() && !self.token.trim().is_empty()
+    }
+}
+
+fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -34,43 +80,148 @@ fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> std::io:
     Ok(())
 }
 
+fn credential_path(home: &Path, id: &str) -> PathBuf {
+    home.join(kith_paths::REMOTE_SERVICES).join(format!("{id}.json"))
+}
+
+/// Read the saved service list, moving a single remote profile from earlier versions into it once.
+pub(super) fn load_services(home: &Path) -> Vec<SavedService> {
+    let list_path = kith_paths::data(home).join(kith_paths::SERVERS);
+    let profiles = match std::fs::read(&list_path) {
+        Ok(bytes) => serde_json::from_slice::<ServiceList>(&bytes).map(|list| list.services).unwrap_or_default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => import_legacy(home).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    profiles
+        .into_iter()
+        .filter(|profile| !profile.id.is_empty() && profile.id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(|profile| {
+            let token = std::fs::read(credential_path(home, &profile.id))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<DeviceCredential>(&bytes).ok())
+                .filter(|credential| credential.url == profile.url)
+                .map(|credential| credential.token)
+                .unwrap_or_default();
+            SavedService { id: profile.id, name: profile.name, url: profile.url, token }
+        })
+        .collect()
+}
+
+fn save_services(home: &Path, services: &[SavedService]) -> std::io::Result<()> {
+    let list = ServiceList {
+        services: services
+            .iter()
+            .map(|s| ServiceProfile { id: s.id.clone(), name: s.name.clone(), url: s.url.clone() })
+            .collect(),
+    };
+    write_json(&kith_paths::data(home).join(kith_paths::SERVERS), &list)
+}
+
+fn save_credential(home: &Path, service: &SavedService) -> std::io::Result<()> {
+    let path = credential_path(home, &service.id);
+    kith_paths::ensure_credentials(home, &path)?;
+    write_json(&path, &DeviceCredential { url: service.url.clone(), token: service.token.clone() })
+}
+
+fn new_id(existing: &[SavedService]) -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut n = 0u128;
+    loop {
+        let id = format!("s{:x}{:x}", nanos, n);
+        if !existing.iter().any(|s| s.id == id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// Import the earlier single remote profile and its token. The old files stay untouched.
+fn import_legacy(home: &Path) -> std::io::Result<Vec<ServiceProfile>> {
+    let legacy: Option<LegacyProfile> = std::fs::read(kith_paths::data(home).join(kith_paths::SERVER))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let mut profiles = Vec::new();
+    if let Some(legacy) = legacy
+        && let Some(url) = HttpSseTransport::server_origin(&legacy.url)
+    {
+        let token = std::fs::read(home.join(kith_paths::REMOTE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<DeviceCredential>(&bytes).ok())
+            .filter(|credential| credential.url == legacy.url)
+            .map(|credential| credential.token)
+            .unwrap_or_default();
+        if !url.is_empty() && !token.trim().is_empty() {
+            let service = SavedService { id: "legacy".into(), name: String::new(), url, token };
+            save_credential(home, &service)?;
+            profiles.push(ServiceProfile { id: service.id, name: service.name, url: service.url });
+        }
+    }
+    save_services(
+        home,
+        &profiles
+            .iter()
+            .map(|p| SavedService { id: p.id.clone(), name: p.name.clone(), url: p.url.clone(), token: String::new() })
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(profiles)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HttpSseTransport, Server};
+    use super::{SavedService, Server, load_services, save_credential, save_services};
+    use kith_client::HttpSseTransport;
+
+    fn service(id: &str, url: &str, token: &str) -> SavedService {
+        SavedService { id: id.into(), name: String::new(), url: url.into(), token: token.into() }
+    }
 
     #[test]
-    fn server_profile_is_private_and_bound_to_one_origin() {
+    fn services_keep_separate_credentials_bound_to_their_origin() {
         let home = tempfile::tempdir().unwrap();
-        let remote = Server { remote: true, url: "http://127.0.0.1:17433".into(), token: "device".into() };
-        remote.save(home.path()).unwrap();
-        let state = kith_paths::data(home.path()).join(kith_paths::SERVER);
-        let text = std::fs::read_to_string(&state).unwrap();
-        assert!(!text.contains("device") && !text.contains("token"));
-        assert!(remote == Server::read_profile(home.path()));
-        let local = Server { remote: false, ..remote.clone() };
-        local.save(home.path()).unwrap();
-        assert!(Server::read_profile(home.path()).remote_profile() == Some(remote));
-        std::fs::write(&state, text.replace("17433", "17434")).unwrap();
-        assert!(Server::read_profile(home.path()).token.is_empty());
+        let a = service("sa", "http://127.0.0.1:17433", "token-a");
+        let b = service("sb", "https://kith.example.com:9495", "token-b");
+        save_credential(home.path(), &a).unwrap();
+        save_credential(home.path(), &b).unwrap();
+        save_services(home.path(), &[a.clone(), b.clone()]).unwrap();
+        let list = kith_paths::data(home.path()).join(kith_paths::SERVERS);
+        let text = std::fs::read_to_string(&list).unwrap();
+        assert!(!text.contains("token"));
+        let loaded = load_services(home.path());
+        assert_eq!(loaded, vec![a.clone(), b.clone()]);
+        assert_eq!(loaded[0].server().token, "token-a");
+        // A credential saved for another address is not reused.
+        std::fs::write(&list, text.replace("17433", "17434")).unwrap();
+        assert!(load_services(home.path())[0].token.is_empty());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(home.path().join(kith_paths::REMOTE)).unwrap().permissions().mode() & 0o077,
-                0
-            );
+            let path = home.path().join(kith_paths::REMOTE_SERVICES).join("sa.json");
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
         for invalid in ["https://u:pass@host", "https://host/a", "file:///tmp", "https://host?token=t"] {
             assert!(HttpSseTransport::server_origin(invalid).is_none());
         }
-        for valid in
-            [&remote.url[..], "https://kith.example.com:9495", "http://[::1]:17433", "http://192.168.1.4:19495"]
-        {
+        for valid in [&a.url[..], "https://kith.example.com:9495", "http://[::1]:17433", "http://192.168.1.4:19495"] {
             assert_eq!(HttpSseTransport::server_origin(valid).as_deref(), Some(valid));
         }
         assert!(HttpSseTransport::insecure_server("http://192.168.1.4:19495"));
         assert!(!HttpSseTransport::insecure_server("http://127.0.0.1:19495"));
         assert!(!HttpSseTransport::insecure_server("https://192.168.1.4:19495"));
+    }
+
+    #[test]
+    fn legacy_single_remote_profile_is_imported_once_and_startup_stays_local() {
+        let home = tempfile::tempdir().unwrap();
+        let state = kith_paths::data(home.path()).join(kith_paths::SERVER);
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, r#"{"remote":true,"url":"http://127.0.0.1:17433"}"#).unwrap();
+        let credential = home.path().join(kith_paths::REMOTE);
+        std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
+        std::fs::write(&credential, r#"{"url":"http://127.0.0.1:17433","token":"device"}"#).unwrap();
+        let loaded = load_services(home.path());
+        assert_eq!(loaded, vec![service("legacy", "http://127.0.0.1:17433", "device")]);
+        assert_eq!(load_services(home.path()), loaded);
+        assert!(!Server::default().remote);
     }
 }
 static START_LOCAL: OnceLock<fn()> = OnceLock::new();
@@ -82,19 +233,19 @@ pub fn configure_desktop(start_local: fn()) {
     }
 }
 
+/// The service the Desktop is connected to. `id` is `None` for the local `kithd`.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Server {
+    pub id: Option<String>,
+    pub name: String,
     pub remote: bool,
     pub url: String,
     token: String,
 }
 
 impl Server {
+    /// Startup connects the local `kithd`, unless `KITH_URL` (or `KITH_TOKEN`) points elsewhere.
     pub fn startup() -> Self {
-        Self::load()
-    }
-
-    fn load() -> Self {
         if let Ok(raw) = std::env::var("KITH_URL")
             && !raw.trim().is_empty()
         {
@@ -103,44 +254,10 @@ impl Server {
                 remote: url != Endpoint::default().base_url || std::env::var_os("KITH_TOKEN").is_some(),
                 url,
                 token: std::env::var("KITH_TOKEN").unwrap_or_default(),
+                ..Self::default()
             };
         }
-        Self::read_profile(&kith_home())
-    }
-
-    fn read_profile(home: &std::path::Path) -> Self {
-        let state = kith_paths::data(home).join(kith_paths::SERVER);
-        let profile: Profile = match std::fs::read(state) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::default(),
-            data => match data.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-                Some(profile) => profile,
-                None => return Self { remote: true, ..Self::default() },
-            },
-        };
-        let token = std::fs::read(home.join(kith_paths::REMOTE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<DeviceCredential>(&bytes).ok())
-            .filter(|credential| credential.url == profile.url)
-            .map(|credential| credential.token)
-            .unwrap_or_default();
-        Self { remote: profile.remote, url: profile.url, token }
-    }
-
-    fn save(&self, home: &std::path::Path) -> std::io::Result<()> {
-        if self.remote {
-            let path = home.join(kith_paths::REMOTE);
-            kith_paths::ensure_credentials(home, &path)?;
-            write_json(&path, &DeviceCredential { url: self.url.clone(), token: self.token.clone() })?;
-        }
-        let state = kith_paths::data(home).join(kith_paths::SERVER);
-        write_json(&state, &Profile { remote: self.remote, url: self.url.clone() })
-    }
-
-    /// The saved remote server, when the profile has both an address and a token.
-    pub(super) fn remote_profile(&self) -> Option<Server> {
-        let url = HttpSseTransport::server_origin(&self.url)?;
-        let token = self.token.trim();
-        (!url.is_empty() && !token.is_empty()).then(|| Server { remote: true, url, token: token.to_owned() })
+        Self::default()
     }
 
     pub fn client(&self) -> Result<HttpSseTransport, String> {
@@ -178,8 +295,17 @@ impl Server {
     }
 }
 
+/// Last known result of connecting to or testing one service, kept in memory per service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ServiceStatus {
+    Connected,
+    Failed(String),
+}
+
 pub(super) struct ConnectionForm {
-    remote: bool,
+    /// Service being edited; `None` adds a new one.
+    editing: Option<String>,
+    name: Entity<InputState>,
     url: Entity<InputState>,
     token: Entity<InputState>,
     message: String,
@@ -187,158 +313,414 @@ pub(super) struct ConnectionForm {
 }
 
 impl ConnectionForm {
-    pub fn new(server: &Server, window: &mut Window, cx: &mut Context<AppView>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
         Self {
-            remote: server.remote,
-            url: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("https://kith.example.com:9495")
-                    .default_value(server.url.clone())
-            }),
+            editing: None,
+            name: cx.new(|cx| InputState::new(window, cx)),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("https://kith.example.com:9495")),
             token: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("kith_dev_…")),
             message: String::new(),
             pending: None,
         }
     }
 
-    fn candidate(&self, active: &Server, cx: &App) -> Server {
-        if !self.remote {
-            return Server { remote: false, ..active.clone() };
-        }
+    fn candidate(&self, services: &[SavedService], cx: &App) -> SavedService {
         let url = HttpSseTransport::server_origin(&self.url.read(cx).value()).unwrap_or_default();
         let mut token = self.token.read(cx).value().trim().to_owned();
-        if token.is_empty() && url == active.url {
-            token.clone_from(&active.token);
+        let existing = self.editing.as_ref().and_then(|id| services.iter().find(|s| &s.id == id));
+        if token.is_empty()
+            && let Some(existing) = existing
+            && url == existing.url
+        {
+            token.clone_from(&existing.token);
         }
-        Server { remote: true, url, token }
+        SavedService {
+            id: self.editing.clone().unwrap_or_default(),
+            name: self.name.read(cx).value().trim().to_owned(),
+            url,
+            token,
+        }
     }
 }
 
+fn run_test(
+    target: Server,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+    done: impl FnOnce(&mut AppView, Result<(), String>, &mut Window, &mut Context<AppView>) + 'static,
+) -> Task<()> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let probe = target.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(probe.test());
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let result = rx.await.unwrap_or_else(|_| Err(t("settings-link-closed").to_string()));
+        let _ = this.update_in(cx, |view, window, cx| done(view, result, window, cx));
+    })
+}
+
 impl AppView {
-    /// Switch between the local daemon and the saved remote server from the sidebar status menu.
-    pub(super) fn switch_server(&mut self, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let candidate = if remote {
-            match self.server.remote_profile() {
-                Some(server) => server,
+    /// Switch the shown service if `id` is not already shown.
+    pub(super) fn focus_service(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = live::service_key(&self.server);
+        let target = id.clone().unwrap_or_default();
+        if target != shown {
+            self.switch_server(id, window, cx);
+        }
+    }
+
+    /// Connect to the local `kithd` (`None`) or a saved remote service.
+    pub(super) fn switch_server(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let candidate = match &id {
+            Some(id) => match self.services.iter().find(|s| &s.id == id && s.usable()) {
+                Some(service) => service.server(),
                 None => {
                     self.open_settings_at(SettingsTab::Connection, None, window, cx);
                     return;
                 }
-            }
-        } else {
-            Server { remote: false, ..self.server.clone() }
+            },
+            None => Server::default(),
         };
-        if let Err(error) = candidate.save(&kith_home()) {
-            self.link = error.to_string();
+        if candidate.id == self.server.id && candidate.remote == self.server.remote {
+            return;
+        }
+        self.show_service(candidate, None, window, cx);
+    }
+
+    /// Show `candidate`, restoring its saved session, tabs, and draft (K-234).
+    /// `open` selects a session after the switch; `None` restores the last one.
+    pub(super) fn show_service(
+        &mut self,
+        candidate: Server,
+        open: Option<kith_protocol::ids::SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = live::service_key(&self.server);
+        let next = live::service_key(&candidate);
+        if previous != next {
+            self.service_views.insert(previous, self.capture_service_view(cx));
+        }
+        self.server = candidate.clone();
+        let mut restored = self.service_views.get(&next).cloned().unwrap_or_default();
+        if let Some(id) = open {
+            restored.current = Some(id);
+        }
+        let resume = self.restore_service_view(restored, window, cx);
+        let draft_project =
+            resume.is_none().then(|| self.draft_project.as_ref().map(|project| project.id.clone())).flatten();
+        if let Some(pool) = &self.pool {
+            pool.control(live::PoolCmd::Activate {
+                key: next,
+                server: candidate,
+                epoch: self.epoch,
+                resume: resume.clone(),
+                draft_project,
+            });
+        } else if let Some(id) = resume {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::Open { id, epoch: self.epoch });
+        } else {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
+            if let Some(project) = draft_project {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ProjectGitStatus(project));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Open a session that may belong to another saved service.
+    pub(super) fn open_session_on_service(
+        &mut self,
+        service: Option<String>,
+        id: kith_protocol::ids::SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = live::service_key(&self.server);
+        let target = service.clone().unwrap_or_default();
+        if target == shown {
+            self.open_session(id, cx);
+            return;
+        }
+        let candidate = match service {
+            Some(id) => match self.services.iter().find(|service| service.id == id && service.usable()) {
+                Some(service) => service.server(),
+                None => {
+                    self.open_settings_at(SettingsTab::Connection, None, window, cx);
+                    return;
+                }
+            },
+            None => Server::default(),
+        };
+        self.show_service(candidate, Some(id), window, cx);
+    }
+
+    fn edit_service(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let service = id.as_ref().and_then(|id| self.services.iter().find(|s| &s.id == id)).cloned();
+        let Some(page) = self.settings.as_mut() else { return };
+        let form = &mut page.connection;
+        form.editing = service.as_ref().map(|s| s.id.clone());
+        let (name, url) = service.map(|s| (s.name, s.url)).unwrap_or_default();
+        form.name.update(cx, |input, cx| input.set_value(name, window, cx));
+        form.url.update(cx, |input, cx| input.set_value(url, window, cx));
+        form.token.update(cx, |input, cx| input.set_value("", window, cx));
+        form.message.clear();
+        form.pending = None;
+        cx.notify();
+    }
+
+    fn remove_service(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut services = self.services.clone();
+        services.retain(|s| s.id != id);
+        if let Err(error) = save_services(&kith_home(), &services) {
+            if let Some(page) = self.settings.as_mut() {
+                page.connection.message = error.to_string();
+            }
             cx.notify();
             return;
         }
-        *self = Self::init_view(live::spawn_server(candidate.clone()), false, window, cx);
-        self.server = candidate;
+        let _ = std::fs::remove_file(credential_path(&kith_home(), &id));
+        self.services = services;
+        self.service_status.remove(&id);
+        self.service_views.remove(&id);
+        if let Some(pool) = &self.pool {
+            pool.control(live::PoolCmd::Disconnect(id.clone()));
+        }
+        if self.server.id.as_deref() == Some(id.as_str()) {
+            self.switch_server(None, window, cx);
+        } else if self.settings.as_ref().is_some_and(|page| page.connection.editing.as_deref() == Some(id.as_str())) {
+            self.edit_service(None, window, cx);
+        }
+        cx.notify();
     }
 
     fn check_server(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.as_mut() else { return };
         let form = &mut page.connection;
-        let candidate = form.candidate(&self.server, cx);
-        let target = candidate.clone();
-        let (tx, rx) = futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(target.test());
-        });
+        let candidate = form.candidate(&self.services, cx);
+        if candidate.url.is_empty() {
+            form.message = t("server-invalid").to_string();
+            cx.notify();
+            return;
+        }
+        if candidate.token.trim().is_empty() {
+            form.message = t("server-missing-token").to_string();
+            cx.notify();
+            return;
+        }
+        let target = candidate.server();
         form.message = t("link-connecting").to_string();
-        form.pending = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = rx.await.unwrap_or_else(|_| Err(t("settings-link-closed").to_string()));
-            let _ = this.update_in(cx, |view, window, cx| {
-                let Some(page) = view.settings.as_mut() else { return };
-                let form = &mut page.connection;
+        let probe = candidate.clone();
+        let task = run_test(target, window, cx, move |view, result, window, cx| {
+            let Some(page) = view.settings.as_mut() else { return };
+            if page.connection.candidate(&view.services, cx) != probe {
+                page.connection.message.clear();
                 cx.notify();
-                if form.candidate(&view.server, cx) != candidate {
-                    form.message.clear();
+                return;
+            }
+            let key = if probe.id.is_empty() { None } else { Some(probe.id.clone()) };
+            if let Err(err) = &result {
+                if let Some(key) = key {
+                    view.service_status.insert(key, ServiceStatus::Failed(err.clone()));
+                }
+                if let Some(page) = view.settings.as_mut() {
+                    page.connection.message = err.clone();
+                }
+                cx.notify();
+                return;
+            }
+            if let Some(key) = key {
+                view.service_status.insert(key, ServiceStatus::Connected);
+            }
+            if !save {
+                if let Some(page) = view.settings.as_mut() {
+                    page.connection.message = t("settings-provider-connected").to_string();
+                }
+                cx.notify();
+                return;
+            }
+            let mut saved = probe.clone();
+            let mut services = view.services.clone();
+            if saved.id.is_empty() {
+                if let Some(existing) = services.iter().find(|s| s.url == saved.url) {
+                    saved.id = existing.id.clone();
+                } else {
+                    saved.id = new_id(&services);
+                }
+            }
+            match save_credential(&kith_home(), &saved) {
+                Ok(()) => match services.iter_mut().find(|s| s.id == saved.id) {
+                    Some(slot) => *slot = saved.clone(),
+                    None => services.push(saved.clone()),
+                },
+                Err(err) => {
+                    if let Some(page) = view.settings.as_mut() {
+                        page.connection.message = err.to_string();
+                    }
+                    cx.notify();
                     return;
                 }
-                if let Err(err) = result {
-                    form.message = err;
-                    return;
+            }
+            if let Err(err) = save_services(&kith_home(), &services) {
+                if let Some(page) = view.settings.as_mut() {
+                    page.connection.message = err.to_string();
                 }
-                if !save {
-                    form.message = t("settings-provider-connected").to_string();
-                    return;
-                }
-                if let Err(err) = candidate.save(&kith_home()) {
-                    form.message = err.to_string();
-                    return;
-                }
-                *view = Self::init_view(live::spawn_server(candidate.clone()), false, window, cx);
-                view.server = candidate;
-            });
-        }));
+                cx.notify();
+                return;
+            }
+            view.services = services;
+            view.service_status.insert(saved.id.clone(), ServiceStatus::Connected);
+            let active = view.server.id.as_deref() == Some(saved.id.as_str());
+            if let Some(pool) = &view.pool {
+                pool.control(live::PoolCmd::Connect(saved.id.clone(), saved.server()));
+            }
+            if active {
+                view.server = saved.server();
+            }
+            view.edit_service(None, window, cx);
+            if let Some(page) = view.settings.as_mut() {
+                page.connection.message = t("settings-provider-connected").to_string();
+            }
+            cx.notify();
+        });
+        if let Some(page) = self.settings.as_mut() {
+            page.connection.pending = Some(task);
+        }
         cx.notify();
+    }
+
+    fn test_service(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match &id {
+            Some(id) => match self.services.iter().find(|s| &s.id == id) {
+                Some(service) => service.server(),
+                None => return,
+            },
+            None => Server::default(),
+        };
+        let key = id.clone().unwrap_or_default();
+        run_test(target, window, cx, move |view, result, _, cx| {
+            let status = match result {
+                Ok(()) => ServiceStatus::Connected,
+                Err(error) => ServiceStatus::Failed(error),
+            };
+            view.service_status.insert(key, status);
+            cx.notify();
+        })
+        .detach();
     }
 
     pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let current = if self.server.remote { self.server.url.clone() } else { Endpoint::default().base_url };
-        let remote = form.remote;
-        let modes = vec![
-            choice(
-                t("server-local"),
-                !remote,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(page) = this.settings.as_mut() {
-                        page.connection.remote = false;
-                        page.connection.message.clear();
-                        page.connection.pending = None;
-                    }
-                    cx.notify();
-                }),
-            ),
-            choice(
-                t("server-remote"),
-                remote,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(page) = this.settings.as_mut() {
-                        page.connection.remote = true;
-                        page.connection.message.clear();
-                        page.connection.pending = None;
-                    }
-                    cx.notify();
-                }),
-            ),
-        ];
-        let mut rows = vec![settings_row(
+        let status_text = |key: &str| match self.service_status.get(key) {
+            Some(ServiceStatus::Connected) => t("settings-provider-connected").to_string(),
+            Some(ServiceStatus::Failed(error)) => error.clone(),
+            None => String::new(),
+        };
+        let current_id = self.server.id.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let local_current = !self.server.remote;
+        rows.push(settings_row(
             &theme,
-            t("settings-tab-server"),
-            Some(SharedString::from(current)),
-            settings_segmented_control("server-mode", &kit, modes),
-        )];
-        if remote {
+            t("server-local"),
+            Some(SharedString::from(status_text("")))
+                .filter(|s| !s.is_empty())
+                .or(Some(Endpoint::default().base_url.into())),
+            h_flex()
+                .gap(px(tokens::SPACE_2))
+                .child(
+                    action_button(Button::new("service-test-local"))
+                        .label(t("settings-provider-test"))
+                        .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
+                )
+                .child(
+                    action_button(Button::new("service-connect-local"))
+                        .label(if local_current { t("server-current") } else { t("server-connect") })
+                        .disabled(local_current)
+                        .on_click(cx.listener(|this, _, window, cx| this.switch_server(None, window, cx))),
+                )
+                .into_any_element(),
+        ));
+        for service in &self.services {
+            let id = service.id.clone();
+            let current = current_id.as_deref() == Some(id.as_str());
+            let status = status_text(&id);
+            let description =
+                if status.is_empty() { service.url.clone() } else { format!("{} · {status}", service.url) };
+            let (connect_id, test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone(), id.clone());
             rows.push(settings_row(
+                &theme,
+                SharedString::from(service.label()),
+                Some(description.into()),
+                h_flex()
+                    .gap(px(tokens::SPACE_2))
+                    .child(
+                        action_button(Button::new(SharedString::from(format!("service-test-{id}"))))
+                            .label(t("settings-provider-test"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.test_service(Some(test_id.clone()), window, cx)
+                            })),
+                    )
+                    .child(
+                        action_button(Button::new(SharedString::from(format!("service-edit-{id}"))))
+                            .label(t("server-edit"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_service(Some(edit_id.clone()), window, cx)
+                            })),
+                    )
+                    .child(
+                        action_button(Button::new(SharedString::from(format!("service-remove-{id}"))))
+                            .label(t("server-remove"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_service(remove_id.clone(), window, cx)
+                            })),
+                    )
+                    .child(
+                        action_button(Button::new(SharedString::from(format!("service-connect-{id}"))))
+                            .label(if current { t("server-current") } else { t("server-connect") })
+                            .disabled(current)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_server(Some(connect_id.clone()), window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ));
+        }
+        let list = settings_card(&theme, &kit, t("server-services"), rows);
+
+        let mut form_rows = vec![
+            settings_row(
+                &theme,
+                t("server-name"),
+                None,
+                Input::new(&form.name).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
+            ),
+            settings_row(
                 &theme,
                 t("server-url"),
                 None,
                 Input::new(&form.url).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ));
-            rows.push(settings_row(
+            ),
+            settings_row(
                 &theme,
                 t("server-token"),
                 Some(t("server-hint")),
                 Input::new(&form.token).w(px(tokens::SETTINGS_CONTROL_WIDTH)).into_any_element(),
-            ));
-            if HttpSseTransport::insecure_server(&form.url.read(cx).value()) {
-                rows.push(
-                    div()
-                        .py(px(tokens::SPACE_2))
-                        .text_ui_small()
-                        .text_color(theme.danger)
-                        .child(t("server-insecure"))
-                        .into_any_element(),
-                );
-            }
+            ),
+        ];
+        if HttpSseTransport::insecure_server(&form.url.read(cx).value()) {
+            form_rows.push(
+                div()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.danger)
+                    .child(t("server-insecure"))
+                    .into_any_element(),
+            );
         }
         if std::env::var_os("KITH_URL").is_some() {
-            rows.push(
+            form_rows.push(
                 div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
@@ -347,7 +729,8 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        rows.push(
+        let editing = form.editing.is_some();
+        form_rows.push(
             h_flex()
                 .w_full()
                 .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
@@ -355,6 +738,13 @@ impl AppView {
                 .justify_end()
                 .gap(px(tokens::SPACE_2))
                 .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                .when(editing, |row| {
+                    row.child(
+                        action_button(Button::new("cancel-server"))
+                            .label(t("server-cancel"))
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_service(None, window, cx))),
+                    )
+                })
                 .child(
                     action_button(Button::new("test-server"))
                         .label(t("settings-provider-test"))
@@ -369,7 +759,7 @@ impl AppView {
                 .into_any_element(),
         );
         if !form.message.is_empty() {
-            rows.push(
+            form_rows.push(
                 div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
@@ -378,6 +768,119 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        settings_card(&theme, &kit, t("settings-tab-server"), rows)
+        let title = if editing { t("server-edit-service") } else { t("server-add") };
+        v_flex()
+            .gap(px(tokens::SPACE_4))
+            .child(list)
+            .child(settings_card(&theme, &kit, title, form_rows))
+            .into_any_element()
+    }
+}
+
+/// Cached list and work state of one service, kept while another service is shown (K-230, K-234).
+#[derive(Clone, Default)]
+pub(super) struct ServiceView {
+    pub sessions: Vec<kith_client::SessionSummary>,
+    pub projects: Vec<kith_protocol::model::Project>,
+    pub link: String,
+    pub summary: bool,
+    pub current: Option<kith_protocol::ids::SessionId>,
+    pub draft: String,
+    pub draft_project: Option<kith_protocol::model::Project>,
+    pub draft_git_branch: Option<String>,
+    pub draft_permission_mode: kith_protocol::permission::PermissionMode,
+    pub draft_permission_overridden: bool,
+    pub draft_model: Option<String>,
+    pub attachments: Vec<kith_protocol::message::ImageAttachment>,
+    pub tabs: std::collections::HashMap<kith_protocol::ids::SessionId, super::tabs::SessionTabs>,
+    pub collapsed_projects: std::collections::HashSet<kith_protocol::ids::ProjectId>,
+    pub inactive_current: Option<kith_protocol::ids::SessionId>,
+    pub inactive_draft: String,
+    pub inactive_draft_project: Option<kith_protocol::model::Project>,
+    pub inactive_draft_git_branch: Option<String>,
+}
+
+#[cfg(all(test, feature = "gpui"))]
+mod service_key_tests {
+    use super::Server;
+
+    #[test]
+    fn service_keys_separate_local_and_saved_services() {
+        assert_eq!(super::super::live::service_key(&Server::default()), super::super::live::LOCAL_SERVICE);
+        let remote = Server { id: Some("s1".into()), remote: true, ..Server::default() };
+        assert_eq!(super::super::live::service_key(&remote), "s1");
+    }
+
+    #[test]
+    fn service_view_keeps_work_state_apart() {
+        let mut local = super::ServiceView::default();
+        local.draft = "local draft".into();
+        local.current = Some(kith_protocol::ids::SessionId::new("same"));
+        let mut remote = super::ServiceView::default();
+        remote.draft = "remote draft".into();
+        remote.current = Some(kith_protocol::ids::SessionId::new("same"));
+        assert_ne!(local.draft, remote.draft);
+        assert_eq!(local.current, remote.current);
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod switch_tests {
+    use super::{AppView, SavedService};
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_client::SessionSummary;
+    use kith_protocol::ids::SessionId;
+
+    fn summary(id: &str) -> SessionSummary {
+        SessionSummary {
+            id: SessionId::new(id),
+            project_id: None,
+            title: Some(id.into()),
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            work_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn switching_services_restores_the_open_session(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.services = vec![SavedService {
+                    id: "s1".into(),
+                    name: "Home".into(),
+                    url: "https://kith.example".into(),
+                    token: "token".into(),
+                }];
+                view.sessions = vec![summary("local-1")];
+                view.current = Some(SessionId::new("local-1"));
+                view.switch_server(Some("s1".into()), window, cx);
+                assert_eq!(view.server.id.as_deref(), Some("s1"));
+                assert!(view.current.is_none());
+                view.sessions = vec![summary("remote-1")];
+                view.current = Some(SessionId::new("remote-1"));
+                view.switch_server(None, window, cx);
+                assert!(view.server.id.is_none());
+                assert_eq!(view.current.as_ref().map(|id| id.as_str()), Some("local-1"));
+            });
+        });
     }
 }

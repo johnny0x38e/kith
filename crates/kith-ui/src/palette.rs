@@ -7,6 +7,7 @@ use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandSt
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_client::SessionSummary;
 use kith_protocol::extensions::SlashCommandSummary;
 use kith_protocol::ids::SessionId;
 use std::collections::HashMap;
@@ -120,7 +121,7 @@ struct PaletteView {
     state: Entity<CommandState>,
     tab: PaletteTab,
     session_items: Vec<CommandItem>,
-    session_ids: Rc<Vec<SessionId>>,
+    session_ids: Rc<Vec<(Option<String>, SessionId)>>,
     command_items: Vec<CommandItem>,
     slash_commands: Rc<Vec<SlashCommandSummary>>,
     slash_group: Option<CommandGroup>,
@@ -307,9 +308,15 @@ impl Render for PaletteView {
                     match active_tab {
                         PaletteTab::Sessions => {
                             if path.section == 0
-                                && let Some(id) = ids.get(path.row)
+                                && let Some((service, id)) = ids.get(path.row)
                             {
-                                view.open_session(id.clone(), cx);
+                                #[cfg(feature = "gpui")]
+                                view.open_session_on_service(service.clone(), id.clone(), window, cx);
+                                #[cfg(not(feature = "gpui"))]
+                                {
+                                    let _ = &service;
+                                    view.open_session(id.clone(), cx);
+                                }
                             }
                         }
                         PaletteTab::Commands => match path.section {
@@ -349,23 +356,65 @@ impl AppView {
             return;
         }
 
-        let project_names: HashMap<_, _> =
-            self.projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();
         let no_project_label = t("sidebar-no-project");
-        let (session_items, session_ids): (Vec<_>, Vec<_>) = self
-            .sessions
-            .iter()
-            .map(|session| {
+        let mut palette_sessions: Vec<(Option<String>, SessionSummary, SharedString)> = Vec::new();
+        let shown_projects: HashMap<_, _> =
+            self.projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();
+        for session in &self.sessions {
+            let project_label: SharedString = session
+                .project_id
+                .as_ref()
+                .and_then(|pid| shown_projects.get(pid))
+                .cloned()
+                .map(Into::into)
+                .unwrap_or_else(|| no_project_label.clone());
+            palette_sessions.push((None, session.clone(), project_label));
+        }
+        #[cfg(feature = "gpui")]
+        if !self.services.is_empty() {
+            let shown = super::live::service_key(&self.server);
+            palette_sessions.clear();
+            let mut keys = vec![(None, super::live::LOCAL_SERVICE.to_owned())];
+            keys.extend(self.services.iter().map(|service| (Some(service.id.clone()), service.id.clone())));
+            for (service_id, key) in keys {
+                let (sessions, projects) = if key == shown {
+                    (self.sessions.clone(), self.projects.clone())
+                } else {
+                    let view = self.service_views.get(&key).cloned().unwrap_or_default();
+                    (
+                        view.sessions.into_iter().filter(|session| session.work_mode == self.workspace).collect(),
+                        view.projects,
+                    )
+                };
+                let project_names: HashMap<_, _> =
+                    projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();
+                let service_label = self.service_label(&key);
+                for session in sessions {
+                    let project_label = session
+                        .project_id
+                        .as_ref()
+                        .and_then(|pid| project_names.get(pid))
+                        .cloned()
+                        .unwrap_or_else(|| no_project_label.to_string());
+                    palette_sessions.push((
+                        service_id.clone(),
+                        session,
+                        format!("{service_label} · {project_label}").into(),
+                    ));
+                }
+            }
+        }
+        let (session_items, session_ids): (Vec<_>, Vec<_>) = palette_sessions
+            .into_iter()
+            .map(|(service, session, project_label)| {
                 let id = session.id.clone();
-                let title = session_label(session);
-                let project_label: SharedString = session
-                    .project_id
-                    .as_ref()
-                    .and_then(|pid| project_names.get(pid))
-                    .cloned()
-                    .map(Into::into)
-                    .unwrap_or_else(|| no_project_label.clone());
-                let is_current = self.current.as_ref() == Some(&id);
+                let title = session_label(&session);
+                #[cfg(feature = "gpui")]
+                let shown = super::live::service_key(&self.server);
+                #[cfg(not(feature = "gpui"))]
+                let shown = String::new();
+                let is_current =
+                    self.current.as_ref() == Some(&id) && service.as_deref().unwrap_or("") == shown.as_str();
                 let row_title = title.clone();
                 let row_project = project_label.clone();
                 let item = CommandItem::new()
@@ -410,7 +459,7 @@ impl AppView {
                                     .child(row_project.clone()),
                             )
                     });
-                (item, id)
+                (item, (service, id))
             })
             .unzip();
 

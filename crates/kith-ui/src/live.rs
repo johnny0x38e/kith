@@ -169,15 +169,30 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
-    ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
-    QuestionResult { id: QuestionId, result: Result<(), String> },
+    ApprovalResult {
+        id: PermissionRequestId,
+        result: Result<(), String>,
+    },
+    QuestionResult {
+        id: QuestionId,
+        result: Result<(), String>,
+    },
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
-    GitDiff { session: SessionId, path: String, staged: bool, diff: Option<kith_protocol::files::GitDiff> },
+    GitDiff {
+        session: SessionId,
+        path: String,
+        staged: bool,
+        diff: Option<kith_protocol::files::GitDiff>,
+    },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
-    StartFailed { text: String, images: Vec<kith_protocol::message::ImageAttachment>, error: String },
+    StartFailed {
+        text: String,
+        images: Vec<kith_protocol::message::ImageAttachment>,
+        error: String,
+    },
     Project(Project),
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
@@ -186,8 +201,14 @@ pub(super) enum UiUpdate {
     Projects(Vec<Project>),
     OwnerConfig(OwnerConfig),
     WebSearchSettings(WebSearchSettings),
-    WebSearchSaved { result: Result<WebSearchSettings, String>, cleared: bool },
-    ConfigSaved { result: Result<OwnerConfig, String>, dismiss: bool },
+    WebSearchSaved {
+        result: Result<WebSearchSettings, String>,
+        cleared: bool,
+    },
+    ConfigSaved {
+        result: Result<OwnerConfig, String>,
+        dismiss: bool,
+    },
     ScopedMemories(Vec<MemoryRecord>),
     Version(Result<String, String>),
     Rules(Vec<PermissionRule>),
@@ -207,6 +228,11 @@ pub(super) enum UiUpdate {
     Queue(SessionId, Vec<QueuedMessage>),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
+    /// Whether the connected service offers the summary stream.
+    SummaryAvailable(bool),
+    /// An update from one service connection in the desktop pool (K-230).
+    #[cfg(feature = "gpui")]
+    FromService(String, Box<UiUpdate>),
 }
 
 struct LinkOut {
@@ -221,23 +247,6 @@ impl LinkOut {
 }
 
 pub(super) type DaemonLink = (UnboundedSender<UiCmd>, UnboundedReceiver<(u64, UiUpdate)>);
-
-pub(super) fn spawn_daemon() -> DaemonLink {
-    spawn_server(Server::startup())
-}
-
-pub(super) fn spawn_server(server: Server) -> DaemonLink {
-    let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
-    let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
-    let _ = std::thread::Builder::new().name("kith-ui-link".into()).spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_multi_thread().enable_all().build() else {
-            let _ = ui_tx.unbounded_send((0, UiUpdate::Link("failed to start the background runtime".into())));
-            return;
-        };
-        rt.block_on(daemon_loop(cmd_rx, ui_tx, server));
-    });
-    (cmd_tx, ui_rx)
-}
 
 pub(super) fn kith_home() -> PathBuf {
     kith_paths::home()
@@ -877,25 +886,14 @@ async fn follow(
     let mut reopen = true;
     while !out.tx.is_closed() {
         let Some(active) = current.clone() else {
-            let mut status_tick = tokio::time::interval(STATUS_POLL);
-            status_tick.tick().await;
             loop {
-                tokio::select! {
-                    cmd = cmds.next() => {
-                        let Some(cmd) = cmd else { return };
-                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
-                            after = 0;
-                            reopen = true;
-                        }
-                        if current.is_some() {
-                            break;
-                        }
-                    }
-                    _ = status_tick.tick() => {
-                        if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
-                            out.send(UiUpdate::Sessions(sessions));
-                        }
-                    }
+                let Some(cmd) = cmds.next().await else { return };
+                if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
+                    after = 0;
+                    reopen = true;
+                }
+                if current.is_some() {
+                    break;
                 }
             }
             continue;
@@ -946,7 +944,7 @@ async fn follow(
         // polls this channel, which keeps an item if the other branch wins.
         let subscribed = active;
         let (ev_tx, mut ev_rx) = futures::channel::mpsc::unbounded();
-        // Background sessions have no event stream here; poll the list so sidebar badges stay current.
+        // Session list badges come from the summary stream started by daemon_loop.
         let mut status_tick = tokio::time::interval(STATUS_POLL);
         status_tick.tick().await;
         let forward = tokio::spawn(async move {
@@ -970,9 +968,6 @@ async fn follow(
                 _ = status_tick.tick() => {
                     out.send(UiUpdate::RefreshGit);
                     publish_queue(client, &subscribed, out).await;
-                    if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
-                        out.send(UiUpdate::Sessions(sessions));
-                    }
                 }
                 ev = ev_rx.next() => {
                     match ev {
@@ -1005,8 +1000,13 @@ async fn follow(
     }
 }
 
-async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>, server: Server) {
-    let mut out = LinkOut { tx, epoch: 0 };
+async fn daemon_loop(
+    mut cmds: UnboundedReceiver<UiCmd>,
+    tx: UnboundedSender<(u64, UiUpdate)>,
+    server: Server,
+    epoch: u64,
+) {
+    let mut out = LinkOut { tx, epoch };
     while !out.tx.is_closed() {
         let client = match server.client() {
             Ok(client) => client,
@@ -1018,7 +1018,9 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
         };
         match connect(&client, &out).await {
             Ok(current) => {
+                let watch = tokio::spawn(watch_lists(client.clone(), out.tx.clone(), out.epoch));
                 follow(&client, &mut out, &mut cmds, current).await;
+                watch.abort();
                 return;
             }
             Err(err) => {
@@ -1207,5 +1209,338 @@ mod tests {
         assert_eq!(deleted_count, 2);
         assert!(saved);
         assert!(last_link.is_empty(), "expected recovered link status, got {last_link:?}");
+    }
+}
+
+/// Commands understood by the desktop connection pool (K-230).
+#[cfg(feature = "gpui")]
+pub(super) enum PoolCmd {
+    Ui(UiCmd),
+    /// Show another service; its connection stays open.
+    Activate {
+        key: String,
+        server: Server,
+        epoch: u64,
+        resume: Option<kith_protocol::ids::SessionId>,
+        draft_project: Option<kith_protocol::ids::ProjectId>,
+    },
+    /// Connect a saved service in the background, or reconnect it after its address changed.
+    Connect(String, Server),
+    Disconnect(String),
+}
+
+#[cfg(feature = "gpui")]
+enum LinkCmd {
+    Ui(UiCmd),
+    Foreground { epoch: u64 },
+    Background,
+}
+
+/// Desktop link: a pool that keeps one connection per service and routes commands to the active one.
+#[cfg(feature = "gpui")]
+#[derive(Clone)]
+pub(super) struct ServicePool {
+    tx: UnboundedSender<PoolCmd>,
+}
+
+#[cfg(feature = "gpui")]
+impl ServicePool {
+    pub fn send(&self, cmd: UiCmd) -> Result<(), ()> {
+        self.tx.unbounded_send(PoolCmd::Ui(cmd)).map_err(|_| ())
+    }
+
+    pub fn control(&self, cmd: PoolCmd) {
+        let _ = self.tx.unbounded_send(cmd);
+    }
+}
+
+/// Key of the local `kithd` in the pool; saved services use their profile id.
+#[cfg(feature = "gpui")]
+pub(super) const LOCAL_SERVICE: &str = "";
+
+#[cfg(feature = "gpui")]
+pub(super) fn service_key(server: &Server) -> String {
+    server.id.clone().unwrap_or_else(|| LOCAL_SERVICE.to_owned())
+}
+
+/// Start the local connection and background connections to every saved remote service.
+#[cfg(feature = "gpui")]
+pub(super) fn spawn_pool() -> (ServicePool, UnboundedReceiver<(String, u64, UiUpdate)>) {
+    let (pool_tx, pool_rx) = futures::channel::mpsc::unbounded();
+    let (ui_tx, ui_rx) = futures::channel::mpsc::unbounded();
+    let startup = Server::startup();
+    let saved = super::connection::load_services(&kith_home());
+    let _ = std::thread::Builder::new().name("kith-ui-pool".into()).spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_multi_thread().enable_all().build() else {
+            let _ = ui_tx.unbounded_send((
+                LOCAL_SERVICE.to_owned(),
+                0,
+                UiUpdate::Link("failed to start the background runtime".into()),
+            ));
+            return;
+        };
+        rt.block_on(pool_loop(pool_rx, ui_tx, startup, saved));
+    });
+    (ServicePool { tx: pool_tx }, ui_rx)
+}
+
+#[cfg(feature = "gpui")]
+async fn pool_loop(
+    mut cmds: UnboundedReceiver<PoolCmd>,
+    ui_tx: UnboundedSender<(String, u64, UiUpdate)>,
+    startup: Server,
+    saved: Vec<super::connection::SavedService>,
+) {
+    let mut links: std::collections::HashMap<String, UnboundedSender<LinkCmd>> = std::collections::HashMap::new();
+    let active_key = service_key(&startup);
+    let mut active = active_key.clone();
+    links.insert(active_key, start_link(startup, true, 0, ui_tx.clone()));
+    for service in saved {
+        let server = service.server();
+        let key = service_key(&server);
+        if key != active && server.remote {
+            links.insert(key, start_link(server, false, 0, ui_tx.clone()));
+        }
+    }
+    while let Some(cmd) = cmds.next().await {
+        match cmd {
+            PoolCmd::Ui(cmd) => {
+                if let Some(link) = links.get(&active) {
+                    let _ = link.unbounded_send(LinkCmd::Ui(cmd));
+                }
+            }
+            PoolCmd::Activate { key, server, epoch, resume, draft_project } => {
+                if key != active {
+                    if let Some(link) = links.get(&active) {
+                        let _ = link.unbounded_send(LinkCmd::Background);
+                    }
+                    match links.get(&key) {
+                        Some(link) => {
+                            let _ = link.unbounded_send(LinkCmd::Foreground { epoch });
+                        }
+                        None => {
+                            links.insert(key.clone(), start_link(server, true, epoch, ui_tx.clone()));
+                        }
+                    }
+                    active = key;
+                }
+                if let Some(link) = links.get(&active) {
+                    let cmd = match resume {
+                        Some(id) => UiCmd::Open { id, epoch },
+                        None => UiCmd::BrowseWorkspace(epoch),
+                    };
+                    let _ = link.unbounded_send(LinkCmd::Ui(cmd));
+                    if let Some(project) = draft_project {
+                        let _ = link.unbounded_send(LinkCmd::Ui(UiCmd::ProjectGitStatus(project)));
+                    }
+                }
+            }
+            PoolCmd::Connect(key, server) => {
+                if let Some(old) = links.remove(&key) {
+                    drop(old);
+                }
+                let foreground = key == active;
+                links.insert(key, start_link(server, foreground, 0, ui_tx.clone()));
+            }
+            PoolCmd::Disconnect(key) => {
+                links.remove(&key);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "gpui")]
+fn start_link(
+    server: Server,
+    foreground: bool,
+    epoch: u64,
+    ui_tx: UnboundedSender<(String, u64, UiUpdate)>,
+) -> UnboundedSender<LinkCmd> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let key = service_key(&server);
+    tokio::spawn(service_loop(rx, ui_tx, key, server, foreground, epoch));
+    tx
+}
+
+/// Connection of one service. In the foreground it serves commands and follows the open session;
+/// in the background it only keeps the service summary stream and reports list and status changes.
+#[cfg(feature = "gpui")]
+async fn service_loop(
+    mut cmds: UnboundedReceiver<LinkCmd>,
+    ui_tx: UnboundedSender<(String, u64, UiUpdate)>,
+    key: String,
+    server: Server,
+    mut foreground: bool,
+    mut epoch: u64,
+) {
+    let (link_tx, mut link_rx) = futures::channel::mpsc::unbounded::<(u64, UiUpdate)>();
+    let tag_key = key.clone();
+    let forward_tx = ui_tx.clone();
+    let forward = tokio::spawn(async move {
+        while let Some((epoch, update)) = link_rx.next().await {
+            if forward_tx.unbounded_send((tag_key.clone(), epoch, update)).is_err() {
+                break;
+            }
+        }
+    });
+    let (mut cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded::<UiCmd>();
+    let mut cmd_rx = Some(cmd_rx);
+    let start = |foreground: bool, epoch: u64, cmd_rx: &mut Option<UnboundedReceiver<UiCmd>>| {
+        let link_tx = link_tx.clone();
+        let server = server.clone();
+        if foreground {
+            let cmds = cmd_rx.take().unwrap_or_else(|| futures::channel::mpsc::unbounded::<UiCmd>().1);
+            tokio::spawn(daemon_loop(cmds, link_tx, server, epoch))
+        } else {
+            tokio::spawn(background_loop(link_tx, server))
+        }
+    };
+    let mut worker = Some(start(foreground, epoch, &mut cmd_rx));
+    while let Some(cmd) = cmds.next().await {
+        match cmd {
+            LinkCmd::Ui(cmd) => {
+                let _ = cmd_tx.unbounded_send(cmd);
+            }
+            LinkCmd::Foreground { epoch: next } if !foreground => {
+                if let Some(worker) = worker.take() {
+                    worker.abort();
+                }
+                foreground = true;
+                epoch = next;
+                // The previous command receiver ended with the aborted worker; give the new one a fresh channel.
+                let (tx, rx) = futures::channel::mpsc::unbounded::<UiCmd>();
+                cmd_tx = tx;
+                cmd_rx = Some(rx);
+                worker = Some(start(true, epoch, &mut cmd_rx));
+            }
+            LinkCmd::Background if foreground => {
+                if let Some(worker) = worker.take() {
+                    worker.abort();
+                }
+                foreground = false;
+                worker = Some(start(false, epoch, &mut cmd_rx));
+            }
+            LinkCmd::Foreground { .. } | LinkCmd::Background => {}
+        }
+    }
+    if let Some(worker) = worker {
+        worker.abort();
+    }
+    forward.abort();
+}
+
+/// Keep session and project lists current: summary stream when the service offers it, otherwise polling.
+#[cfg(feature = "gpui")]
+async fn watch_lists(client: HttpSseTransport, tx: UnboundedSender<(u64, UiUpdate)>, epoch: u64) {
+    let out = LinkOut { tx, epoch };
+    loop {
+        if out.tx.is_closed() {
+            return;
+        }
+        match client.subscribe_summary().await {
+            Ok(mut stream) => {
+                out.send(UiUpdate::SummaryAvailable(true));
+                if let Ok(projects) = client.list_projects().await {
+                    out.send(UiUpdate::Projects(projects));
+                }
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(kith_client::ServiceSummaryEvent::Sessions { sessions }) => {
+                            out.send(UiUpdate::Sessions(sessions));
+                            if let Ok(projects) = client.list_projects().await {
+                                out.send(UiUpdate::Projects(projects));
+                            }
+                        }
+                        Ok(
+                            kith_client::ServiceSummaryEvent::Change { .. } | kith_client::ServiceSummaryEvent::Resync,
+                        ) => {
+                            if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                                out.send(UiUpdate::Sessions(sessions));
+                            }
+                        }
+                        Err(err) => {
+                            out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                out.send(UiUpdate::SummaryAvailable(false));
+                loop {
+                    match (client.list_sessions(None, Some(50)).await, client.list_projects().await) {
+                        (Ok(sessions), Ok(projects)) => {
+                            out.send(UiUpdate::Sessions(sessions));
+                            out.send(UiUpdate::Projects(projects));
+                        }
+                        (Err(err), _) | (_, Err(err)) => {
+                            out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(STATUS_POLL).await;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Background service connection: summary stream when the service offers it, otherwise list polling.
+#[cfg(feature = "gpui")]
+async fn background_loop(tx: UnboundedSender<(u64, UiUpdate)>, server: Server) {
+    let out = LinkOut { tx: tx.clone(), epoch: 0 };
+    while !out.tx.is_closed() {
+        let client = match server.client() {
+            Ok(client) => client,
+            Err(message) => {
+                out.send(UiUpdate::Link(message));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        };
+        if let Err(err) = client.healthz().await {
+            out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
+        out.send(UiUpdate::Link(String::new()));
+        watch_lists(client, tx.clone(), 0).await;
+    }
+}
+
+#[cfg(all(test, feature = "gpui"))]
+mod pool_tests {
+
+    #[test]
+    fn summary_events_decode_from_wire_shape() {
+        let change: kith_client::SummaryChangeKind = serde_json::from_str("\"turn_finished\"").unwrap();
+        assert_eq!(change, kith_client::SummaryChangeKind::TurnFinished);
+        let event: kith_client::ServiceSummaryEvent =
+            serde_json::from_str(r#"{"type":"sessions","sessions":[]}"#).unwrap();
+        assert!(matches!(event, kith_client::ServiceSummaryEvent::Sessions { sessions } if sessions.is_empty()));
+    }
+
+    #[test]
+    fn activate_carries_resume_session_and_epoch() {
+        let mut server = super::super::connection::Server::default();
+        server.id = Some("s1".into());
+        server.remote = true;
+        let cmd = super::PoolCmd::Activate {
+            key: "s1".into(),
+            server,
+            epoch: 4,
+            resume: Some(kith_protocol::ids::SessionId::new("sess")),
+            draft_project: None,
+        };
+        match cmd {
+            super::PoolCmd::Activate { key, epoch, resume, draft_project, .. } => {
+                assert_eq!(key, "s1");
+                assert_eq!(epoch, 4);
+                assert_eq!(resume.unwrap().as_str(), "sess");
+                assert!(draft_project.is_none());
+            }
+            _ => panic!("expected activate"),
+        }
     }
 }

@@ -8,7 +8,7 @@ use crate::auth::{
 use crate::plugins::{PluginSummary, PluginToggleState};
 use crate::session::{
     CompactOutcome, CreateSessionParams, SendDisposition, SessionError, SessionManager, SessionSnapshot,
-    SubscriptionError,
+    SubscriptionError, SummaryChangeKind,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -57,8 +58,6 @@ impl AppState {
 pub struct CreateSessionRequest {
     #[serde(default)]
     pub expected_project_id: Option<ProjectId>,
-    #[serde(default)]
-    pub locale: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -305,7 +304,6 @@ pub enum ApiError {
     Unauthorized,
     Forbidden(String),
     BadRequest(String),
-    InvalidLocale(String),
     NotFound(String),
     Session(SessionError),
     Plugin(PluginError),
@@ -339,11 +337,6 @@ impl IntoResponse for ApiError {
             }
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, ErrorPayload::new(ErrorCode::Forbidden, msg)),
             Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, ErrorPayload::new(ErrorCode::InvalidRequest, msg)),
-            Self::InvalidLocale(locale) => (
-                StatusCode::BAD_REQUEST,
-                ErrorPayload::new(ErrorCode::InvalidLocale, format!("unsupported language: {locale}"))
-                    .with_param("locale", locale),
-            ),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, ErrorPayload::new(ErrorCode::NotFound, msg)),
             Self::Plugin(err) => match err {
                 PluginError::Manifest(msg) => {
@@ -423,6 +416,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/queue", get(list_queued))
         .route("/v1/sessions/{id}/queue/{row}", patch(update_queued))
         .route("/v1/sessions/{id}/events", get(session_events))
+        .route("/v1/events", get(service_events))
         .route("/v1/sessions/{id}/steer", post(steer_session))
         .route("/v1/sessions/{id}/interrupt", post(interrupt_session))
         .route("/v1/sessions/{id}/compact", post(compact_session))
@@ -818,15 +812,8 @@ async fn delete_rule(State(state): State<AppState>, Path(id): Path<String>) -> R
 
 async fn save_owner_config(
     State(state): State<AppState>,
-    Json(mut config): Json<kith_protocol::owner::OwnerConfig>,
+    Json(config): Json<kith_protocol::owner::OwnerConfig>,
 ) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
-    if let Some(locale) = config.locale.as_deref() {
-        config.locale = Some(
-            kith_protocol::locale::normalize_locale(locale)
-                .ok_or_else(|| ApiError::InvalidLocale(locale.to_owned()))?
-                .to_owned(),
-        );
-    }
     Ok(Json(state.sessions.save_owner_config(config).await?))
 }
 
@@ -838,7 +825,6 @@ async fn create_session(
         .sessions
         .create_session(CreateSessionParams {
             expected_project_id: req.expected_project_id,
-            locale: req.locale,
             cwd: req.cwd.map(PathBuf::from),
             model: req.model,
             permission_mode: req.permission_mode,
@@ -1165,6 +1151,94 @@ async fn session_events(
     );
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
+}
+
+/// Service-level summary stream (K-230): one lightweight SSE stream per client connection.
+///
+/// Sends `sessions` with the full session list on connect and after list changes, and `change`
+/// with a [`SummaryChange`] when a session starts or ends a turn, waits for approval, or is renamed.
+async fn service_events(
+    State(state): State<AppState>,
+    browser_session: Option<Extension<BrowserSession>>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let changes = state.sessions.subscribe_summary();
+    let sessions = summary_sessions(&state).await?;
+    let stream = stream::unfold(
+        (state, changes, Some(sessions), browser_session.map(|Extension(session)| session), false),
+        |(state, mut changes, first, browser_session, ended)| async move {
+            if ended {
+                return None;
+            }
+            if let Some(sessions) = first {
+                let event = Event::default()
+                    .event("sessions")
+                    .json_data(serde_json::json!({ "sessions": sessions }))
+                    .unwrap_or_else(|_| Event::default());
+                return Some((Ok(event), (state, changes, None, browser_session, false)));
+            }
+            let received = if let Some(session) = &browser_session {
+                tokio::select! {
+                    biased;
+                    _ = session.closed() => return None,
+                    result = changes.recv() => {
+                        if !session.is_active() { return None; }
+                        result
+                    }
+                }
+            } else {
+                changes.recv().await
+            };
+            let (event, ended) = match received {
+                Ok(change) if change.kind == SummaryChangeKind::List => match summary_sessions(&state).await {
+                    Ok(sessions) => (
+                        Event::default()
+                            .event("sessions")
+                            .json_data(serde_json::json!({ "sessions": sessions }))
+                            .unwrap_or_else(|_| Event::default()),
+                        false,
+                    ),
+                    Err(_) => (Event::default().event("resync").data("{}"), false),
+                },
+                Ok(change) => {
+                    (Event::default().event("change").json_data(&change).unwrap_or_else(|_| Event::default()), false)
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => match summary_sessions(&state).await {
+                    Ok(sessions) => (
+                        Event::default()
+                            .event("sessions")
+                            .json_data(serde_json::json!({ "sessions": sessions }))
+                            .unwrap_or_else(|_| Event::default()),
+                        false,
+                    ),
+                    Err(_) => (Event::default().event("resync").data("{}"), false),
+                },
+                Err(broadcast::error::RecvError::Closed) => (Event::default().comment("closed"), true),
+            };
+            Some((Ok(event), (state, changes, None, browser_session, ended)))
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive")))
+}
+
+async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiError> {
+    let metas = state.sessions.list_sessions_with_archived(None, true, 200).await?;
+    Ok(metas
+        .into_iter()
+        .map(|m| SessionSummary {
+            id: m.id,
+            project_id: m.project_id,
+            title: m.title,
+            archived_at: m.archived_at,
+            cwd: m.cwd,
+            model: m.model,
+            permission_mode: m.permission_mode,
+            work_mode: m.work_mode,
+            status: m.status,
+            last_event_seq: m.last_event_seq,
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        })
+        .collect())
 }
 
 async fn list_plugins(

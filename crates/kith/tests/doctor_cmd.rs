@@ -5,7 +5,7 @@ use kith::localize_client_error;
 use kith_client::{Endpoint, HttpSseTransport};
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::error::ErrorCode;
-use kith_protocol::owner::OwnerConfig;
+use kith_protocol::ids::SessionId;
 use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
@@ -79,15 +79,11 @@ async fn doctor_reports_healthy_daemon_and_flags_bad_token_or_corrupt_db() {
 
     // 3. Structured error code from kithd renders in the client's UI language.
     let client = HttpSseTransport::new(ok_ep);
-    let err = client
-        .save_owner_config(&OwnerConfig { locale: Some("fr-FR".into()), ..OwnerConfig::default() })
-        .await
-        .unwrap_err();
+    let err = client.get_session(&SessionId::new("missing-session")).await.unwrap_err();
     let payload = err.error_payload().expect("expected structured error payload");
-    assert_eq!(payload.code, ErrorCode::InvalidLocale);
-    assert_eq!(payload.params.get("locale").map(String::as_str), Some("fr-FR"));
-    assert_eq!(localize_client_error("en", &err), "Unsupported language: fr-FR.");
-    assert_eq!(localize_client_error("zh-CN", &err), "不支持的语言：fr-FR。");
+    assert_eq!(payload.code, ErrorCode::NotFound);
+    assert_eq!(localize_client_error("en", &err), "Not found. (session not found)");
+    assert_eq!(localize_client_error("zh-CN", &err), "未找到。 (session not found)");
 
     server.abort();
 

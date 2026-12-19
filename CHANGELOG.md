@@ -13,6 +13,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Desktop keeps a connection to every saved service at the same time. Switching the shown service restores that service's open session, tabs, file previews, and unsent draft, and does not disconnect the others. When more than one service is saved, the sidebar groups projects and sessions by service, and the session title shows the current service. Each connected service uses one summary event stream (`GET /v1/events`) for session status changes, pending approvals, and finished turns; a service that does not offer that stream falls back to periodic list refresh.
+
+- Desktop can save several remote services. Settings → Server connection lists the local `kithd` and each saved service with connect, test, edit, and remove actions, and the sidebar status menu switches between them. Each service keeps its own device token in `credentials/remote/services/<id>.json`, bound to its address; the list itself is stored in `state/desktop/servers.json` on this Desktop only. Desktop starts connected to the local `kithd`; a remote service saved by an earlier version is imported into the list.
+
+- Removed the reply language setting and `owner_config.locale` from the service configuration. Agent system prompts and work-mode prompts are always assembled in English, and the prompt asks the model to reply in the language the user writes in. The CLI no longer reads the service configuration for its interface language; it uses `--locale`, `KITH_LOCALE`, the environment, or the system language.
+
+- Interface preferences (interface language, color mode, accent color, app icon, fonts and display settings, conversation width, thinking display, and desktop notifications) are now stored on each device: Desktop in `state/desktop/ui.json`, Web in browser `localStorage`. They no longer live in the service's `config.toml` and do not change when switching services. Old interface keys left in `config.toml` are ignored.
+
 - Raised the Auto permission classifier's output limit from 512 to 1,024 tokens so reasoning models are less likely to stop without a visible verdict and fall back to asking.
 
 - Fixed resolved approval and question cards without a matching conversation location appearing after later replies.
@@ -59,6 +67,14 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Rewrote the README around installation and first use: the interface walkthrough moved to `docs/usage.md`, the local packaging guide moved to `docs/packaging.md`, API keys are described by `<KITH_HOME>` instead of a hard-coded path, and the preview note now points at `KITH_DATA_HOME` for carrying over a database.
 
 ### 简体中文
+
+- Desktop 同时保持与每台已保存服务的连接。切换当前显示的服务会恢复该服务打开的会话、标签页、文件预览和未发送草稿，其他服务不断开。保存了多台服务时，侧栏按服务分组显示项目和会话，会话标题标明当前服务。每台已连接服务用一条汇总事件流（`GET /v1/events`）推送会话状态变化、待审批和回合结束；服务不提供该事件流时退回定时刷新列表。
+
+- Desktop 可以保存多台远程服务。「设置 → 服务器连接」列出本机 `kithd` 和每台已保存的服务，可连接、测试、编辑或移除；侧栏状态菜单可在它们之间切换。每台服务的设备令牌单独保存在 `credentials/remote/services/<id>.json`，并与该服务地址绑定；服务列表只存在本机 Desktop 的 `state/desktop/servers.json`。Desktop 启动时连接本机 `kithd`；旧版本保存的远程服务会导入列表。
+
+- 去掉回复语言设置和服务配置里的 `owner_config.locale`。agent 系统提示词和工作模式提示词一律用英文组装，并要求模型用用户书写所用的语言回复。CLI 的界面语言不再读取服务配置，依次取 `--locale`、`KITH_LOCALE`、环境变量或系统语言。
+
+- 界面偏好（界面语言、颜色模式、强调色、应用图标、字体与显示设置、会话列宽、思考过程显示和桌面通知）改为保存在当前设备：Desktop 存在 `state/desktop/ui.json`，Web 存在浏览器 `localStorage`。它们不再写入服务的 `config.toml`，切换服务也不会改变。旧 `config.toml` 里残留的界面设置键会被忽略。
 
 - Auto 权限分类器的输出上限从 512 提高到 1,024 token，降低推理模型因预算耗尽而无法给出判定、转而询问的概率。
 

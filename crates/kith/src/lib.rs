@@ -82,14 +82,9 @@ pub fn localize_anyhow_error(locale: &str, error: &anyhow::Error) -> String {
     }
 }
 
-/// Resolve CLI UI locale from the request, owner settings, or process environment.
-pub fn resolve_cli_locale(explicit: Option<&str>, owner: Option<&str>) -> &'static str {
+/// Resolve CLI UI locale from the request or process environment.
+pub fn resolve_cli_locale(explicit: Option<&str>) -> &'static str {
     if let Some(raw) = explicit
-        && let Some(loc) = normalize_locale(raw)
-    {
-        return loc;
-    }
-    if let Some(raw) = owner
         && let Some(loc) = normalize_locale(raw)
     {
         return loc;

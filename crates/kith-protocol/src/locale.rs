@@ -8,12 +8,7 @@
 pub const SUPPORTED_LOCALES: [&str; 2] = ["en", "zh-CN"];
 pub const DEFAULT_LOCALE: &str = "en";
 
-/// Resolve content language from the request and owner settings.
-pub fn content_locale(request: Option<&str>, owner: Option<&str>) -> &'static str {
-    request.and_then(normalize_locale).or_else(|| owner.and_then(normalize_locale)).unwrap_or(DEFAULT_LOCALE)
-}
-
-/// Resolve interface language from the request, owner settings and platform preference.
+/// Resolve interface language from the request, a saved preference and the platform preference.
 pub fn interface_locale(request: Option<&str>, owner: Option<&str>, platform: Option<&str>) -> &'static str {
     request
         .and_then(normalize_locale)
@@ -80,10 +75,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_locale_precedes_platform_and_explicit_request_precedes_owner() {
-        assert_eq!(content_locale(Some("en-US"), Some("zh-CN")), "en");
-        assert_eq!(content_locale(None, Some("zh-CN")), "zh-CN");
-        assert_eq!(content_locale(Some("fr"), None), "en");
+    fn explicit_request_precedes_saved_preference_which_precedes_platform() {
         assert_eq!(interface_locale(Some("en"), Some("zh"), Some("zh")), "en");
         assert_eq!(interface_locale(None, Some("zh"), Some("en")), "zh-CN");
         assert_eq!(interface_locale(None, None, Some("zh_CN.UTF-8")), "zh-CN");

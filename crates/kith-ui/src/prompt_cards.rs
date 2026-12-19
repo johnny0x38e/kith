@@ -284,7 +284,7 @@ impl AppView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let display = self.owner_config.thinking_display;
+        let display = self.ui_prefs.thinking_display;
         let opened = self.thinking_open.contains(&key);
         let view = thinking_view(display, live, opened);
         let label = if live {
@@ -989,7 +989,7 @@ mod tests {
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![])))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
-            app.update(cx, |view, _| view.owner_config.thinking_display = ThinkingDisplay::Ticker);
+            app.update(cx, |view, _| view.ui_prefs.thinking_display = ThinkingDisplay::Ticker);
             window.activate_window();
             window.render_frame(cx);
             assert!(!app.read(cx).run_status.is_running());

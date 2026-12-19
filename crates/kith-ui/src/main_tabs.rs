@@ -59,7 +59,7 @@ impl AppView {
     }
 
     pub(super) fn preview_layout(&self) -> PreviewLayout {
-        self.current_tabs().and_then(|tabs| tabs.layout).unwrap_or(self.owner_config.display.preview_layout)
+        self.current_tabs().and_then(|tabs| tabs.layout).unwrap_or(self.ui_prefs.display.preview_layout)
     }
 
     pub(super) fn toggle_preview_layout(&mut self, cx: &mut Context<Self>) {
@@ -279,7 +279,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Entity<EditorState>> {
         let root = self.file_tree.root()?.to_path_buf();
-        let key = root.join(rel_path);
+        let key = self.preview_cache_key(root.join(rel_path));
         if let Some(state) = self.file_previews.get(&key) {
             return Some(state.clone());
         }
@@ -371,7 +371,7 @@ impl AppView {
                     .border_color(theme.border)
                     .overflow_hidden()
                     .child(
-                        styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                        styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
                             .soft_wrap(self.diff_soft_wrap)
                             .size_full(),
                     ),

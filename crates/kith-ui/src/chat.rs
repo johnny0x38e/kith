@@ -104,7 +104,7 @@ impl AppView {
             let welcome = v_flex()
                 .items_center()
                 .gap(px(tokens::SPACE_3))
-                .child(super::app_icon::mark(self.owner_config.app_icon, cx.theme().is_dark(), 48.))
+                .child(super::app_icon::mark(self.ui_prefs.app_icon, cx.theme().is_dark(), 48.))
                 .child(div().text_heading_1().child(t(welcome_key(self.workspace))))
                 .when(self.link_is_error(), |welcome| {
                     welcome.child(
@@ -341,7 +341,7 @@ impl AppView {
             card = card.child(
                 div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
                     div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
-                        super::main_tabs::styled_diff(&diff.state, self.owner_config.display.diff_changes)
+                        super::main_tabs::styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
                             .header_visible(false)
                             .line_number(!snippet)
                             .border_0()
@@ -771,7 +771,7 @@ impl AppView {
                 .px(px(side))
                 .pb(px(tokens::SPACE_8))
                 .gap(px(tokens::SPACE_3))
-                .child(super::app_icon::mark(self.owner_config.app_icon, theme.is_dark(), 48.))
+                .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 48.))
                 .child(div().text_heading_1().child(t(key)));
         }
         let offset_y = f32::from(self.chat_scroll.offset().y);
@@ -917,7 +917,7 @@ impl AppView {
             .unwrap_or_else(|| model.to_string());
         let provider_name = provider_label(provider);
         let full_model_label = format!("{provider_name} / {display}");
-        let compact = self.split_preview() || self.owner_config.display.ui_font_size > 16;
+        let compact = self.split_preview() || self.ui_prefs.display.ui_font_size > 16;
         let label = h_flex()
             .min_w_0()
             .items_center()
@@ -1347,9 +1347,7 @@ impl AppView {
     }
 
     fn render_composer_tray(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.current.is_none() {
-            return None;
-        }
+        self.current.as_ref()?;
         let running_tasks =
             self.transcript.tools.iter().filter(|line| line.name == "task" && line.output.is_none()).count();
         let Some(view) = resolve_tray(

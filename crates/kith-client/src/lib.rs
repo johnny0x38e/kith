@@ -114,8 +114,6 @@ pub struct CreateSessionOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_project_id: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locale: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(with = "kith_protocol::provider::identity")]
@@ -140,6 +138,29 @@ pub struct CreatedSession {
     pub work_mode: WorkMode,
     pub status: String,
     pub created_at: i64,
+}
+
+/// One item of the service-level summary stream `GET /v1/events` (K-230).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServiceSummaryEvent {
+    /// Full session list, sent on connect and after sessions are added, removed, or archived.
+    Sessions { sessions: Vec<SessionSummary> },
+    /// A session started or ended a turn, waits for approval, or was renamed.
+    Change { session_id: SessionId, kind: SummaryChangeKind },
+    /// The server asked the client to reload the session list.
+    Resync,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryChangeKind {
+    Status,
+    Approval,
+    ApprovalResolved,
+    TurnFinished,
+    Title,
+    List,
 }
 
 /// Summary row from `GET /v1/sessions`.

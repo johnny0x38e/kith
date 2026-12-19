@@ -74,6 +74,15 @@ pub struct AppView {
     _updates: Task<()>,
     #[cfg(feature = "gpui")]
     pub(super) server: super::connection::Server,
+    #[cfg(feature = "gpui")]
+    pub(super) pool: Option<live::ServicePool>,
+    /// Latest session list, projects, and link status of each service, by service key (K-230).
+    #[cfg(feature = "gpui")]
+    pub(super) service_views: std::collections::HashMap<String, super::connection::ServiceView>,
+    #[cfg(feature = "gpui")]
+    pub(super) services: Vec<super::connection::SavedService>,
+    #[cfg(feature = "gpui")]
+    pub(super) service_status: std::collections::HashMap<String, super::connection::ServiceStatus>,
     pub(super) sidebar_open: bool,
     pub(super) sidebar_width: f32,
     pub(super) drawer_open: bool,
@@ -103,6 +112,8 @@ pub struct AppView {
     /// Projects folded in the sidebar (K-170).
     pub(super) collapsed_projects: HashSet<kith_protocol::ids::ProjectId>,
     pub(super) owner_config: OwnerConfig,
+    /// Interface preferences of this device or browser (K-229); never taken from a service.
+    pub(super) ui_prefs: super::ui_prefs::UiPrefs,
     pub(super) web_search: kith_protocol::owner::WebSearchSettings,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
@@ -135,8 +146,8 @@ pub struct AppView {
     pub(super) inline_diffs: HashMap<ToolCallId, CachedToolDiff>,
     /// Main-area tabs per session (K-171); switching sessions swaps the set.
     pub(super) tabs: HashMap<SessionId, super::tabs::SessionTabs>,
-    /// Read-only file previews by absolute path, kept while their tabs may reopen.
-    pub(super) file_previews: HashMap<PathBuf, Entity<gpui_kit::component::input::EditorState>>,
+    /// Read-only file previews by `(service, absolute path)`, kept while their tabs may reopen.
+    pub(super) file_previews: HashMap<(String, PathBuf), Entity<gpui_kit::component::input::EditorState>>,
     pub(super) queued: Vec<kith_protocol::command::QueuedMessage>,
     pub(super) queue_editor: Option<(i64, Entity<TextareaState>)>,
     pub(super) live: Entity<TextViewState>,
@@ -160,7 +171,7 @@ pub struct AppView {
     pub(super) resolved_prompts_open: HashSet<String>,
     /// How long each reply thought, by message index, when measured live.
     pub(super) thinking_secs: HashMap<usize, u64>,
-    epoch: u64,
+    pub(super) epoch: u64,
     pub(super) settings: Option<super::settings::SettingsPage>,
     pub(super) settings_focus: FocusHandle,
     pub(super) cmd_tx: UnboundedSender<UiCmd>,
@@ -192,8 +203,37 @@ impl ShortcutTarget {
 }
 
 impl AppView {
+    #[cfg(any(all(test, feature = "ui-tests"), not(feature = "gpui")))]
     pub(super) fn new(link: live::DaemonLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::init_view(link, true, window, cx)
+    }
+
+    /// Desktop entry: keep one connection per service and start on the local `kithd` (K-230).
+    #[cfg(feature = "gpui")]
+    pub(super) fn new_desktop(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (pool, mut service_updates) = live::spawn_pool();
+        let (cmd_tx, mut cmds) = futures::channel::mpsc::unbounded();
+        let forward_pool = pool.clone();
+        std::thread::spawn(move || {
+            while let Some(cmd) = futures::executor::block_on(futures::StreamExt::next(&mut cmds)) {
+                if forward_pool.send(cmd).is_err() {
+                    break;
+                }
+            }
+        });
+        let (update_tx, updates) = futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            while let Some((service, epoch, update)) =
+                futures::executor::block_on(futures::StreamExt::next(&mut service_updates))
+            {
+                if update_tx.unbounded_send((epoch, UiUpdate::FromService(service, Box::new(update)))).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut view = Self::init_view((cmd_tx, updates), true, window, cx);
+        view.pool = Some(pool);
+        view
     }
 
     pub(super) fn init_view(
@@ -238,16 +278,16 @@ impl AppView {
         let theme_sub = window.observe_window_appearance(move |window, cx| {
             let mode = ThemeMode::from(window.appearance());
             let _ = theme_view.update(cx, |this, cx| {
-                if this.theme_env.is_none() && this.owner_config.color_mode == ColorMode::System {
+                if this.theme_env.is_none() && this.ui_prefs.color_mode == ColorMode::System {
                     super::apply_theme(
-                        this.owner_config.accent_color,
-                        this.owner_config.display.editor_theme,
+                        this.ui_prefs.accent_color,
+                        this.ui_prefs.display.editor_theme,
                         mode,
                         None,
                         cx,
                         false,
                     );
-                    super::theme::apply_sizes(this.owner_config.display, cx);
+                    super::theme::apply_sizes(this.ui_prefs.display, cx);
                 }
             });
         });
@@ -291,10 +331,18 @@ impl AppView {
         let (sidebar_open, sidebar_width, drawer_open, drawer_width) =
             (true, tokens::SIDEBAR_WIDTH, false, tokens::DRAWER_WIDTH);
 
-        Self {
+        let mut view = Self {
             _updates: updates_task,
             #[cfg(feature = "gpui")]
             server: super::connection::Server::startup(),
+            #[cfg(feature = "gpui")]
+            pool: None,
+            #[cfg(feature = "gpui")]
+            service_views: std::collections::HashMap::new(),
+            #[cfg(feature = "gpui")]
+            services: super::connection::load_services(&super::live::kith_home()),
+            #[cfg(feature = "gpui")]
+            service_status: std::collections::HashMap::new(),
             sidebar_open,
             sidebar_width,
             drawer_open,
@@ -321,6 +369,7 @@ impl AppView {
             projects: Vec::new(),
             collapsed_projects: HashSet::new(),
             owner_config: OwnerConfig::default(),
+            ui_prefs: super::ui_prefs::load(),
             web_search: kith_protocol::owner::WebSearchSettings::default(),
             rules: Vec::new(),
             devices: Vec::new(),
@@ -372,6 +421,20 @@ impl AppView {
             epoch: 0,
             cmd_tx,
             _subscriptions: subscriptions,
+        };
+        view.conversation_width = view.ui_prefs.conversation_width;
+        super::app_icon::apply(view.ui_prefs.app_icon, window);
+        super::i18n::apply_saved_locale(view.ui_prefs.locale.as_deref());
+        view.paint_saved_theme(window, cx);
+        view
+    }
+
+    /// Persist this device's interface preferences. A failed write is shown in the settings page.
+    pub(super) fn save_ui_prefs(&mut self) {
+        if let Err(message) = super::ui_prefs::save(&self.ui_prefs)
+            && let Some(page) = &mut self.settings
+        {
+            page.error = Some(message);
         }
     }
 
@@ -428,7 +491,7 @@ impl AppView {
     }
 
     pub(super) fn apply_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
-        let previous = std::mem::replace(&mut self.owner_config.display, display);
+        let previous = std::mem::replace(&mut self.ui_prefs.display, display);
         if previous.preview_layout != display.preview_layout {
             for tabs in self.tabs.values_mut() {
                 tabs.layout = None;
@@ -467,25 +530,18 @@ impl AppView {
     }
 
     fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
-        if self.owner_config.app_icon != config.app_icon {
-            super::app_icon::apply(config.app_icon, window);
-        }
-        self.apply_display_prefs(config.display, cx);
         self.owner_config = config;
         if self.current.is_none() && !self.draft_permission_overridden {
             self.draft_permission_mode = self.owner_config.permissions.mode;
         }
-        self.conversation_width = self.owner_config.conversation_width;
-        super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
         self.sync_composer_placeholder(window, cx);
-        self.paint_saved_theme(window, cx);
     }
 
     fn paint_saved_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (mode, lock) = if let Some(pinned) = self.theme_env {
             (pinned, true)
         } else {
-            match self.owner_config.color_mode {
+            match self.ui_prefs.color_mode {
                 ColorMode::Light => (ThemeMode::Light, true),
                 ColorMode::Dark => (ThemeMode::Dark, true),
                 ColorMode::System => {
@@ -502,14 +558,14 @@ impl AppView {
             }
         };
         super::apply_theme(
-            self.owner_config.accent_color,
-            self.owner_config.display.editor_theme,
+            self.ui_prefs.accent_color,
+            self.ui_prefs.display.editor_theme,
             mode,
             Some(window),
             cx,
             lock,
         );
-        super::theme::apply_sizes(self.owner_config.display, cx);
+        super::theme::apply_sizes(self.ui_prefs.display, cx);
     }
 
     /// Show the composer placeholder only while the input is focused.
@@ -524,9 +580,9 @@ impl AppView {
 
     pub(super) fn set_color_mode(&mut self, mode: ColorMode, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_env = None;
-        self.owner_config.color_mode = mode;
+        self.ui_prefs.color_mode = mode;
         self.paint_saved_theme(window, cx);
-        self.save_owner_config(false, cx);
+        self.save_ui_prefs();
     }
 
     pub(super) fn set_accent_color(
@@ -535,9 +591,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.owner_config.accent_color = accent;
+        self.ui_prefs.accent_color = accent;
         self.paint_saved_theme(window, cx);
-        self.save_owner_config(false, cx);
+        self.save_ui_prefs();
     }
 
     pub(super) fn set_editor_theme(
@@ -546,9 +602,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.owner_config.display.editor_theme = editor_theme;
+        self.ui_prefs.display.editor_theme = editor_theme;
         self.paint_saved_theme(window, cx);
-        self.save_owner_config(false, cx);
+        self.save_ui_prefs();
     }
 
     pub(super) fn switch_workspace(&mut self, mode: WorkMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -598,7 +654,142 @@ impl AppView {
     }
 
     pub(super) fn other_waiting(&self) -> bool {
-        self.inactive.sessions.iter().any(|s| s.status == "waiting_permission")
+        if self.inactive.sessions.iter().any(|s| s.status == "waiting_permission") {
+            return true;
+        }
+        #[cfg(feature = "gpui")]
+        {
+            let shown = live::service_key(&self.server);
+            return self.service_views.iter().any(|(key, view)| {
+                key != &shown && view.sessions.iter().any(|session| session.status == "waiting_permission")
+            });
+        }
+        #[cfg(not(feature = "gpui"))]
+        false
+    }
+
+    /// Cache key for a file preview on the shown service.
+    pub(super) fn preview_cache_key(&self, path: PathBuf) -> (String, PathBuf) {
+        #[cfg(feature = "gpui")]
+        {
+            (live::service_key(&self.server), path)
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            (String::new(), path)
+        }
+    }
+
+    /// Label of the service a session belongs to, when Desktop is showing more than one.
+    #[cfg(feature = "gpui")]
+    pub(super) fn shown_service_label(&self) -> Option<String> {
+        if self.services.is_empty() {
+            return None;
+        }
+        Some(if !self.server.remote {
+            t("server-local").to_string()
+        } else if self.server.name.trim().is_empty() {
+            self.server.url.clone()
+        } else {
+            self.server.name.clone()
+        })
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(super) fn service_label(&self, key: &str) -> String {
+        if key.is_empty() {
+            t("server-local").to_string()
+        } else {
+            self.services
+                .iter()
+                .find(|service| service.id == key)
+                .map(|service| service.label())
+                .unwrap_or_else(|| key.to_owned())
+        }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(super) fn capture_service_view(&self, cx: &App) -> super::connection::ServiceView {
+        let mut sessions = self.sessions.clone();
+        sessions.extend(self.inactive.sessions.iter().cloned());
+        let summary = self.service_views.get(&live::service_key(&self.server)).is_some_and(|view| view.summary);
+        super::connection::ServiceView {
+            sessions,
+            projects: self.projects.clone(),
+            link: self.link.clone(),
+            summary,
+            current: self.current.clone(),
+            draft: self.composer.read(cx).value().to_string(),
+            draft_project: self.draft_project.clone(),
+            draft_git_branch: self.draft_git_branch.clone(),
+            draft_permission_mode: self.draft_permission_mode,
+            draft_permission_overridden: self.draft_permission_overridden,
+            draft_model: self.draft_model.clone(),
+            attachments: self.attachments.clone(),
+            tabs: self.tabs.clone(),
+            collapsed_projects: self.collapsed_projects.clone(),
+            inactive_current: self.inactive.current.clone(),
+            inactive_draft: self.inactive.draft.clone(),
+            inactive_draft_project: self.inactive.draft_project.clone(),
+            inactive_draft_git_branch: self.inactive.draft_git_branch.clone(),
+        }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(super) fn restore_service_view(
+        &mut self,
+        view: super::connection::ServiceView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<kith_protocol::ids::SessionId> {
+        let resume = view.current.clone().filter(|id| view.sessions.iter().any(|session| &session.id == id));
+        if let Some(id) = &resume
+            && let Some(mode) = view.sessions.iter().find(|session| &session.id == id).map(|session| session.work_mode)
+        {
+            self.workspace = mode;
+        }
+        (self.sessions, self.inactive.sessions) =
+            view.sessions.into_iter().partition(|session| session.work_mode == self.workspace);
+        self.projects = view.projects;
+        self.link = view.link;
+        self.tabs = view.tabs;
+        self.collapsed_projects = view.collapsed_projects;
+        self.draft_project = view.draft_project;
+        self.draft_git_branch = view.draft_git_branch;
+        self.draft_permission_mode = view.draft_permission_mode;
+        self.draft_permission_overridden = view.draft_permission_overridden;
+        self.draft_model = view.draft_model;
+        let attachments = view.attachments;
+        self.inactive.current = view.inactive_current;
+        self.inactive.draft = view.inactive_draft;
+        self.inactive.draft_project = view.inactive_draft_project;
+        self.inactive.draft_git_branch = view.inactive_draft_git_branch;
+        self.composer.update(cx, |state, cx| state.set_value(&view.draft, window, cx));
+        self.settings = None;
+        self.approval = None;
+        self.question = None;
+        self.plugins.clear();
+        self.extensions = Default::default();
+        self.listed_memories.clear();
+        self.editing_memory = None;
+        self.owner_config = Default::default();
+        self.providers = ProviderSettings { default: None, providers: Vec::new() };
+        self.rules.clear();
+        self.devices.clear();
+        self.epoch = self.epoch.saturating_add(1);
+        if let Some(id) = resume.clone() {
+            self.current = Some(id);
+            self.reset_transcript(cx);
+            self.attachments = attachments;
+            self.sync_file_tree_from_session();
+        } else {
+            self.current = None;
+            self.reset_transcript(cx);
+            self.attachments = attachments;
+            self.file_tree.set_root(None);
+        }
+        self.reveal_tab();
+        resume
     }
 
     /// Reload plugin toggle rows for the current session's project and work mode.
@@ -648,8 +839,8 @@ impl AppView {
 
     pub(super) fn set_conversation_width(&mut self, width: ConversationWidth, cx: &mut Context<Self>) {
         self.conversation_width = width;
-        self.owner_config.conversation_width = width;
-        self.save_owner_config(false, cx);
+        self.ui_prefs.conversation_width = width;
+        self.save_ui_prefs();
         cx.notify();
     }
 
@@ -869,7 +1060,7 @@ impl AppView {
         let tool_diff =
             diff::build_tool_diff(&request.tool, &line.input, cwd, line.before.as_deref(), !self.file_tree.remote)?;
         let files = DiffFile::parse(&tool_diff.patch).ok()?;
-        let mode = diff_mode(self.owner_config.display.diff_layout);
+        let mode = diff_mode(self.ui_prefs.display.diff_layout);
         let state = cx.new(|cx| {
             let mut state = DiffState::new(files, cx);
             state.set_mode(mode, cx);
@@ -900,7 +1091,7 @@ impl AppView {
                 self.load_preview(path, Some(request.tool_call_id.clone()));
             }
             let approval_diff = self.build_approval_diff(&request, cx);
-            let display = self.owner_config.display;
+            let display = self.ui_prefs.display;
             let take_focus = self.settings.is_none() && !window.has_active_dialog(cx);
             self.approval = Some(cx.new(|cx| {
                 ApprovalForm::new(
@@ -1053,8 +1244,84 @@ impl AppView {
         cx.notify();
     }
 
+    /// Route an update from the connection pool: the shown service updates the view, others only
+    /// update their cached list state and status (K-230).
+    #[cfg(feature = "gpui")]
+    fn apply_service_update(
+        &mut self,
+        service: String,
+        epoch: u64,
+        update: UiUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = live::service_key(&self.server);
+        if service == shown {
+            match &update {
+                UiUpdate::SummaryAvailable(available) => {
+                    self.service_views.entry(service).or_default().summary = *available;
+                    return;
+                }
+                UiUpdate::Sessions(sessions) => {
+                    self.service_views.entry(service.clone()).or_default().sessions = sessions.clone();
+                }
+                UiUpdate::Projects(projects) => {
+                    self.service_views.entry(service.clone()).or_default().projects = projects.clone();
+                }
+                UiUpdate::Link(link) => {
+                    self.service_views.entry(service.clone()).or_default().link = link.clone();
+                }
+                _ => {}
+            }
+            self.apply_update(epoch, update, window, cx);
+            return;
+        }
+        if let UiUpdate::Sessions(sessions) = &update {
+            #[cfg(feature = "gpui")]
+            self.notify_service_status_changes(&service, sessions, window, cx);
+        }
+        let entry = self.service_views.entry(service.clone()).or_default();
+        match update {
+            UiUpdate::Sessions(sessions) => entry.sessions = sessions,
+            UiUpdate::Projects(projects) => entry.projects = projects,
+            UiUpdate::Link(link) => {
+                entry.link = link.clone();
+                self.service_status.insert(
+                    service,
+                    if link.is_empty() {
+                        super::connection::ServiceStatus::Connected
+                    } else {
+                        super::connection::ServiceStatus::Failed(link)
+                    },
+                );
+            }
+            UiUpdate::SummaryAvailable(available) => entry.summary = available,
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(super) fn apply_update(&mut self, epoch: u64, update: UiUpdate, window: &mut Window, cx: &mut Context<Self>) {
-        if epoch != self.epoch {
+        #[cfg(feature = "gpui")]
+        if let UiUpdate::FromService(service, update) = update {
+            self.apply_service_update(service, epoch, *update, window, cx);
+            return;
+        }
+        // Session snapshots and events belong to one open; list and config updates belong to the service.
+        if epoch != self.epoch
+            && !matches!(
+                update,
+                UiUpdate::Sessions(_)
+                    | UiUpdate::Projects(_)
+                    | UiUpdate::Link(_)
+                    | UiUpdate::OwnerConfig(_)
+                    | UiUpdate::ProviderSettings(_)
+                    | UiUpdate::Rules(_)
+                    | UiUpdate::Devices(_)
+                    | UiUpdate::WebSearchSettings(_)
+                    | UiUpdate::Version(_)
+            )
+        {
             return;
         }
         match update {
@@ -1583,6 +1850,8 @@ impl AppView {
                 #[cfg(feature = "gpui")]
                 self.notify_event(&env, window, cx);
             }
+            #[cfg(feature = "gpui")]
+            UiUpdate::SummaryAvailable(_) | UiUpdate::FromService(_, _) => {}
         }
         self.sync_approval(window, cx);
         self.sync_question(window, cx);

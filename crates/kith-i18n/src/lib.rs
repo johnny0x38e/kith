@@ -25,8 +25,10 @@ const RESOURCES: &[(&str, &str, &str)] = &[
     ("en", "main.ftl", include_str!("../locales/en/main.ftl")),
     ("en", "prompts.ftl", include_str!("../locales/en/prompts.ftl")),
     ("zh-CN", "main.ftl", include_str!("../locales/zh-CN/main.ftl")),
-    ("zh-CN", "prompts.ftl", include_str!("../locales/zh-CN/prompts.ftl")),
 ];
+
+/// Locale of every agent prompt piece.
+const PROMPT_LOCALE: &str = "en";
 
 /// A resolved translation and the locale it actually came from (differs from the requested one after fallback).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,8 +106,18 @@ impl I18n {
 
     /// Ids of all messages defined for `locale` (used by the parity test and tooling).
     pub fn message_ids(&self, locale: &str) -> Vec<String> {
+        self.ids(locale, false)
+    }
+
+    /// Interface message ids of `locale`, excluding agent prompt pieces, which ship in English only.
+    pub fn interface_message_ids(&self, locale: &str) -> Vec<String> {
+        self.ids(locale, true)
+    }
+
+    fn ids(&self, locale: &str, interface_only: bool) -> Vec<String> {
         let mut ids: Vec<String> = RESOURCES
             .iter()
+            .filter(|(_, file, _)| !(interface_only && *file == "prompts.ftl"))
             .filter(|(l, _, _)| *l == locale)
             .filter_map(|(_, _, src)| FluentResource::try_new((*src).to_string()).ok())
             .flat_map(|res| {
@@ -123,8 +135,8 @@ impl I18n {
 
     /// Keys present in `en` but missing from `locale` (should be empty in CI).
     pub fn missing_keys(&self, locale: &str) -> Vec<String> {
-        let have = self.message_ids(locale);
-        self.message_ids(DEFAULT_LOCALE).into_iter().filter(|k| !have.contains(k)).collect()
+        let have = self.interface_message_ids(locale);
+        self.interface_message_ids(DEFAULT_LOCALE).into_iter().filter(|k| !have.contains(k)).collect()
     }
 
     /// Render a structured server [`ErrorPayload`] in `locale` using its stable [`ErrorCode`].
@@ -171,15 +183,10 @@ impl I18n {
         }
     }
 
-    /// Agent system prompt: core prompt + "reply in <language>" directive + the owner persona.
-    /// `content_locale` selects the reply language and is normalized to a supported locale.
-    pub fn system_prompt(&self, content_locale: &str, persona: &str) -> String {
-        let loc = normalize_locale(content_locale).unwrap_or(DEFAULT_LOCALE);
-        let language = self.t(loc, &format!("language-name-{loc}"));
-        let mut parts = vec![
-            self.t(loc, "prompt-core-system"),
-            self.t_args(loc, "prompt-language", &[("language", FluentValue::from(language))]),
-        ];
+    /// Agent system prompt: English core prompt + the reply-language directive + the owner persona.
+    /// Prompts are always English; the directive tells the model to reply in the user's language.
+    pub fn system_prompt(&self, persona: &str) -> String {
+        let mut parts = vec![self.t(PROMPT_LOCALE, "prompt-core-system"), self.t(PROMPT_LOCALE, "prompt-language")];
         if !persona.trim().is_empty() {
             parts.push(persona.trim().to_string());
         }
@@ -269,8 +276,8 @@ mod tests {
         for loc in SUPPORTED_LOCALES {
             assert!(i18n().missing_keys(loc).is_empty(), "{loc} is missing {:?}", i18n().missing_keys(loc));
             // and nothing extra that en does not know about
-            let en = i18n().message_ids("en");
-            let extra: Vec<_> = i18n().message_ids(loc).into_iter().filter(|k| !en.contains(k)).collect();
+            let en = i18n().interface_message_ids("en");
+            let extra: Vec<_> = i18n().interface_message_ids(loc).into_iter().filter(|k| !en.contains(k)).collect();
             assert!(extra.is_empty(), "{loc} has keys unknown to en: {extra:?}");
         }
         assert!(i18n().message_ids("en").len() > 20);
@@ -278,12 +285,11 @@ mod tests {
 
     #[test]
     fn system_prompt_is_core_plus_language_plus_persona() {
-        let p = i18n().system_prompt("zh-CN", "多说两句。");
-        assert!(p.starts_with("你是 Kith"));
-        assert!(p.contains("请使用简体中文回复"));
+        let p = i18n().system_prompt("多说两句。");
+        assert!(p.starts_with("You are Kith"));
+        assert!(p.contains("Reply in the same language the user writes in."));
         assert!(p.ends_with("多说两句。"));
-        let e = i18n().system_prompt("en", "");
-        assert!(e.contains("Reply in English"));
+        let e = i18n().system_prompt("");
         assert!(!e.ends_with("\n"));
     }
 }

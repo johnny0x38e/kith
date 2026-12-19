@@ -843,7 +843,7 @@ mod tests {
             assert!(window.try_find("conversation-pane").is_some());
             assert!(app.read(cx).current_tabs().unwrap().tabs.is_empty());
             app.update(cx, |view, cx| {
-                view.owner_config.display.preview_layout = PreviewLayout::Split;
+                view.ui_prefs.display.preview_layout = PreviewLayout::Split;
                 view.open_content(TabKind::Terminal, cx);
             });
             window.render_frame(cx);
@@ -1059,14 +1059,16 @@ mod tests {
         tx.unbounded_send((0, UiUpdate::Browsed(req, None, Ok(preview)))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
-            assert!(app.read(cx).file_previews.contains_key(&repo.path().join("server.rs")));
+            assert!(
+                app.read(cx).file_previews.contains_key(&app.read(cx).preview_cache_key(repo.path().join("server.rs")))
+            );
             app.update(cx, |view, cx| view.add_project(window, cx));
             window.render_frame(cx);
             app.update(cx, |view, cx| {
                 view.open_settings_at(crate::settings_config::SettingsTab::Connection, None, window, cx);
             });
             window.render_frame(cx);
-            app.update(cx, |view, cx| view.switch_server(false, window, cx));
+            app.update(cx, |view, cx| view.switch_server(None, window, cx));
             window.render_frame(cx);
             assert!(!app.read(cx).server.remote);
         });

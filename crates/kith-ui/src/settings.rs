@@ -173,7 +173,7 @@ impl AppView {
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
-            connection: super::connection::ConnectionForm::new(&self.server, window, cx),
+            connection: super::connection::ConnectionForm::new(window, cx),
             #[cfg(feature = "gpui")]
             picker: super::remote_files::FolderPicker::new(window, cx),
             tab: SettingsTab::General,
@@ -265,13 +265,13 @@ impl AppView {
 
     fn change_language(&mut self, locale: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let connecting = self.link == t("link-connecting").as_ref();
-        self.owner_config.locale = locale.map(str::to_owned);
-        super::i18n::apply_owner_locale(self.owner_config.locale.as_deref());
+        self.ui_prefs.locale = locale.map(str::to_owned);
+        super::i18n::apply_saved_locale(self.ui_prefs.locale.as_deref());
         self.sync_composer_placeholder(window, cx);
         if connecting {
             self.link = t("link-connecting").to_string();
         }
-        self.save_owner_config(false, cx);
+        self.save_ui_prefs();
         cx.notify();
     }
 
@@ -586,7 +586,7 @@ impl AppView {
     }
 
     fn size_control(&self, code: bool, cx: &mut Context<Self>) -> AnyElement {
-        let display = self.owner_config.display;
+        let display = self.ui_prefs.display;
         let (id, current, range) = if code {
             ("setting-code-size", display.code_font_size, DisplayPrefs::CODE_RANGE)
         } else {
@@ -599,12 +599,12 @@ impl AppView {
                     current == value,
                     cx.listener(move |this, _, _, cx| {
                         if code {
-                            this.owner_config.display.code_font_size = value;
+                            this.ui_prefs.display.code_font_size = value;
                         } else {
-                            this.owner_config.display.ui_font_size = value;
+                            this.ui_prefs.display.ui_font_size = value;
                         }
-                        crate::theme::apply_sizes(this.owner_config.display, cx);
-                        this.save_owner_config(false, cx);
+                        crate::theme::apply_sizes(this.ui_prefs.display, cx);
+                        this.save_ui_prefs();
                         cx.notify();
                     }),
                 )
@@ -622,7 +622,7 @@ impl AppView {
         let dark = theme.is_dark();
         let mut choices = h_flex().items_center().gap(px(tokens::SPACE_2));
         for accent in AccentColor::ALL {
-            let selected = self.owner_config.accent_color == accent;
+            let selected = self.ui_prefs.accent_color == accent;
             let label = t(accent_key(accent));
             let swatch = crate::theme::accent_swatch(accent, dark);
             choices = choices.child(
@@ -638,7 +638,7 @@ impl AppView {
                     .tooltip(label)
                     .child(div().size(px(16.)).rounded_full().bg(swatch))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.owner_config.accent_color != accent {
+                        if this.ui_prefs.accent_color != accent {
                             this.set_accent_color(accent, window, cx);
                         }
                     })),
@@ -652,7 +652,7 @@ impl AppView {
         for (icon, label) in
             [(AppIcon::Flying, t("settings-icon-flying")), (AppIcon::Perched, t("settings-icon-perched"))]
         {
-            let selected = self.owner_config.app_icon == icon;
+            let selected = self.ui_prefs.app_icon == icon;
             choices = choices.child(
                 Button::new(("icon-choice", icon as usize))
                     .ghost()
@@ -666,10 +666,10 @@ impl AppView {
                     .tooltip(label)
                     .child(super::app_icon::preview(icon, 42.))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.owner_config.app_icon != icon {
-                            this.owner_config.app_icon = icon;
+                        if this.ui_prefs.app_icon != icon {
+                            this.ui_prefs.app_icon = icon;
                             super::app_icon::apply(icon, window);
-                            this.save_owner_config(false, cx);
+                            this.save_ui_prefs();
                             cx.notify();
                         }
                     })),
@@ -695,7 +695,7 @@ impl AppView {
                     )
                 })
                 .collect();
-        let saved_locale = self.owner_config.locale.clone();
+        let saved_locale = self.ui_prefs.locale.clone();
         let languages = vec![
             choice(
                 t("settings-language-system"),
@@ -713,7 +713,7 @@ impl AppView {
                 cx.listener(|this, _, window, cx| this.change_language(Some("zh-CN"), window, cx)),
             ),
         ];
-        let width = self.owner_config.conversation_width;
+        let width = self.ui_prefs.conversation_width;
         let widths = vec![
             choice(
                 t("settings-conversation-standard"),
@@ -726,7 +726,7 @@ impl AppView {
                 cx.listener(|this, _, _, cx| this.set_conversation_width(ConversationWidth::Full, cx)),
             ),
         ];
-        let thinking = self.owner_config.thinking_display;
+        let thinking = self.ui_prefs.thinking_display;
         let thinking_label = match thinking {
             kith_protocol::owner::ThinkingDisplay::Ticker => t("settings-thinking-ticker"),
             kith_protocol::owner::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
@@ -737,8 +737,8 @@ impl AppView {
                 t("settings-thinking-ticker"),
                 thinking == kith_protocol::owner::ThinkingDisplay::Ticker,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Ticker;
-                    this.save_owner_config(false, cx);
+                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Ticker;
+                    this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
@@ -746,8 +746,8 @@ impl AppView {
                 t("settings-thinking-collapse"),
                 thinking == kith_protocol::owner::ThinkingDisplay::Collapse,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Collapse;
-                    this.save_owner_config(false, cx);
+                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Collapse;
+                    this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
@@ -755,8 +755,8 @@ impl AppView {
                 t("settings-thinking-expanded"),
                 thinking == kith_protocol::owner::ThinkingDisplay::Expanded,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.thinking_display = kith_protocol::owner::ThinkingDisplay::Expanded;
-                    this.save_owner_config(false, cx);
+                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Expanded;
+                    this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
@@ -764,7 +764,7 @@ impl AppView {
         let general_rows = vec![settings_row(
             theme,
             t("settings-language"),
-            None,
+            Some(t("settings-language-hint")),
             settings_segmented_control("setting-language", kit, languages),
         )];
         #[cfg(feature = "gpui")]
@@ -774,9 +774,9 @@ impl AppView {
                 theme,
                 t("settings-notifications"),
                 Some(t("settings-notifications-hint")),
-                settings_switch("setting-notifications", self.owner_config.notifications, cx, |this, value, _, cx| {
-                    this.owner_config.notifications = value;
-                    this.save_owner_config(false, cx);
+                settings_switch("setting-notifications", self.ui_prefs.notifications, cx, |this, value, _, cx| {
+                    this.ui_prefs.notifications = value;
+                    this.save_ui_prefs();
                     cx.notify();
                 }),
             ));
@@ -838,7 +838,7 @@ impl AppView {
     }
 
     fn appearance_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let color = self.owner_config.color_mode;
+        let color = self.ui_prefs.color_mode;
         let colors = vec![
             choice(
                 t("settings-color-system"),
@@ -862,7 +862,7 @@ impl AppView {
                 }),
             ),
         ];
-        let editor_theme = self.owner_config.display.editor_theme;
+        let editor_theme = self.ui_prefs.display.editor_theme;
         let editor_label = editor_theme_label(editor_theme);
         let editor_themes = EditorTheme::ALL
             .into_iter()
@@ -871,7 +871,7 @@ impl AppView {
                     editor_theme_label(value),
                     editor_theme == value,
                     cx.listener(move |this, _, window, cx| {
-                        if this.owner_config.display.editor_theme != value {
+                        if this.ui_prefs.display.editor_theme != value {
                             this.set_editor_theme(value, window, cx);
                         }
                     }),
@@ -929,12 +929,12 @@ impl AppView {
 
     fn save_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
         self.apply_display_prefs(display, cx);
-        self.save_owner_config(false, cx);
+        self.save_ui_prefs();
         cx.notify();
     }
 
     fn preview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let display = self.owner_config.display;
+        let display = self.ui_prefs.display;
         let layouts = [(PreviewLayout::Full, "preview-full"), (PreviewLayout::Split, "preview-split")]
             .into_iter()
             .map(|(preview_layout, label)| {
@@ -942,7 +942,7 @@ impl AppView {
                     t(label),
                     display.preview_layout == preview_layout,
                     cx.listener(move |this, _, _, cx| {
-                        this.save_display_prefs(DisplayPrefs { preview_layout, ..this.owner_config.display }, cx);
+                        this.save_display_prefs(DisplayPrefs { preview_layout, ..this.ui_prefs.display }, cx);
                     }),
                 )
             })
@@ -954,7 +954,7 @@ impl AppView {
                     t(label),
                     display.diff_layout == diff_layout,
                     cx.listener(move |this, _, _, cx| {
-                        this.save_display_prefs(DisplayPrefs { diff_layout, ..this.owner_config.display }, cx);
+                        this.save_display_prefs(DisplayPrefs { diff_layout, ..this.ui_prefs.display }, cx);
                     }),
                 )
             })
@@ -970,7 +970,7 @@ impl AppView {
                 t(label),
                 display.diff_changes == style,
                 cx.listener(move |this, _, _, cx| {
-                    let prefs = DisplayPrefs { diff_changes: style, ..this.owner_config.display };
+                    let prefs = DisplayPrefs { diff_changes: style, ..this.ui_prefs.display };
                     this.save_display_prefs(prefs, cx);
                 }),
             )
@@ -1004,7 +1004,7 @@ impl AppView {
                         t("diff-soft-wrap"),
                         Some(t("settings-diff-wrap-hint")),
                         settings_switch("setting-diff-wrap", display.diff_soft_wrap, cx, |this, value, _, cx| {
-                            let prefs = DisplayPrefs { diff_soft_wrap: value, ..this.owner_config.display };
+                            let prefs = DisplayPrefs { diff_soft_wrap: value, ..this.ui_prefs.display };
                             this.save_display_prefs(prefs, cx);
                         }),
                     ),
@@ -1319,7 +1319,7 @@ impl AppView {
                     theme,
                     app_label,
                     Some(app_version.into()),
-                    super::app_icon::preview(self.owner_config.app_icon, 40.).into_any_element(),
+                    super::app_icon::preview(self.ui_prefs.app_icon, 40.).into_any_element(),
                 ),
                 settings_row(theme, t("settings-about-daemon"), Some(daemon_version.into()), div().into_any_element()),
                 settings_row(theme, t("settings-about-connected"), Some(connection.into()), div().into_any_element()),
@@ -2320,10 +2320,11 @@ mod tests {
             window.click("setting-color-0", cx);
             window.render_frame(cx);
             assert_eq!(Theme::global(cx).is_dark(), dark);
-            assert_eq!(app.read(cx).owner_config.color_mode, ColorMode::System);
-            assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| {
-                matches!(cmd, UiCmd::SaveConfig { config, dismiss: false } if config.color_mode == ColorMode::System)
-            }));
+            assert_eq!(app.read(cx).ui_prefs.color_mode, ColorMode::System);
+            // Interface preferences are saved on this device, not sent to the service (K-229).
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveConfig { .. }))
+            );
         });
     }
 
@@ -2399,7 +2400,7 @@ mod tests {
             window.activate_window();
             app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
-            assert_eq!(app.read(cx).owner_config.accent_color, AccentColor::Ink);
+            assert_eq!(app.read(cx).ui_prefs.accent_color, AccentColor::Ink);
             for (accent, light_primary) in [
                 (AccentColor::Vermilion, "#c45134"),
                 (AccentColor::Slate, "#3d5a80"),
@@ -2408,16 +2409,15 @@ mod tests {
             ] {
                 window.click(("accent-choice", accent as usize), cx);
                 window.render_frame(cx);
-                assert_eq!(app.read(cx).owner_config.accent_color, accent);
+                assert_eq!(app.read(cx).ui_prefs.accent_color, accent);
                 assert!(app.read(cx).settings.is_some());
                 if !Theme::global(cx).is_dark() {
                     assert_eq!(Theme::global(cx).primary, try_parse_color(light_primary).unwrap());
                 }
-                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
-                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.accent_color),
-                    _ => None,
-                });
-                assert_eq!(saved, Some(accent));
+                // Interface preferences are saved on this device, not sent to the service (K-229).
+                assert!(
+                    !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveConfig { .. }))
+                );
             }
         });
     }
@@ -2440,17 +2440,16 @@ mod tests {
             window.activate_window();
             app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
-            assert_eq!(app.read(cx).owner_config.app_icon, AppIcon::Flying);
+            assert_eq!(app.read(cx).ui_prefs.app_icon, AppIcon::Flying);
             for icon in [AppIcon::Perched, AppIcon::Flying] {
                 window.click(("icon-choice", icon as usize), cx);
                 window.render_frame(cx);
-                assert_eq!(app.read(cx).owner_config.app_icon, icon);
+                assert_eq!(app.read(cx).ui_prefs.app_icon, icon);
                 assert!(app.read(cx).settings.is_some());
-                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
-                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.app_icon),
-                    _ => None,
-                });
-                assert_eq!(saved, Some(icon));
+                // Interface preferences are saved on this device, not sent to the service (K-229).
+                assert!(
+                    !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveConfig { .. }))
+                );
             }
         });
     }
@@ -2477,7 +2476,7 @@ mod tests {
             window.activate_window();
             app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
-            assert_eq!(app.read(cx).owner_config.display.editor_theme, EditorTheme::Kith);
+            assert_eq!(app.read(cx).ui_prefs.display.editor_theme, EditorTheme::Kith);
             let dark = Theme::global(cx).is_dark();
             for (theme, light_bg, dark_bg) in [
                 (EditorTheme::Ayu, "#FCFCFC", "#0d1016"),
@@ -2488,24 +2487,23 @@ mod tests {
             ] {
                 app.update(cx, |view, cx| view.set_editor_theme(theme, window, cx));
                 window.render_frame(cx);
-                assert_eq!(app.read(cx).owner_config.display.editor_theme, theme);
+                assert_eq!(app.read(cx).ui_prefs.display.editor_theme, theme);
                 assert!(app.read(cx).settings.is_some());
                 assert_eq!(
                     Theme::global(cx).highlight_theme.style.editor_background,
                     Some(try_parse_color(if dark { dark_bg } else { light_bg }).unwrap())
                 );
-                let saved = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
-                    UiCmd::SaveConfig { config, dismiss: false } => Some(config.display.editor_theme),
-                    _ => None,
-                });
-                assert_eq!(saved, Some(theme));
+                // Interface preferences are saved on this device, not sent to the service (K-229).
+                assert!(
+                    !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveConfig { .. }))
+                );
             }
         });
     }
 
     #[gpui::test]
     fn preview_preferences_save_and_update_the_current_window(cx: &mut TestAppContext) {
-        use super::{DiffLayout, PreviewLayout, UiCmd};
+        use super::{PreviewLayout, UiCmd};
         use gpui_kit::component::diff::DiffMode;
 
         cx.update(|cx| {
@@ -2543,12 +2541,10 @@ mod tests {
             assert_eq!(view.preview_layout(), PreviewLayout::Split);
             assert_eq!(view.diff_mode, DiffMode::Split);
             assert!(view.diff_soft_wrap);
-            assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| {
-                matches!(cmd, UiCmd::SaveConfig { config, dismiss: false }
-                    if config.display.preview_layout == PreviewLayout::Split
-                        && config.display.diff_layout == DiffLayout::Split
-                        && config.display.diff_soft_wrap)
-            }));
+            // Interface preferences are saved on this device, not sent to the service (K-229).
+            assert!(
+                !std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveConfig { .. }))
+            );
         });
     }
 

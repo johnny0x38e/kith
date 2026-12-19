@@ -67,6 +67,8 @@ mod sidebar;
 mod spike;
 mod tabs;
 mod transcript;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod ui_prefs;
 #[cfg(feature = "gpui")]
 mod window_state;
 
@@ -249,7 +251,7 @@ mod gpui_app {
             finish_open(task, opening.clone(), cx);
         } else {
             let task = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| super::app::AppView::new(super::live::spawn_daemon(), window, cx))
+                cx.new(|cx| super::app::AppView::new_desktop(window, cx))
             });
             finish_open(task, opening.clone(), cx);
         }

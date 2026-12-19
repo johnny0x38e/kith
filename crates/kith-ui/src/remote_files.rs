@@ -149,7 +149,7 @@ impl AppView {
                     let Ok(Contents::Text { text }) = result else { return };
                     self.set_before(id, text, cx);
                 } else if let Some(root) = self.file_tree.root() {
-                    let key = root.join(&path);
+                    let key = self.preview_cache_key(root.join(&path));
                     self.file_previews.remove(&key);
                     if let Ok(Contents::Text { text: Some(text) }) = result {
                         let state = cx.new(|cx| {

@@ -964,6 +964,57 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    /// Subscribe to the service-level summary stream (K-230).
+    pub async fn subscribe_summary(
+        &self,
+    ) -> Result<BoxStream<'static, Result<crate::ServiceSummaryEvent, ClientError>>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url("/v1/events")))
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let byte_stream = resp.bytes_stream();
+        type Pending = VecDeque<Result<crate::ServiceSummaryEvent, ClientError>>;
+        let state = (byte_stream, SseDecoder::new(), Pending::new(), false);
+        let out = stream::unfold(state, |(mut bytes, mut decoder, mut pending, mut finished)| async move {
+            loop {
+                if let Some(item) = pending.pop_front() {
+                    return Some((item, (bytes, decoder, pending, finished)));
+                }
+                if finished {
+                    return None;
+                }
+                match bytes.next().await {
+                    Some(Ok(chunk)) => {
+                        for frame in decoder.push(&chunk) {
+                            if let Some(item) = decode_summary(frame) {
+                                pending.push_back(item);
+                            }
+                        }
+                    }
+                    Some(Err(err)) => {
+                        finished = true;
+                        return Some((
+                            Err(ClientError::Transport(err.to_string())),
+                            (bytes, decoder, pending, finished),
+                        ));
+                    }
+                    None => {
+                        finished = true;
+                        for frame in decoder.finish() {
+                            if let Some(item) = decode_summary(frame) {
+                                pending.push_back(item);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Box::pin(out))
+    }
+
     pub async fn subscribe_events(
         &self,
         session: &SessionId,
@@ -1024,7 +1075,6 @@ impl Transport for HttpSseTransport {
                     model,
                     permission_mode: None,
                     expected_project_id: None,
-                    locale: None,
                     work_mode: None,
                 })
                 .await?;
@@ -1078,4 +1128,32 @@ fn scope_name(scope: kith_protocol::memory::MemoryScope) -> &'static str {
         kith_protocol::memory::MemoryScope::Global => "global",
         kith_protocol::memory::MemoryScope::Project => "project",
     }
+}
+
+fn decode_summary(frame: crate::sse::SseFrame) -> Option<Result<crate::ServiceSummaryEvent, ClientError>> {
+    match frame.event.as_deref() {
+        Some("sessions") => Some(
+            serde_json::from_str::<SummarySessionsWire>(&frame.data)
+                .map(|body| crate::ServiceSummaryEvent::Sessions { sessions: body.sessions })
+                .map_err(|e| ClientError::Server(e.to_string())),
+        ),
+        Some("change") => Some(
+            serde_json::from_str::<SummaryChangeWire>(&frame.data)
+                .map(|change| crate::ServiceSummaryEvent::Change { session_id: change.session_id, kind: change.kind })
+                .map_err(|e| ClientError::Server(e.to_string())),
+        ),
+        Some("resync") => Some(Ok(crate::ServiceSummaryEvent::Resync)),
+        _ => None,
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SummaryChangeWire {
+    session_id: kith_protocol::ids::SessionId,
+    kind: crate::SummaryChangeKind,
+}
+
+#[derive(serde::Deserialize)]
+struct SummarySessionsWire {
+    sessions: Vec<crate::SessionSummary>,
 }

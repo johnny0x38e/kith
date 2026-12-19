@@ -7,7 +7,7 @@ pub(super) fn parse() -> Cli {
     let explicit = args.iter().enumerate().skip(1).take_while(|(_, arg)| *arg != "--").find_map(|(index, arg)| {
         if arg == "--locale" { args.get(index + 1)?.to_str() } else { arg.to_str()?.strip_prefix("--locale=") }
     });
-    let locale = kith::resolve_cli_locale(explicit, None);
+    let locale = kith::resolve_cli_locale(explicit);
     let mut matches = command(Cli::command(), "", locale).get_matches_from(args);
     Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|err| err.exit())
 }

@@ -57,7 +57,7 @@ impl AppView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.owner_config.notifications || window.is_window_active() {
+        if !self.ui_prefs.notifications || window.is_window_active() {
             return;
         }
         cx.show_system_notification(SystemNotification {
@@ -84,7 +84,7 @@ impl AppView {
     /// Sessions other than the open one have no event stream; notify from their
     /// status transitions in the periodic session list refresh.
     pub(super) fn notify_status_changes(&self, rows: &[SessionSummary], window: &Window, cx: &mut Context<Self>) {
-        if !self.owner_config.notifications || window.is_window_active() {
+        if !self.ui_prefs.notifications || window.is_window_active() {
             return;
         }
         for row in rows {
@@ -100,6 +100,39 @@ impl AppView {
                 _ => continue,
             };
             self.show_notification(title_or_app(row.title.as_deref()), body, session_tag(&row.id), window, cx);
+        }
+    }
+
+    /// Background services have no open session stream; notify from their summary list updates.
+    #[cfg(feature = "gpui")]
+    pub(super) fn notify_service_status_changes(
+        &self,
+        service: &str,
+        rows: &[SessionSummary],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ui_prefs.notifications || window.is_window_active() {
+            return;
+        }
+        let previous = self.service_views.get(service).map(|view| view.sessions.as_slice()).unwrap_or(&[]);
+        let service_label = self.service_label(service);
+        for row in rows {
+            let Some(before) =
+                previous.iter().find(|session| session.id == row.id).map(|session| session.status.as_str())
+            else {
+                continue;
+            };
+            let body = match (before, row.status.as_str()) {
+                (_, "waiting_permission") if before != "waiting_permission" => t("notification-approval-fallback"),
+                ("running", "idle") => t("notification-turn-finished"),
+                ("running", "error") => t("notification-turn-error"),
+                ("running", "interrupted") => t("notification-turn-stopped"),
+                _ => continue,
+            };
+            let title = format!("{service_label} · {}", title_or_app(row.title.as_deref()));
+            let tag = format!("kith-service-{service}-{}", row.id.as_str());
+            self.show_notification(title, body, tag, window, cx);
         }
     }
 }
@@ -227,7 +260,7 @@ mod tests {
         assert_eq!(delivered[0].tag.as_ref(), "kith-session-s-notify");
 
         app.update(cx, |view, cx| {
-            view.owner_config.notifications = false;
+            view.ui_prefs.notifications = false;
             cx.notify();
         });
         update_tx

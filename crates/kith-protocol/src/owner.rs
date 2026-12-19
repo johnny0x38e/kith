@@ -81,10 +81,6 @@ pub enum ColorMode {
     Dark,
 }
 
-fn color_mode_is_system(mode: &ColorMode) -> bool {
-    *mode == ColorMode::System
-}
-
 /// Coordinated surface and accent palette. `Ink` is the default and omitted when serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,10 +98,6 @@ pub enum AccentColor {
 
 impl AccentColor {
     pub const ALL: [Self; 4] = [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage];
-}
-
-fn accent_color_is_default(accent: &AccentColor) -> bool {
-    *accent == AccentColor::default()
 }
 
 /// Syntax palette for file previews, diffs, and code blocks. `Kith` is the default and omitted.
@@ -136,10 +128,6 @@ pub enum AppIcon {
     Perched,
 }
 
-fn app_icon_is_flying(icon: &AppIcon) -> bool {
-    *icon == AppIcon::Flying
-}
-
 /// How the conversation shows the model's thinking (K-174). The default is omitted from the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,10 +139,6 @@ pub enum ThinkingDisplay {
     /// A fixed-height window that scrolls with new text, then folds to one line.
     #[default]
     Ticker,
-}
-
-fn thinking_display_is_default(display: &ThinkingDisplay) -> bool {
-    *display == ThinkingDisplay::default()
 }
 
 /// How changed lines are marked in code diffs.
@@ -229,10 +213,6 @@ impl Default for DisplayPrefs {
 impl DisplayPrefs {
     pub const UI_RANGE: std::ops::RangeInclusive<u8> = 12..=20;
     pub const CODE_RANGE: std::ops::RangeInclusive<u8> = 10..=24;
-
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 fn ui_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
@@ -252,27 +232,13 @@ fn code_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
 }
 
 /// Settings read when creating a session. The file is the source of truth.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Interface preferences such as the interface language, theme, and fonts are kept by each
+/// client on its own device (K-229).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnerConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locale: Option<String>,
-    #[serde(default, skip_serializing_if = "color_mode_is_system")]
-    pub color_mode: ColorMode,
-    #[serde(default, skip_serializing_if = "accent_color_is_default")]
-    pub accent_color: AccentColor,
-    #[serde(default, skip_serializing_if = "app_icon_is_flying")]
-    pub app_icon: AppIcon,
-    #[serde(default, skip_serializing_if = "thinking_display_is_default")]
-    pub thinking_display: ThinkingDisplay,
-    #[serde(default, skip_serializing_if = "conversation_width_is_standard")]
-    pub conversation_width: ConversationWidth,
     #[serde(default)]
     pub busy_mode: crate::command::BusyMode,
-    /// Desktop system notifications when a turn finishes or needs approval. Default on.
-    #[serde(default = "notifications_default", skip_serializing_if = "notifications_is_default")]
-    pub notifications: bool,
-    #[serde(default, skip_serializing_if = "DisplayPrefs::is_default")]
-    pub display: DisplayPrefs,
     #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
@@ -290,37 +256,6 @@ pub struct OwnerConfig {
     pub sandbox: SandboxPrefs,
 }
 
-fn notifications_default() -> bool {
-    true
-}
-
-fn notifications_is_default(enabled: &bool) -> bool {
-    *enabled
-}
-
-impl Default for OwnerConfig {
-    fn default() -> Self {
-        Self {
-            locale: None,
-            color_mode: ColorMode::default(),
-            accent_color: AccentColor::default(),
-            app_icon: AppIcon::default(),
-            thinking_display: ThinkingDisplay::default(),
-            conversation_width: ConversationWidth::default(),
-            busy_mode: crate::command::BusyMode::default(),
-            notifications: notifications_default(),
-            display: DisplayPrefs::default(),
-            persona: Persona::default(),
-            model: ModelPrefs::default(),
-            limits: RunLimits::default(),
-            memory: MemoryPrefs::default(),
-            permissions: OwnerPermissions::default(),
-            web_fetch: WebFetchPrefs::default(),
-            sandbox: SandboxPrefs::default(),
-        }
-    }
-}
-
 /// How wide the conversation column draws. `Standard` is the 744 pt centered column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,10 +263,6 @@ pub enum ConversationWidth {
     #[default]
     Standard,
     Full,
-}
-
-fn conversation_width_is_standard(width: &ConversationWidth) -> bool {
-    *width == ConversationWidth::Standard
 }
 
 /// Network allowlist settings for the built-in `web_fetch` tool.
@@ -528,40 +459,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thinking_display_defaults_to_ticker_and_is_omitted() {
-        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.thinking_display, ThinkingDisplay::Ticker);
-        assert!(!serde_json::to_string(&config).unwrap().contains("thinking_display"));
-        let collapse: OwnerConfig = serde_json::from_str(r#"{"thinking_display":"collapse"}"#).unwrap();
-        assert_eq!(collapse.thinking_display, ThinkingDisplay::Collapse);
-    }
-
-    #[test]
     fn display_defaults_and_custom_sizes_round_trip() {
-        let defaults: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.display.ui_font_size, 14);
-        assert_eq!(defaults.display.code_font_size, 13);
-        assert_eq!(defaults.display.preview_layout, PreviewLayout::Full);
-        assert_eq!(defaults.display.diff_layout, DiffLayout::Unified);
-        assert!(!defaults.display.diff_soft_wrap);
-        assert_eq!(defaults.display.diff_changes, DiffChangeStyle::Both);
-        assert_eq!(defaults.display.editor_theme, EditorTheme::Kith);
+        let defaults = DisplayPrefs::default();
+        assert_eq!(defaults.ui_font_size, 14);
+        assert_eq!(defaults.code_font_size, 13);
+        assert_eq!(defaults.preview_layout, PreviewLayout::Full);
+        assert_eq!(defaults.diff_layout, DiffLayout::Unified);
+        assert!(!defaults.diff_soft_wrap);
+        assert_eq!(defaults.diff_changes, DiffChangeStyle::Both);
+        assert_eq!(defaults.editor_theme, EditorTheme::Kith);
         assert!(!serde_json::to_string(&defaults).unwrap().contains("editor_theme"));
-        let config: OwnerConfig = serde_json::from_str(
-            r#"{"display":{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs",
-                "diff_layout":"split","diff_soft_wrap":true,"editor_theme":"ayu"}}"#,
+        let display: DisplayPrefs = serde_json::from_str(
+            r#"{"ui_font_size":18,"preview_layout":"split","diff_changes":"signs",
+                "diff_layout":"split","diff_soft_wrap":true,"editor_theme":"ayu"}"#,
         )
         .unwrap();
-        assert_eq!(config.display.code_font_size, 13);
-        assert_eq!(config.display.preview_layout, PreviewLayout::Split);
-        assert_eq!(config.display.diff_layout, DiffLayout::Split);
-        assert!(config.display.diff_soft_wrap);
-        assert_eq!(config.display.diff_changes, DiffChangeStyle::Signs);
-        assert_eq!(config.display.editor_theme, EditorTheme::Ayu);
-        assert_eq!(config.display.ui_font_size, 18);
-        assert_eq!(serde_json::from_str::<OwnerConfig>(&serde_json::to_string(&config).unwrap()).unwrap(), config);
-        let mut default_editor = config.clone();
-        default_editor.display.editor_theme = EditorTheme::Kith;
+        assert_eq!(display.code_font_size, 13);
+        assert_eq!(display.preview_layout, PreviewLayout::Split);
+        assert_eq!(display.diff_layout, DiffLayout::Split);
+        assert!(display.diff_soft_wrap);
+        assert_eq!(display.diff_changes, DiffChangeStyle::Signs);
+        assert_eq!(display.editor_theme, EditorTheme::Ayu);
+        assert_eq!(display.ui_font_size, 18);
+        assert_eq!(serde_json::from_str::<DisplayPrefs>(&serde_json::to_string(&display).unwrap()).unwrap(), display);
+        let default_editor = DisplayPrefs { editor_theme: EditorTheme::Kith, ..display };
         assert!(!serde_json::to_string(&default_editor).unwrap().contains("editor_theme"));
         for (theme, name) in [
             (EditorTheme::Kith, "kith"),
@@ -570,51 +491,36 @@ mod tests {
             (EditorTheme::Catppuccin, "catppuccin"),
             (EditorTheme::Gruvbox, "gruvbox"),
         ] {
-            let parsed: OwnerConfig =
-                serde_json::from_str(&format!(r#"{{"display":{{"editor_theme":"{name}"}}}}"#)).unwrap();
-            assert_eq!(parsed.display.editor_theme, theme);
+            let parsed: DisplayPrefs = serde_json::from_str(&format!(r#"{{"editor_theme":"{name}"}}"#)).unwrap();
+            assert_eq!(parsed.editor_theme, theme);
         }
-        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"ui_font_size":0}}"#).is_err());
-        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"code_font_size":100}}"#).is_err());
-        assert!(serde_json::from_str::<OwnerConfig>(r#"{"display":{"editor_theme":"one_dark"}}"#).is_err());
+        assert!(serde_json::from_str::<DisplayPrefs>(r#"{"ui_font_size":0}"#).is_err());
+        assert!(serde_json::from_str::<DisplayPrefs>(r#"{"code_font_size":100}"#).is_err());
+        assert!(serde_json::from_str::<DisplayPrefs>(r#"{"editor_theme":"one_dark"}"#).is_err());
     }
 
     #[test]
-    fn app_icon_is_independent_of_color_mode() {
-        let mut config: OwnerConfig = serde_json::from_str(r#"{"color_mode":"dark"}"#).unwrap();
-        assert_eq!(config.app_icon, AppIcon::Flying);
-        assert!(serde_json::to_value(&config).unwrap().get("app_icon").is_none());
-        config.app_icon = AppIcon::Perched;
+    fn interface_preferences_are_not_owner_settings() {
+        let config: OwnerConfig = serde_json::from_str(
+            r#"{"locale":"zh-CN","color_mode":"dark","accent_color":"sage","app_icon":"perched",
+                "thinking_display":"collapse","conversation_width":"full","notifications":false,
+                "display":{"ui_font_size":18}}"#,
+        )
+        .unwrap();
+        assert_eq!(config, OwnerConfig::default());
         let saved = serde_json::to_value(&config).unwrap();
-        assert_eq!(saved["app_icon"], "perched");
-        assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap(), config);
-        assert!(serde_json::from_str::<OwnerConfig>(r#"{"app_icon":"dark"}"#).is_err());
-    }
-
-    #[test]
-    fn accent_color_defaults_to_ink_and_round_trips() {
-        let mut config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.accent_color, AccentColor::Ink);
-        assert!(serde_json::to_value(&config).unwrap().get("accent_color").is_none());
-        for (accent, name) in
-            [(AccentColor::Vermilion, "vermilion"), (AccentColor::Slate, "slate"), (AccentColor::Sage, "sage")]
-        {
-            config.accent_color = accent;
-            let saved = serde_json::to_value(&config).unwrap();
-            assert_eq!(saved["accent_color"], name);
-            assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap().accent_color, accent);
+        for key in [
+            "locale",
+            "color_mode",
+            "accent_color",
+            "app_icon",
+            "thinking_display",
+            "conversation_width",
+            "notifications",
+            "display",
+        ] {
+            assert!(saved.get(key).is_none(), "{key}");
         }
-        assert!(serde_json::from_str::<OwnerConfig>(r#"{"accent_color":"neon"}"#).is_err());
-    }
-
-    #[test]
-    fn conversation_width_defaults_to_standard_and_is_omitted() {
-        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.conversation_width, ConversationWidth::Standard);
-        assert!(!serde_json::to_string(&config).unwrap().contains("conversation_width"));
-        let full: OwnerConfig = serde_json::from_str(r#"{"conversation_width":"full"}"#).unwrap();
-        assert_eq!(full.conversation_width, ConversationWidth::Full);
-        assert!(serde_json::to_string(&full).unwrap().contains(r#""conversation_width":"full""#));
     }
 
     #[test]
@@ -632,23 +538,10 @@ mod tests {
     }
 
     #[test]
-    fn notifications_default_to_on_and_round_trip() {
-        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert!(config.notifications);
-        assert!(serde_json::to_value(&config).unwrap().get("notifications").is_none());
-        let off: OwnerConfig = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
-        assert!(!off.notifications);
-        assert_eq!(serde_json::to_value(&off).unwrap()["notifications"], false);
-        assert_eq!(serde_json::from_value::<OwnerConfig>(serde_json::to_value(&off).unwrap()).unwrap(), off);
-    }
-
-    #[test]
     fn missing_settings_default_to_review_and_auto_mode() {
         let config: OwnerConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config, OwnerConfig::default());
-        assert!(config.notifications);
         assert!(config.memory.global);
-        assert_eq!(config.color_mode, ColorMode::System);
         let layers = config.memory.layers(true, None);
         assert!(layers.project && layers.global);
         assert!(!config.memory.layers(false, Some(false)).any());
@@ -666,7 +559,6 @@ mod tests {
     #[test]
     fn owner_settings_round_trip_without_profile_fields() {
         let config = OwnerConfig {
-            locale: Some("zh-CN".into()),
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..ModelPrefs::default() },
             memory: MemoryPrefs { global: false, ..MemoryPrefs::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Auto },
@@ -679,14 +571,9 @@ mod tests {
         let value = serde_json::to_value(&config).unwrap();
         assert_eq!(serde_json::from_value::<OwnerConfig>(value.clone()).unwrap(), config);
         assert!(value.get("plugins").is_none());
-        assert!(value.get("color_mode").is_none());
         assert!(value["memory"].get("enabled").is_none());
         assert!(value["memory"].get("use_user_memory").is_none());
         assert!(value["memory"].get("use_workspace_memory").is_none());
-        let explicit = OwnerConfig { color_mode: ColorMode::Dark, ..config };
-        let saved = serde_json::to_value(&explicit).unwrap();
-        assert_eq!(saved["color_mode"], "dark");
-        assert_eq!(serde_json::from_value::<OwnerConfig>(saved).unwrap().color_mode, ColorMode::Dark);
         let ignored: OwnerConfig = serde_json::from_str(r#"{"memory":{"enabled":false}}"#).unwrap();
         assert!(ignored.memory.global);
     }

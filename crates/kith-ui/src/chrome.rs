@@ -175,10 +175,21 @@ impl AppView {
     fn session_title_contents(&self, theme: &Theme, compact: bool) -> Div {
         let row = h_flex().min_w_0().items_center().gap(px(tokens::SPACE_2));
         let Some(session) = self.current_session() else {
-            return row.child(super::app_icon::preview(self.owner_config.app_icon, 18.)).child(t("app-name"));
+            let row = row.child(super::app_icon::preview(self.ui_prefs.app_icon, 18.)).child(t("app-name"));
+            #[cfg(feature = "gpui")]
+            if let Some(service) = self.shown_service_label() {
+                return row
+                    .child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground))
+                    .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(service));
+            }
+            return row;
         };
         let project = session.project_id.as_ref().and_then(|id| self.projects.iter().find(|project| &project.id == id));
         let branch = self.git_status.as_ref().map(|status| status.branch.as_str()).filter(|name| !name.is_empty());
+        #[cfg(feature = "gpui")]
+        let service = self.shown_service_label();
+        #[cfg(not(feature = "gpui"))]
+        let service: Option<String> = None;
         let context = |icon: IconName, name: &str| {
             h_flex()
                 .min_w_0()
@@ -188,9 +199,10 @@ impl AppView {
                 .child(Icon::new(icon).size(px(13.)))
                 .child(div().min_w_0().max_w(px(112.)).truncate().child(name.to_owned()))
         };
-        row.children(project.map(|project| context(IconName::Folder, &project.name)))
+        row.children(service.as_deref().map(|name| context(IconName::Server, name)))
+            .children(project.map(|project| context(IconName::Folder, &project.name)))
             .children(branch.map(|name| context(IconName::GitBranch, name)))
-            .when(project.is_some() || branch.is_some(), |row| {
+            .when(service.is_some() || project.is_some() || branch.is_some(), |row| {
                 row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground))
             })
             .child(

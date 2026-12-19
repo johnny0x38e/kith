@@ -471,14 +471,7 @@ async fn main() -> ExitCode {
     }
     let token = resolve_token(cli.token, &home);
     let ep = Endpoint { base_url: cli.url, token };
-    let owner_locale = if cli.locale.as_deref().and_then(kith_protocol::locale::normalize_locale).is_none()
-        && !matches!(&cli.cmd, Cmd::Service { .. } | Cmd::Doctor { .. } | Cmd::Status { .. })
-    {
-        HttpSseTransport::new(ep.clone()).owner_config().await.ok().and_then(|config| config.locale)
-    } else {
-        None
-    };
-    let locale = resolve_cli_locale(cli.locale.as_deref(), owner_locale.as_deref());
+    let locale = resolve_cli_locale(cli.locale.as_deref());
     match cli.cmd {
         Cmd::Run { prompt, session, project, model, cwd, no_project, mode, work_mode } => {
             let client = HttpSseTransport::new(ep);
@@ -486,7 +479,6 @@ async fn main() -> ExitCode {
                 prompt,
                 session: session.map(SessionId::new),
                 project: project.map(ProjectId::new),
-                locale: cli.locale.clone(),
                 model,
                 cwd,
                 no_project,
@@ -516,7 +508,6 @@ async fn main() -> ExitCode {
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
                 project: project.map(ProjectId::new),
-                locale: cli.locale.clone(),
                 model,
                 cwd,
                 no_project,

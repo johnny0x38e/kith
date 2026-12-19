@@ -165,29 +165,35 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
     let (status, _) = send_json(&app, Method::GET, "/v1/config", None, Some(false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n").unwrap();
+    std::fs::write(temp.path().join("config.toml"), "busy_mode = \"steer\"\n").unwrap();
     let (status, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["locale"], "zh-CN");
-    let (status, _) = send_json(&app, Method::PUT, "/v1/config", Some(json!({"locale":"fr"})), None).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let display = json!({
-        "ui_font_size":16, "code_font_size":14, "preview_layout":"split",
-        "diff_layout":"split", "diff_soft_wrap":true
-    });
-    let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"display":display,"app_icon":"perched"});
+    assert_eq!(body["busy_mode"], "steer");
+    let memory = json!({"global": false, "recall_limit": 5});
+    let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"memory":memory,"busy_mode":"follow_up"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["locale"], "zh-CN");
     assert_eq!(body["permissions"]["mode"], "auto");
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
-    assert_eq!(saved["locale"], "zh-CN");
-    assert_eq!(saved["display"], display);
-    assert_eq!(saved["app_icon"], "perched");
+    assert_eq!(saved["memory"], memory);
+    assert_eq!(saved["busy_mode"], "follow_up");
     let (_, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
-    assert_eq!(body["app_icon"], "perched");
-    assert_eq!(body["display"], display);
-    assert_eq!(body["locale"], "zh-CN");
+    assert_eq!(body["memory"], memory);
+    assert_eq!(body["busy_mode"], "follow_up");
+    // Interface preferences and the reply language are not owner settings (K-229).
+    for key in [
+        "locale",
+        "display",
+        "app_icon",
+        "color_mode",
+        "accent_color",
+        "thinking_display",
+        "conversation_width",
+        "notifications",
+    ] {
+        assert!(body.get(key).is_none(), "{key}");
+        assert!(saved.get(key).is_none(), "{key}");
+    }
     let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
@@ -195,9 +201,8 @@ async fn owner_config_is_authenticated_and_reads_current_file() {
 }
 
 #[tokio::test]
-async fn session_request_locale_overrides_owner_locale() {
+async fn system_prompt_is_english_and_follows_the_user_language() {
     let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("config.toml"), "locale = \"zh-CN\"\n").unwrap();
     let provider = Arc::new(FakeProvider::new(vec![FakeOutcome::text("done")]));
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
     let mut cfg = SessionManagerConfig::new(provider.clone());
@@ -205,7 +210,7 @@ async fn session_request_locale_overrides_owner_locale() {
     cfg.default_cwd = temp.path().to_path_buf();
     let sessions = SessionManager::new(handle, cfg);
     let app = api_router_with_auth(AppState::new(sessions.clone()), AuthConfig::local("test-token"));
-    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({"locale": "en"})), None).await;
+    let (status, body) = send_json(&app, Method::POST, "/v1/sessions", Some(json!({})), None).await;
     assert_eq!(status, StatusCode::CREATED);
     let created: CreateSessionResponse = serde_json::from_value(body).unwrap();
     let (status, _) = send_json(
@@ -218,7 +223,7 @@ async fn session_request_locale_overrides_owner_locale() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     sessions.wait_idle(&created.id).await;
-    assert!(provider.requests()[0].system.contains("Reply in English"));
+    assert!(provider.requests()[0].system.contains("Reply in the same language the user writes in."));
 }
 
 #[tokio::test]

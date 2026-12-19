@@ -70,7 +70,6 @@ pub enum SessionError {
 #[derive(Debug, Clone, Default)]
 pub struct CreateSessionParams {
     pub expected_project_id: Option<ProjectId>,
-    pub locale: Option<String>,
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub permission_mode: Option<PermissionMode>,
@@ -193,6 +192,7 @@ pub struct EventHub {
     session_id: SessionId,
     store: StoreHandle,
     inner: Mutex<EventHubInner>,
+    summary: Option<broadcast::Sender<SummaryChange>>,
 }
 
 impl EventHub {
@@ -204,7 +204,14 @@ impl EventHub {
             previews: Mutex::default(),
             store,
             inner: Mutex::new(EventHubInner { sequencer: EventSequencer::new(session_id, last_seq), tx }),
+            summary: None,
         }
+    }
+
+    /// Report list-visible changes of this session to the service summary streams.
+    pub fn with_summary(mut self, summary: broadcast::Sender<SummaryChange>) -> Self {
+        self.summary = Some(summary);
+        self
     }
 
     /// Subscribe to live events starting now, without replaying past events.
@@ -266,7 +273,57 @@ impl EventSink for EventHub {
             }
         }
         // Ignore SendError when no subscriber is attached: background turns must keep running.
-        let _ = guard.tx.send(envelope);
+        let _ = guard.tx.send(envelope.clone());
+        drop(guard);
+        if let Some(summary) = &self.summary
+            && let Some(change) = SummaryChange::of(&envelope.event)
+        {
+            let _ = summary.send(SummaryChange { session_id: self.session_id.clone(), ..change });
+        }
+    }
+}
+
+/// One list-visible change of a session, pushed on the service summary stream (K-230).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SummaryChange {
+    pub session_id: SessionId,
+    pub kind: SummaryChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryChangeKind {
+    /// A turn started or the session status otherwise changed.
+    Status,
+    /// A permission request or question is waiting for the user.
+    Approval,
+    /// A pending permission request or question was answered.
+    ApprovalResolved,
+    /// A turn ended.
+    TurnFinished,
+    Title,
+    List,
+}
+
+impl SummaryChange {
+    fn of(event: &AgentEvent) -> Option<Self> {
+        let kind = match event {
+            AgentEvent::TurnStarted { .. } => SummaryChangeKind::Status,
+            AgentEvent::PermissionRequested { .. } | AgentEvent::UserQuestionAsked { .. } => {
+                SummaryChangeKind::Approval
+            }
+            AgentEvent::PermissionResolved { .. } | AgentEvent::UserQuestionAnswered { .. } => {
+                SummaryChangeKind::ApprovalResolved
+            }
+            AgentEvent::TurnFinished { .. } | AgentEvent::Error { .. } => SummaryChangeKind::TurnFinished,
+            AgentEvent::SessionTitleUpdated { .. } => SummaryChangeKind::Title,
+            _ => return None,
+        };
+        Some(Self { session_id: SessionId::new(""), kind })
+    }
+
+    pub fn list(session_id: SessionId) -> Self {
+        Self { session_id, kind: SummaryChangeKind::List }
     }
 }
 
@@ -487,8 +544,6 @@ struct LiveSession {
     work_mode_slot: Mutex<WorkMode>,
     /// Work mode the model last ran under; a mismatch at turn start adds a one-line note (D6).
     announced_work_mode: Mutex<WorkMode>,
-    /// Content locale used for prompt sections assembled per turn.
-    locale: String,
     mode_seq: AtomicU64,
     idle_notify: Notify,
 }
@@ -608,7 +663,7 @@ impl LiveSession {
             user_max_output,
             "resolved turn max_tokens"
         );
-        agent.work_mode_prompt = work_mode_prompt(&self.locale, mode);
+        agent.work_mode_prompt = work_mode_prompt(mode);
         let sandbox_snapshot = self.sandbox_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         agent.environment_prompt = kith_core::render_environment_block(
             &state.cwd,
@@ -622,7 +677,7 @@ impl LiveSession {
                 mode,
             );
             if announced != mode {
-                agent.turn_notes.push(work_mode_note(&self.locale, announced, mode));
+                agent.turn_notes.push(work_mode_note(announced, mode));
             }
         }
         state.work_mode = mode;
@@ -657,17 +712,20 @@ fn current_work_mode(live: &LiveSession) -> WorkMode {
     *live.work_mode_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn work_mode_prompt(locale: &str, mode: WorkMode) -> String {
+/// Agent prompts are always assembled in English; the model replies in the user's language.
+const PROMPT_LOCALE: &str = "en";
+
+fn work_mode_prompt(mode: WorkMode) -> String {
     let key = match mode {
         WorkMode::Coding => "prompt-work-mode-coding",
         WorkMode::Office => "prompt-work-mode-office",
     };
-    kith_i18n::I18n::global().t(locale, key)
+    kith_i18n::I18n::global().t(PROMPT_LOCALE, key)
 }
 
-fn work_mode_note(locale: &str, from: WorkMode, to: WorkMode) -> String {
+fn work_mode_note(from: WorkMode, to: WorkMode) -> String {
     kith_i18n::I18n::global().t_args(
-        locale,
+        PROMPT_LOCALE,
         "prompt-work-mode-changed",
         &[("from", kith_i18n::FluentValue::from(from.as_str())), ("to", kith_i18n::FluentValue::from(to.as_str()))],
     )
@@ -830,6 +888,8 @@ struct ManagerInner {
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
+    /// Wakes service-level summary streams when a session's list entry may have changed (K-230).
+    summary: broadcast::Sender<SummaryChange>,
 }
 
 /// Manages session creation, background turn execution, event persistence/fan-out, and interactive
@@ -984,6 +1044,7 @@ impl SessionManager {
                 memory_plugin,
                 plugins,
                 sessions: Mutex::new(HashMap::new()),
+                summary: broadcast::channel(256).0,
             }),
         }
     }
@@ -1028,7 +1089,7 @@ impl SessionManager {
         let layout = self.inner.config.data_layout.clone();
         let fallback = self.inner.config.default_cwd.clone();
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
-        let (root, cwd, mut config) = tokio::task::spawn_blocking(move || {
+        let (root, cwd, config) = tokio::task::spawn_blocking(move || {
             let cwd = match (params.cwd, layout) {
                 (Some(path), _) => path,
                 (None, Some(layout)) => {
@@ -1051,8 +1112,6 @@ impl SessionManager {
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))??;
-        config.locale =
-            Some(kith_protocol::locale::content_locale(params.locale.as_deref(), config.locale.as_deref()).to_owned());
         let permission_mode = params.permission_mode.unwrap_or(config.permissions.mode);
         let requested_model = params.model.or_else(|| config.model.default.clone());
         let (provider, bare_model, canonical_model) = self
@@ -1125,7 +1184,8 @@ impl SessionManager {
             },
         );
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.insert(session_id, live);
+        map.insert(session_id.clone(), live);
+        self.notify_summary(SummaryChange::list(session_id));
         Ok(meta)
     }
 
@@ -1577,6 +1637,7 @@ impl SessionManager {
         if !changed {
             return Err(SessionError::NotFound("session"));
         }
+        self.notify_summary(SummaryChange { session_id: session_id.clone(), kind: SummaryChangeKind::Title });
         Ok(())
     }
 
@@ -1592,6 +1653,7 @@ impl SessionManager {
         if !changed {
             return Err(SessionError::NotFound("session"));
         }
+        self.notify_summary(SummaryChange::list(session_id.clone()));
         Ok(())
     }
 
@@ -1613,6 +1675,8 @@ impl SessionManager {
         }
         let mut map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(session_id);
+        drop(map);
+        self.notify_summary(SummaryChange::list(session_id.clone()));
         Ok(())
     }
 
@@ -1898,6 +1962,7 @@ impl SessionManager {
         let now = now_ms();
         let meta =
             self.inner.store.call(move |s| s.fork_session(&source_id, from_entry.as_ref(), &new_id, now)).await?;
+        self.notify_summary(SummaryChange::list(meta.id.clone()));
         Ok(meta)
     }
 
@@ -2124,6 +2189,15 @@ impl SessionManager {
             }
         };
         Ok(tighten(parent_mode, Some(requested)))
+    }
+
+    /// Subscribe to changes that affect the session list: status, approvals, turn ends, titles.
+    pub fn subscribe_summary(&self) -> broadcast::Receiver<SummaryChange> {
+        self.inner.summary.subscribe()
+    }
+
+    fn notify_summary(&self, change: SummaryChange) {
+        let _ = self.inner.summary.send(change);
     }
 
     /// Subscribe to a session's event stream. When `after_seq` is `Some(n)`, durable events with
@@ -2357,6 +2431,7 @@ impl SessionManager {
             self.inner.config.event_channel_capacity,
         );
         hub.preview_root = meta.cwd.clone().map(|cwd| (cwd, self.home()));
+        let hub = hub.with_summary(self.inner.summary.clone());
         let hub = Arc::new(hub);
         let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
@@ -2372,18 +2447,12 @@ impl SessionManager {
         let mut agent_cfg = self.inner.config.default_agent_config.clone();
         agent_cfg.model = bare_model;
         agent_cfg.pricing = kith_core::TokenPricing::for_model(&agent_cfg.model);
-        let locale = kith_protocol::locale::content_locale(None, config.locale.as_deref());
         let i18n = kith_i18n::I18n::global();
         let default_prompt = AgentConfig::default().system_prompt;
         if agent_cfg.system_prompt.is_empty() || agent_cfg.system_prompt == default_prompt {
-            agent_cfg.system_prompt = i18n.system_prompt(locale, &config.persona.system_prompt);
+            agent_cfg.system_prompt = i18n.system_prompt(&config.persona.system_prompt);
         } else {
-            let language = i18n.t(locale, &format!("language-name-{locale}"));
-            let directive = i18n.t_args(
-                locale,
-                "prompt-language",
-                &[("language", kith_i18n::FluentValue::from(language.as_str()))],
-            );
+            let directive = i18n.t(PROMPT_LOCALE, "prompt-language");
             agent_cfg.system_prompt = format!("{}\n\n{directive}", agent_cfg.system_prompt);
             if !config.persona.system_prompt.is_empty() {
                 agent_cfg.system_prompt = format!("{}\n\n{}", agent_cfg.system_prompt, config.persona.system_prompt);
@@ -2521,7 +2590,6 @@ impl SessionManager {
             pending_modes: Mutex::new(Vec::new()),
             work_mode_slot: Mutex::new(meta.work_mode),
             announced_work_mode: Mutex::new(meta.work_mode),
-            locale: locale.to_owned(),
             mode_seq: AtomicU64::new(0),
             idle_notify: Notify::new(),
         })
