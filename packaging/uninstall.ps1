@@ -23,7 +23,7 @@ if ($Purge) {
         }
         if (!(Test-Path -LiteralPath $dir -PathType Container)) { continue }
         $item = Get-Item -LiteralPath $dir -Force
-        $markers = @("credentials/token", "database/kith.db", "state/desktop/window.json", "credentials/remote/desktop.json")
+        $markers = @("credentials/token", "database/kith.db", "state/desktop/window.json", "state/desktop/servers.json")
         $recognized = $markers | Where-Object { Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf }
         if (!$recognized -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             !$item.Parent -or $item.FullName -eq $env:USERPROFILE) {

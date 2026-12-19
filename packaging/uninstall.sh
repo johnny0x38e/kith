@@ -71,7 +71,7 @@ if [ "$purge" -eq 1 ]; then
         resolved=$(CDPATH='' cd -P -- "$dir" && pwd -P)
         if [ -L "$dir" ] || [ "$resolved" = / ] || [ "$resolved" = "${HOME:-}" ] ||
             { [ ! -f "$dir/credentials/token" ] && [ ! -f "$dir/database/kith.db" ] &&
-              [ ! -f "$dir/state/desktop/window.json" ] && [ ! -f "$dir/credentials/remote/desktop.json" ]; }; then
+              [ ! -f "$dir/state/desktop/window.json" ] && [ ! -f "$dir/state/desktop/servers.json" ]; }; then
             echo "Refusing to purge an unrecognized Kith directory: $dir" >&2
             exit 1
         fi

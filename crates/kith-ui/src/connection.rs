@@ -30,12 +30,6 @@ struct ServiceList {
     services: Vec<ServiceProfile>,
 }
 
-/// Single-server profile written by earlier Desktop versions (`state/desktop/server.json`).
-#[derive(serde::Deserialize)]
-struct LegacyProfile {
-    url: String,
-}
-
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DeviceCredential {
     url: String,
@@ -85,12 +79,11 @@ fn credential_path(home: &Path, id: &str) -> PathBuf {
     home.join(kith_paths::REMOTE_SERVICES).join(format!("{id}.json"))
 }
 
-/// Read the saved service list, moving a single remote profile from earlier versions into it once.
+/// Read the saved service list.
 pub(super) fn load_services(home: &Path) -> Vec<SavedService> {
     let list_path = kith_paths::data(home).join(kith_paths::SERVERS);
     let profiles = match std::fs::read(&list_path) {
         Ok(bytes) => serde_json::from_slice::<ServiceList>(&bytes).map(|list| list.services).unwrap_or_default(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => import_legacy(home).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
     profiles
@@ -136,40 +129,9 @@ fn new_id(existing: &[SavedService]) -> String {
     }
 }
 
-/// Import the earlier single remote profile and its token. The old files stay untouched.
-fn import_legacy(home: &Path) -> std::io::Result<Vec<ServiceProfile>> {
-    let legacy: Option<LegacyProfile> = std::fs::read(kith_paths::data(home).join(kith_paths::SERVER))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let mut profiles = Vec::new();
-    if let Some(legacy) = legacy
-        && let Some(url) = HttpSseTransport::server_origin(&legacy.url)
-    {
-        let token = std::fs::read(home.join(kith_paths::REMOTE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<DeviceCredential>(&bytes).ok())
-            .filter(|credential| credential.url == legacy.url)
-            .map(|credential| credential.token)
-            .unwrap_or_default();
-        if !url.is_empty() && !token.trim().is_empty() {
-            let service = SavedService { id: "legacy".into(), name: String::new(), url, token };
-            save_credential(home, &service)?;
-            profiles.push(ServiceProfile { id: service.id, name: service.name, url: service.url });
-        }
-    }
-    save_services(
-        home,
-        &profiles
-            .iter()
-            .map(|p| SavedService { id: p.id.clone(), name: p.name.clone(), url: p.url.clone(), token: String::new() })
-            .collect::<Vec<_>>(),
-    )?;
-    Ok(profiles)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{SavedService, Server, load_services, save_credential, save_services};
+    use super::{SavedService, load_services, save_credential, save_services};
     use kith_client::HttpSseTransport;
 
     fn service(id: &str, url: &str, token: &str) -> SavedService {
@@ -211,18 +173,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_single_remote_profile_is_imported_once_and_startup_stays_local() {
+    fn missing_service_list_loads_empty() {
         let home = tempfile::tempdir().unwrap();
-        let state = kith_paths::data(home.path()).join(kith_paths::SERVER);
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, r#"{"remote":true,"url":"http://127.0.0.1:17433"}"#).unwrap();
-        let credential = home.path().join(kith_paths::REMOTE);
-        std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
-        std::fs::write(&credential, r#"{"url":"http://127.0.0.1:17433","token":"device"}"#).unwrap();
-        let loaded = load_services(home.path());
-        assert_eq!(loaded, vec![service("legacy", "http://127.0.0.1:17433", "device")]);
-        assert_eq!(load_services(home.path()), loaded);
-        assert!(!Server::default().remote);
+        assert!(load_services(home.path()).is_empty());
+        assert!(!kith_paths::data(home.path()).join(kith_paths::SERVERS).exists());
     }
 }
 static START_LOCAL: OnceLock<fn()> = OnceLock::new();

@@ -83,7 +83,6 @@ Owner（唯一的用户，不建 users 表，不分角色）
     token                         本机 Bearer 令牌
     api-keys.toml                 API key 和命名凭据
     oauth/<provider_id>.json      OAuth 注册信息和令牌
-    remote/desktop.json           旧版 Desktop 保存的单个远程服务器地址及设备令牌
     remote/services/<service_id>.json  Desktop 保存的某台远程服务的地址及设备令牌（K-228）
   memory/MEMORY.md                全局记忆镜像
   projects/<project_id>/
@@ -100,7 +99,6 @@ Owner（唯一的用户，不建 users 表，不分角色）
 <KITH_DATA_HOME>/
   database/kith.db                SQLite，WAL 和 SHM 文件与数据库同目录
   state/desktop/window.json       窗口位置、尺寸、最大化和全屏状态
-  state/desktop/server.json       旧版 Desktop 的本机或远程模式及上次远程地址
   state/desktop/servers.json      Desktop 保存的远程服务列表：id、名称、地址；不含令牌（K-228）
   state/remote.json               本机受管远程入口：是否开放、是否重启后恢复、HTTP 或 HTTPS（K-232）
   state/desktop/ui.json           Desktop 的界面偏好（K-229）

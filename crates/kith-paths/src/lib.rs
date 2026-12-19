@@ -9,13 +9,9 @@ pub const OPENAI_MODELS: &str = "cache/models/oauth/openai.json";
 pub const OPENAI: &str = "credentials/oauth/openai.json";
 pub const TOKEN: &str = "credentials/token";
 pub const API_KEYS: &str = "credentials/api-keys.toml";
-pub const REMOTE: &str = "credentials/remote/desktop.json";
-
 pub const REMOTE_SERVICES: &str = "credentials/remote/services";
 pub const WINDOW: &str = "state/desktop/window.json";
 pub const UI_PREFS: &str = "state/desktop/ui.json";
-pub const SERVER: &str = "state/desktop/server.json";
-
 pub const SERVERS: &str = "state/desktop/servers.json";
 pub const REMOTE_ACCESS: &str = "state/remote.json";
 pub const SERVICE: &str = "state/service/kithd-task.xml";
