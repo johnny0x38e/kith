@@ -21,7 +21,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 2. 鉴权与身份（单 owner）
 
-没有用户表。一个请求要么带着 owner 的凭据，要么被拒绝。请求怎么校验见 architecture §13，操作步骤见 [`web.md`](web.md)。
+没有用户表。一个请求要么带着 owner 的凭据，要么被拒绝。请求怎么校验见 architecture §13，操作步骤见 [`web.md`](web.md)，全部鉴权机制见 [`auth.md`](auth.md)。
 
 | 凭据                                    | 用途                                   | 现状            |
 | --------------------------------------- | -------------------------------------- | --------------- |
@@ -151,7 +151,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - **全局开关**：`plugins.enabled` 可空：NULL = 不设置，0 / 1 = 显式关 / 开。
 - **项目覆盖**：`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。
 - **项目声明的 MCP server**：声明留在项目目录，开关仍存 `project_plugin_overrides`。
-- **skills 开关**：第二批（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，目前没有这张表。
+- **skills 开关**：尚未实现（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，目前没有这张表。
 - `builtin.memory` 不进这套开关，见 §5。
 
 ## 7. owner 配置（`config.toml`）

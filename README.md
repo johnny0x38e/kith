@@ -120,7 +120,7 @@ kith status                         # 当前地址能否连接、默认模型和
 ## 文档
 
 - 产品目标、路线图、任务与进度：[`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md)、[`docs/plan/TASKS.md`](docs/plan/TASKS.md)、[`docs/plan/PROGRESS.md`](docs/plan/PROGRESS.md)。
-- 架构与实现：[`docs/architecture.md`](docs/architecture.md)；数据与配置：[`docs/data-model.md`](docs/data-model.md)。
+- 架构与实现：[`docs/architecture.md`](docs/architecture.md)；数据与配置：[`docs/data-model.md`](docs/data-model.md)；鉴权机制：[`docs/auth.md`](docs/auth.md)。
 - 界面操作：[`docs/usage.md`](docs/usage.md)；本地打包：[`docs/packaging.md`](docs/packaging.md)。
 - 命令行、HTTP API 和环境变量：[`docs/reference.md`](docs/reference.md)。
 - 版本变更：[`CHANGELOG.md`](CHANGELOG.md)。

@@ -471,7 +471,7 @@ stateDiagram-v2
 
 ### 9.5 工作模式与插件开关（K-158，2026-12-11 设计已定）
 
-> **状态**：Johnny 于 2026-12-11 确认下面的决定 W1–W7（本文是它们的出处）。K-158a–f 已于 2026-12-11 实现（协议、kithd、CLI、桌面和 Web 界面）；skills 开关（`skill_overrides`，W4）和插件 skills 目录是第二批 K-158g，未实现。
+> **状态**：Johnny 于 2026-12-11 确认下面的决定 W1–W7（本文是它们的出处）。K-158a–f 已于 2026-12-11 实现（协议、kithd、CLI、桌面和 Web 界面）；skills 开关（`skill_overrides`，W4）和插件 skills 目录尚未实现，见 K-158g。
 
 - **无项目会话（K-211）**：按[目录布局](data-model.md#目录布局)创建工作目录，不登记项目。仅加载全局扩展、全局和会话权限规则，以及已启用的全局记忆。审批不提供项目级授权。文件预览限定在当前工作目录，仍排除 `.git` 和符号链接。
 - **两个工作模式**：`WorkMode`（`coding` | `office`，在 `kith-protocol`），与权限模式 `PermissionMode` 区分命名；CLI 用 `--work-mode`，`--mode` 仍是权限模式。模式按会话选择（`sessions.work_mode`），新会话默认使用 `coding`。子会话继承父会话的模式。
@@ -658,7 +658,7 @@ flowchart BT
 | **Web 浏览器**           | 用 token 或 owner 口令（argon2id + 失败限速，K-079）换取 `HttpOnly; SameSite=Strict` 会话 Cookie（12 小时，kithd 重启失效，K-077）；`Origin` 与 `Host` 一致的同源请求自动放行，跨域只放行 `KITHD_CORS_ORIGINS` 白名单。                                                                                                                                                                                                                                                                                                                                                                                           |
 | **远程访问自己的 kithd** | 默认要求 TLS（内置 `rustls` 或反向代理）；默认拒绝非 loopback 监听，需显式 `--allow-remote`（未传 `--listen` 时默认 `0.0.0.0:9495`）+ TLS 证书与私钥（默认读取 `<KITH_HOME>/tls/{cert,key}.pem`，也可用 `--tls-cert`/`--tls-key` 覆盖；或受信任局域网内显式 `--allow-insecure-http`）+ 有效鉴权，否则启动失败；明文 HTTP 启动时应输出警告。监听非回环地址并开启 `--allow-remote` 时，直接以 IPv4/IPv6 字面量访问默认放行，域名仍须通过 `--allowed-hosts` 显式放行以防 DNS rebinding。支持命名、查看和单独撤销的设备令牌（`kith_dev_`，K-145）；TLS 模式下 Cookie 始终带 `Secure`。部署方式见 [`web.md`](web.md)。 |
 
-授权只有一层：**权限规则（§7）管「agent 能做什么」**。通过鉴权的人就是 owner，可以做所有管理操作。凭据的存储见 [data-model.md](data-model.md) §2，部署和登录步骤见 [web.md](web.md)。
+授权只有一层：**权限规则（§7）管「agent 能做什么」**。通过鉴权的人就是 owner；现状下任何有效凭据都能调用全部管理端点，已决定的收口见 [auth.md](auth.md) §9。凭据的存储见 [data-model.md](data-model.md) §2，部署和登录步骤见 [web.md](web.md)。全部鉴权机制，以及已决定、尚未实现的管理权限边界，见 [auth.md](auth.md)。
 
 撤销一台设备时，该设备令牌、用它换取的浏览器会话，以及该设备仍打开的事件流一并失效；本机 token、口令登录和其他设备不受影响（K-233）。
 

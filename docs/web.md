@@ -8,7 +8,7 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 - 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
 - 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销。撤销后该令牌、用它换取的浏览器会话和仍打开的事件流一并失效，本机 `token`、口令登录和其他设备不受影响。
 - 本机远程入口：Desktop「设置 → 远程设备」可开关。默认只监听回环；重启后默认不恢复远程监听。也可用 `GET` / `PUT /v1/remote`。`--allow-remote` 仍可在启动时打开远程入口。
-- 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。
+- 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。全部鉴权机制见 [`auth.md`](auth.md)。
 
 ## 远程部署
 
