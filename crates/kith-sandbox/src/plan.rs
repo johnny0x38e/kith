@@ -45,6 +45,28 @@ pub fn plan_shell(
     }
 }
 
+fn build_policy(runtime: &SandboxRuntime, backend: BackendChoice, project_root: &Path, cwd: &Path) -> HelperPolicy {
+    let project_root = kith_paths::strip_verbatim_prefix(project_root);
+    let cwd = kith_paths::strip_verbatim_prefix(cwd);
+    let writable = writable_roots(&project_root, &cwd);
+    let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
+    if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
+        && crate::is_workspace(&home, &project_root)
+    {
+        masks.push(home);
+    }
+    HelperPolicy {
+        backend,
+        stage: HelperStage::Outer,
+        cwd,
+        project_root: project_root.clone(),
+        writable_roots: writable,
+        read_only_subpaths: read_only_subpaths(&project_root),
+        mask_paths: masks,
+        network_restricted: runtime.network == SandboxNetwork::Restricted,
+    }
+}
+
 fn sandboxed(
     runtime: &SandboxRuntime,
     project_root: &Path,
@@ -54,23 +76,7 @@ fn sandboxed(
 ) -> Result<SpawnPlan, String> {
     let helper = runtime.helper.as_deref().ok_or("sandbox helper is not available")?;
     let backend = probe_helper(helper)?;
-    let writable = writable_roots(project_root, cwd);
-    let mut masks = masks_that_keep_writable(&mask_paths(runtime.kith_home.as_deref()), &writable);
-    if let Some(home) = runtime.kith_home.as_ref().and_then(|p| p.canonicalize().ok())
-        && crate::is_workspace(&home, project_root)
-    {
-        masks.push(home);
-    }
-    let policy = HelperPolicy {
-        backend,
-        stage: HelperStage::Outer,
-        cwd: cwd.to_path_buf(),
-        project_root: project_root.to_path_buf(),
-        writable_roots: writable,
-        read_only_subpaths: read_only_subpaths(project_root),
-        mask_paths: masks,
-        network_restricted: runtime.network == SandboxNetwork::Restricted,
-    };
+    let policy = build_policy(runtime, backend, project_root, cwd);
     let json = serde_json::to_string(&policy).map_err(|err| err.to_string())?;
     let mut planned = vec![
         OsString::from("--kith-sandbox-helper"),
@@ -203,6 +209,28 @@ mod tests {
         assert_eq!(plan.program, "sh");
         assert_eq!(plan.args, vec![OsString::from("-c"), OsString::from("echo hi")]);
         assert_eq!(plan.status_line, "[sandbox] off");
+    }
+
+    #[test]
+    fn build_policy_strips_windows_verbatim_prefixes_from_cwd_and_project_root() {
+        let runtime = SandboxRuntime::off();
+        let drive = build_policy(
+            &runtime,
+            BackendChoice::RestrictedToken,
+            Path::new(r"\\?\C:\Users\Johnny\repo"),
+            Path::new(r"\\?\C:\Users\Johnny\repo\sub"),
+        );
+        assert_eq!(drive.project_root, Path::new(r"C:\Users\Johnny\repo"));
+        assert_eq!(drive.cwd, Path::new(r"C:\Users\Johnny\repo\sub"));
+
+        let unc = build_policy(
+            &runtime,
+            BackendChoice::RestrictedToken,
+            Path::new(r"\\?\UNC\server\share"),
+            Path::new(r"\\?\UNC\server\share\sub"),
+        );
+        assert_eq!(unc.project_root, Path::new(r"\\server\share"));
+        assert_eq!(unc.cwd, Path::new(r"\\server\share\sub"));
     }
 
     #[test]

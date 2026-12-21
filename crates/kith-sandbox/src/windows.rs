@@ -662,7 +662,8 @@ fn spawn_restricted(token: HANDLE, command: &[OsString], cwd: &Path) -> io::Resu
         parts.push(quote_windows_arg(text));
     }
     let mut cmdline = wide(&parts.join(" "));
-    let cwd_wide = wide_path(cwd);
+    let cwd_clean = kith_paths::strip_verbatim_prefix(cwd);
+    let cwd_wide = wide_path(&cwd_clean);
     mark_stdio_inheritable()?;
     let pi = start_suspended(token, &mut cmdline, &cwd_wide)?;
     // SAFETY: a successful suspended launch transfers the process and thread handles

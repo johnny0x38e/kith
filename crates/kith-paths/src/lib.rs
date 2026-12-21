@@ -178,6 +178,34 @@ pub fn hide_console(command: &mut std::process::Command) {
     let _ = command;
 }
 
+/// Strip Windows extended-length (`\\?\`) prefixes from drive and UNC paths.
+///
+/// `std::fs::canonicalize` on Windows returns verbatim paths such as `\\?\C:\repo` or
+/// `\\?\UNC\server\share\repo`. Passing those as a child process's working directory makes
+/// `cmd.exe` treat the path as UNC and fall back to `C:\Windows`, breaking relative commands.
+/// Non-drive / non-`UNC` device namespaces (for example `\\?\Volume{...}`) are left untouched.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let Some(rest) = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix("//?/")) else {
+        return path.to_path_buf();
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() > 4 && bytes[..3].eq_ignore_ascii_case(b"UNC") && matches!(bytes[3], b'\\' | b'/') {
+        return PathBuf::from(format!(r"\\{}", rest[4..].replace('/', "\\")));
+    }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.len() == 2 {
+            return PathBuf::from(format!(r"{}:\", bytes[0] as char));
+        }
+        if matches!(bytes[2], b'\\' | b'/') {
+            return PathBuf::from(rest.replace('/', "\\"));
+        }
+    }
+    path.to_path_buf()
+}
+
 #[cfg(windows)]
 fn restrict_credentials(dir: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
@@ -255,6 +283,34 @@ mod tests {
         for invalid in ["", "..", "a/b", "a\\b", "C:"] {
             assert!(oauth(root, invalid).is_err());
             assert!(oauth_lock(root, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_normalizes_drive_and_unc_paths() {
+        for (input, expected) in [
+            (r"\\?\C:\Users\Johnny\kith", r"C:\Users\Johnny\kith"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\C:/Users/Johnny/kith", r"C:\Users\Johnny\kith"),
+            (r"//?/D:/work/repo", r"D:\work\repo"),
+            (r"\\?\C:", r"C:\"),
+            (r"\\?\UNC\server\share\dir", r"\\server\share\dir"),
+            (r"\\?\unc\server\share\dir", r"\\server\share\dir"),
+            (r"\\?\UNC\server/share/dir", r"\\server\share\dir"),
+            (r"//?/UNC\server\share", r"\\server\share"),
+            (r"C:\Users\Johnny\kith", r"C:\Users\Johnny\kith"),
+            (r"\\server\share\dir", r"\\server\share\dir"),
+            (r"\\.\NUL", r"\\.\NUL"),
+            (r"\\?\Volume{1234}\folder", r"\\?\Volume{1234}\folder"),
+            (r"\\?\UNC", r"\\?\UNC"),
+            ("/home/johnny/Projects/kith", "/home/johnny/Projects/kith"),
+            (r"\\?\中路径", r"\\?\中路径"),
+        ] {
+            assert_eq!(
+                strip_verbatim_prefix(Path::new(input)).as_os_str(),
+                std::ffi::OsStr::new(expected),
+                "input={input:?}"
+            );
         }
     }
 }

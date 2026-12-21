@@ -20,7 +20,7 @@ async fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
         }
     }
     let mut child = command
-        .current_dir(cwd)
+        .current_dir(kith_paths::strip_verbatim_prefix(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")

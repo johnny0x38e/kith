@@ -16,6 +16,10 @@ use std::time::Duration;
 /// When the session sandbox is on, the same shell is started by the OS sandbox helper.
 pub struct ShellTool;
 
+fn child_cwd(cwd: &std::path::Path) -> std::path::PathBuf {
+    kith_paths::strip_verbatim_prefix(cwd)
+}
+
 fn shell_description() -> String {
     #[cfg(windows)]
     let description = windows::SHELL.as_ref().map_or(windows::UNAVAILABLE, |shell| shell.kind.description());
@@ -76,7 +80,8 @@ impl Tool for ShellTool {
         let (program, args) = shell_argv(cmd)?;
         #[cfg(not(windows))]
         let (program, args) = shell_argv(cmd);
-        let plan = match kith_sandbox::plan_shell(&ctx.sandbox, &ctx.project_root, &ctx.cwd, &program, &args) {
+        let cwd = child_cwd(&ctx.cwd);
+        let plan = match kith_sandbox::plan_shell(&ctx.sandbox, &ctx.project_root, &cwd, &program, &args) {
             Ok(plan) => plan,
             Err(reason) => return Ok(ToolOutput::err(reason)),
         };
@@ -88,7 +93,7 @@ impl Tool for ShellTool {
             command.stdin(std::process::Stdio::null());
         }
         let mut child = command
-            .current_dir(&ctx.cwd)
+            .current_dir(&cwd)
             .kill_on_drop(true)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -204,6 +209,31 @@ mod tests {
             assert!(out.is_error && out.content.contains("command blocked"), "{}", out.content);
             assert!(!dir.path().join("marker.txt").exists());
         }
+    }
+
+    #[test]
+    fn child_cwd_strips_windows_verbatim_prefixes() {
+        for (input, expected) in [
+            (r"\\?\C:\Users\Johnny\repo", r"C:\Users\Johnny\repo"),
+            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
+            (r"C:\Users\Johnny\repo", r"C:\Users\Johnny\repo"),
+            (r"\\server\share\repo", r"\\server\share\repo"),
+            ("/tmp/repo", "/tmp/repo"),
+        ] {
+            assert_eq!(child_cwd(std::path::Path::new(input)), std::path::PathBuf::from(expected));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shell_runs_relative_commands_in_verbatim_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let verbatim = std::path::PathBuf::from(format!(r"\\?\{}", dir.path().display()));
+        let ctx = ToolContext::new(SessionId::new("t"), verbatim, CancellationToken::new());
+        let out = ShellTool.call(json!({"command": "echo ok > marker.txt"}), &ctx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(!out.content.contains("UNC paths are not supported"), "{}", out.content);
+        assert!(dir.path().join("marker.txt").is_file());
     }
 
     #[cfg(windows)]

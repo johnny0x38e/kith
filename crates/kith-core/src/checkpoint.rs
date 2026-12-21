@@ -347,7 +347,7 @@ pub fn apply_restore(plan: &RestorePlan) -> Result<(), std::io::Error> {
 
 fn git_command(args: &[&str], cwd: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("git");
-    command.args(args).current_dir(cwd);
+    command.args(args).current_dir(kith_paths::strip_verbatim_prefix(cwd));
     kith_paths::hide_console(&mut command);
     command
 }

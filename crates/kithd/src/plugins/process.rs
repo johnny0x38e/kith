@@ -536,7 +536,7 @@ impl Plugin for ProcessPlugin {
         }
         let mut child = command_builder
             .args(args)
-            .current_dir(&self.plugin_dir)
+            .current_dir(kith_paths::strip_verbatim_prefix(&self.plugin_dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

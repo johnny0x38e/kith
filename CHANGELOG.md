@@ -42,6 +42,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Internal naming cleanup: `permission_rules.owner_id` is now `scope_id` (null for global rules), `sessions.owner_config` is now `config`, and the single-owner store repositories drop the `owner_` prefix. No behavior change.
 - Skill and plug-in switches are now two-state toggles instead of On / Off / Default: the switch shows the effective state, flipping away from the inherited value writes an override and flipping back clears it. Skills default to on, plug-ins to off, and global skills are now also discovered from `~/.claude/skills` and `~/.agents/skills`.
 - Add PWA support (`manifest.webmanifest`, app icons, static `sw.js`) and a dedicated mobile shell for viewports under `768px` (single top bar, slide-over sidebars, compact expandable composer, and two-pane settings) with iOS Safari standalone PWA fixes.
+- Strip Windows extended-length (`\\?\`) prefixes from drive and UNC working directories before spawning shell and child processes so `cmd.exe` no longer falls back to `C:\Windows` on relative commands.
 
 ### 简体中文
 
@@ -74,6 +75,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 内部命名清理：`permission_rules.owner_id` 改为 `scope_id`（全局规则为空），`sessions.owner_config` 改为 `config`，单用户化遗留的存储仓库去掉 `owner_` 前缀。行为不变。
 - 技能和插件开关改为二态开关，不再区分开 / 关 / 默认：开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖；技能默认开、插件默认关不变。全局技能额外从 `~/.claude/skills` 和 `~/.agents/skills` 发现。
 - Web 端新增 PWA 支持（`manifest.webmanifest`、应用图标与手写静态 `sw.js`）以及视口 `< 768px` 下的独立移动端外壳（单行顶栏、抽屉式左右侧栏、可展开紧凑输入栏与两段式设置页），并适配 iOS Safari 独立 PWA。
+- Windows 上启动 shell 与子进程前剥离工作目录中的盘符和 UNC `\\?\` 扩展路径前缀，避免 `cmd.exe` 误判为 UNC 并回退到 `C:\Windows` 导致相对路径命令在错误目录执行。
 
 ## [v0.1.0-alpha.8] - 2026-12-19
 
