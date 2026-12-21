@@ -4,6 +4,7 @@ use super::live::UiCmd;
 use super::session_actions::dialog_header;
 use super::tabs::{TabKind, preview_language};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,6 +19,7 @@ use kith_protocol::ids::ToolCallId;
 
 pub(super) struct FolderPickerDialog {
     app: WeakEntity<AppView>,
+    tx: UnboundedSender<UiCmd>,
     service_label: String,
     os_id: String,
     input: Entity<InputState>,
@@ -32,6 +34,7 @@ pub(super) struct FolderPickerDialog {
 impl FolderPickerDialog {
     fn new(
         app: WeakEntity<AppView>,
+        tx: UnboundedSender<UiCmd>,
         service_label: String,
         os_id: String,
         window: &mut Window,
@@ -46,6 +49,7 @@ impl FolderPickerDialog {
         });
         Self {
             app,
+            tx,
             service_label,
             os_id,
             input,
@@ -63,9 +67,7 @@ impl FolderPickerDialog {
         self.requested = Some(path.clone());
         self.loading = true;
         self.error = None;
-        let _ = self.app.update(cx, |view, _| {
-            let _ = view.cmd_tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None));
-        });
+        let _ = self.tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None));
         cx.notify();
     }
 
@@ -283,7 +285,7 @@ impl Render for FolderPickerDialog {
                     .outline()
                     .h(px(tokens::DIALOG_ACTION_HEIGHT))
                     .rounded(px(tokens::CONTROL_RADIUS))
-                    .label(t("session-cancel"))
+                    .label(t("server-cancel"))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
             .child(
@@ -322,8 +324,9 @@ impl AppView {
             .map(|row| row.os_id)
             .unwrap_or_default();
         let app = cx.entity().downgrade();
+        let tx = self.cmd_tx.clone();
         let dialog_view = cx.new(|cx| {
-            let mut picker = FolderPickerDialog::new(app, service_label, os_id, window, cx);
+            let mut picker = FolderPickerDialog::new(app, tx, service_label, os_id, window, cx);
             picker.browse("~".into(), cx);
             picker
         });
@@ -430,5 +433,84 @@ impl AppView {
                 cx.notify();
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use crate::app::AppView;
+    use crate::live::{UiCmd, UiUpdate};
+    use futures::channel::mpsc::unbounded;
+    use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use kith_protocol::files::{Browse, Contents, FileEntry};
+
+    #[gpui::test]
+    fn remote_folder_picker_opens_without_reentering_app_view_and_filters_hidden_folders(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.server.remote = true;
+                view.server.id = Some("srv-fedora".into());
+                view.server.name = "fedora".into();
+                view.add_project(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(
+                std::iter::from_fn(|| cmd_rx.try_recv().ok())
+                    .any(|cmd| matches!(cmd, UiCmd::Browse(Browse::Folders { path }, None) if path == "~"))
+            );
+
+            let listing = Contents::Directory {
+                path: "/home/johnny".into(),
+                parent: Some("/home".into()),
+                entries: vec![
+                    FileEntry { rel_path: ".cache".into(), name: ".cache".into(), is_dir: true },
+                    FileEntry { rel_path: "Projects".into(), name: "Projects".into(), is_dir: true },
+                ],
+                truncated: false,
+            };
+            app.update(cx, |view, cx| {
+                view.apply_update(
+                    0,
+                    UiUpdate::Browsed(Browse::Folders { path: "~".into() }, None, Ok(listing)),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+
+            // Hidden dotfiles are filtered out by default; only "Projects" renders.
+            assert!(window.try_find(("folder", 0)).is_some());
+            assert!(window.try_find(("folder", 1)).is_none());
+
+            // Toggling "Show hidden" reveals ".cache" as well.
+            window.click("folder-show-hidden", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("folder", 1)).is_some());
+
+            // Adding the current directory sends AddProject and closes the dialog.
+            window.click("add-folder", cx);
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(
+                std::iter::from_fn(|| cmd_rx.try_recv().ok())
+                    .any(|cmd| matches!(cmd, UiCmd::AddProject(path) if path == "/home/johnny"))
+            );
+        });
     }
 }

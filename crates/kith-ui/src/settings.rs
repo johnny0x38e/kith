@@ -598,7 +598,10 @@ impl AppView {
             }
             #[cfg(not(feature = "gpui"))]
             {
-                Icon::new(IconName::Server).size(px(13.)).text_color(theme.foreground).into_any_element()
+                Icon::new(gpui_kit::assets::IconName::Server)
+                    .size(px(13.))
+                    .text_color(theme.foreground)
+                    .into_any_element()
             }
         };
         let avatar = div()
@@ -3874,12 +3877,10 @@ mod tests {
             assert!(window.try_find("settings-service-divider").is_some());
 
             app.update(cx, |view, cx| {
-                view.server = crate::live::ServerConfig {
-                    url: "https://fedora.example:3849".into(),
-                    token: "kith_dev_remote".into(),
-                    remote: true,
-                    name: Some("fedora".into()),
-                };
+                view.server.remote = true;
+                view.server.id = Some("srv-fedora".into());
+                view.server.name = "fedora".into();
+                view.server.url = "https://fedora.example:3849".into();
                 cx.notify();
             });
             window.render_frame(cx);

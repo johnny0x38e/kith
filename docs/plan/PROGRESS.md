@@ -7,18 +7,25 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-254（MCP 配置）已完成。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-236、K-237 与 K-253 已完成。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 按 K-236 → K-237 → K-253 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-21
+
+### 完成 K-236、K-237 与 K-253
+
+- **K-236**：`kithd` 将 `/v1/auth/devices*`、`/v1/auth/password` 和 `/v1/remote` 严格限制为本机 daemon token 及由其换取的 `Local` 浏览器会话；`kith_dev_` 设备令牌、派生浏览器会话与口令会话均返回 `403 Forbidden`（含经 `127.0.0.1` 反向代理的场景），日常操控与普通设置权限不受影响。
+- **K-237**：设置侧栏分为上段「应用」（通用、外观、内容预览、桌面端服务列表）、带 OS 图标与状态点的「当前服务」卡片（多服务时可在设置内直接切换）、下段当前服务四组（模型与用量、项目管理、工具与扩展、安全与访问）及底部「关于」；`busy_mode` 从 `config.toml` 迁回客户端本地界面偏好；本地「远程访问」页支持设置与清除 Web 口令，非本机凭据下整页只读且不再向全局连接状态泄露 `403` 错误。
+- **K-253 与体验优化**：设置改为占满整个窗口的完整页面（左栏宽 240 px），打开期间隐藏左右侧栏与命令面板、离开后恢复原开合状态并支持页内打开弹窗；远程「添加项目」改为独立目录浏览弹窗（默认隐藏点目录、左对齐带图标行、回车跳转）；修复已连接空服务在侧栏左下角状态点仍为灰色的问题。
+- Johnny 确认测试与 `just ci` 通过，代码提交 `2e738df`。K-236、K-237 与 K-253 原文移入[归档](archive/TASKS-done.md)，同步 `architecture.md`、`auth.md`、`data-model.md`、`design.md`、`reference.md`、`usage.md`、`web.md` 与中英 `CHANGELOG.md`。统计：共 264 个，done 199，doing 0，todo 46，blocked 8，canceled 11。
 
 ### 完成 K-254 和设置界面调整
 
