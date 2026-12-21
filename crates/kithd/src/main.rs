@@ -206,6 +206,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut session_cfg = SessionManagerConfig::with_providers(providers);
     session_cfg.data_layout = Some(kith_store::layout::DataLayout::new(&home));
+    session_cfg.user_home = kith_paths::user_home();
     let sessions = SessionManager::new(store.clone(), session_cfg);
     let web_dir = cli
         .web_dir

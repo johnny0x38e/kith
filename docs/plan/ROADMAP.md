@@ -328,6 +328,11 @@ Desktop 直接一对多连接多台 `kithd`，数据留在各自服务。Web 维
     3. 无项目会话的默认工作目录：合并为 `<KITH_DATA_HOME>/workspace`（`~/.kith/workspace`），取代 `workspaces/coding` 与 `workspaces/office`，`kith-sandbox` 的工作区白名单同步。
     4. 界面与 CLI 入口：侧栏去掉工作区切换与两组会话（只按项目分组，加无项目一组）、命令面板去掉「切换工作模式」、插件页的生效状态不带模式、CLI 去掉 `--work-mode` 与 `/work-mode`。侧栏顶部的品牌字标和模式下拉整行去掉，侧栏直接从「新建会话」开始；macOS 和 Web 的顶行只留侧栏开关与搜索，Windows 和 Linux 的侧栏开关留在窗口栏原位。空会话欢迎语合并为一句「今天有什么可以帮你的？」。
 
+### 2.22 技能与插件开关改为二态（2026-12-21，Johnny 决定）
+
+- **决定**：设置页的技能与插件不再用「开 / 关 / 默认」三态，改为二态开关。开关显示生效值（项目覆盖 ?? 全局覆盖 ?? 默认）；拨到与继承值不同的值写覆盖，拨回继承值即清除覆盖（回到跟随上一层）。技能默认开、插件默认关不变，存储仍是 `Option` 覆盖层，`kith skill enable/disable/reset` 与 HTTP 接口语义不变。→ K-256。
+- **全局技能目录**：全局技能除 `<KITH_HOME>/skills` 外，加扫 `<user_home>/.claude/skills` 与 `<user_home>/.agents/skills`（只读兼容）。同名优先级（低到高）：`~/.claude/skills` < `~/.agents/skills` < `<KITH_HOME>/skills` < `<project>/.claude/skills` < `<project>/.agents/skills` < `<project>/.kith/skills` < 插件 `skills/`。agents 与 commands 不加用户级目录。
+
 ## 3. 里程碑
 
 ### M0–M3.5

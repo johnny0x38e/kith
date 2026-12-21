@@ -935,7 +935,7 @@ impl HttpSseTransport {
         enabled: Option<bool>,
     ) -> Result<Vec<SkillToggleState>, ClientError> {
         let resp = self
-            .with_auth(self.client.put(self.url("/v1/skills/global")))
+            .with_auth(self.client.put(self.url("/v1/skills")))
             .json(&json!({"name": name, "enabled": enabled}))
             .send()
             .await

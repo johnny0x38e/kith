@@ -66,6 +66,11 @@ pub fn home() -> PathBuf {
     init(None, None).home.clone()
 }
 
+/// User home directory (`~`), for locations shared with other tools (e.g. compat skill dirs).
+pub fn user_home() -> Option<PathBuf> {
+    env::home_dir()
+}
+
 pub fn data(home: &Path) -> PathBuf {
     if let Some(paths) = INSTANCE.get()
         && (paths.home == home || paths.home.canonicalize().is_ok_and(|p| p == home))

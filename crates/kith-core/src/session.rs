@@ -32,6 +32,8 @@ pub struct SessionState {
     pub project_root: Option<PathBuf>,
     /// Optional `$KITH_HOME` directory used to discover global skills, agents, and commands (K-141).
     pub kith_home: Option<PathBuf>,
+    /// User home directory whose compat skill dirs (`~/.claude/skills`, `~/.agents/skills`) are scanned.
+    pub user_home: Option<PathBuf>,
     /// Skills directories contributed by the active plugin snapshot for the next turn.
     pub plugin_skill_dirs: Vec<(PathBuf, String)>,
     /// Global and project skill toggle overrides loaded by the daemon before each turn.
@@ -84,6 +86,7 @@ impl SessionState {
             cwd: cwd.into(),
             project_root: None,
             kith_home: None,
+            user_home: None,
             plugin_skill_dirs: Vec::new(),
             skill_global_overrides: std::collections::BTreeMap::new(),
             skill_project_overrides: std::collections::BTreeMap::new(),
@@ -138,6 +141,7 @@ impl SessionState {
             self.project_root.as_deref().or_else(|| self.kith_home.is_none().then_some(self.cwd.as_path()));
         let reg = ExtensionRegistry::discover_with_plugin_skills(
             self.kith_home.as_deref(),
+            self.user_home.as_deref(),
             project_root,
             &self.plugin_skill_dirs,
         );

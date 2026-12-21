@@ -3,7 +3,7 @@
 //!
 //! Search roots (lowest -> highest precedence; later entries override earlier ones on name
 //! collision):
-//! - Skills: `<KITH_HOME>/skills` < `<project>/.claude/skills` < `<project>/.agents/skills` < `<project>/.kith/skills`
+//! - Skills: `<user_home>/.claude/skills` < `<user_home>/.agents/skills` < `<KITH_HOME>/skills` < `<project>/.claude/skills` < `<project>/.agents/skills` < `<project>/.kith/skills`
 //! - Agents: `<KITH_HOME>/agents` < `<project>/.claude/agents` < `<project>/.kith/agents`
 //! - Commands: `<KITH_HOME>/commands` < `<project>/.claude/commands` < `<project>/.kith/commands`
 
@@ -112,21 +112,27 @@ pub struct ExtensionRegistry {
 }
 
 impl ExtensionRegistry {
-    /// Discover and merge extensions from `kith_home` (global) and `project_root` (project).
-    pub fn discover(kith_home: Option<&Path>, project_root: Option<&Path>) -> Self {
-        Self::discover_with_plugin_skills(kith_home, project_root, &[])
+    /// Discover and merge extensions from `kith_home` (global), the user-level compat dirs under
+    /// `user_home`, and `project_root` (project).
+    pub fn discover(kith_home: Option<&Path>, user_home: Option<&Path>, project_root: Option<&Path>) -> Self {
+        Self::discover_with_plugin_skills(kith_home, user_home, project_root, &[])
     }
 
     /// Discover regular extensions and the skills directories contributed by active plugins.
     pub fn discover_with_plugin_skills(
         kith_home: Option<&Path>,
+        user_home: Option<&Path>,
         project_root: Option<&Path>,
         plugin_skills: &[(PathBuf, String)],
     ) -> Self {
         let mut reg = Self::default();
 
-        // 1. Skills: KITH_HOME < .claude/skills < .agents/skills < .kith/skills
+        // 1. Skills: ~/.claude/skills < ~/.agents/skills < KITH_HOME < .claude/skills < .agents/skills < .kith/skills
         let mut skill_roots: Vec<(PathBuf, ExtensionScope, &'static str)> = Vec::new();
+        if let Some(home) = user_home {
+            skill_roots.push((home.join(".claude").join("skills"), ExtensionScope::Global, "~/.claude/skills"));
+            skill_roots.push((home.join(".agents").join("skills"), ExtensionScope::Global, "~/.agents/skills"));
+        }
         if let Some(home) = kith_home {
             skill_roots.push((home.join("skills"), ExtensionScope::Global, "global"));
         }
@@ -800,7 +806,7 @@ mod tests {
         )
         .unwrap();
 
-        let reg = ExtensionRegistry::discover(Some(home.path()), Some(project.path()));
+        let reg = ExtensionRegistry::discover(Some(home.path()), None, Some(project.path()));
 
         // Skills precedence
         let deploy = reg.skill("deploy").unwrap();
@@ -846,9 +852,71 @@ mod tests {
         fs::create_dir_all(project.path().join(".agents/skills/lint")).unwrap();
         fs::write(project.path().join(".agents/skills/lint/SKILL.md"), "---\ndescription: agents\n---\na").unwrap();
 
-        let reg = ExtensionRegistry::discover(None, Some(project.path()));
+        let reg = ExtensionRegistry::discover(None, None, Some(project.path()));
         assert_eq!(reg.skill("lint").unwrap().description, "agents");
         assert_eq!(reg.skill("lint").unwrap().source, ".agents/skills");
+    }
+
+    #[test]
+    fn user_home_compat_skill_dirs_are_global_and_rank_below_kith_home() {
+        let home = tempfile::tempdir().unwrap();
+        let user_home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        // User-level compat skills (~/.claude/skills, ~/.agents/skills)
+        fs::create_dir_all(user_home.path().join(".claude/skills/ship")).unwrap();
+        fs::write(
+            user_home.path().join(".claude/skills/ship/SKILL.md"),
+            "---\ndescription: claude ship\n---\nclaude ship body\n",
+        )
+        .unwrap();
+        fs::create_dir_all(user_home.path().join(".agents/skills/ship")).unwrap();
+        fs::write(
+            user_home.path().join(".agents/skills/ship/SKILL.md"),
+            "---\ndescription: agents ship\n---\nagents ship body\n",
+        )
+        .unwrap();
+        fs::create_dir_all(user_home.path().join(".agents/skills/compat-only")).unwrap();
+        fs::write(
+            user_home.path().join(".agents/skills/compat-only/SKILL.md"),
+            "---\ndescription: from ~/.agents\n---\nuser compat body\n",
+        )
+        .unwrap();
+        // Same name in KITH_HOME wins over the user compat dirs
+        fs::create_dir_all(home.path().join("skills/ship")).unwrap();
+        fs::write(home.path().join("skills/ship/SKILL.md"), "---\ndescription: kith ship\n---\nkith ship body\n")
+            .unwrap();
+        // Project .kith wins over everything
+        fs::create_dir_all(project.path().join(".kith/skills/ship")).unwrap();
+        fs::write(
+            project.path().join(".kith/skills/ship/SKILL.md"),
+            "---\ndescription: project ship\n---\nproject ship body\n",
+        )
+        .unwrap();
+
+        let reg = ExtensionRegistry::discover(Some(home.path()), Some(user_home.path()), Some(project.path()));
+        let ship = reg.skill("ship").unwrap();
+        assert_eq!(ship.scope, ExtensionScope::Project);
+        assert_eq!(ship.source, ".kith/skills");
+        assert_eq!(ship.description, "project ship");
+
+        // Without a project, KITH_HOME wins over the user compat dirs
+        let reg = ExtensionRegistry::discover(Some(home.path()), Some(user_home.path()), None);
+        let ship = reg.skill("ship").unwrap();
+        assert_eq!(ship.scope, ExtensionScope::Global);
+        assert_eq!(ship.source, "global");
+        assert_eq!(ship.description, "kith ship");
+
+        let compat = reg.skill("compat-only").unwrap();
+        assert_eq!(compat.scope, ExtensionScope::Global);
+        assert_eq!(compat.source, "~/.agents/skills");
+        assert_eq!(compat.description, "from ~/.agents");
+
+        // Without KITH_HOME the user compat dirs still load; .agents beats .claude
+        let reg = ExtensionRegistry::discover(None, Some(user_home.path()), None);
+        let ship = reg.skill("ship").unwrap();
+        assert_eq!(ship.source, "~/.agents/skills");
+        assert_eq!(ship.description, "agents ship");
     }
 
     #[tokio::test]
@@ -861,7 +929,7 @@ mod tests {
         )
         .unwrap();
 
-        let reg = Arc::new(RwLock::new(ExtensionRegistry::discover(Some(home.path()), None)));
+        let reg = Arc::new(RwLock::new(ExtensionRegistry::discover(Some(home.path()), None, None)));
         let tool = SkillTool::new(reg);
         let ctx = ToolContext::new(
             kith_protocol::ids::SessionId::new("s1"),

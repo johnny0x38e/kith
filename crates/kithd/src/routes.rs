@@ -1324,7 +1324,9 @@ async fn set_project_plugin(
 async fn skill_states(state: &AppState, project: Option<&Project>) -> Result<Vec<SkillToggleState>, ApiError> {
     let home = state.sessions.home();
     let root = project.map(|p| std::path::PathBuf::from(&p.root_path));
-    let registry = kith_core::extensions::ExtensionRegistry::discover(home.as_deref(), root.as_deref());
+    let user_home = state.sessions.user_home();
+    let registry =
+        kith_core::extensions::ExtensionRegistry::discover(home.as_deref(), user_home.as_deref(), root.as_deref());
     let project_id = project.map(|p| p.id.clone());
     let (global, project_overrides) = state
         .sessions

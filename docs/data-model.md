@@ -152,6 +152,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - **项目声明的 MCP server**：声明留在项目目录，开关仍存 `project_plugin_overrides`。
 - **skills 开关**：存 `skill_overrides(project_id NULL = 全局, name, enabled)`。项目行覆盖全局行，行不存在时按默认启用；关闭的 skill 不进入索引。
 - `builtin.memory` 不进这套开关，见 §5。
+- **界面（K-256）**：设置页的技能与插件都是二态开关，显示生效值；拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖（回到跟随上一层）。存储仍是上面的覆盖层，`kith skill enable/disable/reset` 与 HTTP 接口语义不变。
 
 ## 7. owner 配置（`config.toml`）
 

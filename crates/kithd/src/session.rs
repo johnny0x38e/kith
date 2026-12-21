@@ -830,6 +830,8 @@ pub struct SessionManagerConfig {
     pub compaction_policy: CompactionPolicy,
     pub hooks: Vec<Arc<dyn Hook>>,
     pub default_cwd: PathBuf,
+    /// User home directory scanned for compat skill dirs (`~/.claude/skills`, `~/.agents/skills`).
+    pub user_home: Option<PathBuf>,
     pub data_layout: Option<DataLayout>,
     pub plugin_config: PluginManagerConfig,
     pub event_channel_capacity: usize,
@@ -852,6 +854,7 @@ impl SessionManagerConfig {
             compaction_policy: CompactionPolicy::default(),
             hooks: Vec::new(),
             default_cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            user_home: None,
             data_layout: None,
             plugin_config: PluginManagerConfig::default(),
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -895,6 +898,10 @@ impl SessionManager {
 
     pub fn home(&self) -> Option<std::path::PathBuf> {
         self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf())
+    }
+
+    pub fn user_home(&self) -> Option<std::path::PathBuf> {
+        self.inner.config.user_home.clone()
     }
 
     /// Count sessions with an active turn (including those waiting for permission or user input).
@@ -1382,6 +1389,7 @@ impl SessionManager {
             })
             .await?;
         let kith_home = self.home();
+        let user_home = self.user_home();
         let prefs = self
             .store()
             .call({
@@ -1396,7 +1404,8 @@ impl SessionManager {
             .await
             .unwrap_or_default();
         tokio::task::spawn_blocking(move || {
-            let mut registry = ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref());
+            let mut registry =
+                ExtensionRegistry::discover(kith_home.as_deref(), user_home.as_deref(), project_root.as_deref());
             registry.retain_skills(|name| {
                 prefs.1.get(name).copied().or_else(|| prefs.0.get(name).copied()).unwrap_or(true)
             });
@@ -1411,10 +1420,11 @@ impl SessionManager {
             return text;
         }
         let kith_home = self.home();
+        let user_home = self.user_home();
         let project_root = live.project_id.as_ref().map(|_| live.project_root.clone());
         let input = text.clone();
         tokio::task::spawn_blocking(move || {
-            let reg = ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref());
+            let reg = ExtensionRegistry::discover(kith_home.as_deref(), user_home.as_deref(), project_root.as_deref());
             reg.expand_slash_command(&input).map(|expanded| expanded.prompt).unwrap_or(input)
         })
         .await
@@ -2513,6 +2523,7 @@ impl SessionManager {
         state.project_id = meta.project_id.clone();
         state.project_root = meta.project_id.as_ref().map(|_| project_root.clone());
         state.kith_home = self.home();
+        state.user_home = self.user_home();
         state.config = config.clone();
         state.messages = messages;
         let restored_todos = kith_core::session::restore_todo_list(&state.messages);

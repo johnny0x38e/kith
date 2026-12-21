@@ -24,6 +24,7 @@ use kith_protocol::config::{
 };
 use kith_protocol::permission::{PermissionMode, RuleScope};
 use kith_protocol::usage::UsageSummary;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -44,6 +45,7 @@ pub(super) struct SettingsPage {
     /// Project shown in the Projects tab; `None` shows the project list overview.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     pub(super) project_tab: ProjectDetailTab,
+    expanded_skills: HashSet<String>,
     pub(super) models: super::model_settings::ModelSettingsState,
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
@@ -57,13 +59,6 @@ pub(super) struct SettingsPage {
     /// `None` shows every project. `Some(None)` shows sessions with no project.
     pub(super) archive_filter: Option<Option<kith_protocol::ids::ProjectId>>,
 }
-
-/// Three-state toggle buttons: on, off, and inherit the next layer.
-const TOGGLES: [(Option<bool>, &str); 3] = [
-    (Some(true), "settings-plugin-enable"),
-    (Some(false), "settings-plugin-disable"),
-    (None, "settings-plugin-inherit"),
-];
 
 fn scope_key(scope: RuleScope) -> &'static str {
     match scope {
@@ -137,6 +132,7 @@ impl AppView {
     /// Switch tabs and load what the new tab lists.
     fn select_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
+        page.expanded_skills.clear();
         page.tab = tab;
         match tab {
             SettingsTab::Memory => {
@@ -198,6 +194,7 @@ impl AppView {
             tab: SettingsTab::General,
             project_id: None,
             project_tab: ProjectDetailTab::General,
+            expanded_skills: HashSet::new(),
             models,
             device_label,
             device_result: None,
@@ -1362,26 +1359,16 @@ impl AppView {
         let mut rows = Vec::new();
         for (index, skill) in self.skills.iter().enumerate() {
             let name = skill.skill.name.clone();
-            let choices = TOGGLES
-                .into_iter()
-                .map(|(value, key)| {
-                    let name = name.clone();
-                    choice(
-                        t(key),
-                        skill.global == value,
-                        cx.listener(move |this, _, _, _| {
-                            let _ = this
-                                .cmd_tx
-                                .unbounded_send(UiCmd::SetSkillGlobal { name: name.clone(), enabled: value });
-                        }),
-                    )
-                })
-                .collect();
-            rows.push(settings_detail_row(
+            rows.push(self.skill_row(
                 theme,
-                SharedString::from(skill.skill.name.clone()),
-                Some(skill.skill.description.clone().into()),
-                settings_segmented_control(format!("skill-global-{index}"), kit, choices),
+                &skill.skill.name,
+                &skill.skill.description,
+                settings_switch(format!("skill-global-{index}"), skill.effective, cx, move |this, value, _, _| {
+                    // Skills default to on: turning the switch back on clears the override.
+                    let enabled = (!value).then_some(false);
+                    let _ = this.cmd_tx.unbounded_send(UiCmd::SetSkillGlobal { name: name.clone(), enabled });
+                }),
+                cx,
             ));
         }
         if rows.is_empty() {
@@ -1542,66 +1529,60 @@ impl AppView {
                 control = control
                     .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("settings-plugin-config")));
             } else if let Some(project_id) = project.clone() {
-                let choices = TOGGLES
-                    .into_iter()
-                    .map(|(value, key)| {
-                        let id = plugin.id.clone();
-                        let project = project_id.clone();
-                        choice(
-                            t(key),
-                            plugin.project == value,
-                            cx.listener(move |this, _, _, cx| {
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::SetProjectPlugin {
-                                        project: project.clone(),
-                                        id: id.clone(),
-                                        enabled: value,
-                                    })
-                                    .is_err()
-                                {
-                                    this.link = t("settings-link-closed").to_string();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })
-                    .collect();
-                control = control.child(settings_segmented_control(format!("plugin-project-{index}"), kit, choices));
+                let id = plugin.id.clone();
+                let inherited = plugin.global.unwrap_or(false);
+                control = control.child(settings_switch(
+                    format!("plugin-project-{index}"),
+                    plugin.effective.unwrap_or(false),
+                    cx,
+                    move |this, value, _, cx| {
+                        // Flipping back to the inherited value clears the override.
+                        let enabled = (value != inherited).then_some(value);
+                        if this
+                            .cmd_tx
+                            .unbounded_send(UiCmd::SetProjectPlugin {
+                                project: project_id.clone(),
+                                id: id.clone(),
+                                enabled,
+                            })
+                            .is_err()
+                        {
+                            this.link = t("settings-link-closed").to_string();
+                            cx.notify();
+                        }
+                    },
+                ));
             } else if !plugin.project_only {
-                let choices = TOGGLES
-                    .into_iter()
-                    .map(|(value, key)| {
-                        let id = plugin.id.clone();
-                        let project = project.clone();
-                        choice(
-                            t(key),
-                            plugin.global == value,
-                            cx.listener(move |this, _, _, cx| {
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::SetPluginGlobal {
-                                        id: id.clone(),
-                                        enabled: value,
-                                        project: project.clone(),
-                                    })
-                                    .is_err()
-                                {
-                                    this.link = t("settings-link-closed").to_string();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })
-                    .collect();
-                control = control.child(settings_segmented_control(format!("plugin-global-{index}"), kit, choices));
+                let id = plugin.id.clone();
+                let project = project.clone();
+                control = control.child(settings_switch(
+                    format!("plugin-global-{index}"),
+                    plugin.effective.unwrap_or(false),
+                    cx,
+                    move |this, value, _, cx| {
+                        // Plugins default to off: turning the switch back off clears the override.
+                        let enabled = value.then_some(true);
+                        if this
+                            .cmd_tx
+                            .unbounded_send(UiCmd::SetPluginGlobal {
+                                id: id.clone(),
+                                enabled,
+                                project: project.clone(),
+                            })
+                            .is_err()
+                        {
+                            this.link = t("settings-link-closed").to_string();
+                            cx.notify();
+                        }
+                    },
+                ));
             }
             rows.push(settings_detail_row(
                 theme,
                 SharedString::from(plugin.id.clone()),
                 Some(
                     if plugin.description.is_empty() {
-                        status_label(plugin.effective).to_string()
+                        status_label(plugin.effective.unwrap_or(false)).to_string()
                     } else {
                         plugin.description.clone()
                     }
@@ -1945,7 +1926,7 @@ impl AppView {
         let project_id = project.id.clone();
         let memory_count = self.listed_memories.len();
         let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != kith_protocol::plugins::MEMORY).count();
-        let skill_count = self.skills.len();
+        let skill_count = self.skills.iter().filter(|skill| skill.effective).count();
 
         let tab_label = |label: SharedString, count: usize| -> SharedString {
             if count > 0 { format!("{label} · {count}").into() } else { label }
@@ -1962,6 +1943,9 @@ impl AppView {
             tab_strip = tab_strip.child(segment_button(("project-tab", tab as usize), label, selected, kit).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if let Some(page) = &mut this.settings {
+                        if page.project_tab != tab {
+                            page.expanded_skills.clear();
+                        }
                         page.project_tab = tab;
                     }
                     cx.notify();
@@ -2125,33 +2109,86 @@ impl AppView {
         } else {
             for (index, skill) in self.skills.iter().enumerate() {
                 let name = skill.skill.name.clone();
-                let choices = TOGGLES
-                    .into_iter()
-                    .map(|(value, key)| {
-                        let name = name.clone();
-                        let project = project.clone();
-                        choice(
-                            t(key),
-                            skill.project == value,
-                            cx.listener(move |this, _, _, _| {
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::SetProjectSkill {
-                                    project: project.clone(),
-                                    name: name.clone(),
-                                    enabled: value,
-                                });
-                            }),
-                        )
-                    })
-                    .collect();
-                rows.push(settings_detail_row(
+                let inherited = skill.global.unwrap_or(true);
+                let project = project.clone();
+                rows.push(self.skill_row(
                     theme,
-                    SharedString::from(skill.skill.name.clone()),
-                    Some(skill.skill.description.clone().into()),
-                    settings_segmented_control(format!("project-skill-{index}"), kit, choices),
+                    &skill.skill.name,
+                    &skill.skill.description,
+                    settings_switch(format!("project-skill-{index}"), skill.effective, cx, move |this, value, _, _| {
+                        // Flipping back to the inherited value clears the override.
+                        let enabled = (value != inherited).then_some(value);
+                        let _ = this.cmd_tx.unbounded_send(UiCmd::SetProjectSkill {
+                            project: project.clone(),
+                            name: name.clone(),
+                            enabled,
+                        });
+                    }),
+                    cx,
                 ));
             }
         }
         settings_card_with_header(theme, kit, t("settings-skills"), skills_count_header(kit, &self.skills), rows)
+    }
+
+    fn skill_row(
+        &self,
+        theme: &Theme,
+        name: &str,
+        description: &str,
+        control: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let expanded = self.settings.as_ref().is_some_and(|page| page.expanded_skills.contains(name));
+        let name = name.to_owned();
+        let toggle_name = name.clone();
+        v_flex()
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+                    .items_center()
+                    .gap(px(tokens::SPACE_4))
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("skill-expand-{name}")))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(tokens::SPACE_2))
+                            .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    if !page.expanded_skills.remove(&toggle_name) {
+                                        page.expanded_skills.insert(toggle_name.clone());
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                                    .size(px(tokens::ICON_SIZE_SMALL))
+                                    .text_color(theme.kit().text_faint),
+                            )
+                            .child(div().min_w_0().text_ui_medium().child(name.clone())),
+                    )
+                    .child(div().flex_none().child(control)),
+            )
+            .when(expanded, |row| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("skill-description-{name}")))
+                        .test_support()
+                        .pb(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .text_caption()
+                        .text_color(theme.kit().text_faint)
+                        .child(description.to_owned()),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -2566,12 +2603,8 @@ fn parse_allowed_domains(raw: &str) -> Vec<String> {
     domains
 }
 
-fn status_label(value: Option<bool>) -> SharedString {
-    match value {
-        Some(true) => t("settings-plugin-on"),
-        Some(false) => t("settings-plugin-off"),
-        None => t("settings-plugin-inherit"),
-    }
+fn status_label(value: bool) -> SharedString {
+    if value { t("settings-plugin-on") } else { t("settings-plugin-off") }
 }
 
 fn project_status_summary(project: &kith_protocol::model::Project, default_sandbox: bool) -> SharedString {
@@ -3226,6 +3259,15 @@ mod tests {
             window.render_frame(cx);
             let count = window.find("settings-skills-count");
             assert_eq!(count.label(), Some(count_label(2, 3).as_ref()));
+            assert!(window.try_find("skill-description-alpha").is_none());
+            assert!(window.try_find("skill-description-beta").is_none());
+            window.click("skill-expand-alpha", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("skill-description-alpha").is_some());
+            assert!(window.try_find("skill-description-beta").is_none());
+            window.click("skill-expand-alpha", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("skill-description-alpha").is_none());
         });
 
         // A project counts the list loaded for that project, not the open session's extensions.
@@ -3257,9 +3299,14 @@ mod tests {
             window.render_frame(cx);
             let count = window.find("settings-skills-count");
             assert_eq!(count.label(), Some(count_label(1, 2).as_ref()));
-            // The tab label counts the same project skill list.
+            assert!(window.try_find("skill-description-alpha").is_none());
+            window.click("skill-expand-alpha", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("skill-description-alpha").is_some());
+            assert!(window.try_find("skill-description-beta").is_none());
+            // The tab label counts enabled project skills.
             let tab = window.find(("project-tab", super::ProjectDetailTab::Skills as usize));
-            assert_eq!(tab.label(), Some(format!("{} · 2", crate::i18n::t("settings-skills")).as_str()));
+            assert_eq!(tab.label(), Some(format!("{} · 1", crate::i18n::t("settings-skills")).as_str()));
         });
     }
 }

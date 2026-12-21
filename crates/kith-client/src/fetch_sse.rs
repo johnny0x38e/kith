@@ -429,7 +429,7 @@ impl FetchSse {
         name: &str,
         enabled: Option<bool>,
     ) -> Result<Vec<SkillToggleState>, ClientError> {
-        self.json("PUT", "/v1/skills/global", Some(json!({"name": name, "enabled": enabled}))).await
+        self.json("PUT", "/v1/skills", Some(json!({"name": name, "enabled": enabled}))).await
     }
 
     pub async fn set_project_skill(

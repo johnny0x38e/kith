@@ -2145,6 +2145,7 @@ impl Agent {
         cs.project_id = parent.project_id.clone();
         cs.project_root = parent.project_root.clone();
         cs.kith_home = parent.kith_home.clone();
+        cs.user_home = parent.user_home.clone();
         cs.extensions = Arc::clone(&parent.extensions);
         cs.skills_block = parent.skills_block.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));

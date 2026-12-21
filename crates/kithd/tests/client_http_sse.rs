@@ -44,6 +44,7 @@ impl LiveDaemon {
 
         let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(outcomes)));
         cfg.default_cwd = work_dir.clone();
+        cfg.user_home = Some(tmp.path().to_path_buf());
         cfg.event_channel_capacity = event_channel_capacity;
         let sessions = SessionManager::new(store, cfg);
         let app = api_router_with_auth(AppState::new(sessions), AuthConfig::local(token.clone()));
@@ -60,6 +61,24 @@ impl LiveDaemon {
     fn client(&self) -> HttpSseTransport {
         HttpSseTransport::new(Endpoint { base_url: self.base_url.clone(), token: Some(self.token.clone()) })
     }
+}
+
+#[tokio::test]
+async fn http_client_global_skill_toggle_roundtrips() {
+    let daemon = LiveDaemon::start(vec![]).await;
+    let skill_dir = daemon._tmp.path().join(".agents/skills/example");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), "---\nname: example\ndescription: Example\n---\n").unwrap();
+    let client = daemon.client();
+
+    let skills = client.list_skills(None).await.unwrap();
+    assert!(skills.iter().find(|skill| skill.skill.name == "example").unwrap().effective);
+    let skills = client.set_skill_global("example", Some(false)).await.unwrap();
+    assert!(!skills.iter().find(|skill| skill.skill.name == "example").unwrap().effective);
+    let skills = client.list_skills(None).await.unwrap();
+    assert!(!skills.iter().find(|skill| skill.skill.name == "example").unwrap().effective);
+    let skills = client.set_skill_global("example", None).await.unwrap();
+    assert!(skills.iter().find(|skill| skill.skill.name == "example").unwrap().effective);
 }
 
 #[tokio::test]

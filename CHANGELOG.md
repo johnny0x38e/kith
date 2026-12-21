@@ -13,6 +13,9 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- The project Skills tab now counts enabled skills.
+- Fix the global skill switch and global `kith skill` commands returning 404.
+- Global and project skills in Settings are collapsed by default; expand a skill to read its description.
 - Settings → Skills lists every skill with an on / off switch for the whole install and shows how many are enabled; Settings → Projects → a project → Skills has the same switch per project. Disabled skills stay out of the model's context and the skill list.
 - Plugins can now ship their own `skills/` directory; its skills load while the plugin is active.
 - `kith skill list` / `enable` / `disable` / `reset` (add `--project <id>` for project overrides) and `GET` / `PUT /v1/skills`, `GET` / `PUT /v1/projects/{pid}/skills` expose the same switches.
@@ -20,9 +23,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Plug-ins other than the built-in memory plug-in are off by default and turn on globally or per project under Settings → Plug-ins. `kith plugin enable` and the Plug-ins settings page show the resulting state without a mode.
 - Sessions without a project now use `<KITH_HOME>/workspace` as their working directory instead of `workspaces/coding` and `workspaces/office`.
 - Internal naming cleanup: `permission_rules.owner_id` is now `scope_id` (null for global rules), `sessions.owner_config` is now `config`, and the single-owner store repositories drop the `owner_` prefix. No behavior change.
+- Skill and plug-in switches are now two-state toggles instead of On / Off / Default: the switch shows the effective state, flipping away from the inherited value writes an override and flipping back clears it. Skills default to on, plug-ins to off, and global skills are now also discovered from `~/.claude/skills` and `~/.agents/skills`.
 
 ### 简体中文
 
+- 项目 Skills 标签的数字改为已启用技能数。
+- 修复全局技能开关和 `kith skill` 全局开关命令返回 404 的问题。
+- 设置中的全局和项目技能默认折叠，展开后可查看技能介绍。
 - 「设置 → 技能」列出全部 skill 并提供全局开关与已启用数量，「设置 → 项目 → 某个项目 → Skills」提供项目级开关。关闭的 skill 不进模型上下文，也不出现在技能列表里。
 - 插件可以自带 `skills/` 目录，插件生效时其中的 skills 可用。
 - 新增 `kith skill list` / `enable` / `disable` / `reset`（加 `--project <id>` 操作项目级覆盖）和 `GET` / `PUT /v1/skills`、`GET` / `PUT /v1/projects/{pid}/skills`。
@@ -30,6 +37,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 除内置记忆插件外，插件默认关闭，在「设置 → 插件」里按全局或按项目开启。`kith plugin enable` 和插件设置页的生效状态不再区分模式。
 - 无项目会话的工作目录改为 `<KITH_HOME>/workspace`，不再是 `workspaces/coding` 和 `workspaces/office`。
 - 内部命名清理：`permission_rules.owner_id` 改为 `scope_id`（全局规则为空），`sessions.owner_config` 改为 `config`，单用户化遗留的存储仓库去掉 `owner_` 前缀。行为不变。
+- 技能和插件开关改为二态开关，不再区分开 / 关 / 默认：开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖；技能默认开、插件默认关不变。全局技能额外从 `~/.claude/skills` 和 `~/.agents/skills` 发现。
 
 ## [v0.1.0-alpha.8] - 2026-12-19
 
