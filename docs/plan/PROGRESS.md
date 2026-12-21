@@ -7,18 +7,23 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-216–K-222、K-224–K-226、K-158g 共 11 项已验证通过并归档。K-255（合并编码与办公模式）与 K-252（`owner_` 命名清理）紧急插队，排在队列最前。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-216–K-222、K-224–K-226、K-158g、K-255、K-252 共 13 项已验证通过并归档。K-256（技能与插件开关二态化）插在队列最前，进行中。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 先做紧急插队的 K-255（合并编码与办公模式，开始前先确认 K-255 备注里的四条替代设计）→ K-252（`owner_` 命名清理），两者同批；然后按 K-254（MCP 配置）→ K-236 → K-237 → K-253 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 先做 K-256（技能与插件开关二态化与全局技能目录）；然后按 K-254（MCP 配置）→ K-236 → K-237 → K-253 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-21
+
+### K-255 与 K-252 归档；K-256 开工
+
+- K-255（合并编码与办公模式）的代码已在 `9ed3c36` 提交，本次补计划文档收尾；K-252（`owner_` / `single_owner` 命名清理、`permission_rules.owner_id` → `scope_id`、`OwnerConfig` → `Config`）核对后由 Johnny 确认 `just ci` 通过并提交 `cd0acd4`，改名不改行为，`0001_init.sql` 原地改。两项原文移入[归档](archive/TASKS-done.md)。
+- Johnny 决定技能与插件开关不再用三态：全局页和项目页都改为二态开关，开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖（回到跟随上一层）；技能默认开、插件默认关不变，`builtin.memory` 保持由记忆配置控制。全局技能发现加扫 `~/.claude/skills` 与 `~/.agents/skills`（优先级 `~/.claude` < `~/.agents` < `<KITH_HOME>/skills`，项目层更高）。新增 K-256 插在队列最前。统计：共 264 个，done 194，doing 1，todo 50，blocked 8，canceled 11。
 
 ### 完成 K-158g；K-255 与 K-252 紧急插队
 
