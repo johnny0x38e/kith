@@ -94,10 +94,13 @@ pub enum AccentColor {
     Slate,
     /// Soft celadon surfaces with pine sage accent.
     Sage,
+    /// Pure white surfaces in light mode and layered carbon surfaces in dark mode, with a
+    /// saturated blue accent.
+    Quartz,
 }
 
 impl AccentColor {
-    pub const ALL: [Self; 4] = [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage];
+    pub const ALL: [Self; 5] = [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage, Self::Quartz];
 }
 
 /// Syntax palette for file previews, diffs, and code blocks. `Kith` is the default and omitted.
@@ -519,6 +522,23 @@ mod tests {
             "display",
         ] {
             assert!(saved.get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn accent_color_names_round_trip_and_default_to_ink() {
+        assert_eq!(AccentColor::default(), AccentColor::Ink);
+        assert_eq!(AccentColor::ALL.len(), 5);
+        for (accent, name) in [
+            (AccentColor::Ink, "ink"),
+            (AccentColor::Vermilion, "vermilion"),
+            (AccentColor::Slate, "slate"),
+            (AccentColor::Sage, "sage"),
+            (AccentColor::Quartz, "quartz"),
+        ] {
+            assert!(AccentColor::ALL.contains(&accent));
+            assert_eq!(serde_json::to_value(accent).unwrap(), serde_json::json!(name));
+            assert_eq!(serde_json::from_value::<AccentColor>(serde_json::json!(name)).unwrap(), accent);
         }
     }
 

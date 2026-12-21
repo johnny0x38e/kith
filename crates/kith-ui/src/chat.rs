@@ -77,7 +77,7 @@ fn resolve_tray(
 }
 
 impl AppView {
-    fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.link.is_empty() {
             return None;
         }
@@ -582,7 +582,7 @@ impl AppView {
         tools.push(ix);
     }
 
-    fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let messages = self.transcript.messages.clone();
@@ -858,7 +858,7 @@ impl AppView {
         Some(EffortChoices { selected, label: reasoning_label(selected), choices })
     }
 
-    fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session_id = self.current.clone();
         let current = self.active_permission_mode();
         let theme = cx.theme().clone();
@@ -906,7 +906,7 @@ impl AppView {
         )
     }
 
-    fn model_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn model_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (provider, model) = spec.split_once('/')?;
         let theme = cx.theme().clone();
         let kit = theme.kit();
@@ -995,7 +995,7 @@ impl AppView {
         )
     }
 
-    fn effort_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn effort_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let effort = self.effort_choices(spec)?;
         let theme = cx.theme().clone();
         let view = cx.entity().downgrade();
@@ -1033,7 +1033,7 @@ impl AppView {
         )
     }
 
-    fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.run_status.is_running() && !self.run_status.is_compacting();
         if running && self.composer.read(cx).value().trim().is_empty() {
             let id = self.current.clone();
@@ -1349,7 +1349,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_composer_tray(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_composer_tray(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.current.as_ref()?;
         let running_tasks =
             self.transcript.tools.iter().filter(|line| line.name == "task" && line.output.is_none()).count();
@@ -1532,7 +1532,7 @@ impl AppView {
         "~/.kith/workspace".into()
     }
 
-    fn render_draft_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_draft_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let view = cx.entity().downgrade();
@@ -1767,7 +1767,7 @@ impl AppView {
         frame
     }
 
-    fn render_attachment_strip(
+    pub(super) fn render_attachment_strip(
         &mut self,
         theme: &Theme,
         kit: &KithTokens,
@@ -2078,7 +2078,7 @@ impl RenderOnce for EffortSliderPopover {
     }
 }
 
-fn composer_shadows(dark: bool, focused: bool) -> Vec<BoxShadow> {
+pub(super) fn composer_shadows(dark: bool, focused: bool) -> Vec<BoxShadow> {
     if dark {
         let shadows = vec![
             BoxShadow {

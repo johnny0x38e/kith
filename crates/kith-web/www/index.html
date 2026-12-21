@@ -2,8 +2,16 @@
 <html lang="zh-CN">
     <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#14171e" media="(prefers-color-scheme: dark)" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="apple-mobile-web-app-title" content="Kith" />
         <title>Kith</title>
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
         <link id="kith-icon" rel="icon" type="image/svg+xml" href="assets/flying.svg" />
         <style>
             html,
@@ -11,13 +19,45 @@
                 margin: 0;
                 width: 100%;
                 height: 100%;
+                height: 100dvh;
                 overflow: hidden;
+                background: #ffffff;
+            }
+            @media (prefers-color-scheme: dark) {
+                html,
+                body {
+                    background: #161617;
+                }
+            }
+            #status-bar-cap {
+                display: none;
+            }
+            @media (display-mode: standalone) {
+                #status-bar-cap {
+                    display: block;
+                    position: fixed;
+                    top: 0;
+                    left: 0;
+                    right: 0;
+                    height: max(env(safe-area-inset-top, 0px), 6px);
+                    background: #ffffff;
+                    pointer-events: none;
+                    z-index: 1;
+                }
+            }
+            @media (display-mode: standalone) and (prefers-color-scheme: dark) {
+                #status-bar-cap {
+                    background: #161617;
+                }
             }
             body > canvas {
                 position: fixed;
-                inset: 0;
-                width: 100%;
-                height: 100%;
+                top: env(safe-area-inset-top, 0px);
+                right: env(safe-area-inset-right, 0px);
+                bottom: env(safe-area-inset-bottom, 0px);
+                left: env(safe-area-inset-left, 0px);
+                width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+                height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
             }
             body > textarea {
                 pointer-events: none;
@@ -26,6 +66,10 @@
                 display: grid;
                 place-content: center;
                 height: 100%;
+                height: 100dvh;
+                box-sizing: border-box;
+                padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+                    env(safe-area-inset-left, 0px);
                 font: 16px sans-serif;
             }
             #login-content {
@@ -68,6 +112,7 @@
         </style>
     </head>
     <body>
+        <div id="status-bar-cap" aria-hidden="true"></div>
         <main id="login">
             <div id="login-content">
                 <h1>Kith</h1>
@@ -250,7 +295,9 @@
                 };
                 const stalled = chinese ? "界面下载超过 30 秒没有进度。" : "No download progress for 30 seconds.";
                 const compiling = () => {
-                    status.textContent = chinese ? "下载完成，正在编译 Kith 界面…" : "Download complete. Compiling Kith…";
+                    status.textContent = chinese
+                        ? "下载完成，正在编译 Kith 界面…"
+                        : "Download complete. Compiling Kith…";
                     arm(90000, chinese ? "编译界面超时。" : "Kith compilation timed out.");
                 };
                 async function downloadAndInitialize() {
@@ -265,7 +312,9 @@
                         await init({ module_or_path: response });
                         return;
                     }
-                    const size = response.headers.has("Content-Encoding") ? 0 : Number(response.headers.get("Content-Length"));
+                    const size = response.headers.has("Content-Encoding")
+                        ? 0
+                        : Number(response.headers.get("Content-Length"));
                     const reader = response.body.getReader();
                     let received = 0;
                     let updatedAt = 0;
@@ -283,8 +332,11 @@
                                 received += value.byteLength;
                                 const now = performance.now();
                                 if (now - updatedAt >= 150 || received === size) {
-                                    const amount = size > 0 ? `${mib(received)} / ${mib(size)} MiB` : `${mib(received)} MiB`;
-                                    status.textContent = chinese ? `正在下载 Kith 界面（${amount}）…` : `Downloading Kith (${amount})…`;
+                                    const amount =
+                                        size > 0 ? `${mib(received)} / ${mib(size)} MiB` : `${mib(received)} MiB`;
+                                    status.textContent = chinese
+                                        ? `正在下载 Kith 界面（${amount}）…`
+                                        : `Downloading Kith (${amount})…`;
                                     updatedAt = now;
                                 }
                                 target.enqueue(value);
@@ -329,8 +381,12 @@
                     await loadWasm(init, wasmUrl);
                     const webglOnly = !window.isSecureContext;
                     status.textContent = webglOnly
-                        ? (chinese ? "正在初始化图形界面（WebGL2）…" : "Initializing graphics (WebGL2)…")
-                        : (chinese ? "正在初始化图形界面…" : "Initializing graphics…");
+                        ? chinese
+                            ? "正在初始化图形界面（WebGL2）…"
+                            : "Initializing graphics (WebGL2)…"
+                        : chinese
+                          ? "正在初始化图形界面…"
+                          : "Initializing graphics…";
                     await withDeadline(
                         run(spikeMode, webglOnly),
                         45000,
@@ -339,9 +395,7 @@
                     login.remove();
                 } catch (cause) {
                     const detail = cause?.message || String(cause);
-                    status.textContent = chinese
-                        ? `Kith 界面加载失败：${detail}`
-                        : `Could not load Kith: ${detail}`;
+                    status.textContent = chinese ? `Kith 界面加载失败：${detail}` : `Could not load Kith: ${detail}`;
                     if (!window.isSecureContext) {
                         status.textContent += chinese
                             ? "。请尝试 Tailscale Serve 的 HTTPS 地址。"
@@ -460,6 +514,11 @@
             }
 
             await initialize();
+            if ("serviceWorker" in navigator) {
+                window.addEventListener("load", () => {
+                    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+                });
+            }
         </script>
     </body>
 </html>

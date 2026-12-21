@@ -486,6 +486,8 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
 pub fn api_router_with_web(state: AppState, auth: AuthConfig, web_dir: PathBuf) -> Router {
     let web = Router::new()
         .route_service("/", ServeFile::new(web_dir.join("index.html")))
+        .route_service("/manifest.webmanifest", ServeFile::new(web_dir.join("manifest.webmanifest")))
+        .route_service("/sw.js", ServeFile::new(web_dir.join("sw.js")))
         .nest_service("/pkg", ServeDir::new(web_dir.join("pkg")))
         .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
         .layer(middleware::from_fn_with_state(auth.clone(), web_security_middleware));

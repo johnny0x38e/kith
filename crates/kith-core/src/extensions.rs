@@ -219,12 +219,16 @@ impl ExtensionRegistry {
 
     /// Render the compact `# Available Skills` index injected into the system prompt.
     /// Full skill bodies are never included here; the model calls the `skill` tool on demand.
+    ///
+    /// The preamble explicitly directs the model to inspect this list before acting and load any
+    /// matching skill via the `skill` tool first; softer phrasing ("when a task matches...") is
+    /// routinely ignored by models in practice.
     pub fn render_skills_block(&self) -> String {
         if self.skills.is_empty() {
             return String::new();
         }
         let mut out = String::from(
-            "# Available Skills\nWhen a task matches one of the skills below, call the `skill` tool with its name to load the full instructions before proceeding.\n",
+            "# Available Skills\nBefore starting a task, check the skills below. If any skill applies to the user's request, you MUST call the `skill` tool with its exact name first to load and follow its full instructions before acting—do not guess or skip it.\n",
         );
         for skill in self.skills.values() {
             out.push_str("\n- **");
@@ -819,6 +823,8 @@ mod tests {
 
         // System prompt index contains description only, NOT full body!
         let block = reg.render_skills_block();
+        assert!(block.contains("Before starting a task, check the skills below."));
+        assert!(block.contains("MUST call the `skill` tool"));
         assert!(block.contains("deploy"));
         assert!(block.contains("project kith deploy"));
         assert!(!block.contains("project kith body"));

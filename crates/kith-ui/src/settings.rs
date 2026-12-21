@@ -100,6 +100,7 @@ pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::Share
 impl AppView {
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(SettingsTab::General, None, window, cx);
+        self.mobile.open_settings_list();
     }
 
     /// Open settings at `tab`. With `SettingsTab::Projects`, `Some(project)` jumps straight to
@@ -111,6 +112,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mobile.dismiss_overlay();
+        self.mobile.open_settings_detail();
         let newly_opened = self.settings.is_none();
         if newly_opened {
             if window.has_active_dialog(cx) {
@@ -131,7 +134,7 @@ impl AppView {
     }
 
     /// Switch tabs from the Settings navigation bar, returning Projects to its list overview.
-    fn switch_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+    pub(super) fn switch_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.settings
             && tab == SettingsTab::Projects
         {
@@ -581,7 +584,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn settings_current_service_label(&self) -> SharedString {
+    pub(super) fn settings_current_service_label(&self) -> SharedString {
         let service = self.current_service_row().label;
         t_args("settings-devices-current-service", &[("service", kith_i18n::FluentValue::from(service.as_str()))])
     }
@@ -775,7 +778,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn settings_cards(
+    pub(super) fn settings_cards(
         &self,
         page: &SettingsPage,
         theme: &Theme,
@@ -1907,7 +1910,7 @@ impl AppView {
                     },
                 ));
             }
-            rows.push(settings_detail_row(
+            let row = settings_detail_row(
                 theme,
                 SharedString::from(plugin.id.clone()),
                 Some(
@@ -1919,7 +1922,20 @@ impl AppView {
                     .into(),
                 ),
                 control.into_any_element(),
-            ));
+            );
+            if let Some(error) = plugin.error.as_deref().filter(|err| !err.trim().is_empty()) {
+                rows.push(
+                    v_flex()
+                        .w_full()
+                        .gap(px(tokens::SPACE_1))
+                        .pb(px(tokens::SPACE_2))
+                        .child(row)
+                        .child(div().text_caption().text_color(theme.danger).child(error.to_owned()))
+                        .into_any_element(),
+                );
+            } else {
+                rows.push(row);
+            }
         }
         if rows.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-plugins-empty")));
@@ -2923,6 +2939,7 @@ fn accent_key(accent: AccentColor) -> &'static str {
         AccentColor::Vermilion => "settings-accent-vermilion",
         AccentColor::Slate => "settings-accent-slate",
         AccentColor::Sage => "settings-accent-sage",
+        AccentColor::Quartz => "settings-accent-quartz",
     }
 }
 
@@ -2956,7 +2973,7 @@ fn format_archive_time(ms: i64) -> String {
     }
 }
 
-fn tab_label(tab: SettingsTab) -> SharedString {
+pub(super) fn tab_label(tab: SettingsTab) -> SharedString {
     SETTINGS_TABS
         .iter()
         .find(|(candidate, _)| *candidate == tab)
@@ -3260,6 +3277,7 @@ mod tests {
                 (AccentColor::Vermilion, "#c45134"),
                 (AccentColor::Slate, "#3d5a80"),
                 (AccentColor::Sage, "#386654"),
+                (AccentColor::Quartz, "#2f54eb"),
                 (AccentColor::Ink, "#1c1b1a"),
             ] {
                 window.click(("accent-choice", accent as usize), cx);

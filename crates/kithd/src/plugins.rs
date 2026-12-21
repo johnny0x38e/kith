@@ -527,7 +527,10 @@ impl PluginManager {
     }
 
     /// Plugins effective for a session in `project`:
-    /// project override ?? global override ?? off (K-158 D1, K-255).
+    /// - Project-scoped MCP servers (`.kith/mcp.json`) require an explicit project `true` override.
+    /// - Global MCP servers (`~/.kith/mcp.json`) default to enabled (`project ?? global ?? true`)
+    ///   so adding an MCP server activates it immediately unless explicitly disabled.
+    /// - Regular plugins keep the K-255 default-off rule (`project ?? global ?? false`).
     pub async fn effective_ids(&self, project: Option<&ProjectId>) -> BTreeSet<PluginId> {
         let view = match self.prefs_view(project).await {
             Ok(view) => view,
@@ -543,7 +546,7 @@ impl PluginManager {
                 is_toggleable(&e.manifest.id)
                     && match &e.project_scope {
                         Some(scope) => project == Some(scope) && view.project.get(&e.manifest.id) == Some(&true),
-                        None => view.effective(&e.manifest.id),
+                        None => view.effective_with_default(&e.manifest.id, mcp_config::is_mcp(&e.manifest)),
                     }
             })
             .map(|e| e.manifest.id.clone())
@@ -581,14 +584,17 @@ impl PluginManager {
     pub async fn toggle_states(&self, project: Option<&ProjectId>) -> Result<Vec<PluginToggleState>, PluginError> {
         let summaries = self.list_summaries().await;
         let view = self.prefs_view(project).await?;
-        let scopes: BTreeMap<PluginId, Option<ProjectId>> = {
+        let meta: BTreeMap<PluginId, (Option<ProjectId>, bool)> = {
             let guard = self.inner.entries.lock().await;
-            guard.iter().map(|(id, e)| (id.clone(), e.project_scope.clone())).collect()
+            guard
+                .iter()
+                .map(|(id, e)| (id.clone(), (e.project_scope.clone(), mcp_config::is_mcp(&e.manifest))))
+                .collect()
         };
         Ok(summaries
             .into_iter()
             .filter_map(|summary| {
-                let scope = scopes.get(&summary.id)?;
+                let (scope, is_mcp) = meta.get(&summary.id)?;
                 if scope.as_ref().is_some_and(|entry_scope| Some(entry_scope) != project) {
                     return None;
                 }
@@ -601,7 +607,7 @@ impl PluginManager {
                     effective: if scope.is_some() {
                         view.project.get(&summary.id) == Some(&true)
                     } else if toggleable {
-                        view.effective(&summary.id)
+                        view.effective_with_default(&summary.id, *is_mcp)
                     } else {
                         summary.state == PluginState::Active
                     },

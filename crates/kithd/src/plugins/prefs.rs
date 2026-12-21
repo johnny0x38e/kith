@@ -17,15 +17,32 @@ pub struct PluginPrefsView {
 }
 
 impl PluginPrefsView {
-    /// Whether plugin `id` is on under these overrides.
+    /// Whether plugin `id` is on under these overrides when the default is off (regular plugins).
     pub fn effective(&self, id: &PluginId) -> bool {
-        effective(self.project.get(id).copied(), self.global.get(id).copied())
+        self.effective_with_default(id, false)
+    }
+
+    /// Whether plugin `id` is on under these overrides, falling back to `default` when neither a
+    /// project override nor a global override is set.
+    ///
+    /// Regular Kith plugins keep the K-255 default-off rule (`default = false`). Global MCP servers
+    /// declared in `~/.kith/mcp.json` pass `default = true` so configuring an MCP server makes it
+    /// active immediately (matching other coding agents), while explicit global/project `false`
+    /// overrides still disable it. Project-scoped `.kith/mcp.json` servers are handled separately
+    /// and still require an explicit project `true` override.
+    pub fn effective_with_default(&self, id: &PluginId, default: bool) -> bool {
+        effective_with_default(self.project.get(id).copied(), self.global.get(id).copied(), default)
     }
 }
 
 /// effective = project ?? global ?? false: plugins stay off until enabled (K-255).
 pub fn effective(project: Option<bool>, global: Option<bool>) -> bool {
-    project.or(global).unwrap_or(false)
+    effective_with_default(project, global, false)
+}
+
+/// effective = project ?? global ?? default.
+pub fn effective_with_default(project: Option<bool>, global: Option<bool>, default: bool) -> bool {
+    project.or(global).unwrap_or(default)
 }
 
 /// Storage for plugin overrides; the daemon uses SQLite, bare managers keep them in memory.
@@ -172,6 +189,15 @@ mod tests {
         assert!(!effective(None, Some(false)));
         assert!(effective(Some(true), Some(false)));
         assert!(!effective(Some(false), Some(true)));
+    }
+
+    #[test]
+    fn default_on_respects_explicit_global_and_project_overrides() {
+        assert!(effective_with_default(None, None, true));
+        assert!(!effective_with_default(None, Some(false), true));
+        assert!(effective_with_default(Some(true), Some(false), true));
+        assert!(!effective_with_default(Some(false), None, true));
+        assert!(!effective_with_default(Some(false), Some(true), true));
     }
 
     #[tokio::test]

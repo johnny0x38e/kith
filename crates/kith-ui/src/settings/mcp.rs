@@ -261,7 +261,15 @@ impl AppView {
         let mut total = 0;
         let mut enabled = 0;
         if let Some(error) = &state.error {
-            rows.push(settings_empty_row(theme, error.clone().into()));
+            rows.push(
+                div()
+                    .w_full()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.danger)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
         }
         if let Some(project_id) = &project {
             let global: Vec<_> = self
@@ -276,7 +284,8 @@ impl AppView {
                     enabled += usize::from(plugin.effective.unwrap_or(false));
                     let id = plugin.id.clone();
                     let project_id = project_id.clone();
-                    let inherited = plugin.global.unwrap_or(false);
+                    // Global MCP servers default to enabled when no global override is stored.
+                    let inherited = plugin.global.unwrap_or(true);
                     let control = settings_switch(
                         format!("mcp-inherited-{index}"),
                         plugin.effective.unwrap_or(false),
@@ -290,7 +299,20 @@ impl AppView {
                             });
                         },
                     );
-                    rows.push(settings_row(theme, SharedString::from(plugin.name.clone()), None, control));
+                    let row = settings_row(theme, SharedString::from(plugin.name.clone()), None, control);
+                    if let Some(error) = plugin.error.as_deref().filter(|err| !err.trim().is_empty()) {
+                        rows.push(
+                            v_flex()
+                                .w_full()
+                                .gap(px(tokens::SPACE_1))
+                                .pb(px(tokens::SPACE_2))
+                                .child(row)
+                                .child(div().text_caption().text_color(theme.danger).child(error.to_owned()))
+                                .into_any_element(),
+                        );
+                    } else {
+                        rows.push(row);
+                    }
                 }
             }
             rows.push(settings_empty_row(theme, t("settings-mcp-project-heading")));
@@ -427,15 +449,18 @@ impl AppView {
                             cx,
                             move |this, value, _, _| {
                                 let command = if let Some(project) = &project_toggle {
+                                    // Project-scoped MCP servers default to off (explicit opt-in required).
                                     UiCmd::SetProjectPlugin {
                                         project: project.clone(),
                                         id: id_toggle.clone(),
                                         enabled: value.then_some(true),
                                     }
                                 } else {
+                                    // Global MCP servers default to on: turning the switch off stores `Some(false)`,
+                                    // while turning it back on clears the override back to the default.
                                     UiCmd::SetPluginGlobal {
                                         id: id_toggle.clone(),
-                                        enabled: value.then_some(true),
+                                        enabled: (!value).then_some(false),
                                         project: None,
                                     }
                                 };
@@ -508,9 +533,23 @@ impl AppView {
                                 this.mcp_edit(Some(name_edit.clone()), window, cx);
                             }
                         }));
+                    let plugin_error = plugin
+                        .and_then(|plugin| plugin.error.as_deref())
+                        .filter(|err| !err.trim().is_empty())
+                        .map(str::to_owned);
                     let panel = v_flex()
                         .w_full()
                         .child(h_flex().w_full().items_center().child(title).child(controls.flex_none()))
+                        .when_some(plugin_error, |panel, error| {
+                            panel.child(
+                                div()
+                                    .w_full()
+                                    .pb(px(tokens::SPACE_2))
+                                    .text_caption()
+                                    .text_color(theme.danger)
+                                    .child(error),
+                            )
+                        })
                         .when_some(if expanded { editor.take() } else { None }, |panel, editor| panel.child(editor));
                     rows.push(panel.into_any_element());
                 }

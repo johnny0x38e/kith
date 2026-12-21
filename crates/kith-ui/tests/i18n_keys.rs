@@ -45,6 +45,8 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("diff_wrap_button(")
             || s.ends_with("diff_mode_button(")
             || s.ends_with("service_card(")
+            || s.ends_with("mobile_icon_button(")
+            || s.ends_with("mobile_settings_button(")
     };
     let trimmed = before.trim_end();
     // `("id", index)`: the call paren is followed by a tuple paren.

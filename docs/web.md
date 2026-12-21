@@ -76,7 +76,7 @@ just kithd
 
 `just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。 Web 登录页根据生成的 JS 和 WASM 文件修改时间及大小生成相同的资源版本参数，重新构建后刷新即可加载新界面。
 
-手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
+手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`manifest.webmanifest`、`sw.js`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 
 ## 跨域访问
 
@@ -87,6 +87,13 @@ KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 ```
 
 来源必须包含 `http` 或 `https`、主机名和可选端口；不接受通配符、路径或 `null`。只有白名单中的来源收到 CORS 授权。Cookie 仍受浏览器的 `SameSite=Strict` 限制，允许跨域不代表跨站请求也会携带 Cookie；CLI 和其他客户端仍可使用 Bearer token。远程访问默认要求 TLS；受信任局域网内的明文 HTTP 仅在显式开启时可用。
+
+## PWA 与移动端布局
+
+- `crates/kith-web/www/` 提供 `manifest.webmanifest`、PNG 应用图标（`192x192`、`512x512`、maskable `512x512` 与 `180x180` `apple-touch-icon.png`）以及手写静态 `sw.js`（不引入 Node 工具链）。
+- `sw.js` 仅对静态应用壳（`/`、`/manifest.webmanifest`、`/pkg/*`、`/assets/*`）采用网络优先加缓存兜底，严格绕过所有 `/v1/*` 接口、SSE 流、非 `GET` 请求与登录流程。
+- 视口宽度小于 `768px` 时，界面切换到独立的移动端外壳（`crates/kith-ui/src/mobile/`）：单行顶部栏、全宽对话/预览、滑出式左侧会话与右侧面板抽屉、可展开次级控件的紧凑输入栏，以及列表/详情两段式设置页；桌面宽度布局保持不变。
+- Web Push 长任务完成推送与真机中文输入法验证（K-118）尚未完成。
 
 ## 当前限制
 

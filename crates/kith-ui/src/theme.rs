@@ -210,6 +210,62 @@ const SAGE_DARK: AccentPalette = AccentPalette {
     switch_thumb: "#ffffff",
 };
 
+/// Quartz: ultra-pure clean white in light mode, with a saturated blue primary.
+const QUARTZ_LIGHT: AccentPalette = AccentPalette {
+    background: "#ffffff",
+    sidebar: "#f7f7f9",
+    muted: "#f2f3f6",
+    muted_foreground: "#636875",
+    border: "#11182714",
+    input_border: "#11182722",
+    sidebar_border: "#11182710",
+    accent: "#2f54eb0d",
+    sidebar_accent: "#2f54eb14",
+    secondary: "#eef0f5",
+    secondary_hover: "#e4e7ef",
+    secondary_active: "#d8dce8",
+    primary: "#2f54eb",
+    primary_foreground: "#ffffff",
+    primary_hover: "#2342c8",
+    primary_active: "#1a33a6",
+    ring: "#7594ff",
+    link: "#2546d0",
+    link_hover: "#1a33a6",
+    link_active: "#132682",
+    selection: "#2f54eb28",
+    drop_target: "#2f54eb24",
+    switch: "#d1d5df",
+    switch_thumb: "#ffffff",
+};
+
+/// Quartz: deep layered carbon in dark mode, with a bright blue primary.
+const QUARTZ_DARK: AccentPalette = AccentPalette {
+    background: "#111216",
+    sidebar: "#0c0d10",
+    muted: "#191b22",
+    muted_foreground: "#949aa8",
+    border: "#ffffff16",
+    input_border: "#ffffff22",
+    sidebar_border: "#ffffff10",
+    accent: "#5b82ff18",
+    sidebar_accent: "#5b82ff24",
+    secondary: "#1f222b",
+    secondary_hover: "#272b36",
+    secondary_active: "#313644",
+    primary: "#5b82ff",
+    primary_foreground: "#ffffff",
+    primary_hover: "#7093ff",
+    primary_active: "#466ee8",
+    ring: "#7aa0ff",
+    link: "#80a4ff",
+    link_hover: "#a6c0ff",
+    link_active: "#5b82ff",
+    selection: "#5b82ff38",
+    drop_target: "#5b82ff2e",
+    switch: "#2c313f",
+    switch_thumb: "#ffffff",
+};
+
 fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette> {
     match (accent, dark) {
         (AccentColor::Ink, _) => None,
@@ -219,6 +275,8 @@ fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette
         (AccentColor::Slate, true) => Some(&SLATE_DARK),
         (AccentColor::Sage, false) => Some(&SAGE_LIGHT),
         (AccentColor::Sage, true) => Some(&SAGE_DARK),
+        (AccentColor::Quartz, false) => Some(&QUARTZ_LIGHT),
+        (AccentColor::Quartz, true) => Some(&QUARTZ_DARK),
     }
 }
 
@@ -233,6 +291,8 @@ pub fn accent_swatch(accent: AccentColor, dark: bool) -> Hsla {
         (AccentColor::Slate, true) => 0x6792ccff,
         (AccentColor::Sage, false) => 0x386654ff,
         (AccentColor::Sage, true) => 0x569c81ff,
+        (AccentColor::Quartz, false) => 0x2f54ebff,
+        (AccentColor::Quartz, true) => 0x5b82ffff,
     };
     Hsla::from(rgba(packed))
 }
@@ -680,6 +740,8 @@ mod tests {
                 (AccentColor::Slate, ThemeMode::Dark, "#131924", "#0d121b", "#6792cc"),
                 (AccentColor::Sage, ThemeMode::Light, "#f5f9f6", "#e6efe9", "#386654"),
                 (AccentColor::Sage, ThemeMode::Dark, "#121c18", "#0c1411", "#569c81"),
+                (AccentColor::Quartz, ThemeMode::Light, "#ffffff", "#f7f7f9", "#2f54eb"),
+                (AccentColor::Quartz, ThemeMode::Dark, "#111216", "#0c0d10", "#5b82ff"),
             ];
             for (accent, mode, bg, sidebar, primary) in cases {
                 apply_palette(accent, EditorTheme::Kith, mode, None, cx);

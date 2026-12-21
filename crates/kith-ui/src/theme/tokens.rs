@@ -120,6 +120,14 @@ pub const COMPOSER_TRIGGER_GAP: f32 = 5.;
 
 pub const SETTINGS_RAIL_WIDTH: f32 = 240.;
 pub const SETTINGS_NARROW_BREAKPOINT: f32 = 800.;
+/// Viewport width below which the decoupled mobile shell takes over (K-078).
+pub const MOBILE_BREAKPOINT: f32 = crate::mobile::state::MOBILE_BREAKPOINT;
+/// Minimum comfortable touch target size for mobile controls (K-078).
+pub const MOBILE_TOUCH_TARGET: f32 = crate::mobile::state::MOBILE_TOUCH_TARGET;
+/// Height of the compact single-row mobile top bar (K-078).
+pub const MOBILE_HEADER_HEIGHT: f32 = crate::mobile::state::MOBILE_HEADER_HEIGHT;
+/// Maximum height of the mobile composer textarea so it never crowds out the transcript.
+pub const MOBILE_COMPOSER_MAX_HEIGHT: f32 = 120.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const DIALOG_RADIUS: f32 = RADIUS_2XL;

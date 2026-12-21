@@ -31,20 +31,68 @@ fn server_map<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BTree
     deserializer.deserialize_map(Servers)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+fn default_mcp_load() -> PluginLoad {
+    // Unlike regular Kith plugins (which default to `on_demand` with a manifest description),
+    // standard `mcp.json` entries do not carry a `description` field. Leaving MCP servers on-demand
+    // hides their tools behind `plugin_load` with only `(no description)`, leaving the model blind
+    // to them. Default to `eager` so MCP tools are exposed directly, while still honoring an
+    // explicit `"load": "on_demand"` in `mcp.json` (not exposed in the Settings UI, preserved on
+    // save). Pair it with `"description"` so the model knows when to call `plugin_load`:
+    // ```json
+    // {
+    //     "mcpServers": {
+    //         "some-heavy-mcp": {
+    //             "command": "...",
+    //             "load": "on_demand",
+    //             "description": "Short summary of what this MCP server does"
+    //         }
+    //     }
+    // }
+    // ```
+    PluginLoad::Eager
+}
+
+/// Validate that a credential-backed `headers` or `env` entry holds a credential name rather than
+/// a raw secret.
+///
+/// Unlike coding agents that embed plaintext tokens directly in `mcp.json`, Kith resolves `headers`
+/// and `env` values by name from the process environment or `credentials/api-keys.toml`. Keeping
+/// secrets out of `mcp.json` makes project `.kith/mcp.json` safe to commit to Git. Rejecting raw
+/// tokens (such as `Bearer sk-...` or values with whitespace) at parse/save time prevents silent
+/// runtime `missing MCP credential` failures.
+fn validate_credential_name(server: &str, field: &str, key: &str, value: &str) -> Result<(), PluginError> {
+    let valid =
+        !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if !valid {
+        return Err(PluginError::Manifest(format!(
+            "MCP server `{server}` {field}.`{key}` must be a credential name (env var or key in credentials/api-keys.toml, using [A-Za-z0-9_.-]), not a raw value such as `Bearer ...`"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Server {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default)]
     kind: Option<String>,
+    #[serde(default)]
     command: Option<String>,
+    #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
     headers: BTreeMap<String, String>,
-    #[serde(rename = "staticHeaders")]
+    #[serde(rename = "staticHeaders", default)]
     static_headers: BTreeMap<String, String>,
+    #[serde(default = "default_mcp_load")]
     load: PluginLoad,
+    #[serde(default)]
     description: String,
+    #[serde(default)]
     prompt: String,
 }
 
@@ -55,6 +103,12 @@ fn parse(bytes: &[u8], project: Option<&ProjectId>) -> Result<BTreeMap<PluginId,
     for (name, server) in config.servers {
         if name.is_empty() || name.starts_with("project_mcp.") || name == kith_protocol::plugins::MEMORY {
             return Err(PluginError::Manifest("invalid or reserved MCP server name".into()));
+        }
+        for (key, value) in &server.env {
+            validate_credential_name(&name, "env", key, value)?;
+        }
+        for (key, value) in &server.headers {
+            validate_credential_name(&name, "headers", key, value)?;
         }
         let runtime = match (server.kind.as_deref(), server.command, server.url) {
             (None | Some("stdio"), Some(command), None)
@@ -286,5 +340,52 @@ mod tests {
         assert!(parse(bytes, Some(&project)).unwrap().contains_key(&PluginId::new("project_mcp.p.local")));
         assert!(parse(br#"{"mcpServers":{"x":{"url":"bad","command":"bad"}}}"#, None).is_err());
         assert!(parse(br#"{"mcpServers":{"builtin.memory":{"command":"bad"}}}"#, None).is_err());
+    }
+
+    #[test]
+    fn mcp_servers_default_to_eager_load_and_honor_explicit_on_demand() {
+        let bytes = br#"{"mcpServers":{"eager_default":{"command":"server"},"explicit_lazy":{"command":"server","load":"on_demand"}}}"#;
+        let servers = parse(bytes, None).unwrap();
+        assert_eq!(servers[&PluginId::new("eager_default")].load, PluginLoad::Eager);
+        assert_eq!(servers[&PluginId::new("explicit_lazy")].load, PluginLoad::OnDemand);
+    }
+
+    #[test]
+    fn rejects_plaintext_tokens_in_headers_and_env() {
+        let temp = tempfile::tempdir().unwrap();
+        let bad_header =
+            r#"{"mcpServers":{"ctx":{"url":"https://example.org/mcp","headers":{"Authorization":"Bearer sk-123"}}}}"#;
+        let err = save_document(temp.path(), None, bad_header).unwrap_err();
+        assert!(err.to_string().contains("credential name"), "{err}");
+
+        let empty_env = r#"{"mcpServers":{"local":{"command":"server","env":{"TOKEN":""}}}}"#;
+        assert!(save_document(temp.path(), None, empty_env).is_err());
+
+        let good = r#"{"mcpServers":{"ctx":{"url":"https://example.org/mcp","headers":{"Authorization":"CONTEXT7_AUTH"}},"local":{"command":"server","env":{"TOKEN":"mcp.api_key"}}}}"#;
+        save_document(temp.path(), None, good).unwrap();
+    }
+
+    #[tokio::test]
+    async fn global_mcp_servers_default_to_enabled_and_respect_explicit_disable() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("mcp.json"),
+            r#"{"mcpServers":{"context7":{"url":"https://example.org/mcp"}}}"#,
+        )
+        .unwrap();
+        let manager = PluginManager::new(Some(temp.path().join("plugins")));
+        manager.discover_sync();
+        let id = PluginId::new("context7");
+
+        assert!(manager.effective_ids(None).await.contains(&id));
+        let states = manager.toggle_states(None).await.unwrap();
+        let state = states.iter().find(|s| s.summary.id == id).unwrap();
+        assert_eq!((state.global, state.project, state.effective), (None, None, true));
+
+        manager.set_global(&id, Some(false)).await.unwrap();
+        assert!(!manager.effective_ids(None).await.contains(&id));
+        let states = manager.toggle_states(None).await.unwrap();
+        let state = states.iter().find(|s| s.summary.id == id).unwrap();
+        assert_eq!((state.global, state.project, state.effective), (Some(false), None, false));
     }
 }

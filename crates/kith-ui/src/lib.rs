@@ -81,6 +81,7 @@ mod ui_prefs;
 #[cfg(feature = "gpui")]
 mod window_state;
 
+pub mod mobile;
 #[cfg(any(feature = "gpui", feature = "web"))]
 pub mod theme;
 

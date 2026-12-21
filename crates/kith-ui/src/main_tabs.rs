@@ -88,6 +88,7 @@ impl AppView {
     }
 
     pub(super) fn open_content(&mut self, kind: TabKind, cx: &mut Context<Self>) {
+        self.mobile.dismiss_overlay();
         if let Some(tabs) = self.current_tabs_mut() {
             tabs.open(kind);
         }

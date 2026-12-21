@@ -660,14 +660,26 @@ pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
         return resp;
     }
-    let cache_policy = match req.uri().path() {
+    let path = req.uri().path();
+    let cache_policy = match path {
         "/" => Some("no-store"),
-        path if path.starts_with("/pkg/") => Some("no-cache"),
+        "/sw.js" | "/manifest.webmanifest" => Some("no-cache"),
+        p if p.starts_with("/pkg/") => Some("no-cache"),
+        _ => None,
+    };
+    let forced_content_type = match path {
+        "/manifest.webmanifest" => Some("application/manifest+json"),
+        "/sw.js" => Some("application/javascript; charset=utf-8"),
         _ => None,
     };
     let mut response = next.run(req).await;
     if let Some(policy) = cache_policy {
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    }
+    if response.status().is_success()
+        && let Some(content_type) = forced_content_type
+    {
+        response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     }
     response
 }

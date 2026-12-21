@@ -377,12 +377,12 @@ pub(crate) async fn proxy_service_request(
         );
     }
 
-    let method = match req.method() {
-        &Method::GET => reqwest::Method::GET,
-        &Method::POST => reqwest::Method::POST,
-        &Method::PUT => reqwest::Method::PUT,
-        &Method::PATCH => reqwest::Method::PATCH,
-        &Method::DELETE => reqwest::Method::DELETE,
+    let method = match *req.method() {
+        Method::GET => reqwest::Method::GET,
+        Method::POST => reqwest::Method::POST,
+        Method::PUT => reqwest::Method::PUT,
+        Method::PATCH => reqwest::Method::PATCH,
+        Method::DELETE => reqwest::Method::DELETE,
         _ => {
             return error_response(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest, "method not allowed");
         }

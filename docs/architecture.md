@@ -480,7 +480,7 @@ stateDiagram-v2
 - **快照**：插件快照按插件分片（带 plugin id），turn 开始时只为生效的分片取租约，再并进这个 turn 的 `Agent`。进行中的 turn 保持开始时的快照；开关和项目覆盖的改动从下一个 turn 起生效，不用重启 kithd。
 - **零上下文开销**：不生效的插件不贡献工具 schema、提示词段、skills 或 hooks，也不被启动（集成测试用请求体断言验证）。
 - **插件提示词段（K-158e）**：manifest 的 `prompt`，或 `initialize` 结果里的 `prompt`（有就覆盖 manifest），单个插件上限 16 KiB（超出截断并标注）。eager 插件和没有工具的插件放在 system prompt 之后（`## Plugin <id>`），on-demand 插件随 `plugin_load` 结果返回。插件自带的 skills 目录还没做：skills 注册表目前在会话加载时建一次，要改成每个 turn 按生效插件合并，和 K-158g 的 skills 开关（W4）一起做。
-- **按需加载（W5）**：插件缺省 `load = "on_demand"`：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。清单只列有工具的插件；子 agent 只列它的工具白名单里有的插件工具。历史里已不在 `tools` 里的工具调用照原样回放（Anthropic、OpenAI 兼容、DeepSeek 的请求构造有离线测试；Anthropic 要求带 tool_use 的请求必须有 `tools`，Agent 总会带内置工具，所以不会为空）。
+- **按需加载（W5）**：非 MCP 插件缺省 `load = "on_demand"`（MCP 服务缺省 `load = "eager"`，工具 schema 直接进入 `tools`，用户也可在 `mcp.json` 中显式配置 `"load": "on_demand"` 与 `"description"`；工具粒度自动按需检索见 `K-257`）：system prompt 只有 `# Available Plugins` 清单（插件 id、一句描述、工具名），完整的工具 schema 在模型调用内置 R0 工具 `plugin_load({ name })` 之后才进入后续请求的 `tools`，插件的提示词段随 `plugin_load` 的结果返回。「已加载」由会话历史推出（成功的 `plugin_load` 调用），不单独存储；被压缩掉以后要重新加载。manifest 写 `load = "eager"` 的插件，工具和提示词段直接进上下文。加载会让下一次请求的 `tools` 变化，prompt cache 失效一次，这是预期代价。清单只列有工具的插件；子 agent 只列它的工具白名单里有的插件工具。历史里已不在 `tools` 里的工具调用照原样回放（Anthropic、OpenAI 兼容、DeepSeek 的请求构造有离线测试；Anthropic 要求带 tool_use 的请求必须有 `tools`，Agent 总会带内置工具，所以不会为空）。
 - **项目声明的插件（W7）**：项目目录里声明的 MCP server 等（K-087 以后）永不自动启动，必须 owner 显式开启（项目覆盖为开）。
 - **入口**：`kith plugin list|enable|disable|reset [--project]`；桌面和 Web 的设置页插件分区；`GET /v1/sessions/{id}/context` 返回下一个 turn 会发给模型的工具、提示词段、skills 和粗略 token 数。
 - **存储**：见 [data-model.md](data-model.md) §6.1。
@@ -493,7 +493,7 @@ stateDiagram-v2
 - **用途**：让 Kith 直接用现成的 MCP server 生态（编码相关的代码索引、Git、数据库，以及办公相关的各种服务），不必为每个服务写插件。
 - **开关**：每个 MCP server 有自己的启用状态，可按全局和按项目开启、关闭（§9.5）。关闭的 MCP server 不被启动，它的工具 schema 不进 LLM 上下文。
 - **权限**：MCP 工具同样经过 `assess` 和权限引擎；风险不低于 R2（外部进程、可能联网）。
-- **配置**：全局和项目各用一份 `mcp.json`，位置见[目录布局](data-model.md#目录布局)。`mcpServers` 的每个键是独立的服务 ID。项目服务在插件宿主中使用 `project_mcp.<project-id>.<id>`，仅所属项目可见，须在该项目显式开启。项目 stdio 进程在项目根目录启动，全局进程在用户目录启动。
+- **配置**：全局和项目各用一份 `mcp.json`，位置见[目录布局](data-model.md#目录布局)。`mcpServers` 的每个键是独立的服务 ID。全局服务默认开启（可通过全局或项目开关显式关闭）；项目服务在插件宿主中使用 `project_mcp.<project-id>.<id>`，仅所属项目可见，默认关闭且须在该项目显式开启。`headers` 与 `env` 中仅填写凭据名，保存与解析时拒绝明文令牌或空白字符。项目 stdio 进程在项目根目录启动，全局进程在用户目录启动。
 - **更新**：全局文件由目录监听器和插件刷新流程读取。项目文件在扫描项目时读取。设置保存前检查文件是否已变更、校验完整配置并用临时文件替换，然后刷新对应服务。按服务比较配置，只有改动或删除的服务才替换或移除实例。已开始的回合继续使用原快照。解析失败时保留上次有效配置并记录警告。
 - **传输与凭据**：有 `command` 时默认 stdio，有 `url` 时默认 Streamable HTTP。也可显式指定 `type` 为 `stdio`、`http` 或 `sse`。`env` 和 `headers` 的值是凭据名称，先查 kithd 环境变量，再查 `credentials/api-keys.toml` 的 `[keys]`。`staticHeaders` 仅用于非敏感固定值。HTTP 不跟随重定向，旧式 SSE 的 POST 地址须与服务 URL 同源。
 - **工具**：可选字段有 `description`、`workModes`、`load` 和 `prompt`，规则见 §9.5。每个服务只声明提供工具的能力。子进程退出或远程连接断开后，由插件监督机制尝试恢复。远程调用超时不会自动重放。

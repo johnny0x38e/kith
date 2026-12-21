@@ -1651,10 +1651,8 @@ fn web_server_menu(
                 Some(id) => current_id == Some(id.as_str()),
                 None => current_id.is_none(),
             };
-            let card_id = row
-                .id
-                .as_ref()
-                .map_or_else(|| "server-menu-card-local".to_owned(), |id| format!("server-menu-card-{id}"));
+            let card_id =
+                row.id.as_ref().map_or_else(|| "svc-menu-card-local".to_owned(), |id| format!("svc-menu-card-{id}"));
             menu = menu.item(service_menu_card(row, card_id).checked(checked).on_click(move |_, window, cx| {
                 let target = target.clone();
                 let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));
@@ -1667,7 +1665,7 @@ fn web_server_menu(
             });
         }));
     } else if let Some(row) = rows.first() {
-        menu = menu.item(service_menu_card(row, "server-menu-card-current".into()).checked(true)).separator();
+        menu = menu.item(service_menu_card(row, "svc-menu-card-current".into()).checked(true)).separator();
     }
     let logout_view = view.clone();
     menu.item(PopupMenuItem::new(t("settings-logout")).on_click(move |_, _, cx| {
@@ -1696,7 +1694,7 @@ fn server_menu(
             None => current_id.is_none(),
         };
         let card_id =
-            row.id.as_ref().map_or_else(|| "server-menu-card-local".to_owned(), |id| format!("server-menu-card-{id}"));
+            row.id.as_ref().map_or_else(|| "svc-menu-card-local".to_owned(), |id| format!("svc-menu-card-{id}"));
         menu = menu.item(service_menu_card(row, card_id).checked(checked).on_click(move |_, window, cx| {
             let target = target.clone();
             let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));

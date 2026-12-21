@@ -3,11 +3,11 @@
 > 最新的在最上面。每完成一项工作，在顶部加一条：日期、做了什么、做了哪些决定、下一步。
 > 接手先读下面的「当前状态」（不超过 10 行的现状，不放已完成任务清单），再看 [`TASKS.md`](TASKS.md)。本文只留最近两天的日志，更早的按日期段原文移到 `archive/`：[2026-12-17](archive/PROGRESS-2026-12-17.md)、[2026-12-16](archive/PROGRESS-2026-12-16.md)、[2026-12-09 至 2026-12-15](archive/PROGRESS-2026-12-09_15.md)、[2026-12-06 至 2026-12-08](archive/PROGRESS-2026-12-06_08.md)。日志里的章节引用是写日志时的编号，之后 ROADMAP 和 architecture 做过重排，不再逐条回改。时间用 Asia/Singapore（UTC+8）。
 
-## 当前状态（2026-12-21）
+## 当前状态（2026-12-22）
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246 与 K-247 已接入功能，待 Johnny 验证。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246、K-247 与 K-078（PWA 与独立移动端外壳）已落地并通过 CI，K-078 剩余 Web Push 与 K-118 真机输入法验证。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
@@ -17,6 +17,15 @@
 **阻塞**：没有。
 
 ---
+
+## 2026-12-22
+
+### K-078 PWA 与移动端布局、MCP/Skill 体验改进与石英主题
+
+- **PWA 与独立移动端布局（K-078，doing）**：新增 `manifest.webmanifest`、PWA 图标与手写静态 `sw.js`（仅缓存静态壳，严格绕过 `/v1/*` 与 SSE）；视口 `< 768px` 切换至独立的 `crates/kith-ui/src/mobile/` 外壳（单行顶栏、抽屉式会话与右侧栏、可展开紧凑输入栏、两段式设置页），不与桌面 Web 强耦合；修复 iOS Safari 独立 PWA 顶部渐进模糊、键盘收起与图标显示。剩余 Web Push 长任务推送与 K-118 真机输入法验证。
+- **MCP 与 Skill 体验改进**：全局 `~/.kith/mcp.json` 服务默认启用且默认 `load = "eager"`（保留显式 `"load": "on_demand"` + `"description"` 选项，项目 `.kith/mcp.json` 仍默认关闭）；`headers`/`env` 保存与解析时拒绝明文令牌与空白字符；设置页展示插件启动报错；强化 `# Available Skills` 系统提示词。工具粒度自动按需检索记为 `K-257`。
+- **新主题与测试修复**：新增第 5 套应用主题 `Quartz`（石英，纯白浅色 + 深岩暗色）；修复 `services.rs` clippy 告警及 `i18n_keys` 测试里的未使用旧 key 与元素 ID 误判。
+- 测试验证与 CI 通过。统计：共 265 个，done 199，doing 3，todo 44，blocked 8，canceled 11。
 
 ## 2026-12-21
 

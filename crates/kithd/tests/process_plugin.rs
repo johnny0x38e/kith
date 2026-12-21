@@ -1382,12 +1382,12 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
         client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
     let project = s1.project_id.clone().unwrap();
 
-    // Listing: a plugin without overrides is off; builtin memory is not toggleable.
+    // Listing: global MCP servers default to on, regular plugins default to off; builtin memory is not toggleable.
     let find = |list: &[kith_client::PluginSummary], id: &str| list.iter().find(|p| p.id == id).cloned().unwrap();
     let listed = client.list_plugins_for(Some(&project)).await.unwrap();
     let zeta = find(&listed, "zeta");
     assert!(zeta.toggleable);
-    assert_eq!((zeta.global, zeta.project, zeta.effective), (None, None, Some(false)));
+    assert_eq!((zeta.global, zeta.project, zeta.effective), (None, None, Some(mcp)));
     assert!(!find(&listed, "builtin.memory").toggleable);
 
     // Project override turns it on; unknown project is 404, builtin memory is 400.

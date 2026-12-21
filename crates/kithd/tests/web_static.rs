@@ -24,6 +24,9 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         std::fs::copy(source, web.join("assets").join(name)).unwrap();
     }
     std::fs::write(web.join("index.html"), "<title>Kith</title>").unwrap();
+    std::fs::write(web.join("manifest.webmanifest"), r#"{"name":"Kith"}"#).unwrap();
+    std::fs::write(web.join("sw.js"), "self.addEventListener('fetch', () => {});").unwrap();
+    std::fs::write(web.join("assets/icon-192.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     std::fs::write(web.join("pkg/app.wasm"), b"wasm").unwrap();
     std::fs::write(dir.path().join("secret"), "private").unwrap();
     let conn = Connection::open_in_memory().unwrap();
@@ -36,10 +39,13 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     for (path, expected, expected_type) in [
         ("/", StatusCode::OK, Some("text/html")),
         ("/?quick-login=1", StatusCode::OK, Some("text/html")),
+        ("/manifest.webmanifest", StatusCode::OK, Some("application/manifest+json")),
+        ("/sw.js", StatusCode::OK, Some("application/javascript")),
         ("/pkg/app.wasm", StatusCode::OK, Some("application/wasm")),
         ("/pkg/app.wasm?v=new", StatusCode::OK, Some("application/wasm")),
         ("/assets/flying.svg", StatusCode::OK, Some("image/svg+xml")),
         ("/assets/perched.svg", StatusCode::OK, Some("image/svg+xml")),
+        ("/assets/icon-192.png", StatusCode::OK, Some("image/png")),
         ("/pkg/missing.wasm", StatusCode::NOT_FOUND, None),
         ("/pkg/%2e%2e/secret", StatusCode::NOT_FOUND, None),
         ("/v1/sessions", StatusCode::UNAUTHORIZED, None),
@@ -50,7 +56,7 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         if matches!(path, "/" | "/?quick-login=1") {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }
-        if path.starts_with("/pkg/app.wasm") {
+        if path.starts_with("/pkg/app.wasm") || matches!(path, "/sw.js" | "/manifest.webmanifest") {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
         }
         if let Some(mime) = expected_type {

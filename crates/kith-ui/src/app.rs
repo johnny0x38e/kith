@@ -74,6 +74,7 @@ pub struct AppView {
     pub(super) drawer_open: bool,
     pub(super) drawer_width: f32,
     pub(super) drawer_tab: usize,
+    pub(super) mobile: super::mobile::state::MobileState,
     /// Conversation column width; K-190 wires this to the owner setting.
     pub(super) conversation_width: ConversationWidth,
     pub(super) file_tree: FileTree,
@@ -369,6 +370,7 @@ impl AppView {
             drawer_open,
             drawer_width,
             drawer_tab: 0,
+            mobile: super::mobile::state::MobileState::default(),
             conversation_width: ConversationWidth::default(),
             file_tree: FileTree::default(),
             file_tree_scroll: UniformListScrollHandle::default(),
@@ -946,6 +948,7 @@ impl AppView {
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
+        self.mobile.dismiss_overlay();
         cx.notify();
         if self.current.as_ref() == Some(&id) {
             return;
@@ -971,6 +974,7 @@ impl AppView {
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
+        self.mobile.dismiss_overlay();
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
         self.reset_transcript(cx);
@@ -1263,6 +1267,10 @@ impl AppView {
         self.attachment_error = None;
         self.send_text_with_images(text, images, cx);
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
+            window.blur(cx);
+            window.dismiss_virtual_keyboard();
+        }
     }
 
     pub(super) fn send_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -2176,6 +2184,15 @@ impl Render for AppView {
         #[cfg(feature = "gpui")]
         if super::chrome::SEPARATE_BAR {
             root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
+        }
+        let viewport_width = window.viewport_size().width.as_f32();
+        if super::mobile::state::is_compact_viewport(viewport_width) {
+            root = root.child(self.render_mobile_shell(window, cx));
+            #[cfg(target_family = "wasm")]
+            {
+                root = root.child(web_ime_anchor());
+            }
+            return root;
         }
         if let Some(page) = self.settings.as_ref() {
             root = root.child(div().flex_1().min_h_0().child(self.render_settings_page(page, window, cx)));
