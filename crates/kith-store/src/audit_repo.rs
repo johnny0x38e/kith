@@ -1,4 +1,4 @@
-//! Tool-call records against the staged single-owner schema.
+//! Tool-call records.
 
 use crate::StoreError;
 use kith_protocol::audit::{ToolCallRecord, ToolCallStatus};
@@ -6,11 +6,11 @@ use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub struct OwnerAuditRepository<'a> {
+pub struct AuditRepository<'a> {
     conn: &'a Connection,
 }
 
-impl<'a> OwnerAuditRepository<'a> {
+impl<'a> AuditRepository<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }

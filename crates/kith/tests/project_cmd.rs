@@ -102,7 +102,10 @@ async fn project_list_run_and_chat_use_registered_project() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let rows = client.list_sessions(None, None).await.unwrap();
     let workspace = rows.iter().find(|s| s.project_id.is_none()).unwrap();
-    assert_eq!(workspace.cwd.as_deref().unwrap(), tmp.path().canonicalize().unwrap().join("workspace").to_str().unwrap());
+    assert_eq!(
+        workspace.cwd.as_deref().unwrap(),
+        tmp.path().canonicalize().unwrap().join("workspace").to_str().unwrap()
+    );
     assert_eq!(client.list_projects().await.unwrap().len(), 1);
     server.abort();
 }

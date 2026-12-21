@@ -1,4 +1,4 @@
-//! Project persistence for the single-owner schema.
+//! Project persistence.
 
 use crate::{StoreError, layout::safe_segment};
 use kith_protocol::{
@@ -136,11 +136,11 @@ impl<'a> ProjectRepository<'a> {
         };
         for session_id in &session_ids {
             tx.execute(
-                "DELETE FROM permission_rules WHERE scope = 'session' AND owner_id = ?1",
+                "DELETE FROM permission_rules WHERE scope = 'session' AND scope_id = ?1",
                 [session_id.as_str()],
             )?;
         }
-        tx.execute("DELETE FROM permission_rules WHERE scope = 'project' AND owner_id = ?1", [id.as_str()])?;
+        tx.execute("DELETE FROM permission_rules WHERE scope = 'project' AND scope_id = ?1", [id.as_str()])?;
         tx.execute("DELETE FROM sessions WHERE project_id = ?1", [id.as_str()])?;
         tx.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])?;
         tx.commit()?;

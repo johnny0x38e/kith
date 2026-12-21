@@ -5,11 +5,11 @@ use kith_protocol::permission::{Effect, RuleScope};
 use kith_store::Store;
 use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
 
-fn new_rule<'a>(id: &'a RuleId, scope: RuleScope, owner_id: Option<&'a str>) -> NewPermissionRule<'a> {
+fn new_rule<'a>(id: &'a RuleId, scope: RuleScope, scope_id: Option<&'a str>) -> NewPermissionRule<'a> {
     NewPermissionRule {
         id,
         scope,
-        owner_id,
+        scope_id,
         effect: Effect::Allow,
         action: "fs.write",
         resource: "*",

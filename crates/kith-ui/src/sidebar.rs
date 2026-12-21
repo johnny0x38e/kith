@@ -7,10 +7,11 @@ use super::session_actions::{
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::Side;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
+#[cfg(feature = "gpui")]
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;

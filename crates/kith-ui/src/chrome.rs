@@ -17,7 +17,7 @@ use gpui_kit::component::scroll::ScrollableMask;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_protocol::owner::PreviewLayout;
+use kith_protocol::config::PreviewLayout;
 
 fn column_bar(
     container: Stateful<Div>,
@@ -545,7 +545,7 @@ mod tests {
 
     #[gpui::test]
     fn split_preview_splits_the_top_bar_with_the_panes(cx: &mut TestAppContext) {
-        use kith_protocol::owner::PreviewLayout;
+        use kith_protocol::config::PreviewLayout;
 
         cx.update(gpui_kit::init);
         let (tx, _rx) = unbounded();

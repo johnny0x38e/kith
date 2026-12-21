@@ -113,7 +113,7 @@ args = []
     assert!(text(out).contains("override -, effective on"));
     let mut out = Vec::new();
     execute_plugin(&client, PluginAction::Reset { id: "acme".into(), project: None }, "en", &mut out).await.unwrap();
-    assert!(text(out).contains("Cleared the global override for acme; effective now: on."));
+    assert!(text(out).contains("Cleared the global override for acme; effective now: off."));
 
     let mut out = Vec::new();
     execute_plugin(&client, PluginAction::Reload("builtin.memory".into()), "zh-CN", &mut out).await.unwrap();

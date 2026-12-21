@@ -542,7 +542,7 @@ impl PluginManager {
             .filter(|e| {
                 is_toggleable(&e.manifest.id)
                     && match &e.project_scope {
-                        Some(owner) => project == Some(owner) && view.project.get(&e.manifest.id) == Some(&true),
+                        Some(scope) => project == Some(scope) && view.project.get(&e.manifest.id) == Some(&true),
                         None => view.effective(&e.manifest.id),
                     }
             })
@@ -589,7 +589,7 @@ impl PluginManager {
             .into_iter()
             .filter_map(|summary| {
                 let scope = scopes.get(&summary.id)?;
-                if scope.as_ref().is_some_and(|owner| Some(owner) != project) {
+                if scope.as_ref().is_some_and(|entry_scope| Some(entry_scope) != project) {
                     return None;
                 }
                 let toggleable = is_toggleable(&summary.id);
@@ -652,7 +652,7 @@ impl PluginManager {
             return Err(PluginError::Other(format!("plugin `{id}` not found")));
         }
         let scope = self.inner.entries.lock().await.get(id).and_then(|entry| entry.project_scope.clone());
-        if scope.as_ref().is_some_and(|owner| owner != project) {
+        if scope.as_ref().is_some_and(|entry_scope| entry_scope != project) {
             return Err(PluginError::Other("project MCP server belongs to another project".into()));
         }
         self.prefs().set_project(project, id, enabled).await?;

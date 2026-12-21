@@ -6,20 +6,20 @@
 //! the on-disk layout in [`layout`] (docs/data-model.md).
 
 pub mod audit;
+pub mod audit_repo;
 pub mod checkpoint_repo;
 pub mod credential_repo;
 pub mod handle;
 pub mod layout;
 pub mod memory_markdown;
+pub mod memory_mirror;
 pub mod memory_plugin;
-pub mod owner_audit_repo;
-pub mod owner_memory_markdown;
-pub mod owner_memory_repo;
-pub mod owner_session_repo;
+pub mod memory_repo;
 pub mod permission_repo;
 pub mod plugin_prefs_repo;
 pub mod project_repo;
 pub mod session;
+pub mod session_repo;
 pub mod skill_prefs_repo;
 pub mod usage_repo;
 

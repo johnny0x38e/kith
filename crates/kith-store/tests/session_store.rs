@@ -14,8 +14,8 @@ use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedB
 use kith_protocol::ids::{EntryId, ItemId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 use kith_store::{EventSequencer, SessionStatus, Store, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -31,8 +31,8 @@ fn setup() -> (StoreHandle, SessionId) {
     let project = ProjectId::new("project");
     ProjectRepository::new(&store.conn).create(&project, "/tmp", "work", T).unwrap();
     let sid = SessionId::new("s1");
-    OwnerSessionRepository::new(&store.conn)
-        .create(NewOwnerSession {
+    SessionRepository::new(&store.conn)
+        .create(NewSessionRecord {
             id: &sid,
             project_id: Some(&project),
             parent_session_id: None,
@@ -40,7 +40,7 @@ fn setup() -> (StoreHandle, SessionId) {
             cwd: Some("/tmp"),
             model: Some("mock-1"),
             permission_mode: PermissionMode::Ask,
-            owner_config: Default::default(),
+            config: Default::default(),
             created_at: T,
         })
         .unwrap();
@@ -84,7 +84,7 @@ async fn append_and_load_linear_branch_and_track_leaf() {
 
     let sid_c = sid.clone();
     let meta = handle
-        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .call(move |s| SessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
         .await
         .unwrap();
     assert_eq!(meta.leaf_entry_id, Some(EntryId::new("e3")));
@@ -200,7 +200,7 @@ async fn rejects_cross_session_parent_entries() {
     let sid2_c = sid2.clone();
     handle
         .call(move |s| {
-            OwnerSessionRepository::new(&s.conn).create(NewOwnerSession {
+            SessionRepository::new(&s.conn).create(NewSessionRecord {
                 id: &sid2_c,
                 project_id: Some(&ProjectId::new("project")),
                 parent_session_id: None,
@@ -208,7 +208,7 @@ async fn rejects_cross_session_parent_entries() {
                 cwd: None,
                 model: None,
                 permission_mode: PermissionMode::Ask,
-                owner_config: Default::default(),
+                config: Default::default(),
                 created_at: T,
             })
         })
@@ -347,7 +347,7 @@ async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
     // Raw entries in SQLite: user, assistant(c1,c2), tool_result(c2), tool_result(c1), assistant("all done").
     let sid_c = sid.clone();
     let meta = handle
-        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .call(move |s| SessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
         .await
         .unwrap();
     let leaf = meta.leaf_entry_id.clone().expect("leaf set");
@@ -425,7 +425,7 @@ async fn mid_batch_kill_preserves_already_completed_tool_results() {
     // repairs dangling c1 with an "interrupted" error result in model tool_use order (L9).
     let sid_c = sid.clone();
     let meta = handle
-        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .call(move |s| SessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
         .await
         .unwrap();
     let leaf = meta.leaf_entry_id.expect("leaf persisted");
@@ -490,7 +490,7 @@ async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interru
     assert_eq!(n, 1);
     let sid_c = sid.clone();
     let meta = handle
-        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .call(move |s| SessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
         .await
         .unwrap();
     assert_eq!(meta.status, SessionStatus::Interrupted);
@@ -572,9 +572,7 @@ async fn store_tool_audit_persists_allowed_and_denied_calls_to_sqlite() {
 
     let session_for_query = sid.clone();
     let recs = handle
-        .call(move |s| {
-            kith_store::owner_audit_repo::OwnerAuditRepository::new(&s.conn).list_session(&session_for_query, 10)
-        })
+        .call(move |s| kith_store::audit_repo::AuditRepository::new(&s.conn).list_session(&session_for_query, 10))
         .await
         .unwrap();
     assert_eq!(recs.len(), 2);
@@ -672,7 +670,7 @@ async fn event_seq_is_separate_from_entries_seq_and_skips_ephemeral_deltas() {
     // Restarting the sequencer from stored last_event_seq continues monotonically at seq 6.
     let sid_c = sid.clone();
     let meta = handle
-        .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
+        .call(move |s| SessionRepository::new(&s.conn).get(&sid_c)?.ok_or(StoreError::NotFound("session")))
         .await
         .unwrap();
     assert_eq!(meta.last_event_seq, 5);

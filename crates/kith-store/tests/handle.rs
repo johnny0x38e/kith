@@ -7,15 +7,15 @@ use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::message::Message;
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_store::owner_audit_repo::OwnerAuditRepository;
-use kith_store::owner_memory_repo::OwnerMemoryRepository;
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
+use kith_store::audit_repo::AuditRepository;
+use kith_store::memory_repo::MemoryRepository;
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 use kith_store::{Store, StoreHandle};
 use rusqlite::Connection;
 
 #[tokio::test]
-async fn owner_repositories_and_session_store_share_a_worker() {
+async fn repositories_and_session_store_share_a_worker() {
     let conn = Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
@@ -27,7 +27,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
     handle
         .call(move |store| {
             ProjectRepository::new(&store.conn).create(&project_for_create, "/repo", "repo", 1)?;
-            OwnerSessionRepository::new(&store.conn).create(NewOwnerSession {
+            SessionRepository::new(&store.conn).create(NewSessionRecord {
                 id: &session_for_create,
                 project_id: Some(&project_for_create),
                 parent_session_id: None,
@@ -35,7 +35,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
                 cwd: Some("/repo"),
                 model: None,
                 permission_mode: PermissionMode::Ask,
-                owner_config: kith_protocol::owner::OwnerConfig::default(),
+                config: kith_protocol::config::Config::default(),
                 created_at: 1,
             })?;
             Ok(())
@@ -49,7 +49,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
     let session_for_record = session.clone();
     handle
         .call(move |store| {
-            OwnerMemoryRepository::new(&store.conn).insert(&MemoryRecord {
+            MemoryRepository::new(&store.conn).insert(&MemoryRecord {
                 id: "memory".into(),
                 scope: MemoryScope::Project,
                 project_id: Some(project_for_record.clone()),
@@ -63,7 +63,7 @@ async fn owner_repositories_and_session_store_share_a_worker() {
                 created_at: 2,
                 updated_at: 2,
             })?;
-            let audit = OwnerAuditRepository::new(&store.conn);
+            let audit = AuditRepository::new(&store.conn);
             audit.begin(&ToolCallRecord {
                 id: "audit".into(),
                 project_id: Some(project_for_record.clone()),
@@ -93,8 +93,8 @@ async fn owner_repositories_and_session_store_share_a_worker() {
     let (memory, audit) = handle
         .call(move |store| {
             Ok((
-                OwnerMemoryRepository::new(&store.conn).search(Some(&project_for_read), "project", 10)?,
-                OwnerAuditRepository::new(&store.conn).list_session(&session_for_read, 10)?,
+                MemoryRepository::new(&store.conn).search(Some(&project_for_read), "project", 10)?,
+                AuditRepository::new(&store.conn).list_session(&session_for_read, 10)?,
             ))
         })
         .await

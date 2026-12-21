@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub struct NewPermissionRule<'a> {
     pub id: &'a RuleId,
     pub scope: RuleScope,
-    pub owner_id: Option<&'a str>,
+    pub scope_id: Option<&'a str>,
     pub effect: Effect,
     pub action: &'a str,
     pub resource: &'a str,
@@ -26,29 +26,29 @@ impl<'a> PermissionRuleRepository<'a> {
     }
 
     pub fn insert(&self, rule: NewPermissionRule<'_>) -> Result<PermissionRule, StoreError> {
-        match (rule.scope, rule.owner_id) {
+        match (rule.scope, rule.scope_id) {
             (RuleScope::Global, None) | (RuleScope::Project | RuleScope::Session, Some(_)) => {}
-            _ => return Err(StoreError::Invalid("rule scope and owner do not match".into())),
+            _ => return Err(StoreError::Invalid("rule scope and scope_id do not match".into())),
         }
         let scope = scope_name(rule.scope);
         let effect = effect_name(rule.effect);
         self.conn.execute(
-            "DELETE FROM permission_rules WHERE scope = ?1 AND owner_id IS ?2 AND effect = ?3 AND action = ?4 AND resource = ?5",
-            params![scope, rule.owner_id, effect, rule.action, rule.resource],
+            "DELETE FROM permission_rules WHERE scope = ?1 AND scope_id IS ?2 AND effect = ?3 AND action = ?4 AND resource = ?5",
+            params![scope, rule.scope_id, effect, rule.action, rule.resource],
         )?;
         let position: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(position) + 1, 0) FROM permission_rules WHERE scope = ?1 AND owner_id IS ?2",
-            params![scope, rule.owner_id],
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM permission_rules WHERE scope = ?1 AND scope_id IS ?2",
+            params![scope, rule.scope_id],
             |row| row.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO permission_rules (id, scope, owner_id, effect, action, resource, position, origin, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![rule.id.as_str(), scope, rule.owner_id, effect, rule.action, rule.resource, position, rule.origin, rule.created_at],
+            "INSERT INTO permission_rules (id, scope, scope_id, effect, action, resource, position, origin, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![rule.id.as_str(), scope, rule.scope_id, effect, rule.action, rule.resource, position, rule.origin, rule.created_at],
         )?;
         Ok(PermissionRule {
             id: rule.id.clone(),
             scope: rule.scope,
-            owner_id: rule.owner_id.map(str::to_owned),
+            scope_id: rule.scope_id.map(str::to_owned),
             effect: rule.effect,
             action: rule.action.to_owned(),
             resource: rule.resource.to_owned(),
@@ -70,8 +70,8 @@ impl<'a> PermissionRuleRepository<'a> {
             return Err(StoreError::Invalid("rule action and resource are required".into()));
         }
         let tx = self.conn.unchecked_transaction()?;
-        let owner = input.owner_id.as_deref();
-        match (input.scope, owner) {
+        let scope_id = input.scope_id.as_deref();
+        match (input.scope, scope_id) {
             (RuleScope::Global, None) => {}
             (RuleScope::Project, Some(pid)) => {
                 crate::project_repo::ProjectRepository::new(&tx)
@@ -79,11 +79,11 @@ impl<'a> PermissionRuleRepository<'a> {
                     .ok_or(StoreError::NotFound("project"))?;
             }
             (RuleScope::Session, Some(sid)) => {
-                crate::owner_session_repo::OwnerSessionRepository::new(&tx)
+                crate::session_repo::SessionRepository::new(&tx)
                     .get(&SessionId::new(sid))?
                     .ok_or(StoreError::NotFound("session"))?;
             }
-            _ => return Err(StoreError::Invalid("rule scope and owner do not match".into())),
+            _ => return Err(StoreError::Invalid("rule scope and scope_id do not match".into())),
         }
         let repo = PermissionRuleRepository::new(&tx);
         let created_at = if editing {
@@ -94,8 +94,8 @@ impl<'a> PermissionRuleRepository<'a> {
             now
         };
         let duplicate: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM permission_rules WHERE scope = ?1 AND owner_id IS ?2 AND effect = ?3 AND action = ?4 AND resource = ?5)",
-            params![scope_name(input.scope), owner, effect_name(input.effect), action, resource],
+            "SELECT EXISTS(SELECT 1 FROM permission_rules WHERE scope = ?1 AND scope_id IS ?2 AND effect = ?3 AND action = ?4 AND resource = ?5)",
+            params![scope_name(input.scope), scope_id, effect_name(input.effect), action, resource],
             |row| row.get(0),
         )?;
         if duplicate {
@@ -104,7 +104,7 @@ impl<'a> PermissionRuleRepository<'a> {
         let saved = repo.insert(NewPermissionRule {
             id,
             scope: input.scope,
-            owner_id: owner,
+            scope_id,
             effect: input.effect,
             action,
             resource,
@@ -121,7 +121,7 @@ impl<'a> PermissionRuleRepository<'a> {
 
     pub fn list_all(&self) -> Result<Vec<PermissionRule>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, scope, owner_id, effect, action, resource, origin, created_at FROM permission_rules ORDER BY created_at, position, id",
+            "SELECT id, scope, scope_id, effect, action, resource, origin, created_at FROM permission_rules ORDER BY created_at, position, id",
         )?;
         let rows = statement.query_map([], row_to_rule)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -134,7 +134,7 @@ impl<'a> PermissionRuleRepository<'a> {
         session: &SessionId,
     ) -> Result<Vec<PermissionRule>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, scope, owner_id, effect, action, resource, origin, created_at FROM permission_rules WHERE scope = 'global' OR (scope = 'project' AND owner_id = ?1) OR (scope = 'session' AND owner_id = ?2) ORDER BY CASE scope WHEN 'global' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, position, created_at, id",
+            "SELECT id, scope, scope_id, effect, action, resource, origin, created_at FROM permission_rules WHERE scope = 'global' OR (scope = 'project' AND scope_id = ?1) OR (scope = 'session' AND scope_id = ?2) ORDER BY CASE scope WHEN 'global' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, position, created_at, id",
         )?;
         let rows = statement.query_map(params![project.map(ProjectId::as_str), session.as_str()], row_to_rule)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -147,7 +147,7 @@ impl<'a> PermissionRuleRepository<'a> {
 }
 
 const SELECT_RULE: &str =
-    "SELECT id, scope, owner_id, effect, action, resource, origin, created_at FROM permission_rules WHERE id = ?1";
+    "SELECT id, scope, scope_id, effect, action, resource, origin, created_at FROM permission_rules WHERE id = ?1";
 
 fn scope_name(scope: RuleScope) -> &'static str {
     match scope {
@@ -175,7 +175,7 @@ fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<PermissionRule> {
     Ok(PermissionRule {
         id: RuleId::new(row.get::<_, String>(0)?),
         scope: parse(row.get(1)?, 1)?,
-        owner_id: row.get(2)?,
+        scope_id: row.get(2)?,
         effect: parse(row.get(3)?, 3)?,
         action: row.get(4)?,
         resource: row.get(5)?,

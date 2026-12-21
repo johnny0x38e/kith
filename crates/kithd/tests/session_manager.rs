@@ -121,7 +121,7 @@ async fn collect_until_turn_finished(sub: &mut EventSubscription) -> Vec<EventEn
 }
 
 #[tokio::test]
-async fn create_session_applies_owner_defaults_and_registers_project() {
+async fn create_session_applies_config_defaults_and_registers_project() {
     let env = TestEnv::new();
     let mgr = env.manager(Arc::new(FakeProvider::new(vec![])));
     let meta = mgr
@@ -311,7 +311,7 @@ async fn interactive_approval_allows_tool_and_audits_call() {
     let sid = meta.id.clone();
     let calls = env
         .store
-        .call(move |s| kith_store::owner_audit_repo::OwnerAuditRepository::new(&s.conn).list_session(&sid, 10))
+        .call(move |s| kith_store::audit_repo::AuditRepository::new(&s.conn).list_session(&sid, 10))
         .await
         .unwrap();
     assert_eq!(calls.len(), 1);
@@ -564,8 +564,8 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
                     "repo",
                     100,
                 )?;
-                kith_store::owner_session_repo::OwnerSessionRepository::new(&store.conn).create(
-                    kith_store::owner_session_repo::NewOwnerSession {
+                kith_store::session_repo::SessionRepository::new(&store.conn).create(
+                    kith_store::session_repo::NewSessionRecord {
                         id: &sid,
                         project_id: Some(&project),
                         parent_session_id: None,
@@ -573,7 +573,7 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
                         cwd: None,
                         model: Some("unconfigured/unconfigured"),
                         permission_mode: PermissionMode::Ask,
-                        owner_config: Default::default(),
+                        config: Default::default(),
                         created_at: 100,
                     },
                 )
@@ -594,7 +594,7 @@ async fn session_pinned_to_unconfigured_adopts_the_current_provider() {
 }
 
 #[tokio::test]
-async fn owner_memory_setting_controls_tools_and_prompt_injection() {
+async fn memory_setting_controls_tools_and_prompt_injection() {
     use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
     use kith_protocol::memory::MemoryScope;
     use kith_store::BuiltinMemoryPlugin;
@@ -754,10 +754,10 @@ async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
     config.default_cwd = env.work_dir.clone();
     config.data_layout = Some(kith_store::layout::DataLayout::new(env._tmp.path()));
     let manager = SessionManager::new(env.store.clone(), config);
-    let mut prefs = manager.owner_config().await.unwrap();
+    let mut prefs = manager.config().await.unwrap();
     prefs.permissions.mode = PermissionMode::Auto;
     prefs.model.classifier_model = Some("cheap/first".into());
-    manager.save_owner_config(prefs.clone()).await.unwrap();
+    manager.save_config(prefs.clone()).await.unwrap();
     let session = manager.create_session(Default::default()).await.unwrap();
 
     let run = async |id: &str| {
@@ -767,10 +767,10 @@ async fn auto_classifier_tracks_settings_and_model_switches_in_one_session() {
     };
     run("first").await;
     prefs.model.classifier_model = Some("cheap/vendor/second".into());
-    manager.save_owner_config(prefs.clone()).await.unwrap();
+    manager.save_config(prefs.clone()).await.unwrap();
     run("second").await;
     prefs.model.classifier_model = None;
-    manager.save_owner_config(prefs).await.unwrap();
+    manager.save_config(prefs).await.unwrap();
     run("follow").await;
     manager.select_model(&session.id, "other".into(), "new-model".into()).await.unwrap();
     run("switched").await;
@@ -800,9 +800,9 @@ async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
     drop(manager);
 
     let manager = env.manager(main.clone());
-    let mut prefs = manager.owner_config().await.unwrap();
+    let mut prefs = manager.config().await.unwrap();
     prefs.model.classifier_model = Some("missing/reviewer".into());
-    manager.save_owner_config(prefs.clone()).await.unwrap();
+    manager.save_config(prefs.clone()).await.unwrap();
     manager.send_message(&session.id, "write both files".into()).await.unwrap();
     for id in ["first", "second"] {
         let request = tokio::time::timeout(Duration::from_secs(5), async {
@@ -818,7 +818,7 @@ async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
         assert!(!external.path().join(id).exists());
         if id == "first" {
             prefs.model.classifier_model = None;
-            manager.save_owner_config(prefs.clone()).await.unwrap();
+            manager.save_config(prefs.clone()).await.unwrap();
         }
         manager.resolve_permission(&session.id, &request.id, PermissionReply::AllowOnce).await.unwrap();
     }
@@ -829,13 +829,13 @@ async fn auto_classifier_unavailable_on_resume_asks_for_the_whole_turn() {
 }
 
 #[tokio::test]
-async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_memory() {
+async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_memory() {
     use kith_core::compaction::CompactionPolicy;
     use kith_core::provider::ProviderRegistry;
     use kith_protocol::event::{ItemDone, ItemStart};
     use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
     use kith_store::layout::DataLayout;
-    use kith_store::owner_memory_markdown::path as memory_markdown_path;
+    use kith_store::memory_mirror::path as memory_mirror_path;
 
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
@@ -892,9 +892,7 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     // Candidate memory written by PreCompact hook directly as active with session provenance.
     let project = meta.project_id.clone().unwrap();
     let memories = store
-        .call(move |s| {
-            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&s.conn).list_visible(Some(&project), None, 20)
-        })
+        .call(move |s| kith_store::memory_repo::MemoryRepository::new(&s.conn).list_visible(Some(&project), None, 20))
         .await
         .unwrap();
     assert_eq!(memories.len(), 1);
@@ -906,7 +904,7 @@ async fn compaction_uses_owner_compaction_model_and_precompact_writes_pending_me
     assert_eq!(memories[0].source_note.as_deref(), Some("pre_compact"));
 
     let md =
-        std::fs::read_to_string(memory_markdown_path(&layout, meta.project_id.as_ref(), MemoryScope::Project).unwrap())
+        std::fs::read_to_string(memory_mirror_path(&layout, meta.project_id.as_ref(), MemoryScope::Project).unwrap())
             .unwrap();
     assert!(md.contains("Always run just ci before pushing"));
 

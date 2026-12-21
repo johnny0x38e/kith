@@ -295,7 +295,7 @@ impl AppView {
                 None => t("thinking-done-short"),
             }
         };
-        let foldable = !live && display != kith_protocol::owner::ThinkingDisplay::Expanded;
+        let foldable = !live && display != kith_protocol::config::ThinkingDisplay::Expanded;
         let group: SharedString = format!("thinking-{key}").into();
         let title: AnyElement = if live && view != ThinkingView::Collapsed {
             ShimmerText::new(label.clone()).text_ui().text_color(theme.muted_foreground).into_any_element()
@@ -523,10 +523,10 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
     use kith_client::SessionSnapshot;
+    use kith_protocol::config::ThinkingDisplay;
     use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, PromptRecord, ResolvedBy, UserQuestion};
     use kith_protocol::ids::{ItemId, PermissionRequestId, ProjectId, QuestionId, SessionId, ToolCallId};
     use kith_protocol::message::{ContentBlock, Message};
-    use kith_protocol::owner::ThinkingDisplay;
     use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, Risk};
 
     fn request(id: &str) -> PermissionRequest {
@@ -752,7 +752,7 @@ mod tests {
             assert_eq!(column.size.width, px(832.));
             assert_eq!(composer.size.width, column.size.width);
             assert_eq!(window.find("composer-input-frame").bounds().size.width, px(760.));
-            app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::owner::ConversationWidth::Full, cx));
+            app.update(cx, |view, cx| view.set_conversation_width(kith_protocol::config::ConversationWidth::Full, cx));
             window.render_frame(cx);
             let pane = window.find("conversation-pane").bounds();
             let input = window.find("composer-input-frame").bounds();

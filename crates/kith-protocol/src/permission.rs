@@ -96,7 +96,7 @@ pub enum RuleScope {
 #[serde(deny_unknown_fields)]
 pub struct RuleInput {
     pub scope: RuleScope,
-    pub owner_id: Option<String>,
+    pub scope_id: Option<String>,
     pub effect: Effect,
     pub action: String,
     pub resource: String,
@@ -109,7 +109,7 @@ pub struct PermissionRule {
     pub scope: RuleScope,
     /// Project or session id; `None` for global rules.
     #[serde(default)]
-    pub owner_id: Option<String>,
+    pub scope_id: Option<String>,
     pub effect: Effect,
     pub action: String,
     pub resource: String,

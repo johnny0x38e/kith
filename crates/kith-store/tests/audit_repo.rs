@@ -4,7 +4,7 @@ use kith_protocol::audit::{AuditDecision, ToolCallRecord, ToolCallStatus};
 use kith_protocol::event::ResolvedBy;
 use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
 use kith_protocol::permission::Risk;
-use kith_store::owner_audit_repo::OwnerAuditRepository;
+use kith_store::audit_repo::AuditRepository;
 use rusqlite::Connection;
 
 fn database() -> Connection {
@@ -39,7 +39,7 @@ fn record(id: &str) -> ToolCallRecord {
 #[test]
 fn records_finish_once_and_survive_session_deletion() {
     let conn = database();
-    let repo = OwnerAuditRepository::new(&conn);
+    let repo = AuditRepository::new(&conn);
     let first = record("one");
     repo.begin(&first).unwrap();
     assert!(repo.finish("one", ToolCallStatus::Started, "partial", 11).is_err());
@@ -60,7 +60,7 @@ fn records_finish_once_and_survive_session_deletion() {
 #[test]
 fn existing_sessions_cannot_be_recorded_under_a_different_project() {
     let conn = database();
-    let repo = OwnerAuditRepository::new(&conn);
+    let repo = AuditRepository::new(&conn);
     let mut call = record("one");
     call.project_id = Some(ProjectId::new("other"));
     assert!(repo.begin(&call).is_err());
@@ -76,7 +76,7 @@ fn existing_sessions_cannot_be_recorded_under_a_different_project() {
 #[test]
 fn denied_calls_are_recorded_with_their_decision() {
     let conn = database();
-    let repo = OwnerAuditRepository::new(&conn);
+    let repo = AuditRepository::new(&conn);
     let mut call = record("denied");
     call.decision = AuditDecision::Deny;
     call.decided_by = ResolvedBy::Human;

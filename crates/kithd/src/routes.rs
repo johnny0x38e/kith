@@ -183,13 +183,13 @@ pub struct AddProjectRequest {
 pub struct UpdateProjectRequest {
     /// `inherit` clears the project override. Absent leaves it unchanged.
     #[serde(default)]
-    pub sandbox: Option<kith_protocol::owner::ProjectSandboxSetting>,
+    pub sandbox: Option<kith_protocol::config::ProjectSandboxSetting>,
     /// Project memory layer. Absent leaves it unchanged.
     #[serde(default)]
     pub memory_enabled: Option<bool>,
     /// `inherit` follows `[memory] global`. Absent leaves it unchanged.
     #[serde(default)]
-    pub use_global_memory: Option<kith_protocol::owner::ProjectSandboxSetting>,
+    pub use_global_memory: Option<kith_protocol::config::ProjectSandboxSetting>,
 }
 
 /// Query parameters for `GET /v1/sessions`.
@@ -377,7 +377,7 @@ fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(move || version(started)))
-        .route("/v1/config", get(owner_config).put(save_owner_config))
+        .route("/v1/config", get(config).put(save_config))
         .route("/v1/remote", get(remote_status).put(update_remote_status))
         .route("/v1/search/config", get(web_search_settings).put(save_web_search_settings))
         .route("/v1/rules", get(list_rules).post(create_rule))
@@ -521,9 +521,7 @@ async fn browse(
                 .sessions
                 .store()
                 .call(move |s| {
-                    Ok(kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn)
-                        .get(&id)?
-                        .and_then(|row| row.cwd))
+                    Ok(kith_store::session_repo::SessionRepository::new(&s.conn).get(&id)?.and_then(|row| row.cwd))
                 })
                 .await?
         }
@@ -579,20 +577,20 @@ async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn owner_config(State(state): State<AppState>) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
-    Ok(Json(state.sessions.owner_config().await?))
+async fn config(State(state): State<AppState>) -> Result<Json<kith_protocol::config::Config>, ApiError> {
+    Ok(Json(state.sessions.config().await?))
 }
 
 async fn web_search_settings(
     State(state): State<AppState>,
-) -> Result<Json<kith_protocol::owner::WebSearchSettings>, ApiError> {
+) -> Result<Json<kith_protocol::config::WebSearchSettings>, ApiError> {
     Ok(Json(state.sessions.web_search_settings()?))
 }
 
 async fn save_web_search_settings(
     State(state): State<AppState>,
-    Json(req): Json<kith_protocol::owner::SaveWebSearchRequest>,
-) -> Result<Json<kith_protocol::owner::WebSearchSettings>, ApiError> {
+    Json(req): Json<kith_protocol::config::SaveWebSearchRequest>,
+) -> Result<Json<kith_protocol::config::WebSearchSettings>, ApiError> {
     Ok(Json(state.sessions.save_web_search_settings(&req)?))
 }
 
@@ -617,7 +615,7 @@ async fn list_memories(
         .sessions
         .store()
         .call(move |store| {
-            kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn).list_scope(scope, project.as_ref())
+            kith_store::memory_repo::MemoryRepository::new(&store.conn).list_scope(scope, project.as_ref())
         })
         .await?;
     Ok(Json(MemoryListResponse { memories }))
@@ -657,7 +655,7 @@ async fn update_memory(
         .sessions
         .store()
         .call(move |store| {
-            let repo = kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn);
+            let repo = kith_store::memory_repo::MemoryRepository::new(&store.conn);
             let existing = repo.get(&id)?.ok_or(StoreError::NotFound("memory"))?;
             let content = request.content.unwrap_or(existing.content);
             let tags = request.tags.unwrap_or(existing.tags);
@@ -672,7 +670,7 @@ async fn delete_memory(State(state): State<AppState>, Path(id): Path<String>) ->
     state
         .sessions
         .store()
-        .call(move |store| kith_store::owner_memory_repo::OwnerMemoryRepository::new(&store.conn).archive(&id, now))
+        .call(move |store| kith_store::memory_repo::MemoryRepository::new(&store.conn).archive(&id, now))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -818,11 +816,11 @@ async fn delete_rule(State(state): State<AppState>, Path(id): Path<String>) -> R
     if deleted { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound("rule".into())) }
 }
 
-async fn save_owner_config(
+async fn save_config(
     State(state): State<AppState>,
-    Json(config): Json<kith_protocol::owner::OwnerConfig>,
-) -> Result<Json<kith_protocol::owner::OwnerConfig>, ApiError> {
-    Ok(Json(state.sessions.save_owner_config(config).await?))
+    Json(config): Json<kith_protocol::config::Config>,
+) -> Result<Json<kith_protocol::config::Config>, ApiError> {
+    Ok(Json(state.sessions.save_config(config).await?))
 }
 
 async fn create_session(
@@ -1248,7 +1246,7 @@ async fn list_plugins(
     let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id)).await?;
     if let Some(memory) = plugins.iter_mut().find(|plugin| plugin.summary.id.as_str() == kith_protocol::plugins::MEMORY)
     {
-        let config = state.sessions.owner_config().await?;
+        let config = state.sessions.config().await?;
         memory.global = Some(config.memory.global);
         match &project {
             Some(project) => {
@@ -1466,9 +1464,7 @@ async fn git_status(
         .sessions
         .store()
         .call(move |s| {
-            Ok(kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn)
-                .get(&session)?
-                .and_then(|row| row.cwd))
+            Ok(kith_store::session_repo::SessionRepository::new(&s.conn).get(&session)?.and_then(|row| row.cwd))
         })
         .await?;
     let Some(cwd) = cwd else { return Ok(Json(None)) };
@@ -1506,9 +1502,7 @@ async fn git_diff(
         .sessions
         .store()
         .call(move |s| {
-            Ok(kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn)
-                .get(&session)?
-                .and_then(|row| row.cwd))
+            Ok(kith_store::session_repo::SessionRepository::new(&s.conn).get(&session)?.and_then(|row| row.cwd))
         })
         .await?;
     let Some(cwd) = cwd else { return Ok(Json(None)) };

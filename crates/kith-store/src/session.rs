@@ -249,10 +249,10 @@ impl Store {
         before: bool,
         new_session_id: &SessionId,
         now: i64,
-    ) -> Result<crate::owner_session_repo::OwnerSession> {
+    ) -> Result<crate::session_repo::SessionRecord> {
         use std::collections::HashMap;
 
-        let source = crate::owner_session_repo::OwnerSessionRepository::new(&self.conn)
+        let source = crate::session_repo::SessionRepository::new(&self.conn)
             .get(source_session)?
             .ok_or(StoreError::NotFound("session"))?;
         if before && from_entry.is_none() {
@@ -272,10 +272,10 @@ impl Store {
 
         let tx = self.conn.unchecked_transaction()?;
         let forked_title = source.title.as_ref().map(|t| format!("{t} (fork)"));
-        let owner_config = serde_json::to_string(&source.owner_config)
-            .map_err(|e| StoreError::Invalid(format!("encode owner_config: {e}")))?;
+        let config =
+            serde_json::to_string(&source.config).map_err(|e| StoreError::Invalid(format!("encode config: {e}")))?;
         tx.execute(
-            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at, memory_project, memory_global)
+            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, config, leaf_entry_id, last_event_seq, status, created_at, updated_at, memory_project, memory_global)
              VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, NULL, 0, 'idle', ?8, ?8, ?9, ?10)",
             params![
                 new_session_id.as_str(),
@@ -284,7 +284,7 @@ impl Store {
                 source.cwd.as_deref(),
                 source.model.as_deref(),
                 json_enum(&source.permission_mode),
-                owner_config,
+                config,
                 now,
                 i64::from(source.memory_project),
                 i64::from(source.memory_global),
@@ -334,7 +334,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        crate::owner_session_repo::OwnerSessionRepository::new(&self.conn)
+        crate::session_repo::SessionRepository::new(&self.conn)
             .get(new_session_id)?
             .ok_or(StoreError::NotFound("session"))
     }

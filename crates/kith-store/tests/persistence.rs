@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Exercise existing session persistence against the staged single-owner schema.
+//! Exercise session persistence.
 
 use kith_core::session::{Entry, EntryKind};
 use kith_protocol::command::QueuedKind;
@@ -8,8 +8,8 @@ use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::PermissionMode;
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 use kith_store::{SessionStatus, Store};
 use rusqlite::Connection;
 
@@ -20,7 +20,7 @@ fn open(path: &std::path::Path) -> Store {
 }
 
 #[test]
-fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
+fn session_history_events_and_queue_survive_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("store.db");
     let session = SessionId::new("session-1");
@@ -29,8 +29,8 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
         store.conn.execute_batch(include_str!("../migrations/0001_init.sql")).unwrap();
         store.conn.execute("INSERT INTO schema_migrations(version, applied_at) VALUES ('0001_init', 0)", []).unwrap();
         ProjectRepository::new(&store.conn).create(&ProjectId::new("project-1"), "/repo", "repo", 10).unwrap();
-        OwnerSessionRepository::new(&store.conn)
-            .create(NewOwnerSession {
+        SessionRepository::new(&store.conn)
+            .create(NewSessionRecord {
                 id: &session,
                 project_id: Some(&ProjectId::new("project-1")),
                 parent_session_id: None,
@@ -38,7 +38,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
                 cwd: Some("/repo"),
                 model: None,
                 permission_mode: PermissionMode::Ask,
-                owner_config: kith_protocol::owner::OwnerConfig::default(),
+                config: kith_protocol::config::Config::default(),
                 created_at: 10,
             })
             .unwrap();
@@ -53,7 +53,7 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
         store.set_session_status(&session, SessionStatus::Running, 15).unwrap();
     }
     let store = Store::open(&path).unwrap();
-    let meta = OwnerSessionRepository::new(&store.conn).get(&session).unwrap().unwrap();
+    let meta = SessionRepository::new(&store.conn).get(&session).unwrap().unwrap();
     assert_eq!(meta.leaf_entry_id, Some(EntryId::new("entry-1")));
     assert_eq!(meta.last_event_seq, 1);
     assert_eq!(meta.status, SessionStatus::Running);
@@ -65,8 +65,5 @@ fn session_history_events_and_queue_survive_reopen_with_single_owner_schema() {
     );
     assert_eq!(store.pop_follow_up(&session).unwrap().map(|message| message.text), Some("follow".to_string()));
     assert_eq!(store.reconcile_interrupted_sessions(16).unwrap(), 1);
-    assert_eq!(
-        OwnerSessionRepository::new(&store.conn).get(&session).unwrap().unwrap().status,
-        SessionStatus::Interrupted
-    );
+    assert_eq!(SessionRepository::new(&store.conn).get(&session).unwrap().unwrap().status, SessionStatus::Interrupted);
 }

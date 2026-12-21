@@ -183,10 +183,16 @@ impl I18n {
         }
     }
 
+    /// Reply-language directive that tells the model to answer in the user's language. Appended to
+    /// custom system prompts (both the coded default and a persona), which carry no such hint.
+    pub fn prompt_language_directive(&self) -> String {
+        self.t(PROMPT_LOCALE, "prompt-language")
+    }
+
     /// Agent system prompt: English core prompt + the reply-language directive + the owner persona.
     /// Prompts are always English; the directive tells the model to reply in the user's language.
     pub fn system_prompt(&self, persona: &str) -> String {
-        let mut parts = vec![self.t(PROMPT_LOCALE, "prompt-core-system"), self.t(PROMPT_LOCALE, "prompt-language")];
+        let mut parts = vec![self.t(PROMPT_LOCALE, "prompt-core-system"), self.prompt_language_directive()];
         if !persona.trim().is_empty() {
             parts.push(persona.trim().to_string());
         }

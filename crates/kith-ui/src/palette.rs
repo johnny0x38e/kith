@@ -371,10 +371,7 @@ impl AppView {
                     (self.sessions.clone(), self.projects.clone())
                 } else {
                     let view = self.service_views.get(&key).cloned().unwrap_or_default();
-                    (
-                        view.sessions,
-                        view.projects,
-                    )
+                    (view.sessions, view.projects)
                 };
                 let project_names: HashMap<_, _> =
                     projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();

@@ -3,7 +3,7 @@
 //! Writes every allowed and denied tool call to the append-only `tool_calls` table on the
 //! dedicated store worker thread, preserving FIFO ordering between `begin` and `finish`.
 
-use crate::{StoreHandle, owner_audit_repo::OwnerAuditRepository};
+use crate::{StoreHandle, audit_repo::AuditRepository};
 use kith_core::audit::{ToolAudit, now_ms};
 use kith_protocol::audit::{ToolCallRecord, ToolCallStatus};
 
@@ -22,7 +22,7 @@ impl StoreToolAudit {
 impl ToolAudit for StoreToolAudit {
     fn begin(&self, record: ToolCallRecord) {
         if !self.store.send(move |store| {
-            if let Err(err) = OwnerAuditRepository::new(&store.conn).begin(&record) {
+            if let Err(err) = AuditRepository::new(&store.conn).begin(&record) {
                 tracing::warn!(id = %record.id, %err, "failed to record tool_call begin");
             }
         }) {
@@ -34,7 +34,7 @@ impl ToolAudit for StoreToolAudit {
         let id = id.to_string();
         let now = now_ms();
         if !self.store.send(move |store| {
-            if let Err(err) = OwnerAuditRepository::new(&store.conn).finish(&id, status, &output_summary, now) {
+            if let Err(err) = AuditRepository::new(&store.conn).finish(&id, status, &output_summary, now) {
                 tracing::warn!(%id, %err, "failed to record tool_call finish");
             }
         }) {

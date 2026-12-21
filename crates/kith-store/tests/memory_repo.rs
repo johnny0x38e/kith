@@ -2,7 +2,7 @@
 
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
-use kith_store::owner_memory_repo::OwnerMemoryRepository;
+use kith_store::memory_repo::MemoryRepository;
 use rusqlite::Connection;
 
 fn database() -> Connection {
@@ -33,7 +33,7 @@ fn memory(id: &str, scope: MemoryScope, project: Option<&str>, content: &str, st
 #[test]
 fn search_limits_after_project_priority_and_hides_other_projects_and_archived() {
     let conn = database();
-    let repo = OwnerMemoryRepository::new(&conn);
+    let repo = MemoryRepository::new(&conn);
     for record in [
         memory("global", MemoryScope::Global, None, "周五晚饭 global", MemoryStatus::Active),
         memory("project", MemoryScope::Project, Some("p1"), "周五晚饭 project", MemoryStatus::Active),
@@ -54,7 +54,7 @@ fn search_limits_after_project_priority_and_hides_other_projects_and_archived() 
 #[test]
 fn update_and_archival_preserve_scope_and_source() {
     let conn = database();
-    let repo = OwnerMemoryRepository::new(&conn);
+    let repo = MemoryRepository::new(&conn);
     let project = ProjectId::new("p1");
     let original = memory("m", MemoryScope::Project, Some("p1"), "original text", MemoryStatus::Active);
     repo.insert(&original).unwrap();
@@ -80,7 +80,7 @@ fn update_and_archival_preserve_scope_and_source() {
 #[test]
 fn schema_rejects_mismatched_scope_and_project() {
     let conn = database();
-    let repo = OwnerMemoryRepository::new(&conn);
+    let repo = MemoryRepository::new(&conn);
     assert!(repo.insert(&memory("bad1", MemoryScope::Global, Some("p1"), "x", MemoryStatus::Active)).is_err());
     assert!(repo.insert(&memory("bad2", MemoryScope::Project, None, "x", MemoryStatus::Active)).is_err());
     assert!(repo.insert(&memory("bad3", MemoryScope::Project, Some("missing"), "x", MemoryStatus::Active)).is_err());
@@ -89,7 +89,7 @@ fn schema_rejects_mismatched_scope_and_project() {
 #[test]
 fn visible_list_applies_scope_status_and_project_before_limit() {
     let conn = database();
-    let repo = OwnerMemoryRepository::new(&conn);
+    let repo = MemoryRepository::new(&conn);
     for record in [
         memory("global", MemoryScope::Global, None, "global", MemoryStatus::Active),
         memory("project", MemoryScope::Project, Some("p1"), "project", MemoryStatus::Active),

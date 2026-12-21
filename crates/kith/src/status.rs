@@ -88,7 +88,7 @@ pub(super) async fn show(home: &Path, endpoint: &Endpoint, json: bool, locale: &
     let (providers, config) = if reachable {
         tokio::join!(
             tokio::time::timeout(Duration::from_secs(4), client.provider_settings()),
-            tokio::time::timeout(Duration::from_secs(4), client.owner_config())
+            tokio::time::timeout(Duration::from_secs(4), client.config())
         )
     } else {
         return offline(home, endpoint, local, json, locale);

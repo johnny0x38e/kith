@@ -5,10 +5,10 @@ use crate::instructions::{InstructionCache, InstructionRefresh};
 use crate::permission::PermissionEngine;
 use async_trait::async_trait;
 use kith_protocol::command::QueuedKind;
+use kith_protocol::config::Config;
 use kith_protocol::event::{TodoItem, Usage};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
 use kith_protocol::message::{ContentBlock, Message, Role};
-use kith_protocol::owner::OwnerConfig;
 use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ pub struct SessionState {
     /// Project associated with this session, when persisted by the owner service.
     pub project_id: Option<ProjectId>,
     /// Owner settings captured when the session was created.
-    pub owner_config: OwnerConfig,
+    pub config: Config,
     pub parent: Option<SessionId>,
     /// 0 = top-level session; >0 = subagent.
     pub depth: u8,
@@ -77,7 +77,7 @@ impl SessionState {
         Self {
             id: SessionId::new(id),
             project_id: None,
-            owner_config: OwnerConfig::default(),
+            config: Config::default(),
             parent: None,
             depth: 0,
             subagent: None,

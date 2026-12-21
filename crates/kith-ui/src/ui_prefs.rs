@@ -4,9 +4,9 @@
 //! display, desktop notifications, and the interface language belong to the device or browser,
 //! not to a `kithd`. Desktop keeps them in `<KITH_DATA_HOME>/state/desktop/ui.json`; Web keeps
 //! them in the browser's `localStorage`. A missing or invalid store falls back to the defaults.
-//! The reply language stays in the service's `owner_config.locale`.
+//! The reply language stays in the service's `config.locale`.
 
-use kith_protocol::owner::{AccentColor, AppIcon, ColorMode, ConversationWidth, DisplayPrefs, ThinkingDisplay};
+use kith_protocol::config::{AccentColor, AppIcon, ColorMode, ConversationWidth, DisplayPrefs, ThinkingDisplay};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

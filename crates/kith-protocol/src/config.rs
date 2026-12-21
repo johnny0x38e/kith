@@ -1,4 +1,4 @@
-//! Owner configuration shared by the service and its clients.
+//! Configuration shared by the service and its clients.
 
 use crate::permission::PermissionMode;
 use serde::{Deserialize, Serialize};
@@ -236,7 +236,7 @@ fn code_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
 /// Interface preferences such as the interface language, theme, and fonts are kept by each
 /// client on its own device (K-229).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct OwnerConfig {
+pub struct Config {
     #[serde(default)]
     pub busy_mode: crate::command::BusyMode,
     #[serde(default)]
@@ -500,14 +500,14 @@ mod tests {
     }
 
     #[test]
-    fn interface_preferences_are_not_owner_settings() {
-        let config: OwnerConfig = serde_json::from_str(
+    fn interface_preferences_are_not_in_config() {
+        let config: Config = serde_json::from_str(
             r#"{"locale":"zh-CN","color_mode":"dark","accent_color":"sage","app_icon":"perched",
                 "thinking_display":"collapse","conversation_width":"full","notifications":false,
                 "display":{"ui_font_size":18}}"#,
         )
         .unwrap();
-        assert_eq!(config, OwnerConfig::default());
+        assert_eq!(config, Config::default());
         let saved = serde_json::to_value(&config).unwrap();
         for key in [
             "locale",
@@ -526,12 +526,12 @@ mod tests {
     #[test]
     fn busy_mode_defaults_to_steer_and_round_trips() {
         use crate::command::BusyMode;
-        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
+        let config: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(config.busy_mode, BusyMode::Steer);
         for (name, mode) in
             [("steer", BusyMode::Steer), ("follow_up", BusyMode::FollowUp), ("send_now", BusyMode::SendNow)]
         {
-            let config: OwnerConfig = serde_json::from_value(serde_json::json!({"busy_mode": name})).unwrap();
+            let config: Config = serde_json::from_value(serde_json::json!({"busy_mode": name})).unwrap();
             assert_eq!(config.busy_mode, mode);
             assert_eq!(serde_json::to_value(config).unwrap()["busy_mode"], name);
         }
@@ -539,8 +539,8 @@ mod tests {
 
     #[test]
     fn missing_settings_default_to_review_and_auto_mode() {
-        let config: OwnerConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(config, OwnerConfig::default());
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config, Config::default());
         assert!(config.memory.global);
         let layers = config.memory.layers(true, None);
         assert!(layers.project && layers.global);
@@ -557,8 +557,8 @@ mod tests {
     }
 
     #[test]
-    fn owner_settings_round_trip_without_profile_fields() {
-        let config = OwnerConfig {
+    fn config_round_trips_without_profile_fields() {
+        let config = Config {
             model: ModelPrefs { compaction_model: Some("provider/summary".into()), ..ModelPrefs::default() },
             memory: MemoryPrefs { global: false, ..MemoryPrefs::default() },
             permissions: OwnerPermissions { mode: PermissionMode::Auto },
@@ -566,15 +566,15 @@ mod tests {
                 allowlist_enabled: true,
                 allowed_domains: vec!["docs.rs".into(), "*.rust-lang.org".into()],
             },
-            ..OwnerConfig::default()
+            ..Config::default()
         };
         let value = serde_json::to_value(&config).unwrap();
-        assert_eq!(serde_json::from_value::<OwnerConfig>(value.clone()).unwrap(), config);
+        assert_eq!(serde_json::from_value::<Config>(value.clone()).unwrap(), config);
         assert!(value.get("plugins").is_none());
         assert!(value["memory"].get("enabled").is_none());
         assert!(value["memory"].get("use_user_memory").is_none());
         assert!(value["memory"].get("use_workspace_memory").is_none());
-        let ignored: OwnerConfig = serde_json::from_str(r#"{"memory":{"enabled":false}}"#).unwrap();
+        let ignored: Config = serde_json::from_str(r#"{"memory":{"enabled":false}}"#).unwrap();
         assert!(ignored.memory.global);
     }
 

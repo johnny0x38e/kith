@@ -129,7 +129,7 @@ fn models_for_entry(
     kind: ProviderKind,
     custom_provider: bool,
     entry: Option<&ProviderEntryConfig>,
-    prefs: &kith_protocol::owner::ModelPrefs,
+    prefs: &kith_protocol::config::ModelPrefs,
 ) -> Vec<ProviderModelInfo> {
     use kith_core::provider::catalog;
     use kith_protocol::reasoning::Source;
@@ -268,7 +268,7 @@ fn has_env_key(env_name: &str) -> bool {
 pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
     let cfg = load_editable_config(home)?;
     let keys = load_api_keys(home)?;
-    let prefs = crate::load_owner_config(home)?.model;
+    let prefs = crate::load_config(home)?.model;
     let config_toml_ids = config_toml_provider_ids(home);
     let default = cfg.default.clone();
     let default_parts = default.as_deref().map(parse_model_spec);
@@ -507,8 +507,8 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
 
     let mut models = existing.as_ref().map(|entry| entry.models.clone()).unwrap_or_default();
     let mut default_model = existing.as_ref().and_then(|entry| entry.default_model.clone());
-    let mut owner_cfg = crate::load_owner_config(home)?;
-    let mut owner_dirty = false;
+    let mut cfg = crate::load_config(home)?;
+    let mut dirty = false;
 
     if let Some(added) = request.add_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         validate_model(added).map_err(anyhow::Error::msg)?;
@@ -522,10 +522,10 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
             extra_body: BTreeMap::new(),
             compatibility: BTreeMap::new(),
         });
-        let opts = owner_cfg.model.options_mut(&request.provider, added);
+        let opts = cfg.model.options_mut(&request.provider, added);
         if opts.enabled.is_none() {
             opts.enabled = Some(true);
-            owner_dirty = true;
+            dirty = true;
         }
         if default_model.is_none() {
             default_model = Some(added.to_string());
@@ -537,13 +537,13 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
         if default_model.as_deref() == Some(removed) {
             default_model = models.keys().next().cloned();
         }
-        if let Some(provider_overrides) = owner_cfg.model.overrides.get_mut(&request.provider)
+        if let Some(provider_overrides) = cfg.model.overrides.get_mut(&request.provider)
             && provider_overrides.remove(removed).is_some()
         {
             if provider_overrides.is_empty() {
-                owner_cfg.model.overrides.remove(&request.provider);
+                cfg.model.overrides.remove(&request.provider);
             }
-            owner_dirty = true;
+            dirty = true;
         }
     }
 
@@ -581,9 +581,7 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
 
     if !request.model.is_empty() && request.model_protocol.is_none() {
         validate_model(&request.model).map_err(anyhow::Error::msg)?;
-        if updating_default
-            && !owner_cfg.model.enabled(&request.provider, &request.model, kind != ProviderKind::Aggregator)
-        {
+        if updating_default && !cfg.model.enabled(&request.provider, &request.model, kind != ProviderKind::Aggregator) {
             anyhow::bail!("enable the model before making it the default");
         }
         default_model = Some(request.model.clone());
@@ -593,8 +591,8 @@ pub fn save_provider(home: &Path, request: SaveProviderRequest) -> anyhow::Resul
         crate::oauth::check_selection(home, &request.model, has_new_key)?;
     }
 
-    if owner_dirty {
-        crate::write_owner_config(home, &owner_cfg)?;
+    if dirty {
+        crate::write_config(home, &cfg)?;
     }
 
     let mut preset_cfg = load_preset_config(home)?;
@@ -670,24 +668,24 @@ pub fn delete_provider(home: &Path, id: &str) -> anyhow::Result<ProviderSettings
     let cache_path = kith_paths::model_cache(&kith_paths::data(home).join(kith_paths::MODELS), id);
     let _ = std::fs::remove_file(cache_path);
 
-    let mut owner_cfg = crate::load_owner_config(home)?;
+    let mut cfg = crate::load_config(home)?;
     let mut dirty = false;
-    if owner_cfg.model.default.as_deref().is_some_and(|spec| spec.starts_with(&prefix)) {
-        owner_cfg.model.default = None;
+    if cfg.model.default.as_deref().is_some_and(|spec| spec.starts_with(&prefix)) {
+        cfg.model.default = None;
         dirty = true;
     }
-    if owner_cfg.model.classifier_model.as_deref().is_some_and(|spec| spec.starts_with(&prefix)) {
-        owner_cfg.model.classifier_model = None;
+    if cfg.model.classifier_model.as_deref().is_some_and(|spec| spec.starts_with(&prefix)) {
+        cfg.model.classifier_model = None;
         dirty = true;
     }
-    if owner_cfg.model.overrides.remove(id).is_some() {
+    if cfg.model.overrides.remove(id).is_some() {
         dirty = true;
     }
-    if owner_cfg.model.thinking.remove(id).is_some() {
+    if cfg.model.thinking.remove(id).is_some() {
         dirty = true;
     }
     if dirty {
-        crate::write_owner_config(home, &owner_cfg)?;
+        crate::write_config(home, &cfg)?;
     }
     provider_settings(home)
 }
@@ -753,7 +751,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
         validate_model(&request.model)?;
         request.model.clone()
     } else {
-        let prefs = crate::load_owner_config(home).map_err(|err| err.to_string())?.model;
+        let prefs = crate::load_config(home).map_err(|err| err.to_string())?.model;
         let models = models_for_entry(home, &request.provider, kind, catalog.is_none(), existing.as_ref(), &prefs);
         models
             .iter()
@@ -962,11 +960,11 @@ default_model = "test-model"
         assert_eq!(read().capabilities.reasoning, Capability::Unsupported { source: Source::Api });
         let req = SaveProviderRequest { provider: "commandcode".into(), model: id.into(), ..Default::default() };
         assert!(save_provider(home.path(), req.clone()).is_err());
-        let mut cfg = crate::load_owner_config(home.path()).unwrap();
+        let mut cfg = crate::load_config(home.path()).unwrap();
         let opts = cfg.model.options_mut("commandcode", id);
         opts.enabled = Some(true);
         opts.reasoning = Some(ReasoningOverride::Enabled(true));
-        crate::write_owner_config(home.path(), &cfg).unwrap();
+        crate::write_config(home.path(), &cfg).unwrap();
         save_provider(home.path(), req).unwrap();
         let updated = read();
         assert_eq!(updated.context_window, 12345);
@@ -975,7 +973,7 @@ default_model = "test-model"
     }
 
     #[test]
-    fn custom_provider_and_model_settings_survive_owner_save() {
+    fn custom_provider_and_model_settings_survive_config_save() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.toml"),
@@ -996,15 +994,15 @@ default_model = "test-model"
         "#,
         )
         .unwrap();
-        let cfg = crate::load_owner_config(home.path()).unwrap();
-        crate::write_owner_config(home.path(), &cfg).unwrap();
+        let cfg = crate::load_config(home.path()).unwrap();
+        crate::write_config(home.path(), &cfg).unwrap();
         let saved = load_editable_config(home.path()).unwrap();
         let provider = &saved.providers["local"];
         assert_eq!(provider.base_url.as_deref(), Some("http://localhost:8000/v1"));
         let mut body = serde_json::json!({"max_tokens":100});
         provider.models["vendor/name"].apply_body(&mut body);
         assert_eq!(body, serde_json::json!({"max_completion_tokens":100,"store":false}));
-        assert_eq!(crate::load_owner_config(home.path()).unwrap().model, cfg.model);
+        assert_eq!(crate::load_config(home.path()).unwrap().model, cfg.model);
     }
 
     #[test]
@@ -1021,9 +1019,9 @@ default_model = "test-model"
     #[test]
     fn saving_aggregator_preserves_model_overrides_and_keeps_key_private() {
         let home = tempfile::tempdir().unwrap();
-        let mut config = kith_protocol::owner::OwnerConfig::default();
+        let mut config = kith_protocol::config::Config::default();
         config.model.options_mut("commandcode", "vendor/model").enabled = Some(true);
-        crate::write_owner_config(home.path(), &config).unwrap();
+        crate::write_config(home.path(), &config).unwrap();
         std::fs::write(
             home.path().join(PROVIDERS_CONFIG_FILE),
             r#"
@@ -1135,7 +1133,7 @@ default_model = "test-model"
         let relay = with_model.providers.iter().find(|p| p.id == "my-relay").unwrap();
         let model = relay.models.iter().find(|m| m.id == "vendor/custom-1").unwrap();
         assert!(model.custom);
-        assert!(crate::load_owner_config(home.path()).unwrap().model.enabled("my-relay", "vendor/custom-1", false));
+        assert!(crate::load_config(home.path()).unwrap().model.enabled("my-relay", "vendor/custom-1", false));
 
         let with_protocol = save_provider(
             home.path(),

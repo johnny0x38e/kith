@@ -65,7 +65,7 @@ fn main() {
         test_in_progress_turn_keeps_start_snapshot_and_next_turn_sees_reloaded_plugin().await;
         test_crash_auto_restart_mid_rpc_and_idle().await;
         test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin().await;
-        test_turns_start_only_effective_plugins_per_mode_and_project().await;
+        test_turns_start_only_effective_plugins_per_project().await;
         test_toggle_api_context_view_and_zero_overhead_when_disabled(false).await;
         test_toggle_api_context_view_and_zero_overhead_when_disabled(true).await;
         test_on_demand_plugin_is_listed_then_loaded_with_plugin_load().await;
@@ -439,7 +439,7 @@ async fn test_project_mcp_requires_explicit_enable() {
         client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
     let project = session.project_id.clone().unwrap();
     let plugin_id = format!("project_mcp.{project}.local");
-    let list = client.list_plugins_for(Some(&project), None).await.unwrap();
+    let list = client.list_plugins_for(Some(&project)).await.unwrap();
     let entry = list.iter().find(|entry| entry.id == plugin_id).unwrap();
     assert!(entry.project_only);
     assert_eq!(entry.effective, Some(false));
@@ -460,7 +460,7 @@ async fn test_project_mcp_requires_explicit_enable() {
         .await
         .unwrap();
     assert!(client.set_project_plugin(other.project_id.as_ref().unwrap(), &plugin_id, Some(true)).await.is_err());
-    assert!(!client.list_plugins_for(other.project_id.as_ref(), None).await.unwrap().iter().any(|p| p.id == plugin_id));
+    assert!(!client.list_plugins_for(other.project_id.as_ref()).await.unwrap().iter().any(|p| p.id == plugin_id));
     assert!(!client.list_plugins().await.unwrap().iter().any(|p| p.id == plugin_id));
     client.set_project_plugin(&project, &plugin_id, Some(true)).await.unwrap();
     client.send_message(&session.id, "on").await.unwrap();
@@ -477,7 +477,7 @@ async fn test_project_mcp_requires_explicit_enable() {
     manifest.id = PluginId::new("renamed");
     write_mcp(&root.join(".kith"), &manifest);
     let renamed_id = format!("project_mcp.{project}.renamed");
-    let list = client.list_plugins_for(Some(&project), None).await.unwrap();
+    let list = client.list_plugins_for(Some(&project)).await.unwrap();
     assert!(!list.iter().any(|entry| entry.id == plugin_id));
     assert_eq!(list.iter().find(|entry| entry.id == renamed_id).unwrap().effective, Some(false));
     client.send_message(&session.id, "new declaration").await.unwrap();
@@ -689,7 +689,6 @@ fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str,
     write_plugin_manifest_with(plugins_dir, id, version, cmd, args, PluginLoad::Eager, "Test stdio JSON-RPC plugin");
 }
 
-#[expect(clippy::too_many_arguments, reason = "test fixture writer")]
 fn write_plugin_manifest_with(
     plugins_dir: &Path,
     id: &str,
@@ -1328,9 +1327,7 @@ async fn test_turns_start_only_effective_plugins_per_project() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished { .. })));
 
     // A project override beats the global one; a global disable silences the broken plugin.
-    mgr.set_project_override(session.project_id.as_ref().unwrap(), &PluginId::new("alpha"), Some(false))
-        .await
-        .unwrap();
+    mgr.set_project_override(session.project_id.as_ref().unwrap(), &PluginId::new("alpha"), Some(false)).await.unwrap();
     mgr.disable(&PluginId::new("broken")).await.unwrap();
     assert!(mgr.disable(&PluginId::new("builtin.memory")).await.is_err());
     client.send_message(&session.id, "project override").await.unwrap();
@@ -1458,7 +1455,6 @@ async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
         "0.1.0",
         &exe,
         &["--kith-test-plugin-server", "v1"],
-        Vec::new(),
         PluginLoad::OnDemand,
         "Echoes text back",
     );
@@ -1481,6 +1477,8 @@ async fn test_on_demand_plugin_is_listed_then_loaded_with_plugin_load() {
         let _ = axum::serve(listener, app).await;
     });
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+    // Plugins start off until switched on (K-255), so turn the on-demand plugin on first.
+    client.enable_plugin("lazy").await.unwrap();
     let session = client
         .create_session(kith_client::CreateSessionOpts {
             permission_mode: Some(PermissionMode::Ask),
@@ -1556,6 +1554,9 @@ async fn test_plugin_prompt_sections_follow_load_mode_and_toggles() {
     });
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
 
+    // Plugins start off until switched on (K-255).
+    client.enable_plugin("guide").await.unwrap();
+    client.enable_plugin("helper").await.unwrap();
     let s1 = client.create_session(kith_client::CreateSessionOpts::default()).await.unwrap();
     let mut sub = client.subscribe_events(&s1.id, None).await.unwrap();
     client.send_message(&s1.id, "go").await.unwrap();

@@ -3,8 +3,8 @@
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use kith_store::SessionStatus;
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 use rusqlite::Connection;
 
 fn database() -> Connection {
@@ -14,8 +14,8 @@ fn database() -> Connection {
     conn
 }
 
-fn create(repo: &OwnerSessionRepository<'_>, id: &SessionId, project: &str, parent: Option<&SessionId>, now: i64) {
-    repo.create(NewOwnerSession {
+fn create(repo: &SessionRepository<'_>, id: &SessionId, project: &str, parent: Option<&SessionId>, now: i64) {
+    repo.create(NewSessionRecord {
         id,
         project_id: Some(&ProjectId::new(project)),
         parent_session_id: parent,
@@ -23,7 +23,7 @@ fn create(repo: &OwnerSessionRepository<'_>, id: &SessionId, project: &str, pare
         cwd: Some("/work"),
         model: Some("example/model"),
         permission_mode: PermissionMode::Ask,
-        owner_config: kith_protocol::owner::OwnerConfig::default(),
+        config: kith_protocol::config::Config::default(),
         created_at: now,
     })
     .unwrap();
@@ -33,8 +33,8 @@ fn new_session<'a>(
     id: &'a SessionId,
     project_id: &'a ProjectId,
     parent_session_id: Option<&'a SessionId>,
-) -> NewOwnerSession<'a> {
-    NewOwnerSession {
+) -> NewSessionRecord<'a> {
+    NewSessionRecord {
         id,
         project_id: Some(project_id),
         parent_session_id,
@@ -42,7 +42,7 @@ fn new_session<'a>(
         cwd: None,
         model: None,
         permission_mode: PermissionMode::Ask,
-        owner_config: kith_protocol::owner::OwnerConfig::default(),
+        config: kith_protocol::config::Config::default(),
         created_at: 0,
     }
 }
@@ -53,7 +53,7 @@ fn sessions_are_stored_and_listed_by_project_without_subagents() {
     let projects = ProjectRepository::new(&conn);
     projects.create(&ProjectId::new("p1"), "/p1", "One", 0).unwrap();
     projects.create(&ProjectId::new("p2"), "/p2", "Two", 0).unwrap();
-    let repo = OwnerSessionRepository::new(&conn);
+    let repo = SessionRepository::new(&conn);
     let first = SessionId::new("first");
     let second = SessionId::new("second");
     let child = SessionId::new("child");
@@ -92,7 +92,7 @@ fn sessions_are_stored_and_listed_by_project_without_subagents() {
 fn sessions_require_valid_ids_and_existing_references() {
     let conn = database();
     ProjectRepository::new(&conn).create(&ProjectId::new("p"), "/p", "P", 0).unwrap();
-    let repo = OwnerSessionRepository::new(&conn);
+    let repo = SessionRepository::new(&conn);
     let id = SessionId::new("s");
     let missing = SessionId::new("missing");
     assert!(repo.create(new_session(&id, &ProjectId::new("missing"), None)).is_err());

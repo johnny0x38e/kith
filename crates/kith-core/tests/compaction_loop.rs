@@ -177,9 +177,9 @@ async fn silent_overflow_usage_above_window_forces_compaction_and_retries() {
 async fn unknown_model_window_defaults_to_64k_and_compact_cap_tokens_caps_threshold() {
     assert_eq!(UNKNOWN_CONTEXT_WINDOW, 64_000);
     // Owner RunLimits.compact_cap_tokens defaults to None and round-trips when set.
-    let default_cfg: kith_protocol::owner::OwnerConfig = serde_json::from_str("{}").unwrap();
+    let default_cfg: kith_protocol::config::Config = serde_json::from_str("{}").unwrap();
     assert_eq!(default_cfg.limits.compact_cap_tokens, None);
-    let capped_cfg: kith_protocol::owner::OwnerConfig =
+    let capped_cfg: kith_protocol::config::Config =
         serde_json::from_str(r#"{"limits":{"compact_cap_tokens":120000}}"#).unwrap();
     assert_eq!(capped_cfg.limits.compact_cap_tokens, Some(120_000));
 

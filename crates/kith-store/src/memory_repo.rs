@@ -1,4 +1,4 @@
-//! Memory persistence against the staged single-owner schema.
+//! Memory persistence.
 
 use crate::StoreError;
 use kith_protocol::ids::{ProjectId, SessionId};
@@ -8,11 +8,11 @@ use serde::{Serialize, de::DeserializeOwned};
 
 const COLUMNS: &str = "m.id, m.scope, m.project_id, m.content, m.tags, m.source, m.status, m.source_session_id, m.source_entry_id, m.source_note, m.created_at, m.updated_at";
 
-pub struct OwnerMemoryRepository<'a> {
+pub struct MemoryRepository<'a> {
     conn: &'a Connection,
 }
 
-impl<'a> OwnerMemoryRepository<'a> {
+impl<'a> MemoryRepository<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }

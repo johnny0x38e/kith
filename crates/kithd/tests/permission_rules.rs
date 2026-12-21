@@ -5,8 +5,8 @@ use kith_protocol::event::ResolvedBy;
 
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_store::StoreHandle;
+use kith_store::audit_repo::AuditRepository;
 use kith_store::layout::DataLayout;
-use kith_store::owner_audit_repo::OwnerAuditRepository;
 use kith_store::permission_repo::PermissionRuleRepository;
 use kithd::open_and_reconcile_store;
 use kithd::session::{CreateSessionParams, SessionManager, SessionManagerConfig};
@@ -65,7 +65,7 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     let rules = store.call(|s| PermissionRuleRepository::new(&s.conn).list_all()).await.unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].scope, RuleScope::Project);
-    assert_eq!(rules[0].owner_id.as_deref(), Some(first.project_id.as_ref().unwrap().as_str()));
+    assert_eq!(rules[0].scope_id.as_deref(), Some(first.project_id.as_ref().unwrap().as_str()));
     assert_eq!(rules[0].action, request.action);
     assert_eq!(rules[0].resource, "*");
     drop(first_manager);
@@ -77,7 +77,7 @@ async fn project_allow_always_rule_survives_restart_and_can_be_deleted() {
     restarted.wait_idle(&second.id).await;
     assert!(restarted.snapshot(&second.id).await.unwrap().pending_permissions.is_empty());
     let sid = second.id.clone();
-    let calls = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
+    let calls = store.call(move |s| AuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
     assert_eq!(calls.iter().find(|call| call.tool == "write").unwrap().decided_by, ResolvedBy::Rule);
     drop(restarted);
 

@@ -1,8 +1,8 @@
 //! Per-session content previews. The conversation stays outside the tab list.
 #![cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 
+use kith_protocol::config::PreviewLayout;
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::owner::PreviewLayout;
 
 /// What a closable tab shows. Equal kinds are the same tab.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -56,7 +56,7 @@ async fn memory_on_off_updates_global_and_current_project() {
     let off = cli(&url, &token, &["memory", "off"], None).await;
     assert!(off.status.success(), "{}", String::from_utf8_lossy(&off.stderr));
     assert!(String::from_utf8_lossy(&off.stdout).contains("off"));
-    assert!(!client.owner_config().await.unwrap().memory.global);
+    assert!(!client.config().await.unwrap().memory.global);
 
     let project_off = cli(&url, &token, &["memory", "off", "--project"], Some(&work)).await;
     assert!(project_off.status.success(), "{}", String::from_utf8_lossy(&project_off.stderr));
@@ -75,6 +75,6 @@ async fn memory_on_off_updates_global_and_current_project() {
 
     let on = cli(&url, &token, &["memory", "on"], None).await;
     assert!(on.status.success(), "{}", String::from_utf8_lossy(&on.stderr));
-    assert!(client.owner_config().await.unwrap().memory.global);
+    assert!(client.config().await.unwrap().memory.global);
     server.abort();
 }

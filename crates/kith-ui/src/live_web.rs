@@ -10,11 +10,11 @@ const STATUS_POLL_MS: u32 = 3000;
 use kith_client::{ClientError, CompactResult, Endpoint, FetchSse, SessionSnapshot, SessionSummary, Transport};
 use kith_protocol::auth::{DeviceTokenSummary, IssuedDeviceToken};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
+use kith_protocol::config::{Config, SaveWebSearchRequest, WebSearchSettings};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
 use kith_protocol::model::Project;
-use kith_protocol::owner::{OwnerConfig, SaveWebSearchRequest, WebSearchSettings};
 use kith_protocol::permission::{PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 
@@ -47,7 +47,7 @@ pub(super) enum UiCmd {
     },
     SetProjectUseGlobal {
         project: kith_protocol::ids::ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     },
     ListMemories {
         scope: kith_protocol::memory::MemoryScope,
@@ -108,7 +108,7 @@ pub(super) enum UiCmd {
         id: QuestionId,
     },
     SaveConfig {
-        config: Box<OwnerConfig>,
+        config: Box<Config>,
         dismiss: bool,
     },
     SaveRules(Option<RuleId>, Vec<kith_protocol::permission::RuleInput>),
@@ -187,10 +187,10 @@ pub(super) enum UiUpdate {
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
-    OwnerConfig(OwnerConfig),
+    Config(Config),
     WebSearchSettings(WebSearchSettings),
     WebSearchSaved { result: Result<WebSearchSettings, String>, cleared: bool },
-    ConfigSaved { result: Result<OwnerConfig, String>, dismiss: bool },
+    ConfigSaved { result: Result<Config, String>, dismiss: bool },
     ScopedMemories(Vec<kith_protocol::memory::MemoryRecord>),
     Version(Result<String, String>),
     Rules(Vec<PermissionRule>),
@@ -296,7 +296,7 @@ async fn publish_archived(client: &FetchSse, out: &LinkOut) {
 
 async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
-    out.send(UiUpdate::OwnerConfig(client.owner_config().await?));
+    out.send(UiUpdate::Config(client.config().await?));
     publish_rules(client, out).await?;
     publish_providers(client, out).await?;
     out.send(UiUpdate::Link(String::new()));
@@ -429,9 +429,9 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         }
         UiCmd::SetProjectSandbox { project, enabled } => {
             let setting = match enabled {
-                None => kith_protocol::owner::ProjectSandboxSetting::Inherit,
-                Some(true) => kith_protocol::owner::ProjectSandboxSetting::On,
-                Some(false) => kith_protocol::owner::ProjectSandboxSetting::Off,
+                None => kith_protocol::config::ProjectSandboxSetting::Inherit,
+                Some(true) => kith_protocol::config::ProjectSandboxSetting::On,
+                Some(false) => kith_protocol::config::ProjectSandboxSetting::Off,
             };
             match client.set_project_sandbox(&project, setting).await {
                 Ok(project) => out.send(UiUpdate::Project(project)),
@@ -848,8 +848,8 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         UiCmd::SaveProvider(request) => {
             match client.save_provider(&request).await {
                 Ok(settings) => {
-                    if let Ok(cfg) = client.owner_config().await {
-                        out.send(UiUpdate::OwnerConfig(cfg));
+                    if let Ok(cfg) = client.config().await {
+                        out.send(UiUpdate::Config(cfg));
                     }
                     out.send(UiUpdate::ProviderSaved(Ok(settings)));
                     // Sessions created before any key existed adopt the new default model; refresh
@@ -863,8 +863,8 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         UiCmd::DeleteProvider(id) => {
             match client.delete_provider(&id).await {
                 Ok(settings) => {
-                    if let Ok(cfg) = client.owner_config().await {
-                        out.send(UiUpdate::OwnerConfig(cfg));
+                    if let Ok(cfg) = client.config().await {
+                        out.send(UiUpdate::Config(cfg));
                     }
                     out.send(UiUpdate::ProviderDeleted(Ok(settings)));
                     let _ = publish_sessions(client, out).await;
@@ -881,7 +881,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             CmdEffect::Stay
         }
         UiCmd::SaveConfig { config, dismiss } => {
-            match client.save_owner_config(&config).await {
+            match client.save_config(&config).await {
                 Ok(saved) => {
                     out.send(UiUpdate::ConfigSaved { result: Ok(saved), dismiss });
                     let _ = publish_providers(client, out).await;
@@ -896,11 +896,8 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         }
         UiCmd::StartSession { epoch, project, permission_mode, model, text, images } => {
             out.epoch = epoch;
-            let mut opts = kith_client::CreateSessionOpts {
-                permission_mode: Some(permission_mode),
-                model,
-                ..Default::default()
-            };
+            let mut opts =
+                kith_client::CreateSessionOpts { permission_mode: Some(permission_mode), model, ..Default::default() };
             if let Some(project) = project {
                 opts.cwd = Some(project.root_path);
                 opts.expected_project_id = Some(project.id);

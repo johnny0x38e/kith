@@ -561,6 +561,7 @@ settings-web-fetch-clear = 清空
 settings-web-fetch-saved = 已保存，对新会话生效。
 settings-mcp-placeholder = 当前可通过全局 ~/.kith/mcp.json 或项目 .kith/mcp.json 配置 MCP 服务器，界面管理即将提供。
 settings-skills-placeholder = 没有找到全局技能。在 ~/.kith/skills 下添加技能后，可以在这里开关。
+settings-skills-count = 已启用 { $enabled } / { $total } 个技能
 settings-tab-projects = 项目
 settings-tab-archive = 归档
 settings-archive-search = 搜索已归档的会话

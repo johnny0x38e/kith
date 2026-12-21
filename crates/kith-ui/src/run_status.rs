@@ -4,8 +4,8 @@
 //! so it needs no wall clock (the browser build has no `Instant`).
 #![cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 
+use kith_protocol::config::ThinkingDisplay;
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart};
-use kith_protocol::owner::ThinkingDisplay;
 
 /// What a running session is doing now.
 #[derive(Debug, Clone, PartialEq, Eq)]

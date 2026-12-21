@@ -84,7 +84,7 @@ impl AppView {
         current: Option<&str>,
         include_classifier_follow: bool,
     ) -> Vec<ModelPickerGroup> {
-        let prefs = &self.owner_config.model;
+        let prefs = &self.config.model;
         let mut groups = Vec::new();
         if include_classifier_follow {
             groups.push(ModelPickerGroup {
@@ -408,7 +408,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("popup-menu").is_none());
-            assert_eq!(app.read(cx).owner_config.model.default.as_deref(), Some("deepseek/model-2"));
+            assert_eq!(app.read(cx).config.model.default.as_deref(), Some("deepseek/model-2"));
             let saved = std::iter::from_fn(|| commands.try_recv().ok())
                 .any(|cmd| matches!(cmd, UiCmd::SaveConfig { dismiss: false, .. }));
             assert!(saved);
@@ -456,7 +456,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("command").is_none());
-            assert_eq!(app.read(cx).owner_config.model.default.as_deref(), Some("deepseek/model-11"));
+            assert_eq!(app.read(cx).config.model.default.as_deref(), Some("deepseek/model-11"));
         });
     }
 

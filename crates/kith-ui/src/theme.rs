@@ -9,7 +9,7 @@ pub mod tokens;
 use gpui_kit::component::highlighter::HighlightThemeStyle;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
 use gpui_kit::{App, Hsla, SharedString, Window, rgba};
-use kith_protocol::owner::{AccentColor, EditorTheme};
+use kith_protocol::config::{AccentColor, EditorTheme};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -416,7 +416,7 @@ pub(super) fn apply_palette(
     Theme::change(mode, window, cx);
 }
 
-pub(super) fn apply_sizes(prefs: kith_protocol::owner::DisplayPrefs, cx: &mut App) {
+pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut App) {
     let scale = f32::from(prefs.ui_font_size) / tokens::UI_SIZE;
     Theme::update(cx, |theme| {
         theme.font_size = gpui_kit::px(tokens::BASE_REM * scale);
@@ -519,7 +519,7 @@ mod tests {
 
     #[gpui::test]
     fn display_scales_controls_and_code_independently(cx: &mut TestAppContext) {
-        use kith_protocol::owner::DisplayPrefs;
+        use kith_protocol::config::DisplayPrefs;
         cx.update(|cx| {
             gpui_kit::init(cx);
             init(cx);

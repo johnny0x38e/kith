@@ -18,9 +18,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
+use kith_protocol::config::PreviewLayout;
 use kith_protocol::event::TodoStatus;
 use kith_protocol::message::{ContentBlock, Role};
-use kith_protocol::owner::PreviewLayout;
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
 use std::rc::Rc;
@@ -843,7 +843,7 @@ impl AppView {
         let option = self.providers.providers.iter().find(|option| option.id == provider)?;
         let item = option.models.iter().find(|item| item.id == model)?;
         let desc = item.capabilities.reasoning.value()?;
-        let selected = self.owner_config.model.choice(provider, model, Some(desc));
+        let selected = self.config.model.choice(provider, model, Some(desc));
         let choices: Vec<(ThinkingMode, SharedString)> = match desc {
             Reasoning::Toggle { .. } => vec![(ThinkingMode::Off, t("model-off")), (ThinkingMode::On, t("model-on"))],
             Reasoning::Effort { levels, .. } => levels
@@ -1946,13 +1946,13 @@ fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingM
     let provider = provider.to_string();
     let model = model.to_string();
     let _ = view.update(cx, |view, cx| {
-        let entry = view.owner_config.model.thinking.entry(provider).or_default();
+        let entry = view.config.model.thinking.entry(provider).or_default();
         let changed = entry.get(&model).copied() != Some(mode);
         if changed {
             entry.insert(model, mode);
         }
         if save {
-            view.save_owner_config(false, cx);
+            view.save_config(false, cx);
         }
         if changed || save {
             cx.notify();
@@ -2280,10 +2280,10 @@ mod tests {
                 view.run_status = crate::run_status::RunStatus::from_status("running");
                 view.send_text("same".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::Steer))));
-                view.owner_config.busy_mode = BusyMode::FollowUp;
+                view.config.busy_mode = BusyMode::FollowUp;
                 view.send_text("same".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::FollowUp))));
-                view.owner_config.busy_mode = BusyMode::SendNow;
+                view.config.busy_mode = BusyMode::SendNow;
                 view.send_text("urgent".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::SendNow))));
                 view.composer.update(cx, |state, cx| state.set_value("draft", window, cx));
@@ -2616,7 +2616,7 @@ mod tests {
             window.click(("effort-stop", 2usize), cx);
             window.render_frame(cx);
             assert_eq!(
-                app.read(cx).owner_config.model.thinking.get("deepseek").and_then(|m| m.get("r1")).copied(),
+                app.read(cx).config.model.thinking.get("deepseek").and_then(|m| m.get("r1")).copied(),
                 Some(ThinkingMode::Effort(ReasoningEffort::High))
             );
             let saved = std::iter::from_fn(|| commands.try_recv().ok())

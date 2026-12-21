@@ -297,7 +297,7 @@ Desktop 直接一对多连接多台 `kithd`，数据留在各自服务。Web 维
     - 「服务器连接」（Server connection）改为「服务列表」（Services），仅桌面端。
     - 「远程设备」（Remote devices）改为「远程访问」（Remote access）。
     - 「工具和扩展」改为「工具与扩展」（Tools & extensions）。
-- **`busy_mode` 移到客户端本地**：从 `kithd` 的 `OwnerConfig` 移到客户端本地的 `ui_prefs`。`kithd` 从不读取 `owner_config.busy_mode`，每次发消息都由客户端在请求里带上 `busy_mode`；`kith` CLI 也不使用它。移走后，「通用」和整个「应用」组都只保存客户端本地偏好。
+- **`busy_mode` 移到客户端本地**：从 `kithd` 的 `Config` 移到客户端本地的 `ui_prefs`。`kithd` 从不读取 `config.busy_mode`，每次发消息都由客户端在请求里带上 `busy_mode`；`kith` CLI 也不使用它。移走后，「通用」和整个「应用」组都只保存客户端本地偏好。
 - **分组**：
     - **应用**（App）：客户端本地，切换服务不变。
         - 通用（General）

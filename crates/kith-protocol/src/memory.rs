@@ -1,4 +1,4 @@
-//! Memory vocabulary for the single-owner model.
+//! Memory vocabulary.
 //! Storage and retrieval belong to the memory plugin.
 
 use crate::ids::{ProjectId, SessionId};
@@ -22,7 +22,7 @@ pub enum MemorySource {
     Import,
 }
 
-/// Memory layers for the single-owner model.
+/// Memory layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryScope {
@@ -59,7 +59,7 @@ impl MemoryLayers {
     }
 }
 
-/// A single-owner memory and its source information.
+/// A memory and its source information.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryRecord {
     pub id: String,

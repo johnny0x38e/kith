@@ -1,4 +1,4 @@
--- Single-owner schema. Timestamps are Unix milliseconds.
+-- Timestamps are Unix milliseconds.
 
 -- A unique root_path groups sessions under one project. last_used_at tracks recency.
 -- NULL sandbox_override and use_global_memory inherit the corresponding global settings.
@@ -17,7 +17,7 @@ CREATE TABLE projects (
 -- A session can run without a project. cwd records its working directory.
 -- Child sessions name their subagent and are deleted with their parent. Archiving sets
 -- archived_at and keeps the conversation available for later use.
--- owner_config stores OwnerConfig as JSON. permission_mode controls tool approval.
+-- config stores Config as JSON. permission_mode controls tool approval.
 -- leaf_entry_id selects the active branch. last_event_seq tracks the separate event stream.
 CREATE TABLE sessions (
   id                TEXT PRIMARY KEY,
@@ -33,7 +33,7 @@ CREATE TABLE sessions (
   -- Effective memory layers at session start. Later switch changes apply to new sessions.
   memory_project    INTEGER NOT NULL DEFAULT 1 CHECK (memory_project IN (0, 1)),
   memory_global     INTEGER NOT NULL DEFAULT 1 CHECK (memory_global IN (0, 1)),
-  owner_config      TEXT NOT NULL DEFAULT '{}',
+  config            TEXT NOT NULL DEFAULT '{}',
   leaf_entry_id     TEXT,
   last_event_seq    INTEGER NOT NULL DEFAULT 0,
   status            TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','waiting_permission','interrupted','error')),
@@ -85,23 +85,23 @@ CREATE TABLE session_queue (
 CREATE INDEX session_queue_lookup ON session_queue(session_id, kind, id);
 
 -- Match action and resource against rules from global, project and session scopes, in that order.
--- position orders rules within one scope and owner. origin records how the rule was added.
+-- position orders rules within one scope and scope_id. origin records how the rule was added.
 -- effect grants access, requests approval or denies access.
--- owner_id is NULL for global rules and identifies a project or session otherwise.
+-- scope_id is NULL for global rules and identifies a project or session otherwise.
 CREATE TABLE permission_rules (
   id         TEXT PRIMARY KEY,
   scope      TEXT NOT NULL CHECK (scope IN ('global','project','session')),
-  owner_id   TEXT,
+  scope_id   TEXT,
   effect     TEXT NOT NULL CHECK (effect IN ('allow','ask','deny')),
   action     TEXT NOT NULL,
   resource   TEXT NOT NULL,
   position   INTEGER NOT NULL DEFAULT 0,
   origin     TEXT NOT NULL DEFAULT 'user',
   created_at INTEGER NOT NULL,
-  CHECK ((scope = 'global' AND owner_id IS NULL) OR (scope IN ('project','session') AND owner_id IS NOT NULL))
+  CHECK ((scope = 'global' AND scope_id IS NULL) OR (scope IN ('project','session') AND scope_id IS NOT NULL))
 );
 -- Load the rule sets applicable to the current project and session.
-CREATE INDEX rules_owner ON permission_rules(scope, owner_id);
+CREATE INDEX rules_scope ON permission_rules(scope, scope_id);
 
 -- Audit every tool request, including denials. seq orders records, id identifies the
 -- audit row and tool_call_id links it to the model request. Session and project IDs

@@ -2,8 +2,8 @@
 
 use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_protocol::permission::{PermissionMode, PermissionReply, Risk};
+use kith_store::audit_repo::AuditRepository;
 use kith_store::layout::DataLayout;
-use kith_store::owner_audit_repo::OwnerAuditRepository;
 use kithd::open_and_reconcile_store;
 use kithd::session::{CreateSessionParams, SessionManager, SessionManagerConfig};
 use serde_json::json;
@@ -65,7 +65,7 @@ async fn reads_outside_the_git_root_require_approval_but_project_files_do_not() 
         .expect("project read did not finish without approval");
     assert!(manager.snapshot(&session.id).await.unwrap().pending_permissions.is_empty());
     let sid = session.id.clone();
-    let calls = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
+    let calls = store.call(move |s| AuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
     assert_eq!(
         calls.iter().find(|call| call.tool == "read").unwrap().decided_by,
         kith_protocol::event::ResolvedBy::Mode

@@ -10,7 +10,7 @@ pub(crate) struct RuleRow {
 pub(crate) struct RuleEditor {
     id: Option<RuleId>,
     scope: RuleScope,
-    owner: Option<String>,
+    scope_id: Option<String>,
     effect: Effect,
     rows: Vec<RuleRow>,
     pub(crate) saving: bool,
@@ -49,7 +49,7 @@ impl AppView {
         page.rule_editor = Some(RuleEditor {
             id: rule.map(|r| r.id.clone()),
             scope: rule.map_or(RuleScope::Global, |r| r.scope),
-            owner: rule.and_then(|r| r.owner_id.clone()),
+            scope_id: rule.and_then(|r| r.scope_id.clone()),
             effect: rule.map_or(Effect::Deny, |r| r.effect),
             rows: vec![row],
             saving: false,
@@ -92,7 +92,7 @@ impl AppView {
         if editor.saving {
             return;
         }
-        let mut invalid = editor.rows.is_empty() || (editor.scope != RuleScope::Global && editor.owner.is_none());
+        let mut invalid = editor.rows.is_empty() || (editor.scope != RuleScope::Global && editor.scope_id.is_none());
         let mut inputs = Vec::with_capacity(editor.rows.len());
         for row in &editor.rows {
             let action = row.action.read(cx).value().trim().to_owned();
@@ -103,7 +103,7 @@ impl AppView {
             }
             inputs.push(RuleInput {
                 scope: editor.scope,
-                owner_id: editor.owner.clone(),
+                scope_id: editor.scope_id.clone(),
                 effect: editor.effect,
                 action,
                 resource,
@@ -113,14 +113,14 @@ impl AppView {
             inputs[index + 1..].iter().any(|other| {
                 other.effect == input.effect
                     && other.scope == input.scope
-                    && other.owner_id == input.owner_id
+                    && other.scope_id == input.scope_id
                     && other.action == input.action
                     && other.resource == input.resource
             }) || self.rules.iter().any(|rule| {
                 Some(&rule.id) != editor.id.as_ref()
                     && rule.effect == input.effect
                     && rule.scope == input.scope
-                    && rule.owner_id == input.owner_id
+                    && rule.scope_id == input.scope_id
                     && rule.action == input.action
                     && rule.resource == input.resource
             })
@@ -260,8 +260,8 @@ impl AppView {
             let id = rule.id.clone();
             let edit_id = id.clone();
             let title = format!("{} · {} · {}", t(effect_key(rule.effect)), t(scope_key(rule.scope)), rule.action);
-            let detail = match &rule.owner_id {
-                Some(owner) => format!("{} · {}", owner, rule.resource),
+            let detail = match &rule.scope_id {
+                Some(scope_id) => format!("{} · {}", scope_id, rule.resource),
                 None => rule.resource.clone(),
             };
             let controls = h_flex()
@@ -350,13 +350,13 @@ mod tests {
             assert_eq!(inputs.len(), 1);
             let input = &inputs[0];
             assert_eq!(input.scope, RuleScope::Global);
-            assert_eq!(input.owner_id, None);
+            assert_eq!(input.scope_id, None);
             assert_eq!(input.effect, Effect::Deny);
             let rule = PermissionRule {
                 id: RuleId::new("saved"),
                 scope: input.scope,
                 effect: input.effect,
-                owner_id: None,
+                scope_id: None,
                 action: input.action.clone(),
                 resource: input.resource.clone(),
                 created_at: 1,
@@ -427,7 +427,7 @@ mod tests {
             assert!(id.is_none());
             assert_eq!(inputs.len(), 2);
             assert!(inputs.iter().all(|input| input.scope == RuleScope::Global
-                && input.owner_id.is_none()
+                && input.scope_id.is_none()
                 && input.effect == Effect::Deny));
             assert_eq!(
                 inputs.iter().map(|input| (input.action.as_str(), input.resource.as_str())).collect::<Vec<_>>(),

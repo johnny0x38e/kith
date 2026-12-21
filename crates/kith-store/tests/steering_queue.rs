@@ -16,8 +16,8 @@ use kith_protocol::command::QueuedKind;
 use kith_protocol::event::StopReason;
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 use kith_store::{Store, StoreHandle};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -33,8 +33,8 @@ fn seed_store(store: &Store) -> SessionId {
     let project = ProjectId::new("p1");
     ProjectRepository::new(&store.conn).create(&project, "/tmp", "work", T).unwrap();
     let sid = SessionId::new("s1");
-    OwnerSessionRepository::new(&store.conn)
-        .create(NewOwnerSession {
+    SessionRepository::new(&store.conn)
+        .create(NewSessionRecord {
             id: &sid,
             project_id: Some(&project),
             parent_session_id: None,
@@ -42,7 +42,7 @@ fn seed_store(store: &Store) -> SessionId {
             cwd: Some("/tmp"),
             model: Some("mock-1"),
             permission_mode: PermissionMode::Ask,
-            owner_config: Default::default(),
+            config: Default::default(),
             created_at: T,
         })
         .unwrap();

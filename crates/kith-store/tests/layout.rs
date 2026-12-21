@@ -4,7 +4,7 @@ use kith_protocol::ids::{ProjectId, SessionId};
 use kith_store::layout::DataLayout;
 
 #[test]
-fn single_owner_paths_use_project_ids_and_reject_unsafe_segments() {
+fn paths_use_project_ids_and_reject_unsafe_segments() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let layout = DataLayout::new(home);
@@ -25,7 +25,7 @@ fn single_owner_paths_use_project_ids_and_reject_unsafe_segments() {
 }
 
 #[test]
-fn single_owner_directories_are_created_and_private() {
+fn directories_are_created_and_private() {
     let temp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(temp.path());
     layout.ensure_global_memory_dir().unwrap();

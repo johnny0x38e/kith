@@ -1,5 +1,5 @@
 use gpui_kit::{Image, ImageFormat, IntoElement, Styled, Window, img, px};
-use kith_protocol::owner::AppIcon;
+use kith_protocol::config::AppIcon;
 use std::sync::{Arc, LazyLock};
 
 fn svg(icon: AppIcon) -> &'static [u8] {

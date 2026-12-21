@@ -24,6 +24,7 @@ use kith_plugin_api::memory::MemoryContext;
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
+use kith_protocol::config::Config;
 use kith_protocol::context::{
     ContextPlugin, ContextSegment, ContextTokens, ContextTool, SessionContext, approx_tokens,
 };
@@ -33,13 +34,12 @@ use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId, ToolCallId,
 };
 use kith_protocol::message::{ImageAttachment, Message};
-use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_protocol::usage::{UsageReport, UsageSummary};
 use kith_store::layout::DataLayout;
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSession as SessionMeta, OwnerSessionRepository};
 use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRecord, SessionRepository};
 use kith_store::{BuiltinMemoryPlugin, EventSequencer, SessionStatus, StoreError, StoreHandle, StoreToolAudit};
 use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
 use serde::{Deserialize, Serialize};
@@ -545,8 +545,8 @@ struct LiveSession {
 impl LiveSession {
     async fn refresh_sandbox(&self) {
         let prefs = match self.kith_home.as_deref() {
-            Some(home) => crate::load_owner_config(home).map(|config| config.sandbox).unwrap_or_default(),
-            None => kith_protocol::owner::SandboxPrefs::default(),
+            Some(home) => crate::load_config(home).map(|config| config.sandbox).unwrap_or_default(),
+            None => kith_protocol::config::SandboxPrefs::default(),
         };
         let project_id = self.project_id.clone();
         let Ok(project_override) = self
@@ -634,8 +634,8 @@ impl LiveSession {
             agent.config.pricing = kith_core::TokenPricing::for_model(model);
         }
         let prefs = match self.kith_home.as_deref() {
-            Some(home) => crate::load_owner_config(home).map(|config| config.model),
-            None => Ok(state.owner_config.model.clone()),
+            Some(home) => crate::load_config(home).map(|config| config.model),
+            None => Ok(state.config.model.clone()),
         };
         if announce {
             // A session can switch to Auto mid-turn. Keep the same reviewer until the turn ends.
@@ -647,7 +647,7 @@ impl LiveSession {
                 }
             };
         }
-        let prefs = prefs.as_ref().unwrap_or(&state.owner_config.model);
+        let prefs = prefs.as_ref().unwrap_or(&state.config.model);
         let provider = agent.provider.id();
         let model = &agent.config.model;
         let mut resolved = kith_core::provider::catalog::lookup(provider, model);
@@ -941,7 +941,7 @@ impl SessionManager {
                     .inner
                     .store
                     .call(move |store| {
-                        OwnerSessionRepository::new(&store.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))
+                        SessionRepository::new(&store.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))
                     })
                     .await?;
                 meta.project_id
@@ -963,18 +963,18 @@ impl SessionManager {
             .map_err(Into::into)
     }
 
-    pub async fn owner_config(&self) -> Result<OwnerConfig, SessionError> {
+    pub async fn config(&self) -> Result<Config, SessionError> {
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
         tokio::task::spawn_blocking(move || match home {
-            Some(home) => crate::load_owner_config(&home).map_err(|err| SessionError::Invalid(err.to_string())),
-            None => Ok(OwnerConfig::default()),
+            Some(home) => crate::load_config(&home).map_err(|err| SessionError::Invalid(err.to_string())),
+            None => Ok(Config::default()),
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))?
     }
 
     /// Persist owner settings. Existing sessions reload model preferences at turn start.
-    pub async fn save_owner_config(&self, config: OwnerConfig) -> Result<OwnerConfig, SessionError> {
+    pub async fn save_config(&self, config: Config) -> Result<Config, SessionError> {
         let home = self
             .inner
             .config
@@ -983,7 +983,7 @@ impl SessionManager {
             .map(|layout| layout.home().to_path_buf())
             .ok_or_else(|| SessionError::Invalid("owner settings unavailable".into()))?;
         let saved = config.clone();
-        tokio::task::spawn_blocking(move || crate::write_owner_config(&home, &config))
+        tokio::task::spawn_blocking(move || crate::write_config(&home, &config))
             .await
             .map_err(|err| SessionError::Invalid(err.to_string()))?
             .map_err(|err| SessionError::Invalid(err.to_string()))?;
@@ -1062,7 +1062,7 @@ impl SessionManager {
     }
 
     /// Create and persist a session, then register its live runtime state.
-    pub async fn create_session(&self, params: CreateSessionParams) -> Result<SessionMeta, SessionError> {
+    pub async fn create_session(&self, params: CreateSessionParams) -> Result<SessionRecord, SessionError> {
         let session_id = Self::next_session_id()?;
         let assigned = params.cwd.is_some();
         let layout = self.inner.config.data_layout.clone();
@@ -1084,8 +1084,8 @@ impl SessionManager {
                 cwd.clone()
             };
             let config = match home {
-                Some(home) => crate::load_owner_config(&home).map_err(|err| SessionError::Invalid(err.to_string()))?,
-                None => OwnerConfig::default(),
+                Some(home) => crate::load_config(&home).map_err(|err| SessionError::Invalid(err.to_string()))?,
+                None => Config::default(),
             };
             Ok::<_, SessionError>((root, cwd, config))
         })
@@ -1125,8 +1125,8 @@ impl SessionManager {
                         "project root now belongs to a different project: {expected}"
                     )));
                 }
-                let repo = OwnerSessionRepository::new(&tx);
-                repo.create(NewOwnerSession {
+                let repo = SessionRepository::new(&tx);
+                repo.create(NewSessionRecord {
                     id: &sid_create,
                     project_id: project.as_ref().map(|p| &p.id),
                     parent_session_id: None,
@@ -1134,7 +1134,7 @@ impl SessionManager {
                     cwd: Some(&cwd_str),
                     model: Some(&canonical_model),
                     permission_mode,
-                    owner_config: session_config,
+                    config: session_config,
                     created_at: now,
                 })?;
                 let meta = repo.get(&sid_create)?.ok_or(StoreError::NotFound("session"))?;
@@ -1224,7 +1224,7 @@ impl SessionManager {
         &self,
         project_id: Option<ProjectId>,
         limit: usize,
-    ) -> Result<Vec<SessionMeta>, SessionError> {
+    ) -> Result<Vec<SessionRecord>, SessionError> {
         self.list_sessions_with_archived(project_id, false, limit).await
     }
 
@@ -1233,12 +1233,12 @@ impl SessionManager {
         project_id: Option<ProjectId>,
         include_archived: bool,
         limit: usize,
-    ) -> Result<Vec<SessionMeta>, SessionError> {
+    ) -> Result<Vec<SessionRecord>, SessionError> {
         let mut metas = self
             .inner
             .store
             .call(move |s| {
-                OwnerSessionRepository::new(&s.conn).list_with_archived(project_id.as_ref(), include_archived, limit)
+                SessionRepository::new(&s.conn).list_with_archived(project_id.as_ref(), include_archived, limit)
             })
             .await?;
         for meta in &mut metas {
@@ -1269,7 +1269,7 @@ impl SessionManager {
                     kith_protocol::event::resolved_prompts(events.iter().map(|envelope| &envelope.event));
                 let classifier_decisions =
                     kith_protocol::event::classifier_decisions(events.iter().map(|envelope| &envelope.event));
-                let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let (messages, entries) = match &meta.leaf_entry_id {
                     Some(leaf) => {
                         let raw = s.load_branch_entries(&sid, leaf)?;
@@ -1298,12 +1298,7 @@ impl SessionManager {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
-                (
-                    st,
-                    live.approvals.list_pending(),
-                    live.questions.list_pending(),
-                    Some(current_mode(live)),
-                )
+                (st, live.approvals.list_pending(), live.questions.list_pending(), Some(current_mode(live)))
             } else {
                 (meta.status, Vec::new(), Vec::new(), None)
             }
@@ -1338,9 +1333,7 @@ impl SessionManager {
         let has_title = self
             .inner
             .store
-            .call(move |store| {
-                Ok(OwnerSessionRepository::new(&store.conn).get(&sid)?.and_then(|meta| meta.title).is_some())
-            })
+            .call(move |store| Ok(SessionRepository::new(&store.conn).get(&sid)?.and_then(|meta| meta.title).is_some()))
             .await
             .unwrap_or(true);
         if has_title {
@@ -1366,7 +1359,7 @@ impl SessionManager {
             let update_title = title.clone();
             if let Ok(true) = store
                 .call(move |store| {
-                    OwnerSessionRepository::new(&store.conn).rename_if_untitled(&update_session, &update_title, now)
+                    SessionRepository::new(&store.conn).rename_if_untitled(&update_session, &update_title, now)
                 })
                 .await
             {
@@ -1382,7 +1375,7 @@ impl SessionManager {
             .inner
             .store
             .call(move |s| {
-                let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 let Some(id) = meta.project_id else { return Ok((None, None)) };
                 let root = ProjectRepository::new(&s.conn).get(&id)?.map(|p| PathBuf::from(p.root_path));
                 Ok((Some(id), root))
@@ -1517,7 +1510,7 @@ impl SessionManager {
             .inner
             .store
             .call(move |s| {
-                OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 s.list_queued(&sid)
             })
             .await?)
@@ -1599,7 +1592,7 @@ impl SessionManager {
         let spec = format!("{provider}/{model}");
         let (adapter, _, _) =
             self.providers().resolve(Some(&spec)).map_err(|e| SessionError::Invalid(e.to_string()))?;
-        let prefs = self.owner_config().await?.model;
+        let prefs = self.config().await?.model;
         if !prefs.enabled(&provider, &model, provider != "commandcode") {
             return Err(SessionError::Invalid("model disabled".into()));
         }
@@ -1624,8 +1617,7 @@ impl SessionManager {
         let sid = session_id.clone();
         let title = title.to_string();
         let now = now_ms();
-        let changed =
-            self.inner.store.call(move |s| OwnerSessionRepository::new(&s.conn).rename(&sid, &title, now)).await?;
+        let changed = self.inner.store.call(move |s| SessionRepository::new(&s.conn).rename(&sid, &title, now)).await?;
         if !changed {
             return Err(SessionError::NotFound("session"));
         }
@@ -1640,7 +1632,7 @@ impl SessionManager {
         let changed = self
             .inner
             .store
-            .call(move |s| OwnerSessionRepository::new(&s.conn).set_archived(&sid, archived_at, now))
+            .call(move |s| SessionRepository::new(&s.conn).set_archived(&sid, archived_at, now))
             .await?;
         if !changed {
             return Err(SessionError::NotFound("session"));
@@ -1661,7 +1653,7 @@ impl SessionManager {
             }
         }
         let sid = session_id.clone();
-        let deleted = self.inner.store.call(move |s| OwnerSessionRepository::new(&s.conn).delete(&sid)).await?;
+        let deleted = self.inner.store.call(move |s| SessionRepository::new(&s.conn).delete(&sid)).await?;
         if !deleted {
             return Err(SessionError::NotFound("session"));
         }
@@ -1727,10 +1719,10 @@ impl SessionManager {
                 .inner
                 .store
                 .call(move |store| {
-                    OwnerSessionRepository::new(&store.conn).get(&session)?.ok_or(StoreError::NotFound("session"))
+                    SessionRepository::new(&store.conn).get(&session)?.ok_or(StoreError::NotFound("session"))
                 })
                 .await?;
-            let (scope, owner_id) = match rule_scope {
+            let (scope, scope_id) = match rule_scope {
                 RuleScope::Global => (RuleScope::Global, None),
                 RuleScope::Project => (
                     RuleScope::Project,
@@ -1752,7 +1744,7 @@ impl SessionManager {
                     PermissionRuleRepository::new(&store.conn).insert(NewPermissionRule {
                         id: &id,
                         scope,
-                        owner_id: owner_id.as_deref(),
+                        scope_id: scope_id.as_deref(),
                         effect: Effect::Allow,
                         action: &action,
                         resource: &resource,
@@ -1777,7 +1769,7 @@ impl SessionManager {
         let sid = session_id.clone();
         self.inner
             .store
-            .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
+            .call(move |s| SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
             .await?;
 
         let live = {
@@ -1838,7 +1830,7 @@ impl SessionManager {
         self.inner
             .store
             .call(move |s| {
-                OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                 kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).list_active(&sid)
             })
             .await
@@ -1896,8 +1888,7 @@ impl SessionManager {
             self.inner
                 .store
                 .call(move |s| {
-                    let meta =
-                        OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
+                    let meta = SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
                     Ok(meta.cwd.map(PathBuf::from))
                 })
                 .await?
@@ -1951,7 +1942,7 @@ impl SessionManager {
         session_id: &SessionId,
         from_entry: Option<EntryId>,
         before: bool,
-    ) -> Result<SessionMeta, SessionError> {
+    ) -> Result<SessionRecord, SessionError> {
         let source_id = session_id.clone();
         let new_id = Self::next_session_id()?;
         let now = now_ms();
@@ -1997,7 +1988,7 @@ impl SessionManager {
     pub async fn set_project_sandbox(
         &self,
         project_id: &ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<kith_protocol::model::Project, SessionError> {
         let pid = project_id.clone();
         let value = setting.override_value();
@@ -2141,7 +2132,7 @@ impl SessionManager {
             .inner
             .store
             .call(move |s| {
-                OwnerSessionRepository::new(&s.conn)
+                SessionRepository::new(&s.conn)
                     .get(&sid)?
                     .map(|m| m.parent_session_id)
                     .ok_or(StoreError::NotFound("session"))
@@ -2160,7 +2151,7 @@ impl SessionManager {
                 self.inner
                     .store
                     .call(move |s| {
-                        OwnerSessionRepository::new(&s.conn)
+                        SessionRepository::new(&s.conn)
                             .get(&parent_id)?
                             .map(|m| m.permission_mode)
                             .ok_or(StoreError::NotFound("session"))
@@ -2244,7 +2235,7 @@ impl SessionManager {
         let mut meta = self
             .inner
             .store
-            .call(move |s| OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
+            .call(move |s| SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
             .await?;
         self.rewrite_unconfigured_model(session_id, &mut meta.model).await?;
 
@@ -2269,7 +2260,7 @@ impl SessionManager {
                 Ok((msgs, max_turn))
             })
             .await?;
-        let config = meta.owner_config.clone();
+        let config = meta.config.clone();
 
         let (provider, bare_model, _) =
             self.providers().resolve(meta.model.as_deref()).map_err(|e| SessionError::Invalid(e.to_string()))?;
@@ -2311,7 +2302,7 @@ impl SessionManager {
 
     fn resolve_compaction_model(
         &self,
-        config: &OwnerConfig,
+        config: &Config,
         fallback_provider: Arc<dyn Provider>,
         fallback_model: &str,
     ) -> (Arc<dyn Provider>, String) {
@@ -2354,7 +2345,7 @@ impl SessionManager {
         keys.get("TAVILY_API_KEY").cloned().and_then(non_empty)
     }
 
-    pub fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, SessionError> {
+    pub fn web_search_settings(&self) -> Result<kith_protocol::config::WebSearchSettings, SessionError> {
         let key_from_env = std::env::var("TAVILY_API_KEY").ok().is_some_and(|v| !v.trim().is_empty());
         let has_stored_key = match self.home() {
             Some(home) => crate::provider_config::load_api_keys(&home)
@@ -2363,13 +2354,13 @@ impl SessionManager {
                 .is_some_and(|v| !v.trim().is_empty()),
             None => false,
         };
-        Ok(kith_protocol::owner::WebSearchSettings { has_stored_key, key_from_env })
+        Ok(kith_protocol::config::WebSearchSettings { has_stored_key, key_from_env })
     }
 
     pub fn save_web_search_settings(
         &self,
-        req: &kith_protocol::owner::SaveWebSearchRequest,
-    ) -> Result<kith_protocol::owner::WebSearchSettings, SessionError> {
+        req: &kith_protocol::config::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::config::WebSearchSettings, SessionError> {
         let home = self.home().ok_or_else(|| SessionError::Invalid("data directory is not configured".into()))?;
         if req.clear_api_key {
             crate::provider_config::set_api_key(&home, "TAVILY_API_KEY", None)
@@ -2389,8 +2380,8 @@ impl SessionManager {
 
     fn build_live_session(
         &self,
-        config: &OwnerConfig,
-        meta: &SessionMeta,
+        config: &Config,
+        meta: &SessionRecord,
         provider: Arc<dyn Provider>,
         bare_model: String,
         inputs: LiveSessionInputs,
@@ -2432,7 +2423,7 @@ impl SessionManager {
         if agent_cfg.system_prompt.is_empty() || agent_cfg.system_prompt == default_prompt {
             agent_cfg.system_prompt = i18n.system_prompt(&config.persona.system_prompt);
         } else {
-            let directive = i18n.t(PROMPT_LOCALE, "prompt-language");
+            let directive = i18n.prompt_language_directive();
             agent_cfg.system_prompt = format!("{}\n\n{directive}", agent_cfg.system_prompt);
             if !config.persona.system_prompt.is_empty() {
                 agent_cfg.system_prompt = format!("{}\n\n{}", agent_cfg.system_prompt, config.persona.system_prompt);
@@ -2522,7 +2513,7 @@ impl SessionManager {
         state.project_id = meta.project_id.clone();
         state.project_root = meta.project_id.as_ref().map(|_| project_root.clone());
         state.kith_home = self.home();
-        state.owner_config = config.clone();
+        state.config = config.clone();
         state.messages = messages;
         let restored_todos = kith_core::session::restore_todo_list(&state.messages);
         if !restored_todos.is_empty() {
@@ -2609,7 +2600,7 @@ fn summarize_entry(entry: &Entry) -> EntrySummary {
     EntrySummary { id: entry.id.clone(), kind, preview, text }
 }
 
-fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::owner::RunLimits) {
+fn apply_run_limits(cfg: &mut AgentConfig, limits: &kith_protocol::config::RunLimits) {
     if let Some(v) = limits.max_steps {
         cfg.max_steps = v;
     }

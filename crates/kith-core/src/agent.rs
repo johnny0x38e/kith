@@ -1909,14 +1909,14 @@ impl Agent {
 
     async fn refresh_rules(&self, session: &mut SessionState) -> Result<(), AuthDenied> {
         if let Some(store) = &self.store {
-            let owner = session.parent.as_ref().unwrap_or(&session.id);
-            if let Some(rules) =
-                store.permission_rules(session.project_id.as_ref(), owner, &session.id).await.map_err(|message| {
-                    AuthDenied {
-                        message: format!("cannot load permission rules: {message}"),
-                        by: ResolvedBy::Rule,
-                        stop_turn: false,
-                    }
+            let scope_id = session.parent.as_ref().unwrap_or(&session.id);
+            if let Some(rules) = store
+                .permission_rules(session.project_id.as_ref(), scope_id, &session.id)
+                .await
+                .map_err(|message| AuthDenied {
+                    message: format!("cannot load permission rules: {message}"),
+                    by: ResolvedBy::Rule,
+                    stop_turn: false,
                 })?
             {
                 session.permissions.replace_rules(rules);
@@ -2148,7 +2148,7 @@ impl Agent {
         cs.extensions = Arc::clone(&parent.extensions);
         cs.skills_block = parent.skills_block.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
-        cs.owner_config = parent.owner_config.clone();
+        cs.config = parent.config.clone();
         cs.active_checkpoint = parent.active_checkpoint.clone();
 
         let subagent_item_id = ItemId::new(parent.fresh_id("item"));
@@ -2316,8 +2316,8 @@ fn render_environment_block_at(
 ) -> String {
     let sandbox_desc = if sandbox.enabled {
         let network = match sandbox.network {
-            kith_protocol::owner::SandboxNetwork::Restricted => "restricted",
-            kith_protocol::owner::SandboxNetwork::Enabled => "enabled",
+            kith_protocol::config::SandboxNetwork::Restricted => "restricted",
+            kith_protocol::config::SandboxNetwork::Enabled => "enabled",
         };
         format!("enabled (network: {network})")
     } else {
@@ -3204,7 +3204,7 @@ mod tests {
 
         let mut sandbox = kith_tools::SandboxRuntime::off();
         sandbox.enabled = true;
-        sandbox.network = kith_protocol::owner::SandboxNetwork::Restricted;
+        sandbox.network = kith_protocol::config::SandboxNetwork::Restricted;
         let block =
             render_environment_block_at(Path::new("/repo/sub"), Some(Path::new("/repo")), true, &sandbox, "2026-12-18");
         assert!(block.starts_with("# Environment\n"));
@@ -3213,7 +3213,7 @@ mod tests {
         assert!(block.contains("- Project root: /repo"));
         assert!(block.contains("- Shell sandbox: enabled (network: restricted)"));
 
-        sandbox.network = kith_protocol::owner::SandboxNetwork::Enabled;
+        sandbox.network = kith_protocol::config::SandboxNetwork::Enabled;
         let online = render_environment_block_at(Path::new("/repo"), None, true, &sandbox, "2026-12-18");
         assert!(online.contains("- Shell sandbox: enabled (network: enabled)"));
 

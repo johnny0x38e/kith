@@ -73,7 +73,7 @@ async fn run(
 }
 
 fn unavailable_sandbox() -> SandboxRuntime {
-    SandboxRuntime::from_prefs(kith_protocol::owner::SandboxPrefs::default(), None, None, None)
+    SandboxRuntime::from_prefs(kith_protocol::config::SandboxPrefs::default(), None, None, None)
 }
 
 #[tokio::test]
@@ -113,7 +113,7 @@ async fn auto_allows_shell_without_classifier_when_sandbox_enforces() {
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let sandbox = SandboxRuntime {
         enabled: true,
-        network: kith_protocol::owner::SandboxNetwork::Restricted,
+        network: kith_protocol::config::SandboxNetwork::Restricted,
         helper: Some(helper),
         kith_home: None,
     };

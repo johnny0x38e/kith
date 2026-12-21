@@ -345,6 +345,6 @@ async fn max_tokens_with_tools_does_not_execute_them() {
 #[test]
 fn default_config_and_profile_limits() {
     assert_eq!(AgentConfig::default().max_steps, 200);
-    let c: kith_protocol::owner::OwnerConfig = serde_json::from_str("{}").unwrap();
-    assert_eq!(c.limits, kith_protocol::owner::RunLimits::default());
+    let c: kith_protocol::config::Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(c.limits, kith_protocol::config::RunLimits::default());
 }

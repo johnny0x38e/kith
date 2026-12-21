@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use kith_protocol::owner::OwnerConfig;
+use kith_protocol::config::Config;
 use kith_protocol::permission::PermissionMode;
 
 #[test]
-fn owner_configuration_round_trips_through_toml() {
+fn configuration_round_trips_through_toml() {
     let text = r#"
 [persona]
 system_prompt = "Keep answers concise."
@@ -16,16 +16,16 @@ max_steps = 42
 [permissions]
 mode = "auto"
 "#;
-    let config: OwnerConfig = toml::from_str(text).unwrap();
+    let config: Config = toml::from_str(text).unwrap();
     assert_eq!(config.model.compaction_model.as_deref(), Some("provider/summary"));
     assert_eq!(config.limits.max_steps, Some(42));
     assert!(config.memory.global);
     assert_eq!(config.permissions.mode, PermissionMode::Auto);
     let rendered = toml::to_string_pretty(&config).unwrap();
-    assert_eq!(toml::from_str::<OwnerConfig>(&rendered).unwrap(), config);
+    assert_eq!(toml::from_str::<Config>(&rendered).unwrap(), config);
     assert!(!rendered.contains("use_user_memory"));
     // Interface preferences left in an older file are ignored (K-229).
-    let pinned: OwnerConfig = toml::from_str("color_mode = \"light\"\n[memory]\nglobal = false\n").unwrap();
+    let pinned: Config = toml::from_str("color_mode = \"light\"\n[memory]\nglobal = false\n").unwrap();
     assert!(!pinned.memory.global);
     let saved = toml::to_string(&pinned).unwrap();
     assert!(!saved.contains("color_mode"));

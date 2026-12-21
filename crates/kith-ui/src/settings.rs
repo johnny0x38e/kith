@@ -18,7 +18,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
-use kith_protocol::owner::{
+use kith_protocol::config::{
     AccentColor, AppIcon, ConversationWidth, DiffChangeStyle, DiffLayout, DisplayPrefs, EditorTheme, PreviewLayout,
     SandboxNetwork,
 };
@@ -169,9 +169,7 @@ impl AppView {
     /// Reload plugin overrides and project memories for the project picked in the Projects tab.
     fn refresh_project_settings(&mut self) {
         let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) else { return };
-        let _ = self
-            .cmd_tx
-            .unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()) });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()) });
         let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
             scope: kith_protocol::memory::MemoryScope::Project,
             project: Some(project.clone()),
@@ -183,7 +181,7 @@ impl AppView {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
         let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("tvly-…"));
         let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-archive-search")));
-        let initial_domains = self.owner_config.web_fetch.allowed_domains.join("\n");
+        let initial_domains = self.config.web_fetch.allowed_domains.join("\n");
         let web_fetch_domains = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).auto_grow(2, 5).placeholder("docs.rs, *.rust-lang.org");
             if !initial_domains.is_empty() {
@@ -230,7 +228,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        let req = kith_protocol::owner::SaveWebSearchRequest { api_key: Some(key), clear_api_key: false };
+        let req = kith_protocol::config::SaveWebSearchRequest { api_key: Some(key), clear_api_key: false };
         if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
             && let Some(page) = &mut self.settings
         {
@@ -240,7 +238,7 @@ impl AppView {
     }
 
     fn clear_web_search_key(&mut self, cx: &mut Context<Self>) {
-        let req = kith_protocol::owner::SaveWebSearchRequest { api_key: None, clear_api_key: true };
+        let req = kith_protocol::config::SaveWebSearchRequest { api_key: None, clear_api_key: true };
         if self.cmd_tx.unbounded_send(UiCmd::SaveWebSearch(req)).is_err()
             && let Some(page) = &mut self.settings
         {
@@ -254,11 +252,11 @@ impl AppView {
         let domains = parse_allowed_domains(input.read(cx).value().as_ref());
         let formatted = domains.join("\n");
         input.update(cx, |state, cx| state.set_value(&formatted, window, cx));
-        self.owner_config.web_fetch.allowed_domains = domains;
+        self.config.web_fetch.allowed_domains = domains;
         if let Some(page) = &mut self.settings {
             page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
         }
-        self.save_owner_config(false, cx);
+        self.save_config(false, cx);
         cx.notify();
     }
 
@@ -267,8 +265,8 @@ impl AppView {
             page.web_fetch_domains.update(cx, |state, cx| state.set_value("", window, cx));
             page.web_fetch_status = Some(t("settings-web-fetch-saved").to_string());
         }
-        self.owner_config.web_fetch.allowed_domains.clear();
-        self.save_owner_config(false, cx);
+        self.config.web_fetch.allowed_domains.clear();
+        self.save_config(false, cx);
         cx.notify();
     }
 
@@ -300,8 +298,8 @@ impl AppView {
     }
 
     fn set_global_memory(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.owner_config.memory.global = enabled;
-        self.save_owner_config(false, cx);
+        self.config.memory.global = enabled;
+        self.save_config(false, cx);
         let _ = self
             .cmd_tx
             .unbounded_send(UiCmd::ListMemories { scope: kith_protocol::memory::MemoryScope::Global, project: None });
@@ -711,10 +709,10 @@ impl AppView {
                 .map(|(mode, key)| {
                     choice(
                         t(key),
-                        self.owner_config.busy_mode == mode,
+                        self.config.busy_mode == mode,
                         cx.listener(move |this, _, _, cx| {
-                            this.owner_config.busy_mode = mode;
-                            this.save_owner_config(false, cx);
+                            this.config.busy_mode = mode;
+                            this.save_config(false, cx);
                             cx.notify();
                         }),
                     )
@@ -753,34 +751,34 @@ impl AppView {
         ];
         let thinking = self.ui_prefs.thinking_display;
         let thinking_label = match thinking {
-            kith_protocol::owner::ThinkingDisplay::Ticker => t("settings-thinking-ticker"),
-            kith_protocol::owner::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
-            kith_protocol::owner::ThinkingDisplay::Expanded => t("settings-thinking-expanded"),
+            kith_protocol::config::ThinkingDisplay::Ticker => t("settings-thinking-ticker"),
+            kith_protocol::config::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
+            kith_protocol::config::ThinkingDisplay::Expanded => t("settings-thinking-expanded"),
         };
         let thinkings = vec![
             choice(
                 t("settings-thinking-ticker"),
-                thinking == kith_protocol::owner::ThinkingDisplay::Ticker,
+                thinking == kith_protocol::config::ThinkingDisplay::Ticker,
                 cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Ticker;
+                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Ticker;
                     this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-thinking-collapse"),
-                thinking == kith_protocol::owner::ThinkingDisplay::Collapse,
+                thinking == kith_protocol::config::ThinkingDisplay::Collapse,
                 cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Collapse;
+                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Collapse;
                     this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-thinking-expanded"),
-                thinking == kith_protocol::owner::ThinkingDisplay::Expanded,
+                thinking == kith_protocol::config::ThinkingDisplay::Expanded,
                 cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::owner::ThinkingDisplay::Expanded;
+                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Expanded;
                     this.save_ui_prefs();
                     cx.notify();
                 }),
@@ -867,23 +865,23 @@ impl AppView {
         let colors = vec![
             choice(
                 t("settings-color-system"),
-                color == kith_protocol::owner::ColorMode::System,
+                color == kith_protocol::config::ColorMode::System,
                 cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::System, window, cx)
+                    this.set_color_mode(kith_protocol::config::ColorMode::System, window, cx)
                 }),
             ),
             choice(
                 t("settings-color-light"),
-                color == kith_protocol::owner::ColorMode::Light,
+                color == kith_protocol::config::ColorMode::Light,
                 cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::Light, window, cx)
+                    this.set_color_mode(kith_protocol::config::ColorMode::Light, window, cx)
                 }),
             ),
             choice(
                 t("settings-color-dark"),
-                color == kith_protocol::owner::ColorMode::Dark,
+                color == kith_protocol::config::ColorMode::Dark,
                 cx.listener(|this, _, window, cx| {
-                    this.set_color_mode(kith_protocol::owner::ColorMode::Dark, window, cx)
+                    this.set_color_mode(kith_protocol::config::ColorMode::Dark, window, cx)
                 }),
             ),
         ];
@@ -1033,28 +1031,28 @@ impl AppView {
         let view = cx.entity().downgrade();
         let default_select: super::chat::PermissionModeSelectHandler = Rc::new(move |mode, _, _, cx| {
             let _ = view.update(cx, |this, cx| {
-                this.owner_config.permissions.mode = mode;
-                this.save_owner_config(false, cx);
+                this.config.permissions.mode = mode;
+                this.save_config(false, cx);
                 cx.notify();
             });
         });
-        let beast = self.owner_config.permissions.mode == PermissionMode::Beast;
+        let beast = self.config.permissions.mode == PermissionMode::Beast;
         let networks = vec![
             choice(
                 t("settings-sandbox-network-restricted"),
-                self.owner_config.sandbox.network == SandboxNetwork::Restricted,
+                self.config.sandbox.network == SandboxNetwork::Restricted,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.sandbox.network = SandboxNetwork::Restricted;
-                    this.save_owner_config(false, cx);
+                    this.config.sandbox.network = SandboxNetwork::Restricted;
+                    this.save_config(false, cx);
                     cx.notify();
                 }),
             ),
             choice(
                 t("settings-sandbox-network-enabled"),
-                self.owner_config.sandbox.network == SandboxNetwork::Enabled,
+                self.config.sandbox.network == SandboxNetwork::Enabled,
                 cx.listener(|this, _, _, cx| {
-                    this.owner_config.sandbox.network = SandboxNetwork::Enabled;
-                    this.save_owner_config(false, cx);
+                    this.config.sandbox.network = SandboxNetwork::Enabled;
+                    this.save_config(false, cx);
                     cx.notify();
                 }),
             ),
@@ -1062,9 +1060,9 @@ impl AppView {
         let sandbox = if beast {
             Switch::new("setting-sandbox").checked(false).disabled(true).into_any_element()
         } else {
-            settings_switch("setting-sandbox", self.owner_config.sandbox.enabled, cx, |this, value, _, cx| {
-                this.owner_config.sandbox.enabled = value;
-                this.save_owner_config(false, cx);
+            settings_switch("setting-sandbox", self.config.sandbox.enabled, cx, |this, value, _, cx| {
+                this.config.sandbox.enabled = value;
+                this.save_config(false, cx);
                 cx.notify();
             })
         };
@@ -1077,7 +1075,7 @@ impl AppView {
             settings_row(theme, t("settings-sandbox"), Some(t("settings-sandbox-hint")), sandbox)
         };
         let permission_rows = vec![
-            settings_mode_row(theme, self.owner_config.permissions.mode, default_select),
+            settings_mode_row(theme, self.config.permissions.mode, default_select),
             sandbox_row(sandbox_setting),
             sandbox_row(settings_row(
                 theme,
@@ -1107,7 +1105,7 @@ impl AppView {
                 theme,
                 t("settings-memory-global"),
                 None,
-                settings_switch("setting-global-memory", self.owner_config.memory.global, cx, |this, value, _, cx| {
+                settings_switch("setting-global-memory", self.config.memory.global, cx, |this, value, _, cx| {
                     this.set_global_memory(value, cx);
                 }),
             ));
@@ -1389,7 +1387,13 @@ impl AppView {
         if rows.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-skills-placeholder")));
         }
-        vec![settings_card(theme, kit, t("settings-tab-skills"), rows)]
+        vec![settings_card_with_header(
+            theme,
+            kit,
+            t("settings-tab-skills"),
+            skills_count_header(kit, &self.skills),
+            rows,
+        )]
     }
 
     fn web_search_card(
@@ -1451,23 +1455,23 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = self.owner_config.web_fetch.allowlist_enabled;
+        let enabled = self.config.web_fetch.allowlist_enabled;
         let mut rows = vec![settings_row(
             theme,
             t("settings-web-fetch-allowlist"),
             Some(t("settings-web-fetch-allowlist-hint")),
             settings_switch("setting-web-fetch-allowlist", enabled, cx, |this, value, _, cx| {
-                this.owner_config.web_fetch.allowlist_enabled = value;
+                this.config.web_fetch.allowlist_enabled = value;
                 if let Some(page) = &mut this.settings {
                     page.web_fetch_status = None;
                 }
-                this.save_owner_config(false, cx);
+                this.save_config(false, cx);
                 cx.notify();
             }),
         )];
         if enabled {
             let mut actions = h_flex().justify_end().gap(px(tokens::SPACE_2));
-            if !self.owner_config.web_fetch.allowed_domains.is_empty() {
+            if !self.config.web_fetch.allowed_domains.is_empty() {
                 actions = actions.child(
                     action_button(Button::new("clear-web-fetch-domains"))
                         .ghost()
@@ -1843,7 +1847,7 @@ impl AppView {
         } else {
             for (index, project) in self.projects.iter().enumerate() {
                 let id = project.id.clone();
-                let summary = project_status_summary(project, self.owner_config.sandbox.enabled);
+                let summary = project_status_summary(project, self.config.sandbox.enabled);
                 rows.push(
                     h_flex()
                         .id(("project-row", index))
@@ -1939,11 +1943,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let project_id = project.id.clone();
-        let session_here =
-            self.current_session().filter(|session| session.project_id.as_ref() == Some(&project_id)).cloned();
         let memory_count = self.listed_memories.len();
         let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != kith_protocol::plugins::MEMORY).count();
-        let skill_count = if session_here.is_some() { self.extensions.skills.len() } else { 0 };
+        let skill_count = self.skills.len();
 
         let tab_label = |label: SharedString, count: usize| -> SharedString {
             if count > 0 { format!("{label} · {count}").into() } else { label }
@@ -2013,8 +2015,8 @@ impl AppView {
         let mut cards = vec![header];
         match active_tab {
             ProjectDetailTab::General => {
-                let sandbox_enabled = project.sandbox.unwrap_or(self.owner_config.sandbox.enabled);
-                let use_global = project.use_global_memory.unwrap_or(self.owner_config.memory.global);
+                let sandbox_enabled = project.sandbox.unwrap_or(self.config.sandbox.enabled);
+                let use_global = project.use_global_memory.unwrap_or(self.config.memory.global);
 
                 let rows = vec![
                     settings_row(
@@ -2064,9 +2066,9 @@ impl AppView {
                             let id = project.id.clone();
                             move |this, value, _, cx| {
                                 let setting = if value {
-                                    kith_protocol::owner::ProjectSandboxSetting::On
+                                    kith_protocol::config::ProjectSandboxSetting::On
                                 } else {
-                                    kith_protocol::owner::ProjectSandboxSetting::Off
+                                    kith_protocol::config::ProjectSandboxSetting::Off
                                 };
                                 if this
                                     .cmd_tx
@@ -2149,7 +2151,7 @@ impl AppView {
                 ));
             }
         }
-        settings_card(theme, kit, t("settings-skills"), rows)
+        settings_card_with_header(theme, kit, t("settings-skills"), skills_count_header(kit, &self.skills), rows)
     }
 }
 
@@ -2327,6 +2329,28 @@ pub(super) fn settings_switch(
 
 pub(super) fn settings_card(theme: &Theme, kit: &KithTokens, title: SharedString, rows: Vec<AnyElement>) -> AnyElement {
     settings_card_with_header(theme, kit, title, None, rows)
+}
+
+/// Card header action with the enabled / total skill counts; hidden while the list is empty.
+fn skills_count_header(kit: &KithTokens, skills: &[kith_client::SkillToggleState]) -> Option<AnyElement> {
+    if skills.is_empty() {
+        return None;
+    }
+    let enabled = skills.iter().filter(|skill| skill.effective).count();
+    let count = t_args(
+        "settings-skills-count",
+        &[("enabled", (enabled as i64).into()), ("total", (skills.len() as i64).into())],
+    );
+    Some(
+        div()
+            .id("settings-skills-count")
+            .aria_label(count.clone())
+            .test_support()
+            .text_caption()
+            .text_color(kit.text_faint)
+            .child(count)
+            .into_any_element(),
+    )
 }
 
 pub(super) fn settings_card_with_header(
@@ -2618,7 +2642,7 @@ mod tests {
     fn switching_back_to_system_uses_the_os_palette_and_saves_system(cx: &mut TestAppContext) {
         use super::UiCmd;
         use gpui_kit::component::{Theme, ThemeMode};
-        use kith_protocol::owner::ColorMode;
+        use kith_protocol::config::ColorMode;
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -2670,21 +2694,21 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             app.update(cx, |view, cx| {
-                view.owner_config.model.default = Some("provider/model".into());
-                view.owner_config.sandbox.network = SandboxNetwork::Restricted;
+                view.config.model.default = Some("provider/model".into());
+                view.config.sandbox.network = SandboxNetwork::Restricted;
                 view.open_settings_at(SettingsTab::Permissions, None, window, cx);
             });
             window.render_frame(cx);
-            let mut expected = app.read(cx).owner_config.clone();
+            let mut expected = app.read(cx).config.clone();
             app.update(cx, |view, cx| {
-                view.owner_config.permissions.mode = super::PermissionMode::Beast;
+                view.config.permissions.mode = super::PermissionMode::Beast;
                 cx.notify();
             });
             window.render_frame(cx);
             window.click("setting-sandbox-network-1", cx);
-            assert_eq!(app.read(cx).owner_config.sandbox, expected.sandbox);
+            assert_eq!(app.read(cx).config.sandbox, expected.sandbox);
             app.update(cx, |view, cx| {
-                view.owner_config.permissions.mode = super::PermissionMode::Auto;
+                view.config.permissions.mode = super::PermissionMode::Auto;
                 cx.notify();
             });
             window.render_frame(cx);
@@ -3054,7 +3078,7 @@ mod tests {
     #[gpui::test]
     fn tools_tab_saves_web_search_key_and_web_fetch_domains(cx: &mut TestAppContext) {
         use crate::live::{UiCmd, UiUpdate};
-        use kith_protocol::owner::WebSearchSettings;
+        use kith_protocol::config::WebSearchSettings;
 
         cx.update(gpui_kit::init);
         let (cmd_tx, mut cmd_rx) = unbounded();
@@ -3118,7 +3142,7 @@ mod tests {
             // Turn on allowlist switch, then save and clear web_fetch allowed domains.
             window.click("setting-web-fetch-allowlist", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).owner_config.web_fetch.allowlist_enabled);
+            assert!(app.read(cx).config.web_fetch.allowlist_enabled);
             assert!(window.try_find("save-web-fetch-domains").is_some());
             while cmd_rx.try_recv().is_ok() {}
 
@@ -3128,7 +3152,7 @@ mod tests {
             });
             window.click("save-web-fetch-domains", cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).owner_config.web_fetch.allowed_domains, ["docs.rs", "*.rust-lang.org"]);
+            assert_eq!(app.read(cx).config.web_fetch.allowed_domains, ["docs.rs", "*.rust-lang.org"]);
             assert!(window.try_find("clear-web-fetch-domains").is_some());
             let saved_config = std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
                 matches!(
@@ -3142,8 +3166,100 @@ mod tests {
 
             window.click("clear-web-fetch-domains", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).owner_config.web_fetch.allowed_domains.is_empty());
+            assert!(app.read(cx).config.web_fetch.allowed_domains.is_empty());
             assert!(window.try_find("clear-web-fetch-domains").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn skills_pages_show_enabled_and_total_counts(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        use kith_client::SkillToggleState;
+        use kith_protocol::extensions::{ExtensionScope, SkillSummary};
+        use kith_protocol::ids::ProjectId;
+        use kith_protocol::model::Project;
+
+        let skill = |name: &str, global: Option<bool>, project: Option<bool>| {
+            let effective = project.or(global).unwrap_or(true);
+            SkillToggleState {
+                skill: SkillSummary {
+                    name: name.into(),
+                    description: format!("{name} description"),
+                    scope: ExtensionScope::Global,
+                    source: "global".into(),
+                },
+                global,
+                project,
+                effective,
+            }
+        };
+        let count_label = |enabled: i64, total: i64| {
+            crate::i18n::t_args("settings-skills-count", &[("enabled", enabled.into()), ("total", total.into())])
+        };
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.expect("app view");
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Skills, None, window, cx));
+            window.render_frame(cx);
+            // No skills yet: the header stays clean and the empty row explains where skills live.
+            assert!(window.try_find("settings-skills-count").is_none());
+
+            app.update(cx, |view, cx| {
+                let skills = vec![
+                    skill("alpha", None, None),
+                    skill("beta", Some(false), None),
+                    skill("gamma", Some(true), None),
+                ];
+                view.apply_update(0, UiUpdate::Skills(skills), window, cx);
+            });
+            window.render_frame(cx);
+            let count = window.find("settings-skills-count");
+            assert_eq!(count.label(), Some(count_label(2, 3).as_ref()));
+        });
+
+        // A project counts the list loaded for that project, not the open session's extensions.
+        cx.update(|window, cx| {
+            let project = Project {
+                id: ProjectId::new("p-alpha"),
+                root_path: "/code/alpha".into(),
+                name: "Alpha".into(),
+                sandbox: None,
+                memory_enabled: true,
+                use_global_memory: None,
+                created_at: 0,
+                last_used_at: 10,
+            };
+            app.update(cx, |view, cx| {
+                view.projects = vec![project.clone()];
+                view.open_settings_at(SettingsTab::Projects, Some(project.id.clone()), window, cx);
+                view.apply_update(0, UiUpdate::Skills(Vec::new()), window, cx);
+            });
+            window.render_frame(cx);
+            window.click(("project-tab", super::ProjectDetailTab::Skills as usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("settings-skills-count").is_none());
+
+            app.update(cx, |view, cx| {
+                let skills = vec![skill("alpha", Some(true), None), skill("beta", Some(true), Some(false))];
+                view.apply_update(0, UiUpdate::Skills(skills), window, cx);
+            });
+            window.render_frame(cx);
+            let count = window.find("settings-skills-count");
+            assert_eq!(count.label(), Some(count_label(1, 2).as_ref()));
+            // The tab label counts the same project skill list.
+            let tab = window.find(("project-tab", super::ProjectDetailTab::Skills as usize));
+            assert_eq!(tab.label(), Some(format!("{} · 2", crate::i18n::t("settings-skills")).as_str()));
         });
     }
 }

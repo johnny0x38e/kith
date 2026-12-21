@@ -64,8 +64,6 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 - **格式与语言**：Rust 按 `rustfmt.toml`（行宽 120）格式化，非 Rust 文件按 `.oxfmtrc.json` 用 `oxfmt` 格式化；代码注释用英文；文档用中文，标识符和 crate 名保持英文。
 - **预发布数据**：alpha 与 beta（例如 `v0.1.0-alpha.1`、`v0.1.0-beta.2`）不为配置、数据库或其他落盘数据做迁移或向后兼容。代码保持干净：原地改 `crates/kith-store/migrations/0001_init.sql` 和配置形状，不加兼容层，也不回退读取旧字段。首个正式发布版（非 alpha/beta）之前可原地改，发布后只追加迁移。K-166 的启动检查保留：数据库和当前 schema 不一致时 kithd 拒绝启动。
 
-需要保留本机开发库时，使用[开发库迁移工具](scripts/dev/README.md)。预发布期间新增的开发库转换步骤只放在 `scripts/dev/migrations/`，不接入应用启动或安装流程。
-
 #### 界面圆角
 
 - 按[圆角规范](docs/design.md#shapes)选用 `crates/kith-ui/src/theme/tokens.rs` 中对应组件用途的常量。同类控件在主界面和设置页共用样式，避免在视图中直接写圆角数值。

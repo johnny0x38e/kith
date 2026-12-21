@@ -11,8 +11,8 @@ use kith_protocol::memory::{MemoryScope, MemorySource, MemoryStatus};
 use kith_protocol::permission::{PermissionMode, Risk};
 use kith_protocol::plugins;
 use kith_store::layout::DataLayout;
-use kith_store::owner_memory_markdown::path as memory_markdown_path;
-use kith_store::owner_memory_repo::OwnerMemoryRepository;
+use kith_store::memory_mirror::path as memory_mirror_path;
+use kith_store::memory_repo::MemoryRepository;
 use kith_store::{BuiltinMemoryPlugin, Store, StoreHandle};
 use kith_tools::{ToolContext, ToolRegistry};
 use serde_json::json;
@@ -109,7 +109,7 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
         .await
         .unwrap();
 
-    let user_md_path = memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Global).unwrap();
+    let user_md_path = memory_mirror_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Global).unwrap();
     assert!(std::fs::read_to_string(&user_md_path).unwrap().contains("平时习惯简洁回复"));
 
     let fake = Arc::new(FakeProvider::new(vec![FakeOutcome::text("first"), FakeOutcome::text("second")]));
@@ -212,7 +212,7 @@ async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors(
     let project = env.mem_ctx.project.clone();
     let records = env
         .handle
-        .call(move |s| OwnerMemoryRepository::new(&s.conn).list_visible(project.as_ref(), None, 20))
+        .call(move |s| MemoryRepository::new(&s.conn).list_visible(project.as_ref(), None, 20))
         .await
         .unwrap();
     // 1 pre-seeded + 2 new unique candidates.
@@ -228,7 +228,7 @@ async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors(
 
     // Mirrored to Project MEMORY.md under Active.
     let prof_md = std::fs::read_to_string(
-        memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap(),
+        memory_mirror_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap(),
     )
     .unwrap();
     assert!(prof_md.contains("## Active"));
@@ -267,7 +267,7 @@ async fn project_memory_is_isolated_and_manual_markdown_edits_are_synced() {
     assert!(provider.forget(&other, &project.id).await.is_err());
     assert!(provider.recall(&other, Some("private project note"), 10).await.unwrap().is_empty());
     assert_eq!(provider.recall(&other, Some("shared preference"), 10).await.unwrap()[0].id, global.id);
-    let project_path = memory_markdown_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap();
+    let project_path = memory_mirror_path(&env.layout, env.mem_ctx.project.as_ref(), MemoryScope::Project).unwrap();
     let edited =
         std::fs::read_to_string(&project_path).unwrap().replace("private project note", "updated project note");
     std::fs::write(project_path, edited).unwrap();

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Tests for the staged single-owner schema, before it replaces the active migration.
+//! Tests for the schema in the current migration.
 
 use rusqlite::Connection;
 
@@ -54,7 +54,7 @@ fn scope_constraints_and_project_references_are_enforced() {
         );
         assert_eq!(result.is_ok(), valid, "memory {id}: {result:?}");
     }
-    for (scope, owner, valid) in [
+    for (scope, scope_id, valid) in [
         ("global", None, true),
         ("project", Some("p"), true),
         ("session", Some("s"), true),
@@ -62,8 +62,8 @@ fn scope_constraints_and_project_references_are_enforced() {
         ("project", None, false),
         ("user", Some("u"), false),
     ] {
-        let result = conn.execute("INSERT INTO permission_rules(id,scope,owner_id,effect,action,resource,created_at) VALUES (?1,?2,?3,'allow','read','*',0)", (format!("{scope}{owner:?}"), scope, owner));
-        assert_eq!(result.is_ok(), valid, "rule {scope}/{owner:?}: {result:?}");
+        let result = conn.execute("INSERT INTO permission_rules(id,scope,scope_id,effect,action,resource,created_at) VALUES (?1,?2,?3,'allow','read','*',0)", (format!("{scope}{scope_id:?}"), scope, scope_id));
+        assert_eq!(result.is_ok(), valid, "rule {scope}/{scope_id:?}: {result:?}");
     }
     assert!(
         conn.execute("INSERT INTO sessions(id,project_id,created_at,updated_at) VALUES ('bad','missing',0,0)", [])

@@ -2,7 +2,7 @@
 
 use crate::layout::DataLayout;
 use crate::memory_markdown::{fnv1a_64, parse_memory_markdown};
-use crate::owner_memory_repo::OwnerMemoryRepository;
+use crate::memory_repo::MemoryRepository;
 use crate::{Store, StoreError};
 use kith_protocol::ids::ProjectId;
 use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
@@ -32,7 +32,7 @@ pub fn write(
     project: Option<&ProjectId>,
     scope: MemoryScope,
 ) -> Result<(PathBuf, u64), StoreError> {
-    let records = OwnerMemoryRepository::new(&store.conn).list_scope(scope, project_for(scope, project))?;
+    let records = MemoryRepository::new(&store.conn).list_scope(scope, project_for(scope, project))?;
     let title = match scope {
         MemoryScope::Global => "Global",
         MemoryScope::Project => "Project",
@@ -63,7 +63,7 @@ pub fn sync(
         Err(err) => return Err(err.into()),
     };
     let tx = store.conn.unchecked_transaction()?;
-    let repo = OwnerMemoryRepository::new(&tx);
+    let repo = MemoryRepository::new(&tx);
     let existing = repo.list_scope(scope, project_for(scope, project))?;
     let by_id: HashMap<&str, &MemoryRecord> = existing.iter().map(|record| (record.id.as_str(), record)).collect();
     let parsed = parse_memory_markdown(&raw);

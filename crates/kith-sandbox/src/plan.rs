@@ -5,7 +5,7 @@ use crate::policy::{
     writable_roots,
 };
 use crate::status::{NetworkReport, StatusKind, status_line};
-use kith_protocol::owner::SandboxNetwork;
+use kith_protocol::config::SandboxNetwork;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
@@ -179,7 +179,7 @@ fn truncate(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kith_protocol::owner::SandboxNetwork;
+    use kith_protocol::config::SandboxNetwork;
 
     #[cfg(windows)]
     #[test]

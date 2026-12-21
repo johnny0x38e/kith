@@ -1,4 +1,4 @@
-//! Usage persistence against the staged single-owner schema.
+//! Usage persistence.
 
 use crate::StoreError;
 use kith_protocol::event::Usage;

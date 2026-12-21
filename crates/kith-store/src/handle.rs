@@ -146,11 +146,11 @@ impl SessionStore for StoreHandle {
         let mode = meta.mode;
         let now = now_ms();
         self.call(move |store| {
-            let repo = crate::owner_session_repo::OwnerSessionRepository::new(&store.conn);
+            let repo = crate::session_repo::SessionRepository::new(&store.conn);
             if repo.get(&child_id)?.is_some() {
                 return Ok(());
             }
-            repo.create(crate::owner_session_repo::NewOwnerSession {
+            repo.create(crate::session_repo::NewSessionRecord {
                 id: &child_id,
                 project_id: project_id.as_ref(),
                 parent_session_id: Some(&parent_id),
@@ -158,7 +158,7 @@ impl SessionStore for StoreHandle {
                 cwd: Some(&cwd),
                 model: Some(&model),
                 permission_mode: mode,
-                owner_config: Default::default(),
+                config: Default::default(),
                 created_at: now,
             })
         })

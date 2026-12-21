@@ -5,8 +5,8 @@ use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_protocol::memory::MemoryScope;
 use kith_protocol::permission::PermissionMode;
 use kith_store::BuiltinMemoryPlugin;
+use kith_store::audit_repo::AuditRepository;
 use kith_store::layout::DataLayout;
-use kith_store::owner_audit_repo::OwnerAuditRepository;
 use kith_store::{Store, StoreHandle};
 use kithd::session::{CreateSessionParams, SessionManager, SessionManagerConfig};
 use rusqlite::Connection;
@@ -60,7 +60,7 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
         .await
         .expect("project read did not finish without approval");
     let sid = first.id.clone();
-    let records = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
+    let records = store.call(move |s| AuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].project_id, first.project_id);
     assert!(records[0].output_summary.as_deref().unwrap().contains("owner content"));
@@ -129,12 +129,12 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
         .await
         .unwrap();
     let row = store
-        .call(move |s| kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn).get(&child))
+        .call(move |s| kith_store::session_repo::SessionRepository::new(&s.conn).get(&child))
         .await
         .unwrap()
         .unwrap();
     assert!(row.project_id.is_none() && row.memory_global && !row.memory_project);
-    assert_eq!(row.parent_session_id, Some(coding.id));
+    assert_eq!(row.parent_session_id, Some(coding.id.clone()));
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(layout.clone()));
     let ctx =
         MemoryContext { project: None, layers: kith_protocol::memory::MemoryLayers { project: false, global: true } };
@@ -155,7 +155,7 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
     resumed.send_message(&coding.id, "read".into()).await.unwrap();
     resumed.wait_idle(&coding.id).await;
     let sid = coding.id.clone();
-    let calls = store.call(move |s| OwnerAuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
+    let calls = store.call(move |s| AuditRepository::new(&s.conn).list_session(&sid, 10)).await.unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].project_id.is_none());
     let snap = resumed.snapshot(&coding.id).await.unwrap();

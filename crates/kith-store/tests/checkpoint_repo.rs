@@ -4,8 +4,8 @@ use kith_core::checkpoint::{CheckpointRecord, FileSnapshotRecord};
 use kith_protocol::ids::{CheckpointId, EntryId, ProjectId, SessionId};
 use kith_store::Store;
 use kith_store::checkpoint_repo::CheckpointRepository;
-use kith_store::owner_session_repo::{NewOwnerSession, OwnerSessionRepository};
 use kith_store::project_repo::ProjectRepository;
+use kith_store::session_repo::{NewSessionRecord, SessionRepository};
 
 #[test]
 fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
@@ -13,8 +13,8 @@ fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
     let project = ProjectId::new("proj-1");
     ProjectRepository::new(&store.conn).create(&project, "/repo", "repo", 10).unwrap();
     let session = SessionId::new("s-cp");
-    OwnerSessionRepository::new(&store.conn)
-        .create(NewOwnerSession {
+    SessionRepository::new(&store.conn)
+        .create(NewSessionRecord {
             id: &session,
             project_id: Some(&project),
             parent_session_id: None,
@@ -22,7 +22,7 @@ fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
             cwd: Some("/repo"),
             model: None,
             permission_mode: kith_protocol::permission::PermissionMode::Ask,
-            owner_config: Default::default(),
+            config: Default::default(),
             created_at: 20,
         })
         .unwrap();
@@ -87,6 +87,6 @@ fn checkpoint_repo_upserts_lists_loads_range_and_marks_restored() {
     assert!(repo.load_active_from(&session, &CheckpointId::new("cp-2")).unwrap().is_none());
 
     // Deleting the session cascades to checkpoints.
-    assert!(OwnerSessionRepository::new(&store.conn).delete(&session).unwrap());
+    assert!(SessionRepository::new(&store.conn).delete(&session).unwrap());
     assert!(repo.list_active(&session).unwrap().is_empty());
 }

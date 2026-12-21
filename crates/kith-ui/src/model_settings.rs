@@ -319,9 +319,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = if for_classifier {
-            self.owner_config.model.classifier_model.as_deref()
+            self.config.model.classifier_model.as_deref()
         } else {
-            self.owner_config.model.default.as_deref().or(self.providers.default.as_deref())
+            self.config.model.default.as_deref().or(self.providers.default.as_deref())
         };
         let groups = self.model_picker_groups(current, for_classifier);
         let current_provider = current.and_then(|spec| spec.split_once('/').map(|(provider, _)| provider));
@@ -332,11 +332,11 @@ impl AppView {
             let spec = chosen.map(|(provider, model)| format!("{provider}/{model}"));
             let _ = view.update(cx, |view, cx| {
                 if for_classifier {
-                    view.owner_config.model.classifier_model = spec;
+                    view.config.model.classifier_model = spec;
                 } else {
-                    view.owner_config.model.default = spec;
+                    view.config.model.default = spec;
                 }
-                view.save_owner_config(false, cx);
+                view.save_config(false, cx);
                 cx.notify();
             });
         })
@@ -344,12 +344,12 @@ impl AppView {
     }
 
     fn model_overview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let effective_default = self.owner_config.model.default.as_deref().or(self.providers.default.as_deref());
+        let effective_default = self.config.model.default.as_deref().or(self.providers.default.as_deref());
         let default_label = effective_default
             .map(|spec| format_model_spec_label(&self.providers.providers, spec))
             .unwrap_or_else(|| t("settings-model-unconfigured"));
         let classifier_label = self
-            .owner_config
+            .config
             .model
             .classifier_model
             .as_deref()
@@ -383,7 +383,7 @@ impl AppView {
             let enabled_count = option
                 .models
                 .iter()
-                .filter(|item| self.owner_config.model.enabled(&option.id, &item.id, option.kind != "aggregator"))
+                .filter(|item| self.config.model.enabled(&option.id, &item.id, option.kind != "aggregator"))
                 .count();
             let status_text = provider_status_summary(option, enabled_count);
             let dot_color = if ready { kit.status_healthy } else { kit.status_unknown };
@@ -1127,7 +1127,7 @@ impl AppView {
         let enabled_total = option
             .models
             .iter()
-            .filter(|m| self.owner_config.model.enabled(&provider, &m.id, option.kind != "aggregator"))
+            .filter(|m| self.config.model.enabled(&provider, &m.id, option.kind != "aggregator"))
             .count();
         let title = if option.models.is_empty() {
             t("settings-provider-models")
@@ -1263,7 +1263,7 @@ impl AppView {
         let query = state.search.read(cx).value().trim().to_ascii_lowercase();
         let mut shown = 0usize;
         for (index, item) in option.models.iter().enumerate() {
-            let enabled = self.owner_config.model.enabled(&provider, &item.id, option.kind != "aggregator");
+            let enabled = self.config.model.enabled(&provider, &item.id, option.kind != "aggregator");
             if state.filter == ModelFilter::Enabled && !enabled {
                 continue;
             }
@@ -1386,8 +1386,8 @@ impl AppView {
                                 let provider = provider.clone();
                                 let model_id = model_id.clone();
                                 move |this, value, _, cx| {
-                                    this.owner_config.model.options_mut(&provider, &model_id).enabled = Some(value);
-                                    this.save_owner_config(false, cx);
+                                    this.config.model.options_mut(&provider, &model_id).enabled = Some(value);
+                                    this.save_config(false, cx);
                                     cx.notify();
                                 }
                             })),
@@ -1428,7 +1428,7 @@ impl AppView {
             return;
         }
         let opts = self
-            .owner_config
+            .config
             .model
             .overrides
             .get(provider)
@@ -1834,18 +1834,18 @@ impl AppView {
             return;
         };
         let keep_enabled = self
-            .owner_config
+            .config
             .model
             .overrides
             .get(&provider)
             .and_then(|models| models.get(&model_id))
             .and_then(|opts| opts.enabled);
-        let opts = self.owner_config.model.options_mut(&provider, &model_id);
+        let opts = self.config.model.options_mut(&provider, &model_id);
         *opts = ModelOptions { enabled: keep_enabled, ..Default::default() };
         if let Some(page) = &mut self.settings {
             page.models.editing_model = None;
         }
-        self.save_owner_config(false, cx);
+        self.save_config(false, cx);
         if clear_protocol {
             let req = SaveProviderRequest {
                 provider,
@@ -1906,7 +1906,7 @@ impl AppView {
             None
         };
 
-        let opts = self.owner_config.model.options_mut(&provider, &model_id);
+        let opts = self.config.model.options_mut(&provider, &model_id);
         opts.context_window = context_window;
         opts.max_output = max_output;
         opts.reasoning = reasoning;
@@ -1915,7 +1915,7 @@ impl AppView {
         opts.fast = matches!(detected.fast, Capability::Unknown).then_some(fast).flatten();
 
         page.models.editing_model = None;
-        self.save_owner_config(false, cx);
+        self.save_config(false, cx);
 
         if provider_allows_protocol && protocol != existing_protocol {
             let req = SaveProviderRequest {
@@ -2144,7 +2144,7 @@ mod tests {
 
             let saved = app
                 .read(cx)
-                .owner_config
+                .config
                 .model
                 .overrides
                 .get("deepseek")

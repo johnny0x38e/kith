@@ -23,7 +23,8 @@ use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState, Transport,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState,
+    Transport,
 };
 use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -110,18 +111,18 @@ impl FetchSse {
         Ok(())
     }
 
-    pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+    pub async fn config(&self) -> Result<kith_protocol::config::Config, ClientError> {
         self.json("GET", "/v1/config", None).await
     }
 
-    pub async fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+    pub async fn web_search_settings(&self) -> Result<kith_protocol::config::WebSearchSettings, ClientError> {
         self.json("GET", "/v1/search/config", None).await
     }
 
     pub async fn save_web_search_settings(
         &self,
-        req: &kith_protocol::owner::SaveWebSearchRequest,
-    ) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        req: &kith_protocol::config::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::config::WebSearchSettings, ClientError> {
         let body = serde_json::to_value(req).map_err(|e| ClientError::Transport(e.to_string()))?;
         self.json("PUT", "/v1/search/config", Some(body)).await
     }
@@ -274,10 +275,10 @@ impl FetchSse {
         Ok(())
     }
 
-    pub async fn save_owner_config(
+    pub async fn save_config(
         &self,
-        config: &kith_protocol::owner::OwnerConfig,
-    ) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        config: &kith_protocol::config::Config,
+    ) -> Result<kith_protocol::config::Config, ClientError> {
         let body = serde_json::to_value(config).map_err(|err| ClientError::Transport(err.to_string()))?;
         self.json("PUT", "/v1/config", Some(body)).await
     }
@@ -375,7 +376,7 @@ impl FetchSse {
     pub async fn set_project_sandbox(
         &self,
         project: &ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "sandbox": setting }))).await
     }
@@ -387,7 +388,7 @@ impl FetchSse {
     pub async fn set_project_use_global_memory(
         &self,
         project: &ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.json("PATCH", &format!("/v1/projects/{project}"), Some(json!({ "use_global_memory": setting }))).await
     }

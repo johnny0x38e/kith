@@ -7,8 +7,8 @@ use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
+use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
 use kith_protocol::ids::ToolCallId;
-use kith_protocol::owner::{DiffChangeStyle, PreviewLayout};
 
 fn diff_button(id: impl Into<ElementId>, icon: gpui_kit::assets::IconName, hint: &str, selected: bool) -> Button {
     let label = t(hint);

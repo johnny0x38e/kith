@@ -10,8 +10,8 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kith_protocol::config::{DiffChangeStyle, DisplayPrefs};
 use kith_protocol::ids::SessionId;
-use kith_protocol::owner::{DiffChangeStyle, DisplayPrefs};
 use kith_protocol::permission::{PermissionReply, PermissionRequest, Risk, RuleScope};
 
 #[derive(Clone)]

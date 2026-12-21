@@ -9,8 +9,8 @@
 use kith_core::provider::{FakeOutcome, FakeProvider, ProviderEvent, ProviderStop};
 use kith_protocol::audit::ToolCallStatus;
 use kith_protocol::event::ResolvedBy;
-use kith_store::owner_audit_repo::OwnerAuditRepository;
-use kith_store::owner_session_repo::OwnerSessionRepository;
+use kith_store::audit_repo::AuditRepository;
+use kith_store::session_repo::SessionRepository;
 use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
 use kithd::routes::{AppState, api_router_with_auth};
@@ -119,9 +119,9 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
     // Verify SQLite recorded both tool calls with expected decisions and persisted the session.
     let (calls, sessions_list) = store
         .call(move |s| {
-            let sessions = OwnerSessionRepository::new(&s.conn).list(None, 10)?;
+            let sessions = SessionRepository::new(&s.conn).list(None, 10)?;
             let calls = match sessions.first() {
-                Some(session) => OwnerAuditRepository::new(&s.conn).list_session(&session.id, 10)?,
+                Some(session) => AuditRepository::new(&s.conn).list_session(&session.id, 10)?,
                 None => Vec::new(),
             };
             Ok((calls, sessions))

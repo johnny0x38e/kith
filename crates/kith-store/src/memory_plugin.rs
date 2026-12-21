@@ -7,8 +7,8 @@
 use crate::handle::StoreHandle;
 use crate::layout::DataLayout;
 use crate::memory_markdown::fnv1a_64;
-use crate::owner_memory_markdown;
-use crate::owner_memory_repo::OwnerMemoryRepository;
+use crate::memory_mirror;
+use crate::memory_repo::MemoryRepository;
 use async_trait::async_trait;
 use kith_core::audit::now_ms;
 use kith_core::compaction::{MAX_PRECOMPACT_CANDIDATES, MemoryExtractor};
@@ -58,7 +58,7 @@ impl StoreMemoryProvider {
                     if scope == MemoryScope::Project && project.is_none() {
                         continue;
                     }
-                    let path = owner_memory_markdown::path(&layout, project.as_ref(), scope)?;
+                    let path = memory_mirror::path(&layout, project.as_ref(), scope)?;
                     let bytes = match std::fs::read(&path) {
                         Ok(bytes) => bytes,
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -68,8 +68,7 @@ impl StoreMemoryProvider {
                     if hashes.lock().ok().and_then(|guard| guard.get(&path).copied()) == Some(hash) {
                         continue;
                     }
-                    if let Some(updated) =
-                        owner_memory_markdown::sync(store, &layout, project.as_ref(), scope, now_ms())?
+                    if let Some(updated) = memory_mirror::sync(store, &layout, project.as_ref(), scope, now_ms())?
                         && let Ok(mut guard) = hashes.lock()
                     {
                         guard.insert(path, updated);
@@ -89,7 +88,7 @@ impl StoreMemoryProvider {
         let hashes = Arc::clone(&self.mirrored_hashes);
         self.store
             .call(move |store| {
-                let (path, hash) = owner_memory_markdown::write(store, &layout, project.as_ref(), scope)?;
+                let (path, hash) = memory_mirror::write(store, &layout, project.as_ref(), scope)?;
                 if let Ok(mut guard) = hashes.lock() {
                     guard.insert(path, hash);
                 }
@@ -131,7 +130,7 @@ impl StoreMemoryProvider {
         };
         let to_insert = record.clone();
         self.store
-            .call(move |store| OwnerMemoryRepository::new(&store.conn).insert(&to_insert))
+            .call(move |store| MemoryRepository::new(&store.conn).insert(&to_insert))
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
         self.mirror_scope(ctx, scope).await?;
@@ -144,7 +143,7 @@ fn visible_record(
     project: Option<&kith_protocol::ids::ProjectId>,
     id: &str,
 ) -> Result<MemoryRecord, crate::StoreError> {
-    let record = OwnerMemoryRepository::new(&store.conn).get(id)?.ok_or(crate::StoreError::NotFound("memory"))?;
+    let record = MemoryRepository::new(&store.conn).get(id)?.ok_or(crate::StoreError::NotFound("memory"))?;
     if record.scope == MemoryScope::Project && record.project_id.as_ref() != project {
         return Err(crate::StoreError::NotFound("memory"));
     }
@@ -165,7 +164,7 @@ impl MemoryProvider for StoreMemoryProvider {
         let records = self
             .store
             .call(move |store| {
-                let repo = OwnerMemoryRepository::new(&store.conn);
+                let repo = MemoryRepository::new(&store.conn);
                 match query {
                     Some(query) => repo.search(project.as_ref(), &query, limit),
                     None => repo.list_visible(project.as_ref(), None, limit),
@@ -208,7 +207,7 @@ impl MemoryProvider for StoreMemoryProvider {
                 if !layers.allows(old.scope) {
                     return Err(crate::StoreError::Invalid("memory layer is off".into()));
                 }
-                let repo = OwnerMemoryRepository::new(&store.conn);
+                let repo = MemoryRepository::new(&store.conn);
                 repo.update(&id, &content, tags.as_deref().unwrap_or(&old.tags), now_ms())?;
                 repo.get(&id)?.ok_or(crate::StoreError::NotFound("memory"))
             })
@@ -230,7 +229,7 @@ impl MemoryProvider for StoreMemoryProvider {
                 if !layers.allows(old.scope) {
                     return Err(crate::StoreError::Invalid("memory layer is off".into()));
                 }
-                OwnerMemoryRepository::new(&store.conn).archive(&id, now_ms())?;
+                MemoryRepository::new(&store.conn).archive(&id, now_ms())?;
                 Ok(old.scope)
             })
             .await
@@ -248,7 +247,7 @@ impl MemoryProvider for StoreMemoryProvider {
         let project = ctx.project.clone();
         let records = self
             .store
-            .call(move |store| OwnerMemoryRepository::new(&store.conn).list_visible(project.as_ref(), scope, limit))
+            .call(move |store| MemoryRepository::new(&store.conn).list_visible(project.as_ref(), scope, limit))
             .await
             .map_err(|err| PluginError::Other(err.to_string()))?;
         Ok(visible_to_layers(records, ctx.layers).iter().map(MemoryItem::from).collect())

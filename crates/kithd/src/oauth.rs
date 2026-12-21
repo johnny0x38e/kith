@@ -493,7 +493,7 @@ pub(crate) fn settings(home: &Path, settings: &mut ProviderSettings) -> Result<(
     if account.tokens.is_none() {
         return Ok(());
     }
-    let prefs = crate::load_owner_config(home)?.model;
+    let prefs = crate::load_config(home)?.model;
     let option = settings.providers.iter_mut().find(|p| p.id == "openai").context("missing OpenAI provider")?;
     option.plan_account = Some(account.email.unwrap_or_else(|| "ChatGPT".into()));
     option.has_key = false;

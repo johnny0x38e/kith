@@ -110,7 +110,7 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
 }
 
 /// Read the owner settings used when starting a session.
-pub fn load_owner_config(home: &Path) -> anyhow::Result<kith_protocol::owner::OwnerConfig> {
+pub fn load_config(home: &Path) -> anyhow::Result<kith_protocol::config::Config> {
     let path = home.join("config.toml");
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(toml::from_str(&text)?),
@@ -133,7 +133,7 @@ pub fn write_private_file(path: &Path, text: &str) -> anyhow::Result<()> {
 }
 
 /// Write owner settings to `<home>/config.toml`, replacing the file atomically.
-pub fn write_owner_config(home: &Path, config: &kith_protocol::owner::OwnerConfig) -> anyhow::Result<()> {
+pub fn write_config(home: &Path, config: &kith_protocol::config::Config) -> anyhow::Result<()> {
     let mut values = toml::Table::try_from(config)?;
     let path = home.join("config.toml");
     if path.exists() {
@@ -165,7 +165,7 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
     if interrupted > 0 {
         tracing::info!(interrupted, "marked interrupted sessions from previous run");
     }
-    let abandoned = kith_store::owner_audit_repo::OwnerAuditRepository::new(&store.conn).reconcile_abandoned(now)?;
+    let abandoned = kith_store::audit_repo::AuditRepository::new(&store.conn).reconcile_abandoned(now)?;
     if abandoned > 0 {
         tracing::info!(abandoned, "marked abandoned tool calls from previous run");
     }
@@ -173,7 +173,7 @@ pub fn open_and_reconcile_store(home: &Path) -> anyhow::Result<StoreHandle> {
 }
 
 #[cfg(test)]
-mod owner_config_tests {
+mod config_tests {
     use super::*;
     use kith_protocol::permission::PermissionMode;
 
@@ -181,11 +181,11 @@ mod owner_config_tests {
     fn reads_current_settings_each_time_and_rejects_invalid_files() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Auto);
+        assert_eq!(load_config(home).unwrap().permissions.mode, PermissionMode::Auto);
         std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"ask\"\n").unwrap();
-        assert_eq!(load_owner_config(home).unwrap().permissions.mode, PermissionMode::Ask);
+        assert_eq!(load_config(home).unwrap().permissions.mode, PermissionMode::Ask);
         std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"invalid\"\n").unwrap();
-        assert!(load_owner_config(home).is_err());
+        assert!(load_config(home).is_err());
     }
 
     #[test]

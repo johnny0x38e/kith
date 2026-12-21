@@ -18,11 +18,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::auth::DeviceTokenSummary;
+use kith_protocol::config::{ColorMode, Config, ConversationWidth, DiffLayout, DisplayPrefs};
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::message::ImageAttachment;
 use kith_protocol::model::Project;
-use kith_protocol::owner::{ColorMode, ConversationWidth, DiffLayout, DisplayPrefs, OwnerConfig};
 use kith_protocol::permission::PermissionRule;
 use kith_protocol::provider::ProviderSettings;
 use kith_protocol::usage::UsageSummary;
@@ -55,7 +55,6 @@ pub(super) enum CachedGitDiff {
     Unavailable,
 }
 
-#[derive(Default)]
 pub struct AppView {
     initialized: bool,
     _updates: Task<()>,
@@ -103,10 +102,10 @@ pub struct AppView {
     pub(super) collapsed_space: bool,
     /// Whether the Projects section is folded in the sidebar.
     pub(super) collapsed_project_list: bool,
-    pub(super) owner_config: OwnerConfig,
+    pub(super) config: Config,
     /// Interface preferences of this device or browser (K-229); never taken from a service.
     pub(super) ui_prefs: super::ui_prefs::UiPrefs,
-    pub(super) web_search: kith_protocol::owner::WebSearchSettings,
+    pub(super) web_search: kith_protocol::config::WebSearchSettings,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
     #[cfg(feature = "gpui")]
@@ -270,8 +269,8 @@ impl AppView {
         super::app_icon::apply(Default::default(), window);
         let initial = theme_env.unwrap_or_else(|| ThemeMode::from(window.appearance()));
         super::apply_theme(
-            kith_protocol::owner::AccentColor::default(),
-            kith_protocol::owner::EditorTheme::default(),
+            kith_protocol::config::AccentColor::default(),
+            kith_protocol::config::EditorTheme::default(),
             initial,
             Some(window),
             cx,
@@ -372,9 +371,9 @@ impl AppView {
             collapsed_projects: HashSet::new(),
             collapsed_space: false,
             collapsed_project_list: false,
-            owner_config: OwnerConfig::default(),
+            config: Config::default(),
             ui_prefs: super::ui_prefs::load(),
-            web_search: kith_protocol::owner::WebSearchSettings::default(),
+            web_search: kith_protocol::config::WebSearchSettings::default(),
             rules: Vec::new(),
             devices: Vec::new(),
             #[cfg(feature = "gpui")]
@@ -462,7 +461,7 @@ impl AppView {
         explicit
             .filter(|spec| spec.contains('/'))
             .or_else(|| self.providers.default.clone().filter(|spec| spec.contains('/')))
-            .or_else(|| self.owner_config.model.default.clone().filter(|spec| spec.contains('/')))
+            .or_else(|| self.config.model.default.clone().filter(|spec| spec.contains('/')))
             .or_else(|| {
                 let ready = |option: &&kith_protocol::provider::ProviderOption| {
                     option.has_key || !option.require_api_key || option.plan_account.is_some()
@@ -495,10 +494,7 @@ impl AppView {
 
     #[cfg(feature = "gpui")]
     pub(super) fn session_status(&self, id: &SessionId) -> Option<&str> {
-        self.sessions
-            .iter()
-            .find(|session| &session.id == id)
-            .map(|session| session.status.as_str())
+        self.sessions.iter().find(|session| &session.id == id).map(|session| session.status.as_str())
     }
 
     pub(super) fn apply_display_prefs(&mut self, display: DisplayPrefs, cx: &mut Context<Self>) {
@@ -540,10 +536,10 @@ impl AppView {
         }
     }
 
-    fn apply_owner_config(&mut self, config: OwnerConfig, window: &mut Window, cx: &mut Context<Self>) {
-        self.owner_config = config;
+    fn apply_config(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
+        self.config = config;
         if self.current.is_none() && !self.draft_permission_overridden {
-            self.draft_permission_mode = self.owner_config.permissions.mode;
+            self.draft_permission_mode = self.config.permissions.mode;
         }
         self.sync_composer_placeholder(window, cx);
     }
@@ -598,7 +594,7 @@ impl AppView {
 
     pub(super) fn set_accent_color(
         &mut self,
-        accent: kith_protocol::owner::AccentColor,
+        accent: kith_protocol::config::AccentColor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -609,25 +605,13 @@ impl AppView {
 
     pub(super) fn set_editor_theme(
         &mut self,
-        editor_theme: kith_protocol::owner::EditorTheme,
+        editor_theme: kith_protocol::config::EditorTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.ui_prefs.display.editor_theme = editor_theme;
         self.paint_saved_theme(window, cx);
         self.save_ui_prefs();
-    }
-
-    pub(super) fn other_waiting(&self) -> bool {
-        #[cfg(feature = "gpui")]
-        {
-            let shown = live::service_key(&self.server);
-            return self.service_views.iter().any(|(key, view)| {
-                key != &shown && view.sessions.iter().any(|session| session.status == "waiting_permission")
-            });
-        }
-        #[cfg(not(feature = "gpui"))]
-        false
     }
 
     /// Cache key for a file preview on the shown service.
@@ -722,7 +706,7 @@ impl AppView {
         self.extensions = Default::default();
         self.listed_memories.clear();
         self.editing_memory = None;
-        self.owner_config = Default::default();
+        self.config = Default::default();
         self.providers = ProviderSettings { default: None, providers: Vec::new() };
         self.rules.clear();
         self.devices.clear();
@@ -845,7 +829,7 @@ impl AppView {
     }
 
     pub(super) fn reference_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview_layout() == kith_protocol::owner::PreviewLayout::Full {
+        if self.preview_layout() == kith_protocol::config::PreviewLayout::Full {
             self.show_conversation(cx);
         }
         self.composer.update(cx, |state, cx| {
@@ -863,12 +847,8 @@ impl AppView {
         self.set_color_mode(next, window, cx);
     }
 
-    pub(super) fn save_owner_config(&mut self, dismiss: bool, cx: &mut Context<Self>) {
-        if self
-            .cmd_tx
-            .unbounded_send(UiCmd::SaveConfig { config: Box::new(self.owner_config.clone()), dismiss })
-            .is_err()
-        {
+    pub(super) fn save_config(&mut self, dismiss: bool, cx: &mut Context<Self>) {
+        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(self.config.clone()), dismiss }).is_err() {
             self.link = t("settings-link-closed").to_string();
             cx.notify();
         }
@@ -905,7 +885,7 @@ impl AppView {
         self.current = None;
         self.reset_transcript(cx);
         self.file_tree.set_root(None);
-        self.draft_permission_mode = self.owner_config.permissions.mode;
+        self.draft_permission_mode = self.config.permissions.mode;
         self.draft_permission_overridden = false;
         self.draft_model = None;
         let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
@@ -1205,7 +1185,7 @@ impl AppView {
             return;
         }
         let cmd = match self.current.clone() {
-            Some(id) => UiCmd::Send(id, text, images, self.owner_config.busy_mode),
+            Some(id) => UiCmd::Send(id, text, images, self.config.busy_mode),
             None => {
                 self.epoch = self.epoch.saturating_add(1);
                 UiCmd::StartSession {
@@ -1331,7 +1311,7 @@ impl AppView {
             UiUpdate::Sessions(_)
                 | UiUpdate::Projects(_)
                 | UiUpdate::Link(_)
-                | UiUpdate::OwnerConfig(_)
+                | UiUpdate::Config(_)
                 | UiUpdate::ProviderSettings(_)
                 | UiUpdate::Rules(_)
                 | UiUpdate::Devices(_)
@@ -1716,8 +1696,8 @@ impl AppView {
                     page.models.set_status(msg, is_err);
                 }
             }
-            UiUpdate::OwnerConfig(config) => {
-                self.apply_owner_config(config, window, cx);
+            UiUpdate::Config(config) => {
+                self.apply_config(config, window, cx);
             }
             UiUpdate::WebSearchSettings(settings) => {
                 self.web_search = settings;
@@ -1741,7 +1721,7 @@ impl AppView {
             },
             UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
-                    self.apply_owner_config(config, window, cx);
+                    self.apply_config(config, window, cx);
                     if dismiss {
                         self.settings = None;
                     }

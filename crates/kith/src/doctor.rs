@@ -107,7 +107,7 @@ pub async fn run_doctor(home: &Path, endpoint: &Endpoint) -> DoctorReport {
 
 async fn check_sandbox(home: &Path, client: &HttpSseTransport, authed: bool) -> DoctorCheck {
     let prefs = if authed {
-        client.owner_config().await.map(|config| config.sandbox).unwrap_or_else(|_| local_sandbox_prefs(home))
+        client.config().await.map(|config| config.sandbox).unwrap_or_else(|_| local_sandbox_prefs(home))
     } else {
         local_sandbox_prefs(home)
     };
@@ -135,10 +135,10 @@ async fn check_sandbox(home: &Path, client: &HttpSseTransport, authed: bool) -> 
     }
 }
 
-fn local_sandbox_prefs(home: &Path) -> kith_protocol::owner::SandboxPrefs {
+fn local_sandbox_prefs(home: &Path) -> kith_protocol::config::SandboxPrefs {
     fs::read_to_string(home.join("config.toml"))
         .ok()
-        .and_then(|text| toml::from_str::<kith_protocol::owner::OwnerConfig>(&text).ok())
+        .and_then(|text| toml::from_str::<kith_protocol::config::Config>(&text).ok())
         .map(|config| config.sandbox)
         .unwrap_or_default()
 }
@@ -246,7 +246,7 @@ async fn check_token(
         .map(|mode| format!(" (warning: {} has mode {:04o}, expected 0600)", token_path.display(), mode));
 
     if daemon_up {
-        match client.owner_config().await {
+        match client.config().await {
             Ok(_) => {
                 let (status, detail) = match perm_warn {
                     Some(warn) => (CheckStatus::Warn, format!("accepted by kithd{warn}")),

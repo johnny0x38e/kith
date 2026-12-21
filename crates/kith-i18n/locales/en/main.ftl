@@ -588,6 +588,7 @@ settings-web-fetch-clear = Clear
 settings-web-fetch-saved = Saved. Applies to new sessions.
 settings-mcp-placeholder = Configure global or project MCP servers in ~/.kith/mcp.json or .kith/mcp.json. Visual management is coming soon.
 settings-skills-placeholder = No global skills found. Add skills under ~/.kith/skills to turn them on or off here.
+settings-skills-count = { $enabled } of { $total } skills enabled
 settings-tab-projects = Projects
 settings-tab-archive = Archive
 settings-archive-search = Search archived sessions

@@ -14,9 +14,9 @@ pub async fn set_memory(
     let i18n = I18n::global();
     let value = if enabled { "on" } else { "off" };
     if !project {
-        let mut config = client.owner_config().await?;
+        let mut config = client.config().await?;
         config.memory.global = enabled;
-        client.save_owner_config(&config).await?;
+        client.save_config(&config).await?;
         return Ok(i18n.t_args(locale, "cli-memory-global", &[("value", FluentValue::from(value))]));
     }
     let cwd = std::env::current_dir()?;

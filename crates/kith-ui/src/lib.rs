@@ -87,8 +87,8 @@ fn title_bar() -> gpui_kit::component::TitleBar {
 
 #[cfg(any(feature = "gpui", feature = "web"))]
 fn apply_theme(
-    accent: kith_protocol::owner::AccentColor,
-    editor_theme: kith_protocol::owner::EditorTheme,
+    accent: kith_protocol::config::AccentColor,
+    editor_theme: kith_protocol::config::EditorTheme,
     mode: gpui_kit::component::ThemeMode,
     window: Option<&mut gpui_kit::Window>,
     cx: &mut gpui_kit::App,
@@ -208,8 +208,8 @@ mod gpui_app {
             super::i18n::apply_process_locale();
             let pinned = super::theme_env_override();
             super::apply_theme(
-                kith_protocol::owner::AccentColor::default(),
-                kith_protocol::owner::EditorTheme::default(),
+                kith_protocol::config::AccentColor::default(),
+                kith_protocol::config::EditorTheme::default(),
                 pinned.unwrap_or(ThemeMode::Light),
                 None,
                 cx,

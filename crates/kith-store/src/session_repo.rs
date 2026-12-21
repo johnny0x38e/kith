@@ -1,13 +1,13 @@
-//! Session metadata against the staged single-owner schema.
+//! Session metadata.
 
 use crate::{StoreError, layout::safe_segment, session::SessionStatus};
+use kith_protocol::config::Config;
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
-use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionMode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct OwnerSession {
+pub struct SessionRecord {
     pub id: SessionId,
     pub project_id: Option<ProjectId>,
     pub parent_session_id: Option<SessionId>,
@@ -17,7 +17,7 @@ pub struct OwnerSession {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    pub owner_config: OwnerConfig,
+    pub config: Config,
     /// Project memory layer as it was when the session started.
     pub memory_project: bool,
     /// Global memory layer as it was when the session started.
@@ -29,7 +29,7 @@ pub struct OwnerSession {
     pub updated_at: i64,
 }
 
-pub struct NewOwnerSession<'a> {
+pub struct NewSessionRecord<'a> {
     pub id: &'a SessionId,
     pub project_id: Option<&'a ProjectId>,
     pub parent_session_id: Option<&'a SessionId>,
@@ -37,20 +37,20 @@ pub struct NewOwnerSession<'a> {
     pub cwd: Option<&'a str>,
     pub model: Option<&'a str>,
     pub permission_mode: PermissionMode,
-    pub owner_config: OwnerConfig,
+    pub config: Config,
     pub created_at: i64,
 }
 
-pub struct OwnerSessionRepository<'a> {
+pub struct SessionRepository<'a> {
     conn: &'a Connection,
 }
 
-impl<'a> OwnerSessionRepository<'a> {
+impl<'a> SessionRepository<'a> {
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }
 
-    pub fn create(&self, session: NewOwnerSession<'_>) -> Result<(), StoreError> {
+    pub fn create(&self, session: NewSessionRecord<'_>) -> Result<(), StoreError> {
         safe_segment(session.id.as_str())?;
         if let Some(project) = session.project_id {
             safe_segment(project.as_str())?;
@@ -67,23 +67,22 @@ impl<'a> OwnerSessionRepository<'a> {
         }
         let mode = serde_json::to_value(session.permission_mode).map_err(|err| StoreError::Invalid(err.to_string()))?;
         let mode = mode.as_str().ok_or_else(|| StoreError::Invalid("invalid permission mode".into()))?;
-        let config =
-            serde_json::to_string(&session.owner_config).map_err(|err| StoreError::Invalid(err.to_string()))?;
+        let config = serde_json::to_string(&session.config).map_err(|err| StoreError::Invalid(err.to_string()))?;
         let (memory_project, memory_global) =
-            self.starting_layers(session.parent_session_id, session.project_id, &session.owner_config)?;
+            self.starting_layers(session.parent_session_id, session.project_id, &session.config)?;
         let (provider, model) =
             session.model.and_then(|s| s.split_once('/')).map_or((None, session.model), |(p, m)| (Some(p), Some(m)));
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, owner_config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12)",
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12)",
             params![session.id.as_str(), session.project_id.map(ProjectId::as_str), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, i64::from(memory_project), i64::from(memory_global), provider],
         )?;
         Ok(())
     }
 
-    pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
+    pub fn get(&self, id: &SessionId) -> Result<Option<SessionRecord>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -91,7 +90,7 @@ impl<'a> OwnerSessionRepository<'a> {
             .map_err(StoreError::from)
     }
 
-    pub fn list(&self, project_id: Option<&ProjectId>, limit: usize) -> Result<Vec<OwnerSession>, StoreError> {
+    pub fn list(&self, project_id: Option<&ProjectId>, limit: usize) -> Result<Vec<SessionRecord>, StoreError> {
         self.list_with_archived(project_id, false, limit)
     }
 
@@ -100,9 +99,9 @@ impl<'a> OwnerSessionRepository<'a> {
         project_id: Option<&ProjectId>,
         include_archived: bool,
         limit: usize,
-    ) -> Result<Vec<OwnerSession>, StoreError> {
+    ) -> Result<Vec<SessionRecord>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
             .query_map(
@@ -139,7 +138,7 @@ impl<'a> OwnerSessionRepository<'a> {
         &self,
         parent: Option<&SessionId>,
         project_id: Option<&ProjectId>,
-        config: &OwnerConfig,
+        config: &Config,
     ) -> Result<(bool, bool), StoreError> {
         if let Some(parent) = parent {
             let layers = self.conn.query_row(
@@ -174,14 +173,14 @@ impl<'a> OwnerSessionRepository<'a> {
     }
 }
 
-fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
+fn session_row(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     let mode: String = row.get(7)?;
     let mode = serde_json::from_value(serde_json::Value::String(mode))
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err)))?;
     let status: String = row.get(10)?;
     let status = serde_json::from_value(serde_json::Value::String(status))
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(err)))?;
-    Ok(OwnerSession {
+    Ok(SessionRecord {
         id: SessionId::new(row.get::<_, String>(0)?),
         project_id: row.get::<_, Option<String>>(1)?.map(ProjectId::new),
         parent_session_id: row.get::<_, Option<String>>(2)?.map(SessionId::new),
@@ -190,7 +189,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         cwd: row.get(5)?,
         model: row.get(6)?,
         permission_mode: mode,
-        owner_config: {
+        config: {
             let text: String = row.get(13)?;
             serde_json::from_str(&text).map_err(|err| {
                 rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(err))

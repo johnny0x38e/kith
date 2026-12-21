@@ -1,6 +1,6 @@
 //! Policy shared by the parent process and the sandbox helper.
 
-use kith_protocol::owner::{SandboxNetwork, SandboxPrefs};
+use kith_protocol::config::{SandboxNetwork, SandboxPrefs};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

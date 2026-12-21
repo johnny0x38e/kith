@@ -157,7 +157,7 @@ async fn image_message_larger_than_the_default_body_limit_is_accepted() {
 }
 
 #[tokio::test]
-async fn owner_config_is_authenticated_and_reads_current_file() {
+async fn config_is_authenticated_and_reads_current_file() {
     let temp = tempfile::tempdir().unwrap();
     let handle = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
     let mut cfg = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
@@ -961,8 +961,8 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
     env.sessions
         .store()
         .call(move |s| {
-            kith_store::owner_session_repo::OwnerSessionRepository::new(&s.conn).create(
-                kith_store::owner_session_repo::NewOwnerSession {
+            kith_store::session_repo::SessionRepository::new(&s.conn).create(
+                kith_store::session_repo::NewSessionRecord {
                     id: &child_for_store,
                     project_id: project.as_ref(),
                     parent_session_id: Some(&parent_id),
@@ -970,7 +970,7 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
                     cwd: parent.cwd.as_deref(),
                     model: None,
                     permission_mode: PermissionMode::Auto,
-                    owner_config: Default::default(),
+                    config: Default::default(),
                     created_at: 1,
                 },
             )
@@ -1110,15 +1110,15 @@ async fn rules_can_be_created_edited_and_deleted_on_a_live_beast_session() {
     assert!(!file.exists());
     rule["scope"] = json!("session");
     assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await.0, StatusCode::BAD_REQUEST);
-    rule["owner_id"] = json!("missing");
+    rule["scope_id"] = json!("missing");
     assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await.0, StatusCode::NOT_FOUND);
-    rule["owner_id"] = json!(session.id);
+    rule["scope_id"] = json!(session.id);
     assert_eq!(send_json(&app, Method::PUT, &path, Some(rule.clone()), Some(false)).await.0, StatusCode::UNAUTHORIZED);
     let (status, updated) = send_json(&app, Method::PUT, &path, Some(rule.clone()), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["id"], saved["id"]);
     assert_eq!(updated["created_at"], saved["created_at"]);
-    assert_eq!(updated["owner_id"], json!(session.id));
+    assert_eq!(updated["scope_id"], json!(session.id));
     env.sessions.send_message(&session.id, "write again".into()).await.unwrap();
     env.sessions.wait_idle(&session.id).await;
     assert!(!file.exists());
@@ -1144,7 +1144,7 @@ async fn stored_rules_require_owner_authentication_and_can_be_deleted() {
             PermissionRuleRepository::new(&store.conn).insert(NewPermissionRule {
                 id: &RuleId::new("r1"),
                 scope: RuleScope::Global,
-                owner_id: None,
+                scope_id: None,
                 effect: Effect::Allow,
                 action: "fs.write",
                 resource: "*",
@@ -1399,7 +1399,7 @@ async fn session_title_archive_and_delete_routes() {
 #[tokio::test]
 async fn memories_can_be_listed_edited_and_deleted() {
     use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
-    use kith_store::owner_memory_repo::OwnerMemoryRepository;
+    use kith_store::memory_repo::MemoryRepository;
 
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();
@@ -1429,7 +1429,7 @@ async fn memories_can_be_listed_edited_and_deleted() {
                 "INSERT INTO projects (id, root_path, name, created_at, last_used_at) VALUES ('other-project', '/tmp/other', 'other', 0, 0)",
                 [],
             )?;
-            let repo = OwnerMemoryRepository::new(&store.conn);
+            let repo = MemoryRepository::new(&store.conn);
             repo.insert(&record("global-1", MemoryScope::Global, None))?;
             repo.insert(&record("project-1", MemoryScope::Project, Some(project_for_layer)))?;
             repo.insert(&record("other-1", MemoryScope::Project, Some(other)))?;
@@ -2216,7 +2216,7 @@ async fn image_messages_are_validated_and_persisted() {
 #[tokio::test]
 async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
     use kith_protocol::memory::{MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
-    use kith_store::owner_memory_repo::OwnerMemoryRepository;
+    use kith_store::memory_repo::MemoryRepository;
 
     let env = RouteTestEnv::new(Arc::new(FakeProvider::new(vec![])));
     let app = env.app();
@@ -2238,7 +2238,7 @@ async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
         &app,
         Method::POST,
         "/v1/rules",
-        Some(json!({"scope": "project", "owner_id": project_id, "effect": "allow", "action": "fs.write", "resource": "**"})),
+        Some(json!({"scope": "project", "scope_id": project_id, "effect": "allow", "action": "fs.write", "resource": "**"})),
         None,
     )
     .await;
@@ -2247,7 +2247,7 @@ async fn delete_project_removes_project_sessions_rules_and_keeps_disk_files() {
     env.sessions
         .store()
         .call(move |store| {
-            OwnerMemoryRepository::new(&store.conn).insert(&MemoryRecord {
+            MemoryRepository::new(&store.conn).insert(&MemoryRecord {
                 id: "mem-proj-del".into(),
                 scope: MemoryScope::Project,
                 project_id: Some(pid_for_mem),

@@ -294,8 +294,8 @@ mod tests {
     use kith_protocol::event::ResolvedBy;
     use kith_protocol::ids::{ProjectId, SessionId, ToolCallId};
     use kith_protocol::permission::Risk;
-    use kith_store::owner_audit_repo::OwnerAuditRepository;
-    use kith_store::owner_session_repo::OwnerSessionRepository;
+    use kith_store::audit_repo::AuditRepository;
+    use kith_store::session_repo::SessionRepository;
     use kith_store::{SessionStatus, Store, layout::DataLayout};
 
     #[test]
@@ -386,7 +386,7 @@ mod tests {
         conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
         conn.execute_batch("INSERT INTO schema_migrations(version,applied_at) VALUES ('0001_init',0); INSERT INTO projects(id,root_path,name,created_at,last_used_at) VALUES ('p','/repo','repo',0,0); INSERT INTO sessions(id,project_id,status,created_at,updated_at) VALUES ('s-idle','p','idle',0,0),('s-run','p','running',0,0),('s-wait','p','waiting_permission',0,0),('s-err','p','error',0,0);").unwrap();
         let store = Store { conn };
-        OwnerAuditRepository::new(&store.conn)
+        AuditRepository::new(&store.conn)
             .begin(&ToolCallRecord {
                 id: "tc-orphan".into(),
                 project_id: Some(ProjectId::new("p")),
@@ -410,10 +410,10 @@ mod tests {
         let handle = open_and_reconcile_store(dir.path()).unwrap();
         let (statuses, calls) = handle
             .call(move |s| {
-                let sessions = OwnerSessionRepository::new(&s.conn);
+                let sessions = SessionRepository::new(&s.conn);
                 let statuses = ["s-idle", "s-run", "s-wait", "s-err"]
                     .map(|id| sessions.get(&SessionId::new(id)).unwrap().unwrap().status);
-                let calls = OwnerAuditRepository::new(&s.conn).list_session(&SessionId::new("s-run"), 10)?;
+                let calls = AuditRepository::new(&s.conn).list_session(&SessionId::new("s-run"), 10)?;
                 Ok((statuses, calls))
             })
             .await

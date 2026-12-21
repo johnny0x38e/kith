@@ -3,7 +3,8 @@
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState, Transport,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState,
+    Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -253,7 +254,7 @@ impl HttpSseTransport {
         Ok(())
     }
 
-    pub async fn owner_config(&self) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+    pub async fn config(&self) -> Result<kith_protocol::config::Config, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/config")))
             .send()
@@ -262,7 +263,7 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
-    pub async fn web_search_settings(&self) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+    pub async fn web_search_settings(&self) -> Result<kith_protocol::config::WebSearchSettings, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/search/config")))
             .send()
@@ -273,8 +274,8 @@ impl HttpSseTransport {
 
     pub async fn save_web_search_settings(
         &self,
-        req: &kith_protocol::owner::SaveWebSearchRequest,
-    ) -> Result<kith_protocol::owner::WebSearchSettings, ClientError> {
+        req: &kith_protocol::config::SaveWebSearchRequest,
+    ) -> Result<kith_protocol::config::WebSearchSettings, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url("/v1/search/config")))
             .json(req)
@@ -501,10 +502,10 @@ impl HttpSseTransport {
         Ok(())
     }
 
-    pub async fn save_owner_config(
+    pub async fn save_config(
         &self,
-        config: &kith_protocol::owner::OwnerConfig,
-    ) -> Result<kith_protocol::owner::OwnerConfig, ClientError> {
+        config: &kith_protocol::config::Config,
+    ) -> Result<kith_protocol::config::Config, ClientError> {
         let resp = self
             .with_auth(self.client.put(self.url("/v1/config")))
             .json(config)
@@ -963,7 +964,7 @@ impl HttpSseTransport {
     pub async fn set_project_sandbox(
         &self,
         project: &ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.patch_project(project, json!({ "sandbox": setting })).await
     }
@@ -977,7 +978,7 @@ impl HttpSseTransport {
     pub async fn set_project_use_global_memory(
         &self,
         project: &ProjectId,
-        setting: kith_protocol::owner::ProjectSandboxSetting,
+        setting: kith_protocol::config::ProjectSandboxSetting,
     ) -> Result<Project, ClientError> {
         self.patch_project(project, json!({ "use_global_memory": setting })).await
     }
@@ -1132,13 +1133,8 @@ impl Transport for HttpSseTransport {
     async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
         match command {
             ClientCommand::CreateSession { cwd, model } => {
-                self.create_session(CreateSessionOpts {
-                    cwd,
-                    model,
-                    permission_mode: None,
-                    expected_project_id: None,
-                })
-                .await?;
+                self.create_session(CreateSessionOpts { cwd, model, permission_mode: None, expected_project_id: None })
+                    .await?;
                 Ok(())
             }
             ClientCommand::SendMessage { session_id, text } => {

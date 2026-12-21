@@ -415,7 +415,7 @@ enum ProjectSandboxArg {
     Inherit,
 }
 
-impl From<ProjectSandboxArg> for kith_protocol::owner::ProjectSandboxSetting {
+impl From<ProjectSandboxArg> for kith_protocol::config::ProjectSandboxSetting {
     fn from(value: ProjectSandboxArg) -> Self {
         match value {
             ProjectSandboxArg::On => Self::On,
@@ -431,7 +431,7 @@ enum SandboxNetworkArg {
     Enabled,
 }
 
-impl From<SandboxNetworkArg> for kith_protocol::owner::SandboxNetwork {
+impl From<SandboxNetworkArg> for kith_protocol::config::SandboxNetwork {
     fn from(value: SandboxNetworkArg) -> Self {
         match value {
             SandboxNetworkArg::Restricted => Self::Restricted,
@@ -932,7 +932,7 @@ async fn main() -> ExitCode {
 
 async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: &Endpoint, locale: &str) -> ExitCode {
     let client = HttpSseTransport::new(ep.clone());
-    let config = match client.owner_config().await {
+    let config = match client.config().await {
         Ok(config) => config,
         Err(err) => {
             let rendered = kith::localize_client_error(locale, &err);
@@ -1000,10 +1000,10 @@ async fn handle_sandbox(action: Option<SandboxCmd>, home: &std::path::Path, ep: 
 
 async fn save_sandbox(
     client: &HttpSseTransport,
-    config: &kith_protocol::owner::OwnerConfig,
+    config: &kith_protocol::config::Config,
     locale: &str,
 ) -> Result<(), ExitCode> {
-    match client.save_owner_config(config).await {
+    match client.save_config(config).await {
         Ok(_) => Ok(()),
         Err(err) => {
             let rendered = kith::localize_client_error(locale, &err);

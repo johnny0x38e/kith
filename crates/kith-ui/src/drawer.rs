@@ -773,7 +773,7 @@ mod tests {
 
     #[gpui::test]
     fn preview_switches_layout_and_title_restores_chat_without_losing_tabs(cx: &mut TestAppContext) {
-        use kith_protocol::owner::PreviewLayout;
+        use kith_protocol::config::PreviewLayout;
         cx.update(gpui_kit::init);
         let repo = tempfile::tempdir().unwrap();
         fs::write(repo.path().join("hello.md"), "hello").unwrap();
