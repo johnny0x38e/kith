@@ -12,13 +12,19 @@
 
 **下一步**
 
-1. 按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 按 K-238 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-22
+
+### 完成并归档 K-239
+
+- **K-239**（`dddeed1`）：在 `kith-paths` 新增 `strip_verbatim_prefix`，剥离 Windows 盘符与 UNC 路径的 `\\?\`（及 `//?/`）扩展路径前缀，并接入 `kith-tools` 的 `shell`、`kith-sandbox` 的 `plan` / Windows 受限进程启动、`kith-core` 的 `checkpoint`、`kithd` 的 `git` 与插件/MCP 子进程工作目录；补充盘符、UNC、混合斜杠和边界单元测试；`just ci` 全部通过。同步更新 `CHANGELOG.md` 与 `architecture.md` §20。
+- K-239 移入[归档](archive/TASKS-done.md)。统计：共 265 个，done 204，doing 0，todo 42，blocked 8，canceled 11。
+- 下一步：按 K-238 → K-212 推进。
 
 ### 归档 K-246、K-247、K-078 与 K-183
 
