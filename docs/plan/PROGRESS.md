@@ -7,18 +7,23 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-216–K-222、K-224–K-226 共 10 项已验证通过并归档，当前没有 `doing` 任务。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-216–K-222、K-224–K-226、K-158g 共 11 项已验证通过并归档。K-255（合并编码与办公模式）与 K-252（`owner_` 命名清理）紧急插队，排在队列最前。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 按 K-158g（skills）→ K-254（MCP 配置）→ K-236 → K-237 → K-253 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 先做紧急插队的 K-255（合并编码与办公模式，开始前先确认 K-255 备注里的四条替代设计）→ K-252（`owner_` 命名清理），两者同批；然后按 K-254（MCP 配置）→ K-236 → K-237 → K-253 → K-238 → K-239 推进，之后做 K-212。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-21
+
+### 完成 K-158g；K-255 与 K-252 紧急插队
+
+- K-158g 新增 `skill_overrides` 存储和全局 / 项目 skills API、CLI 开关；每个 turn 按生效插件重建 skills 目录并过滤关闭项；插件可自带 `skills/` 目录；设置页接入全局与项目 skill 开关。Johnny 确认验证通过，原文移入[归档](archive/TASKS-done.md)，实现提交 `adc11a9`。`CHANGELOG.md` 的 `## [Unreleased]` 补了中英三条；`docs/architecture.md` §9.5、§9.7 和 §20，`docs/data-model.md` §8，`docs/reference.md` 的新路由与 `kith skill` 命令，`docs/usage.md` 的设置一节都已同步。
+- Johnny 决定合并「编码」和「办公」两个工作模式，新增 K-255 排在近期执行队列最前，与从「后续 / 排期未定」移入队列的 K-252 同批：同一个 PR 两个提交，先 K-255 后 K-252，各自可独立 review / bisect 并各自通过 `just ci`。开始 K-255 前先和 Johnny 确认四条替代设计，已写进 K-255 备注：办公插件默认关闭的替代机制（建议 manifest 加 `default_enabled`）、系统提示词与办公语境的归属、无项目会话的默认工作目录、界面和 CLI 里工作模式入口的清理范围。统计：共 263 个，done 192，doing 0，todo 52，blocked 8，canceled 11。
 
 ### 补充体验与能力路线任务
 
