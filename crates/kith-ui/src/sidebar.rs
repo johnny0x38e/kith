@@ -11,7 +11,7 @@ use gpui_kit::component::Side;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
@@ -20,7 +20,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_client::{SessionSummary, WorkMode};
+use kith_client::SessionSummary;
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::model::Project;
 use std::collections::HashSet;
@@ -301,62 +301,6 @@ impl SidebarItem for SidebarSectionGroup {
 }
 
 impl AppView {
-    pub(super) fn workspace_mode_header(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let kit = theme.kit();
-        let view = cx.entity().downgrade();
-        let mode = self.workspace;
-        let mode_label = t(super::chat::work_mode_key(mode));
-        let other_waiting = self.other_waiting();
-        let mode_trigger = div().flex_1().min_w_0().child(
-            Button::new("workspace-mode")
-                .ghost()
-                .w_full()
-                .h(px(tokens::SIDEBAR_WORKSPACE_HEIGHT))
-                .px(px(tokens::SPACE_1_5))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .accessibility_label(mode_label)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(tokens::SPACE_1_5))
-                        .child(
-                            h_flex()
-                                .id(super::chat::work_mode_key(mode))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .child(work_mode_mark(mode, theme.foreground)),
-                        )
-                        .when(other_waiting, |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .size(px(tokens::SIDEBAR_STATUS_DOT))
-                                    .rounded_full()
-                                    .bg(kit.status_unknown),
-                            )
-                        })
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .flex_none()
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
-                        ),
-                )
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| work_mode_menu(menu, view.clone(), mode)),
-        );
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .pl(px(tokens::SPACE_3))
-            .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 26.))
-            .child(mode_trigger)
-    }
-
     pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         #[cfg(not(feature = "gpui"))]
@@ -426,17 +370,7 @@ impl AppView {
             .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
             .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
             .child(t("sidebar-new-session"));
-        let header = if super::chrome::SEPARATE_BAR {
-            div().w_full().child(new_session)
-        } else {
-            div().w_full().pt_2().child(
-                v_flex()
-                    .w_full()
-                    .gap(px(tokens::SIDEBAR_WORKSPACE_GAP))
-                    .child(self.workspace_mode_header(cx))
-                    .child(new_session),
-            )
-        };
+        let header = div().w_full().child(new_session);
         #[cfg(feature = "gpui")]
         let alerts = self.other_service_alerts();
         #[cfg(feature = "gpui")]
@@ -499,7 +433,7 @@ impl AppView {
                 return (self.sessions.clone(), self.projects.clone(), self.link.clone());
             }
             let view = self.service_views.get(key).cloned().unwrap_or_default();
-            let sessions = view.sessions.into_iter().filter(|session| session.work_mode == self.workspace).collect();
+            let sessions = view.sessions;
             return (sessions, view.projects, view.link);
         }
         #[cfg(not(feature = "gpui"))]
@@ -1516,30 +1450,6 @@ fn service_card(id: impl Into<ElementId>, row: &ServiceMenuRow, theme: &Theme, b
         )
 }
 
-fn work_mode_mark(mode: WorkMode, color: Hsla) -> impl IntoElement {
-    let (data, width, height): (&[u8], f32, f32) = match mode {
-        WorkMode::Coding => (include_bytes!("../assets/coding.svg"), 120., 20.),
-        WorkMode::Office => (include_bytes!("../assets/office.svg"), 110., 30.),
-    };
-    svg().data(data).w(px(width)).max_w_full().h(px(height)).text_color(color)
-}
-
-fn work_mode_menu(menu: PopupMenu, view: WeakEntity<AppView>, current: WorkMode) -> PopupMenu {
-    let mut menu = menu.min_w(px(tokens::SIDEBAR_WORKSPACE_MENU_WIDTH)).check_side(Side::Right);
-    for mode in WorkMode::ALL {
-        let view = view.clone();
-        menu = menu.item(
-            PopupMenuItem::element(move |_, cx| work_mode_mark(mode, cx.theme().popover_foreground))
-                .accessibility_label(t(super::chat::work_mode_key(mode)))
-                .checked(mode == current)
-                .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.switch_workspace(mode, window, cx));
-                }),
-        );
-    }
-    menu
-}
-
 fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project, service: Option<String>) -> PopupMenu {
     let new_view = view.clone();
     let new_project = project.clone();
@@ -1770,7 +1680,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -1802,137 +1711,6 @@ mod tests {
         assert!(SIDEBAR_SESSION_GAP < SIDEBAR_SESSIONS_GAP);
         assert!(SIDEBAR_SESSIONS_GAP < SIDEBAR_PROJECT_GAP);
         assert!(SIDEBAR_GROUP_HEADER_HEIGHT < SIDEBAR_ROW_HEIGHT);
-        assert!(SIDEBAR_WORKSPACE_GAP >= SIDEBAR_PROJECT_GAP);
-    }
-
-    #[gpui::test]
-    fn sidebar_tabs_switch_without_creating_sessions(cx: &mut TestAppContext) {
-        use kith_client::WorkMode;
-        cx.update(gpui_kit::init);
-        let (tx, mut commands) = unbounded();
-        let (_updates, rx) = unbounded();
-        let mut app = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
-            app = Some(view.clone());
-            gpui_kit::base::Root::new(view, window, cx)
-        });
-        let app = app.unwrap();
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.render_frame(cx);
-            assert!(window.try_find("new-session").is_some());
-        });
-        for mode in [WorkMode::Office, WorkMode::Coding] {
-            let index = WorkMode::ALL.iter().position(|candidate| *candidate == mode).unwrap();
-            cx.update(|window, cx| {
-                window.click("workspace-mode", cx);
-                window.render_frame(cx);
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.render_frame(cx);
-                let trigger = window.find("workspace-mode").bounds();
-                let menu = window.find("popup-menu").bounds();
-                assert!(menu.top() >= trigger.bottom(), "{menu:?} overlaps {trigger:?}");
-                window.within("popup-menu").click(index, cx);
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.render_frame(cx);
-                assert_eq!(app.read(cx).workspace, mode);
-                assert!(window.try_find(crate::chat::work_mode_key(mode)).is_some());
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
-                window.click("workspace-mode", cx);
-                window.render_frame(cx);
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.render_frame(cx);
-                window.within("popup-menu").click(index, cx);
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.render_frame(cx);
-                assert!(commands.try_recv().is_err());
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn workspace_switch_keeps_drafts_and_rejects_stale_updates(cx: &mut TestAppContext) {
-        use crate::live::UiUpdate;
-        use kith_client::WorkMode;
-        cx.update(gpui_kit::init);
-        let (tx, mut commands) = unbounded();
-        let (_updates, rx) = unbounded();
-        let mut app = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
-            app = Some(view.clone());
-            gpui_kit::base::Root::new(view, window, cx)
-        });
-        let app = app.unwrap();
-        cx.update(|window, cx| {
-            app.update(cx, |view, cx| {
-                let project = |mode: WorkMode| Project {
-                    id: ProjectId::new(mode.as_str()),
-                    name: mode.to_string(),
-                    root_path: format!("/{mode}"),
-                    sandbox: None,
-                    memory_enabled: true,
-                    use_global_memory: None,
-                    created_at: 0,
-                    last_used_at: 0,
-                };
-                let coding = project(WorkMode::Coding);
-                let office = project(WorkMode::Office);
-                let session = SessionSummary {
-                    id: SessionId::new("code"),
-                    project_id: Some(coding.id.clone()),
-                    title: None,
-                    archived_at: None,
-                    cwd: None,
-                    model: None,
-                    permission_mode: Default::default(),
-                    work_mode: WorkMode::Coding,
-                    status: "waiting_permission".into(),
-                    last_event_seq: 0,
-                    created_at: 0,
-                    updated_at: 0,
-                };
-                view.apply_update(0, UiUpdate::Projects(vec![office.clone(), coding.clone()]), window, cx);
-                view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
-                view.apply_update(0, UiUpdate::Sessions(vec![session.clone()]), window, cx);
-                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
-                view.prefill_composer("code draft".into(), window, cx);
-                view.switch_workspace(WorkMode::Office, window, cx);
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(1))));
-                assert!(view.sessions.is_empty() && view.current.is_none() && view.other_waiting());
-                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
-                assert!(view.composer.read(cx).value().is_empty());
-                view.apply_update(0, UiUpdate::Created(session.id.clone()), window, cx);
-                assert!(view.current.is_none());
-                view.send_text("office start".into(), cx);
-                assert!(matches!(
-                    commands.try_recv(),
-                    Ok(UiCmd::StartSession { project: None, mode: WorkMode::Office, ref text, .. })
-                        if text == "office start"
-                ));
-                view.prefill_composer("office draft".into(), window, cx);
-                view.switch_workspace(WorkMode::Coding, window, cx);
-                assert!(matches!(commands.try_recv(),Ok(UiCmd::Open{id,..}) if id == session.id));
-                assert_eq!(view.composer.read(cx).value().to_string(), "code draft");
-                assert_eq!(view.projects, vec![office.clone(), coding.clone()]);
-                view.switch_workspace(WorkMode::Office, window, cx);
-                assert_eq!(view.composer.read(cx).value().to_string(), "office draft");
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
-                view.new_session(cx);
-                assert!(view.current.is_none());
-                assert!(view.draft_project.is_none());
-                assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
-            })
-        });
     }
 
     #[gpui::test]
@@ -1968,7 +1746,6 @@ mod tests {
                     cwd: Some(project.root_path.clone()),
                     model: None,
                     permission_mode: Default::default(),
-                    work_mode: Default::default(),
                     status: "idle".into(),
                     last_event_seq: 0,
                     created_at: 0,
@@ -1984,7 +1761,7 @@ mod tests {
         assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCmd::StartSession { project: Some(started), mode: kith_client::WorkMode::Coding, .. })
+            Ok(UiCmd::StartSession { project: Some(started), .. })
                 if started == project
         ));
         cx.update(|_, cx| {
@@ -2019,7 +1796,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2077,7 +1853,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,

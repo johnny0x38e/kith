@@ -3,8 +3,7 @@
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
-    SkillToggleState, Transport, WorkMode,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState, Transport,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -862,22 +861,17 @@ impl HttpSseTransport {
     }
 
     pub async fn list_plugins(&self) -> Result<Vec<PluginSummary>, ClientError> {
-        self.list_plugins_for(None, None).await
+        self.list_plugins_for(None).await
     }
 
-    /// List plugins with their toggle layers and the effective state for `project` in `mode`
-    /// (mode defaults to coding).
-    pub async fn list_plugins_for(
-        &self,
-        project: Option<&ProjectId>,
-        mode: Option<WorkMode>,
-    ) -> Result<Vec<PluginSummary>, ClientError> {
+    /// List plugins with their toggle layers and the effective state for `project`.
+    pub async fn list_plugins_for(&self, project: Option<&ProjectId>) -> Result<Vec<PluginSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Body {
             plugins: Vec<PluginSummary>,
         }
         let resp = self
-            .with_auth(self.client.get(self.url(&crate::plugins_path(project, mode))))
+            .with_auth(self.client.get(self.url(&crate::plugins_path(project))))
             .send()
             .await
             .map_err(|e| ClientError::Transport(e.to_string()))?;
@@ -963,11 +957,6 @@ impl HttpSseTransport {
             .map_err(|e| ClientError::Transport(e.to_string()))?;
         let resp = Self::check_response(resp).await?;
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
-    }
-
-    /// Switch a session's work mode; the next turn uses it.
-    pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
-        self.put_json(&format!("/v1/sessions/{session}/work-mode"), json!({ "work_mode": mode })).await
     }
 
     /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.
@@ -1148,7 +1137,6 @@ impl Transport for HttpSseTransport {
                     model,
                     permission_mode: None,
                     expected_project_id: None,
-                    work_mode: None,
                 })
                 .await?;
                 Ok(())

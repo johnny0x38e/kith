@@ -131,7 +131,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let layout = kith_store::layout::DataLayout::new(home);
-        let cwd = layout.ensure_workspace_dir(kith_protocol::work_mode::WorkMode::Office).unwrap();
+        let cwd = layout.ensure_workspace_dir().unwrap();
         std::fs::write(cwd.join("doc"), "text").unwrap();
         let preview = |path: &str| {
             browse(Browse::Preview { session: SessionId::new("test"), path: path.into() }, cwd.to_str(), Some(home))

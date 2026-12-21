@@ -52,7 +52,7 @@ args = []
     let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
 
     let mut out = Vec::new();
-    execute_plugin(&client, PluginAction::List { project: None, work_mode: None }, "en", &mut out).await.unwrap();
+    execute_plugin(&client, PluginAction::List { project: None }, "en", &mut out).await.unwrap();
     let list_text = String::from_utf8(out).unwrap();
     assert!(list_text.contains("builtin.memory\tactive\tbuiltin"), "{list_text}");
 
@@ -82,7 +82,7 @@ args = []
 
     let text = |out: Vec<u8>| String::from_utf8(out).unwrap();
     let mut out = Vec::new();
-    execute_plugin(&client, PluginAction::List { project: None, work_mode: None }, "en", &mut out).await.unwrap();
+    execute_plugin(&client, PluginAction::List { project: None }, "en", &mut out).await.unwrap();
     let listed = text(out);
     assert!(listed.contains("acme\tfailed\tprocess\t0.1.0\tglobal=on project=- effective=on"), "{listed}");
     assert!(

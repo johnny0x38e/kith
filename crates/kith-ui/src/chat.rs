@@ -104,7 +104,7 @@ impl AppView {
                 .items_center()
                 .gap(px(tokens::SPACE_3))
                 .child(super::app_icon::mark(self.ui_prefs.app_icon, cx.theme().is_dark(), 48.))
-                .child(div().text_heading_1().child(t(welcome_key(self.workspace))))
+                .child(div().text_heading_1().child(t("workspace-welcome")))
                 .when(self.link_is_error(), |welcome| {
                     welcome.child(
                         Button::new("workspace-model-settings").outline().label(t("settings-default-model")).on_click(
@@ -762,7 +762,6 @@ impl AppView {
             && self.compact_notice.is_none()
             && !self.run_status.is_running()
         {
-            let key = welcome_key(self.workspace);
             return div()
                 .flex_1()
                 .min_h_0()
@@ -775,7 +774,7 @@ impl AppView {
                 .pb(px(tokens::SPACE_8))
                 .gap(px(tokens::SPACE_3))
                 .child(super::app_icon::mark(self.ui_prefs.app_icon, theme.is_dark(), 48.))
-                .child(div().text_heading_1().child(t(key)));
+                .child(div().text_heading_1().child(t("workspace-welcome")));
         }
         let offset_y = f32::from(self.chat_scroll.offset().y);
         let max_y = f32::from(self.chat_scroll.max_offset().y);
@@ -1525,12 +1524,11 @@ impl AppView {
     }
 
     fn kith_space_dir(&self) -> String {
-        let sub = self.workspace.as_str();
         #[cfg(not(target_family = "wasm"))]
         if !self.server.remote {
-            return kith_paths::home().join("workspaces").join(sub).display().to_string();
+            return kith_paths::home().join("workspace").display().to_string();
         }
-        format!("~/.kith/workspaces/{sub}")
+        "~/.kith/workspace".into()
     }
 
     fn render_draft_context_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2168,20 +2166,6 @@ fn reply_text(id: String, text: String, theme: &Theme, kit: &KithTokens) -> Text
     )
 }
 
-fn welcome_key(mode: kith_client::WorkMode) -> &'static str {
-    match mode {
-        kith_client::WorkMode::Coding => "workspace-welcome-coding",
-        kith_client::WorkMode::Office => "workspace-welcome-office",
-    }
-}
-
-pub(super) fn work_mode_key(mode: kith_client::WorkMode) -> &'static str {
-    match mode {
-        kith_client::WorkMode::Coding => "work-mode-coding",
-        kith_client::WorkMode::Office => "work-mode-office",
-    }
-}
-
 pub(super) const PERMISSION_MODES: [PermissionMode; 3] =
     [PermissionMode::Ask, PermissionMode::Auto, PermissionMode::Beast];
 
@@ -2366,7 +2350,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2379,7 +2362,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
@@ -2466,7 +2448,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2479,7 +2460,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
@@ -2549,7 +2529,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/r1".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2562,7 +2541,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/r1".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
@@ -2673,7 +2651,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2686,7 +2663,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
@@ -2822,7 +2798,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -2835,7 +2810,6 @@ mod tests {
             cwd: None,
             model: Some("deepseek/vision".into()),
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 0,
@@ -2982,7 +2956,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: kith_protocol::permission::PermissionMode::Auto,
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 2,
             created_at: 0,
@@ -2995,7 +2968,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: kith_protocol::permission::PermissionMode::Auto,
-            work_mode: Default::default(),
             status: "idle".into(),
             leaf_entry_id: None,
             last_event_seq: 2,
@@ -3260,7 +3232,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "running".into(),
             last_event_seq: 0,
             created_at: 0,
@@ -3273,7 +3244,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "running".into(),
             leaf_entry_id: None,
             last_event_seq: 0,

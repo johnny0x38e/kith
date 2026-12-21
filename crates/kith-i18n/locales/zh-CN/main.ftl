@@ -390,6 +390,7 @@ settings-diff-changes = 变更标记
 settings-diff-both = 颜色和+/-
 settings-diff-color = 仅颜色
 settings-diff-signs = 仅 +/-
+workspace-welcome = 今天有什么可以帮你的？
 
 ## CLI 文案（`kith run` / `kith service`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:
@@ -418,7 +419,7 @@ cli-question-options-prompt = 请输入编号或直接输入回答：
 cli-question-options-only-prompt = 请输入选项编号：
 cli-chat-welcome = 已开始对话会话 { $session }。输入 /help 查看命令，/exit 退出，Ctrl+C 中断当前回复。
 cli-chat-resumed = 已恢复对话会话 { $session }（共 { $messages } 条消息）。
-cli-chat-help = 命令：/mode [ask|auto|beast]、/work-mode [coding|office]、/context、/compact、/entries、/fork [entry_id]、/checkpoints、/rewind [checkpoint_id]、/undo、/skills、/agents、/commands、/session、/help、/exit
+cli-chat-help = 命令：/mode [ask|auto|beast]、/context、/compact、/entries、/fork [entry_id]、/checkpoints、/rewind [checkpoint_id]、/undo、/skills、/agents、/commands、/session、/help、/exit
 cli-chat-compacted = 已压缩历史（{ $before } -> { $after } tokens）。
 cli-chat-compact-empty = 当前没有可压缩的历史。
 cli-chat-forked = 已分叉为新会话 { $session }（共 { $messages } 条消息）。
@@ -462,10 +463,7 @@ cli-project-not-found = 找不到项目 { $project }。
 cli-memory-global = 全局记忆：{ $value }。
 cli-memory-project = 项目 { $project } 的记忆：{ $value }。
 cli-memory-no-project = 当前目录没有已登记的项目。
-cli-chat-work-mode = 工作模式：{ $mode }
-cli-chat-work-mode-set = 工作模式：{ $mode }（下一个 turn 起生效）
-cli-chat-invalid-work-mode = 未知工作模式：{ $mode }。可选：coding 或 office。
-cli-context-summary = 下一个 turn（{ $mode }）：约 { $total } tokens（system 约 { $system }，工具约 { $tools }，消息约 { $messages }）
+cli-context-summary = 下一个 turn：约 { $total } tokens（system 约 { $system }，工具约 { $tools }，消息约 { $messages }）
 cli-auth-password-prompt = 请输入新的 owner 口令（至少 8 个字符）：
 cli-auth-password-set = 已保存 owner 口令。
 cli-auth-password-cleared = 已清除 owner 口令。
@@ -475,12 +473,7 @@ cli-auth-device-revoked = 已撤销设备令牌 { $id }。
 cli-auth-device-active = 有效
 cli-auth-device-status-revoked = 已撤销
 
-# Work mode and plugin toggles (K-158)
-work-mode-coding = Kith Coding
-work-mode-office = Kith Office
-workspace-welcome-coding = 今天想构建什么？
-workspace-welcome-office = 今天有什么可以帮你的？
-palette-toggle-work-mode = 切换工作模式（Kith Coding / Kith Office）
+# Plugin toggles (K-158)
 settings-plugins = 插件
 settings-plugins-empty = 未安装插件
 settings-plugin-on = 已启用
@@ -785,9 +778,8 @@ cli-opt-session = 会话 ID。
 cli-opt-project = 项目 ID。
 cli-opt-model = 模型 ID，可写为 provider/model。
 cli-opt-cwd = 工作目录，默认使用当前目录。
-cli-opt-no-project = 使用工作模式的默认目录，不登记项目。
+cli-opt-no-project = 使用默认工作目录，不登记项目。
 cli-opt-mode = 新会话的权限模式。
-cli-opt-work-mode = 工作模式，可选 coding、office。
 cli-opt-archived = 包含已归档会话。
 cli-opt-yes = 确认永久删除。
 cli-opt-setting = 可选 on、off 或 inherit，省略时只查看。

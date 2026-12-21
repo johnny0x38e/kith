@@ -37,14 +37,10 @@ pub const SIDEBAR_WIDTH: f32 = 280.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 220.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 360.;
 pub const SIDEBAR_ROW_HEIGHT: f32 = 30.;
-pub const SIDEBAR_WORKSPACE_HEIGHT: f32 = SIDEBAR_ROW_HEIGHT + 4.;
-/// Gap between the work-mode dropdown and New session.
-pub const SIDEBAR_WORKSPACE_GAP: f32 = 16.;
 /// Compact section header height keeps New session closer to the Projects heading.
 pub const SIDEBAR_GROUP_HEADER_HEIGHT: f32 = 24.;
 /// Kith Space and Projects section rows in the sidebar.
 pub const SIDEBAR_SECTION_ROW_HEIGHT: f32 = 36.;
-pub const SIDEBAR_WORKSPACE_MENU_WIDTH: f32 = 184.;
 /// Collapsed and empty projects use the same spacing as session rows.
 /// Only a visible session list adds the full gap before the next project.
 pub const SIDEBAR_SESSION_GAP: f32 = 2.;

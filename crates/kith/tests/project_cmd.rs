@@ -98,12 +98,11 @@ async fn project_list_run_and_chat_use_registered_project() {
     assert_eq!(client.list_sessions(initial.project_id.as_ref(), None).await.unwrap().len(), 3);
     assert_eq!(client.list_sessions(None, None).await.unwrap().len(), 3);
     assert_eq!(client.list_projects().await.unwrap().len(), 1);
-    let output = cli(&url, &token, &["run", "hello", "--no-project", "--work-mode", "office"], "").await;
+    let output = cli(&url, &token, &["run", "hello", "--no-project"], "").await;
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let rows = client.list_sessions(None, None).await.unwrap();
-    let office = rows.iter().find(|s| s.project_id.is_none()).unwrap();
-    assert_eq!(office.work_mode, kith_client::WorkMode::Office);
-    assert!(office.cwd.as_deref().unwrap().ends_with("office"));
+    let workspace = rows.iter().find(|s| s.project_id.is_none()).unwrap();
+    assert_eq!(workspace.cwd.as_deref().unwrap(), tmp.path().canonicalize().unwrap().join("workspace").to_str().unwrap());
     assert_eq!(client.list_projects().await.unwrap().len(), 1);
     server.abort();
 }

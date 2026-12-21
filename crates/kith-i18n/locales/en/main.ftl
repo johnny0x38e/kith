@@ -405,6 +405,7 @@ settings-diff-changes = Change markers
 settings-diff-both = Color and +/-
 settings-diff-color = Color only
 settings-diff-signs = +/- only
+workspace-welcome = What can I help you with today?
 
 ## CLI strings (`kith run` / `kith service`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:
@@ -433,7 +434,7 @@ cli-question-options-prompt = Choose a number or type an answer:
 cli-question-options-only-prompt = Choose a number:
 cli-chat-welcome = Started chat session { $session }. Type /help for commands, /exit to quit, Ctrl+C to interrupt.
 cli-chat-resumed = Resumed chat session { $session } ({ $messages } messages).
-cli-chat-help = Commands: /mode [ask|auto|beast], /work-mode [coding|office], /context, /compact, /entries, /fork [entry_id], /checkpoints, /rewind [checkpoint_id], /undo, /skills, /agents, /commands, /session, /help, /exit
+cli-chat-help = Commands: /mode [ask|auto|beast], /context, /compact, /entries, /fork [entry_id], /checkpoints, /rewind [checkpoint_id], /undo, /skills, /agents, /commands, /session, /help, /exit
 cli-chat-compacted = Compacted history ({ $before } -> { $after } tokens).
 cli-chat-compact-empty = Nothing to compact yet.
 cli-chat-forked = Forked to session { $session } ({ $messages } messages).
@@ -477,10 +478,7 @@ cli-project-not-found = Project { $project } not found.
 cli-memory-global = Global memory is { $value }.
 cli-memory-project = Project { $project } memory is { $value }.
 cli-memory-no-project = No project is registered for this directory.
-cli-chat-work-mode = Work mode: { $mode }
-cli-chat-work-mode-set = Work mode: { $mode } (takes effect from the next turn)
-cli-chat-invalid-work-mode = Unknown work mode: { $mode }. Use coding or office.
-cli-context-summary = Next turn ({ $mode }): ~{ $total } tokens (system ~{ $system }, tools ~{ $tools }, messages ~{ $messages })
+cli-context-summary = Next turn: ~{ $total } tokens (system ~{ $system }, tools ~{ $tools }, messages ~{ $messages })
 cli-auth-password-prompt = New owner password (at least 8 characters):
 cli-auth-password-set = Owner password saved.
 cli-auth-password-cleared = Owner password removed.
@@ -490,12 +488,7 @@ cli-auth-device-revoked = Revoked device token { $id }.
 cli-auth-device-active = active
 cli-auth-device-status-revoked = revoked
 
-# Work mode and plugin toggles (K-158)
-work-mode-coding = Kith Coding
-work-mode-office = Kith Office
-workspace-welcome-coding = What would you like to build?
-workspace-welcome-office = What can I help you with today?
-palette-toggle-work-mode = Switch work mode (Kith Coding / Kith Office)
+# Plugin toggles (K-158)
 settings-plugins = Plugins
 settings-plugins-empty = No plugins installed
 settings-plugin-on = enabled
@@ -817,7 +810,6 @@ cli-opt-model = Model ID
 cli-opt-cwd = Working directory
 cli-opt-no-project = Use a workspace without registering a project
 cli-opt-mode = Permission mode
-cli-opt-work-mode = Work mode
 cli-opt-archived = Include archived sessions
 cli-opt-yes = Confirm deletion
 cli-opt-setting = Project sandbox setting

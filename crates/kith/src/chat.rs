@@ -5,7 +5,7 @@
 //! local slash commands (`/mode`, `/compact`, `/entries`, `/fork`, `/session`, `/help`, `/exit`).
 
 use crate::run::{AsyncLines, drive_turn, wait_for_interrupt};
-use kith_client::{CreateSessionOpts, HttpSseTransport, WorkMode};
+use kith_client::{CreateSessionOpts, HttpSseTransport};
 use kith_i18n::{FluentValue, I18n};
 use kith_protocol::checkpoint::CheckpointFileAction;
 use kith_protocol::context::SessionContext;
@@ -24,8 +24,6 @@ pub struct ChatOptions {
     pub cwd: Option<String>,
     pub no_project: bool,
     pub mode: Option<PermissionMode>,
-    /// Work mode for a new session, or a switch applied to the resumed one.
-    pub work_mode: Option<WorkMode>,
 }
 
 /// Local slash commands handled by the REPL without sending a prompt to the model.
@@ -44,8 +42,6 @@ pub enum SlashCommand {
     Commands,
     ShowMode,
     SetMode(Result<PermissionMode, String>),
-    ShowWorkMode,
-    SetWorkMode(Result<WorkMode, String>),
     Context,
 }
 
@@ -95,10 +91,6 @@ pub fn parse_slash_command(line: &str) -> Option<SlashCommand> {
                 None => Some(SlashCommand::SetMode(Err(arg.to_owned()))),
             },
         },
-        "/work-mode" => match parts.next() {
-            None => Some(SlashCommand::ShowWorkMode),
-            Some(arg) => Some(SlashCommand::SetWorkMode(arg.parse().map_err(|_| arg.to_owned()))),
-        },
         "/context" => Some(SlashCommand::Context),
         _ => None,
     }
@@ -115,7 +107,6 @@ pub fn write_context<W: Write>(ctx: &SessionContext, locale: &str, out: &mut W) 
             locale,
             "cli-context-summary",
             &[
-                ("mode", FluentValue::from(ctx.work_mode.as_str())),
                 ("total", FluentValue::from(t.total)),
                 ("system", FluentValue::from(t.system)),
                 ("tools", FluentValue::from(t.tools)),
@@ -181,9 +172,6 @@ where
         crate::session_cwd(client, opts.project.clone(), opts.cwd, opts.session.is_some(), opts.no_project).await?;
     let (mut session_id, mut last_seq, has_project) = match opts.session {
         Some(id) => {
-            if let Some(mode) = opts.work_mode {
-                client.set_work_mode(&id, mode).await?;
-            }
             let snap = client.get_session(&id).await?;
             let count = snap.messages.len() as u64;
             writeln!(
@@ -205,7 +193,6 @@ where
                     model: opts.model,
                     permission_mode: opts.mode,
                     expected_project_id: opts.project.clone(),
-                    work_mode: opts.work_mode,
                 })
                 .await?;
             crate::check_session_project(opts.project.as_ref(), &created)?;
@@ -471,40 +458,6 @@ where
                     )?;
                     err.flush()?;
                 }
-                SlashCommand::ShowWorkMode => {
-                    let snap = client.get_session(&session_id).await?;
-                    writeln!(
-                        err,
-                        "{}",
-                        i18n.t_args(
-                            locale,
-                            "cli-chat-work-mode",
-                            &[("mode", FluentValue::from(snap.work_mode.as_str()))]
-                        )
-                    )?;
-                    err.flush()?;
-                }
-                SlashCommand::SetWorkMode(Ok(mode)) => {
-                    let res = client.set_work_mode(&session_id, mode).await?;
-                    writeln!(
-                        err,
-                        "{}",
-                        i18n.t_args(
-                            locale,
-                            "cli-chat-work-mode-set",
-                            &[("mode", FluentValue::from(res.work_mode.as_str()))],
-                        )
-                    )?;
-                    err.flush()?;
-                }
-                SlashCommand::SetWorkMode(Err(bad)) => {
-                    writeln!(
-                        err,
-                        "{}",
-                        i18n.t_args(locale, "cli-chat-invalid-work-mode", &[("mode", FluentValue::from(bad.as_str()))])
-                    )?;
-                    err.flush()?;
-                }
                 SlashCommand::Context => {
                     let ctx = client.session_context(&session_id).await?;
                     write_context(&ctx, locale, err)?;
@@ -567,9 +520,6 @@ mod tests {
         assert_eq!(parse_slash_command("/mode beast"), Some(SlashCommand::SetMode(Ok(PermissionMode::Beast))));
         assert_eq!(parse_slash_command("/mode ask"), Some(SlashCommand::SetMode(Ok(PermissionMode::Ask))));
         assert_eq!(parse_slash_command("/mode nope"), Some(SlashCommand::SetMode(Err("nope".into()))));
-        assert_eq!(parse_slash_command("/work-mode"), Some(SlashCommand::ShowWorkMode));
-        assert_eq!(parse_slash_command("/work-mode office"), Some(SlashCommand::SetWorkMode(Ok(WorkMode::Office))));
-        assert_eq!(parse_slash_command("/work-mode nope"), Some(SlashCommand::SetWorkMode(Err("nope".into()))));
         assert_eq!(parse_slash_command("/context"), Some(SlashCommand::Context));
         assert_eq!(parse_mode_name("auto"), Some(PermissionMode::Auto));
         assert_eq!(parse_slash_command("hello world"), None);

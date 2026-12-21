@@ -257,16 +257,11 @@ pub struct Agent {
     pub config: AgentConfig,
     /// Extra (user-defined) subagent specs, in addition to the built-in `explore` / `general`.
     pub subagents: Vec<SubagentSpec>,
-    /// Work-mode section placed right after the base system prompt (K-158).
-    pub work_mode_prompt: String,
-    /// One-off context lines committed after the user prompt at the start of the next turn
-    /// (e.g. a work mode switch note, K-158 D6).
-    pub turn_notes: Vec<String>,
     /// On-demand plugins listed in the system prompt and loaded with `plugin_load` (K-158 D5).
     /// Their tools stay registered in `tools` but are left out of requests until loaded.
     pub plugin_catalog: Arc<Vec<PluginCatalogEntry>>,
     plugin_catalog_block: String,
-    /// Prompt sections of effective eager plugins, placed after the work-mode section (K-158).
+    /// Prompt sections of enabled eager plugins, placed after the base system prompt (K-158).
     pub plugin_prompt: String,
     /// Runtime environment summary placed at the end of the system prompt to preserve prefix caching.
     pub environment_prompt: String,
@@ -300,8 +295,6 @@ impl Agent {
             compaction: CompactionPolicy::default(),
             config: AgentConfig::default(),
             subagents: Vec::new(),
-            work_mode_prompt: String::new(),
-            turn_notes: Vec::new(),
             plugin_catalog: Arc::new(Vec::new()),
             plugin_catalog_block: String::new(),
             plugin_prompt: String::new(),
@@ -440,9 +433,6 @@ impl Agent {
                     now_ms(),
                 )))
             });
-        }
-        for note in &self.turn_notes {
-            self.commit(session, Message::user_text(note.clone())).await?;
         }
         for ctx in prompt_contexts {
             self.commit(session, Message::user_text(ctx)).await?;
@@ -808,7 +798,6 @@ impl Agent {
     pub fn system_prompt_sections<'a>(&'a self, session: &'a SessionState) -> Vec<(&'static str, &'a str)> {
         let sections = [
             ("base", self.config.system_prompt.as_str()),
-            ("work_mode", self.work_mode_prompt.as_str()),
             ("plugin_prompts", self.plugin_prompt.as_str()),
             ("instructions", session.instructions.rendered()),
             ("skills", session.skills_block.as_str()),
@@ -2127,7 +2116,6 @@ impl Agent {
         child.sink = Arc::new(ChildSink { parent: self.sink.clone() });
         child.store = self.store.clone();
         child.queue = None;
-        child.turn_notes = Vec::new();
         child.config.system_prompt = spec.system_prompt.clone();
         child.config.max_steps = match self.config.subagent_max_steps {
             Some(cap) => spec.max_steps.min(cap),
@@ -2158,7 +2146,6 @@ impl Agent {
         cs.project_root = parent.project_root.clone();
         cs.kith_home = parent.kith_home.clone();
         cs.extensions = Arc::clone(&parent.extensions);
-        cs.work_mode = parent.work_mode;
         cs.skills_block = parent.skills_block.clone();
         cs.usage_session_id = Some(parent.usage_session_id.clone().unwrap_or_else(|| parent.id.clone()));
         cs.owner_config = parent.owner_config.clone();
@@ -2484,7 +2471,6 @@ async fn ensure_persisted_child(sub: &PreparedSubagent) -> Result<(), String> {
             cwd: &sub.session.cwd,
             model: &sub.child.config.model,
             mode: sub.session.permissions.mode(),
-            work_mode: sub.session.work_mode,
         })
         .await
 }

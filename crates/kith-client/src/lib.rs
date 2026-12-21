@@ -30,7 +30,6 @@ use kith_protocol::event::{EventEnvelope, UserQuestion};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::message::Message;
 use kith_protocol::permission::{PermissionMode, PermissionRequest};
-pub use kith_protocol::work_mode::WorkMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -120,9 +119,6 @@ pub struct CreateSessionOpts {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
-    /// Work mode for the new session; defaults to Coding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_mode: Option<WorkMode>,
 }
 
 /// Response from `POST /v1/sessions`.
@@ -134,8 +130,6 @@ pub struct CreatedSession {
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub work_mode: WorkMode,
     pub status: String,
     pub created_at: i64,
 }
@@ -175,8 +169,6 @@ pub struct SessionSummary {
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub work_mode: WorkMode,
     pub status: String,
     pub last_event_seq: u64,
     pub created_at: i64,
@@ -213,8 +205,6 @@ pub struct SessionSnapshot {
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub work_mode: WorkMode,
     pub status: String,
     pub leaf_entry_id: Option<EntryId>,
     pub last_event_seq: u64,
@@ -257,23 +247,13 @@ pub struct SetModeResult {
     pub permission_mode: PermissionMode,
 }
 
-/// Path for `GET /v1/plugins` with optional project and work mode filters.
-pub(crate) fn plugins_path(project: Option<&ProjectId>, mode: Option<WorkMode>) -> String {
+/// Path for `GET /v1/plugins` with an optional project filter.
+pub(crate) fn plugins_path(project: Option<&ProjectId>) -> String {
     let mut params = Vec::new();
     if let Some(project) = project {
         params.push(format!("project={project}"));
     }
-    if let Some(mode) = mode {
-        params.push(format!("work_mode={mode}"));
-    }
     if params.is_empty() { "/v1/plugins".to_owned() } else { format!("/v1/plugins?{}", params.join("&")) }
-}
-
-/// Response from `PUT /v1/sessions/{id}/work-mode` (K-158).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetWorkModeResult {
-    pub session_id: SessionId,
-    pub work_mode: WorkMode,
 }
 
 /// Response from `GET /v1/auth/methods`.
@@ -321,15 +301,11 @@ pub struct PluginSummary {
     #[serde(default)]
     pub project_only: bool,
     #[serde(default)]
-    pub work_modes: Vec<WorkMode>,
-    #[serde(default)]
     pub global: Option<bool>,
     #[serde(default)]
     pub project: Option<bool>,
     #[serde(default)]
     pub effective: Option<bool>,
-    #[serde(default)]
-    pub work_mode: Option<WorkMode>,
 }
 
 pub use kith_protocol::extensions::SkillToggleState;

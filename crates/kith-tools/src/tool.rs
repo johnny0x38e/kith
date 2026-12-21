@@ -515,12 +515,12 @@ mod path_tests {
     fn workspace_writes_do_not_grant_access_to_other_data() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        let cwd = home.join("workspaces/office");
+        let cwd = home.join("workspace");
         std::fs::create_dir_all(&cwd).unwrap();
         let mut ctx = ctx(&cwd);
         ctx.sandbox.kith_home = Some(home.clone());
         assert_eq!(fs_risk(&ctx, &cwd.join("report"), true), Risk::LocalWrite);
-        for path in [cwd.join(".git/config"), home.join(kith_paths::TOKEN), home.join("workspaces/coding/report")] {
+        for path in [cwd.join(".git/config"), home.join(kith_paths::TOKEN), home.join("projects/report")] {
             assert_eq!(fs_risk(&ctx, &path, true), Risk::Critical);
         }
     }

@@ -28,7 +28,6 @@ use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule, RuleInput};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 use kith_protocol::usage::UsageReport;
-use kith_protocol::work_mode::WorkMode;
 use kith_store::{SessionStatus, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,9 +64,6 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub permission_mode: Option<PermissionMode>,
-    /// Defaults to Coding.
-    #[serde(default)]
-    pub work_mode: Option<WorkMode>,
 }
 
 /// Response body for `POST /v1/sessions` (`201 Created`).
@@ -79,8 +75,6 @@ pub struct CreateSessionResponse {
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub work_mode: WorkMode,
     pub status: SessionStatus,
     pub created_at: i64,
 }
@@ -178,19 +172,6 @@ pub struct SetModeResponse {
     pub permission_mode: PermissionMode,
 }
 
-/// Request body for `PUT /v1/sessions/{id}/work-mode` (K-158).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetWorkModeRequest {
-    pub mode: WorkMode,
-}
-
-/// Response body for `PUT /v1/sessions/{id}/work-mode`: the mode the next turn will use.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetWorkModeResponse {
-    pub session_id: SessionId,
-    pub work_mode: WorkMode,
-}
-
 /// Request body for `POST /v1/projects` (K-170): a directory on the kithd machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AddProjectRequest {
@@ -243,8 +224,6 @@ pub struct SessionSummary {
     #[serde(with = "kith_protocol::provider::identity")]
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    #[serde(default)]
-    pub work_mode: WorkMode,
     pub status: SessionStatus,
     pub last_event_seq: u64,
     pub created_at: i64,
@@ -283,14 +262,11 @@ pub struct ListPluginsResponse {
     pub plugins: Vec<PluginToggleState>,
 }
 
-/// Query for `GET /v1/plugins`: effective state is computed for this project and work mode
-/// (work mode defaults to `coding`).
+/// Query for `GET /v1/plugins`: effective state is computed for this project.
 #[derive(Debug, Default, Deserialize)]
 pub struct ListPluginsQuery {
     #[serde(default)]
     pub project: Option<String>,
-    #[serde(default)]
-    pub work_mode: Option<WorkMode>,
 }
 
 /// Body for `PUT /v1/plugins/{id}/global` and `PUT /v1/projects/{pid}/plugins/{id}`;
@@ -440,7 +416,6 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/git-status", get(git_status))
         .route("/v1/sessions/{id}/git-diff", get(git_diff))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
-        .route("/v1/sessions/{id}/work-mode", put(set_session_work_mode))
         .route("/v1/sessions/{id}/context", get(session_context))
         .route("/v1/plugins", get(list_plugins))
         .route("/v1/plugins/{id}/global", put(set_plugin_global))
@@ -861,7 +836,6 @@ async fn create_session(
             cwd: req.cwd.map(PathBuf::from),
             model: req.model,
             permission_mode: req.permission_mode,
-            work_mode: req.work_mode,
         })
         .await?;
 
@@ -873,7 +847,6 @@ async fn create_session(
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: meta.permission_mode,
-            work_mode: meta.work_mode,
             status: meta.status,
             created_at: meta.created_at,
         }),
@@ -919,7 +892,6 @@ async fn list_sessions(
             cwd: m.cwd,
             model: m.model,
             permission_mode: m.permission_mode,
-            work_mode: m.work_mode,
             status: m.status,
             last_event_seq: m.last_event_seq,
             created_at: m.created_at,
@@ -1042,7 +1014,6 @@ async fn fork_session(
             cwd: meta.cwd,
             model: meta.model,
             permission_mode: meta.permission_mode,
-            work_mode: meta.work_mode,
             status: meta.status,
             created_at: meta.created_at,
         }),
@@ -1083,16 +1054,6 @@ async fn set_session_mode(
     let session_id = SessionId::new(id);
     let permission_mode = state.sessions.set_permission_mode(&session_id, req.mode).await?;
     Ok(Json(SetModeResponse { session_id, permission_mode }))
-}
-
-async fn set_session_work_mode(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<SetWorkModeRequest>,
-) -> Result<Json<SetWorkModeResponse>, ApiError> {
-    let session_id = SessionId::new(id);
-    let work_mode = state.sessions.set_work_mode(&session_id, req.mode).await?;
-    Ok(Json(SetWorkModeResponse { session_id, work_mode }))
 }
 
 async fn resolve_permission(
@@ -1265,7 +1226,6 @@ async fn summary_sessions(state: &AppState) -> Result<Vec<SessionSummary>, ApiEr
             cwd: m.cwd,
             model: m.model,
             permission_mode: m.permission_mode,
-            work_mode: m.work_mode,
             status: m.status,
             last_event_seq: m.last_event_seq,
             created_at: m.created_at,
@@ -1285,8 +1245,7 @@ async fn list_plugins(
     if let Some(project) = &project {
         state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     }
-    let mode = query.work_mode.unwrap_or_default();
-    let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id), mode).await?;
+    let mut plugins = state.sessions.plugins().toggle_states(project.as_ref().map(|p| &p.id)).await?;
     if let Some(memory) = plugins.iter_mut().find(|plugin| plugin.summary.id.as_str() == kith_protocol::plugins::MEMORY)
     {
         let config = state.sessions.owner_config().await?;
@@ -1326,11 +1285,10 @@ async fn toggle_state_of(
     project: Option<&Project>,
     id: &PluginId,
 ) -> Result<Json<PluginToggleState>, ApiError> {
-    let mode = WorkMode::default();
     state
         .sessions
         .plugins()
-        .toggle_states(project.map(|p| &p.id), mode)
+        .toggle_states(project.map(|p| &p.id))
         .await?
         .into_iter()
         .find(|p| &p.summary.id == id)

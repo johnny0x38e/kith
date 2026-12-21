@@ -3,7 +3,6 @@
 //! Token counts are rough (characters / 4) and meant for comparing sources, not for billing.
 
 use crate::ids::{PluginId, SessionId};
-use crate::work_mode::WorkMode;
 use serde::{Deserialize, Serialize};
 
 /// Rough token estimate used by the context view: one token per four characters, rounded up.
@@ -14,7 +13,6 @@ pub fn approx_tokens(text: &str) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionContext {
     pub session_id: SessionId,
-    pub work_mode: WorkMode,
     /// System prompt sections in request order.
     pub prompt_segments: Vec<ContextSegment>,
     /// Tool schemas the next request would carry.
@@ -29,7 +27,7 @@ pub struct SessionContext {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSegment {
-    /// `base`, `work_mode`, `instructions`, `skills`, `memory`, or a plugin section.
+    /// `base`, `instructions`, `skills`, `memory`, or a plugin section.
     pub name: String,
     pub text: String,
     pub approx_tokens: u64,

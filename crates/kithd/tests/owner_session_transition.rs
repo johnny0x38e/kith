@@ -96,7 +96,6 @@ async fn creates_project_sessions_and_persists_their_audit_records() {
 
 #[tokio::test]
 async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_workspace() {
-    use kith_protocol::work_mode::WorkMode;
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     let layout = DataLayout::new(&home);
@@ -109,30 +108,23 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
     std::fs::write(home.join("config.toml"), "[memory]\nglobal = true\n").unwrap();
     let first = manager(Arc::new(FakeProvider::new(vec![])));
     let coding = first.create_session(CreateSessionParams::default()).await.unwrap();
-    let office = first
-        .create_session(CreateSessionParams { work_mode: Some(WorkMode::Office), ..Default::default() })
-        .await
-        .unwrap();
-    for meta in [&coding, &office] {
-        assert!(meta.project_id.is_none());
-        assert!(!meta.memory_project && meta.memory_global);
-        let dir = layout.workspace_dir(meta.work_mode);
-        assert_eq!(meta.cwd.as_deref(), dir.to_str());
-        assert!(dir.is_dir());
-    }
+    assert!(coding.project_id.is_none());
+    assert!(!coding.memory_project && coding.memory_global);
+    let dir = layout.workspace_dir();
+    assert_eq!(coding.cwd.as_deref(), dir.to_str());
+    assert!(dir.is_dir());
     assert!(store.call(|s| kith_store::project_repo::ProjectRepository::new(&s.conn).list()).await.unwrap().is_empty());
     use kith_core::session::{ChildSessionMeta, SessionStore};
-    let child = kith_protocol::ids::SessionId::new("child-office");
+    let child = kith_protocol::ids::SessionId::new("child-workspace");
     store
         .ensure_child_session(ChildSessionMeta {
             child_id: &child,
-            parent_id: &office.id,
+            parent_id: &coding.id,
             project_id: None,
             subagent: "writer",
-            cwd: &layout.workspace_dir(WorkMode::Office),
+            cwd: &layout.workspace_dir(),
             model: "fake/test",
             mode: PermissionMode::Auto,
-            work_mode: WorkMode::Office,
         })
         .await
         .unwrap();
@@ -142,8 +134,7 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
         .unwrap()
         .unwrap();
     assert!(row.project_id.is_none() && row.memory_global && !row.memory_project);
-    assert_eq!(row.parent_session_id, Some(office.id));
-    assert_eq!(row.work_mode, WorkMode::Office);
+    assert_eq!(row.parent_session_id, Some(coding.id));
     let plugin = BuiltinMemoryPlugin::new(store.clone(), Some(layout.clone()));
     let ctx =
         MemoryContext { project: None, layers: kith_protocol::memory::MemoryLayers { project: false, global: true } };
@@ -151,7 +142,7 @@ async fn projectless_sessions_keep_only_global_memory_and_resume_in_their_worksp
     provider.remember(&ctx, MemoryScope::Global, "shared preference".into(), vec![]).await.unwrap();
     assert!(provider.remember(&ctx, MemoryScope::Project, "private".into(), vec![]).await.is_err());
     assert_eq!(provider.recall(&ctx, Some("shared"), 10).await.unwrap().len(), 1);
-    let cwd = layout.workspace_dir(WorkMode::Coding);
+    let cwd = layout.workspace_dir();
     std::fs::write(cwd.join("AGENTS.md"), "unassigned project instruction").unwrap();
     std::fs::write(cwd.join("note.txt"), "note").unwrap();
     drop(first);

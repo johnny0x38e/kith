@@ -7,7 +7,7 @@
 ```
 Owner（唯一的用户，不建 users 表，不分角色）
  ├─ 全局：config.toml（人设、模型、限额、记忆偏好）、provider 与密钥、全局记忆、全局权限规则
- ├─ 无项目会话（按工作模式使用默认目录）
+ ├─ 无项目会话（工作目录 `<KITH_HOME>/workspace`）
  └─ Project（按 Git 根登记；非 Git 目录按工作目录登记）
   ├─ 项目记忆、项目权限规则
   └─ Session（含 subagent 子会话；entries 追加式树）
@@ -34,7 +34,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 ## 3. 语言（locale）
 
-界面语言是客户端本地偏好（K-229），Desktop 存在 `<KITH_DATA_HOME>/state/desktop/ui.json`，Web 存在浏览器 `localStorage` 的 `kith.ui-prefs`；不设置时跟随系统（K-175）。服务端没有语言设置：owner 配置里不再有 `locale`，旧 `config.toml` 里残留的 `locale` 会被忽略。agent 系统提示词和工作模式提示词一律用英文组装，提示词要求模型用用户书写所用的语言回复。
+界面语言是客户端本地偏好（K-229），Desktop 存在 `<KITH_DATA_HOME>/state/desktop/ui.json`，Web 存在浏览器 `localStorage` 的 `kith.ui-prefs`；不设置时跟随系统（K-175）。服务端没有语言设置：owner 配置里不再有 `locale`，旧 `config.toml` 里残留的 `locale` 会被忽略。agent 系统提示词和插件提示词一律用英文组装，提示词要求模型用用户书写所用的语言回复。
 
 | 用途                                  | 优先级（高→低）                                                                  |
 | ------------------------------------- | -------------------------------------------------------------------------------- |
@@ -88,8 +88,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
   projects/<project_id>/
     memory/MEMORY.md              项目记忆镜像
     sessions/                     会创建，目前为空
-  workspaces/coding/              无项目编码会话工作目录
-  workspaces/office/              无项目办公会话工作目录
+  workspace/                      无项目会话工作目录（K-255）
   skills/                         全局技能
   agents/                         自定义子 Agent
   commands/                       自定义斜杠命令
@@ -143,12 +142,12 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - deny 绝对优先、同层后写者优先的评估顺序见 architecture §7.2。
 - kithd 在权限判断前读取适用的规则。编辑保留 `id` 和 `created_at`，按目标作用域内最新写入的顺序匹配。相同作用域、对象、效果、动作和资源的重复提交会被拒绝。接口见 [reference](reference.md)。
 
-## 6.1 工作模式与插件开关的存储（K-158）
+## 6.1 插件与 skills 开关的存储（K-158；K-255 删除工作模式）
 
 行为见 architecture §9.5，决定 W1–W7 也在那里。这里只记存的位置：
 
-- **工作模式**：`sessions.work_mode` 保存会话的工作模式，默认 `coding`。子会话继承父会话的模式和项目关联。切换时追加 `kind = 'work_mode_change'` 的 entry（payload `{"mode": ...}`）。
-- **全局开关**：`plugins.enabled` 可空：NULL = 不设置，0 / 1 = 显式关 / 开。
+- **没有工作模式**：K-255 删除了 `sessions.work_mode` 和 `work_mode_change` entry，会话不再带模式；子会话只继承父会话的项目关联。
+- **全局开关**：`plugins.enabled` 可空：NULL = 不设置（插件关闭），0 / 1 = 显式关 / 开。
 - **项目覆盖**：`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。
 - **项目声明的 MCP server**：声明留在项目目录，开关仍存 `project_plugin_overrides`。
 - **skills 开关**：存 `skill_overrides(project_id NULL = 全局, name, enabled)`。项目行覆盖全局行，行不存在时按默认启用；关闭的 skill 不进入索引。
@@ -229,8 +228,8 @@ compatibility = { max_tokens_field = "max_completion_tokens" }
 | 表                                 | 关键列                                                                                                                                                                                                  | 说明                                                                                                                                                                             |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `projects`                         | `id, root_path (UNIQUE), name, sandbox_override, memory_enabled, use_global_memory, created_at, last_used_at`                                                                                           | `sandbox_override` 为空则继承全局沙箱。`memory_enabled` 默认开；`use_global_memory` 为空则跟随全局记忆开关（K-176）。子目录和 worktree 归同一项目（K-128）                       |
-| `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, provider, model, permission_mode, work_mode, memory_project, memory_global, owner_config, leaf_entry_id, last_event_seq, status` | 子 agent = 带 `parent_session_id` 的 session。`memory_project` / `memory_global` 是会话开始时生效的记忆层（K-176）                                                               |
-| `entries`                          | `id, session_id, parent_id, seq, kind, payload JSON`                                                                                                                                                    | **追加式树**；`seq` 为会话内无空洞状态序号；分支 = 新 entry 指向旧 parent；`kind` 含 `work_mode_change`（K-158）                                                                 |
+| `sessions`                         | `id, project_id, parent_session_id, subagent, title, archived_at, cwd, provider, model, permission_mode, memory_project, memory_global, owner_config, leaf_entry_id, last_event_seq, status` | 子 agent = 带 `parent_session_id` 的 session。`memory_project` / `memory_global` 是会话开始时生效的记忆层（K-176）                                                               |
+| `entries`                          | `id, session_id, parent_id, seq, kind, payload JSON`                                                                                                                                                    | **追加式树**；`seq` 为会话内无空洞状态序号；分支 = 新 entry 指向旧 parent；`kind` 为 `message`、`compaction`、`mode_change`、`model_change` 或 `note` |
 | `session_events`                   | `session_id, seq, ts, payload JSON`                                                                                                                                                                     | 会话级持久事件日志，供 SSE `Last-Event-ID` 补发；瞬时增量不落此表。`permission_resolved` 带可选的 `reply`，会话快照的 `resolved_prompts` 由这张表里的请求和结果配对得出（K-173） |
 | `session_queue`                    | steering 与排队消息                                                                                                                                                                                     | `id` 自增，按会话和 `id` 定位。`kind` 为 `steer` 或 `follow_up`，`images` 为附件 JSON 数组（默认 `[]`）。编辑 `text` 和切换类型保留原 `id` 和图片，撤回删除该行（L4）            |
 | `permission_rules`                 | `scope(global/project/session), owner_id, effect, action, resource, position`                                                                                                                           | 见 §6；同层 `position` 大者后写                                                                                                                                                  |
@@ -252,6 +251,7 @@ compatibility = { max_tokens_field = "max_completion_tokens" }
 - 2026-12-18（K-219）：用户文件与应用数据分开，见[目录布局](#目录布局)。预发布版不迁移数据，不回退读取旧路径。
 
 - 2026-12-09 的方向调整（以编程为核心、办公通过可开关的插件兼顾、单用户、两层记忆、两个工作模式）见 [`plan/ROADMAP.md`](plan/ROADMAP.md) §2.0。此前多用户模型下的决定（角色、共享记忆由管理员确认、Profile 配置库为准、一人多 workspace 等）整体作废；仍沿用的有：记忆 FTS 用 `trigram`、定时任务无头模式没有审批人时询问即拒绝（定时任务插件回来时沿用）。
-- 2026-12-17（K-211）：`sessions.project_id`、`tool_calls.project_id` 和 `usage_records.project_id` 允许为 `NULL`。无项目会话和它的子会话照常保存审计与用量，计入会话和总体统计。创建会话时 `memory_project` 为 `0`，`memory_global` 取 `[memory] global`。工作目录保存在 `cwd`，恢复会话或切换模式时保留原目录。
-- K-158 工作模式与插件开关的决定 W1–W7（2026-12-11）见 architecture §9.5。
+- 2026-12-17（K-211）：`sessions.project_id`、`tool_calls.project_id` 和 `usage_records.project_id` 允许为 `NULL`。无项目会话和它的子会话照常保存审计与用量，计入会话和总体统计。创建会话时 `memory_project` 为 `0`，`memory_global` 取 `[memory] global`。工作目录保存在 `cwd`，恢复会话时保留原目录。
+- 2026-12-21（K-255）：删除「工作模式」，见 [ROADMAP §2.21](plan/ROADMAP.md)。`sessions.work_mode` 列、`work_mode_change` entry、`projects.default_work_mode` 和插件 manifest 的 `work_modes` 一并删除；无项目会话的工作目录合并为 `<KITH_HOME>/workspace`。
+- K-158 插件开关（原工作模式与插件开关）的决定 W1–W7（2026-12-11）见 architecture §9.5；其中依赖工作模式的部分由 K-255 作废。
 - 数据相关的决定写在各节：记忆确认策略（§5，Q10 的修订）、`config.toml` 为准（§7，2026-12-10 确认）、预发布数据不迁移（[`AGENTS.md`](../AGENTS.md) §3）。

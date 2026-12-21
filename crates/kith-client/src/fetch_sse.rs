@@ -23,8 +23,7 @@ use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
-    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
-    SkillToggleState, Transport, WorkMode,
+    InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SkillToggleState, Transport,
 };
 use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -372,10 +371,6 @@ impl FetchSse {
         self.json("PUT", &format!("/v1/sessions/{session}/mode"), Some(json!({ "mode": mode }))).await
     }
 
-    pub async fn set_work_mode(&self, session: &SessionId, mode: WorkMode) -> Result<SetWorkModeResult, ClientError> {
-        self.json("PUT", &format!("/v1/sessions/{session}/work-mode"), Some(json!({ "work_mode": mode }))).await
-    }
-
     /// Set (`on` / `off`) or clear (`inherit`) a project's sandbox override.
     pub async fn set_project_sandbox(
         &self,
@@ -401,16 +396,12 @@ impl FetchSse {
         self.json("GET", &format!("/v1/sessions/{session}/context"), None).await
     }
 
-    pub async fn list_plugins_for(
-        &self,
-        project: Option<&ProjectId>,
-        mode: Option<WorkMode>,
-    ) -> Result<Vec<PluginSummary>, ClientError> {
+    pub async fn list_plugins_for(&self, project: Option<&ProjectId>) -> Result<Vec<PluginSummary>, ClientError> {
         #[derive(serde::Deserialize)]
         struct Body {
             plugins: Vec<PluginSummary>,
         }
-        let body: Body = self.json("GET", &crate::plugins_path(project, mode), None).await?;
+        let body: Body = self.json("GET", &crate::plugins_path(project), None).await?;
         Ok(body.plugins)
     }
 

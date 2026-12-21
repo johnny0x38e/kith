@@ -153,18 +153,12 @@ impl AppView {
         )
     }
 
-    pub(super) fn navigation_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let content = if SEPARATE_BAR {
-            h_flex()
-                .w_full()
-                .h_full()
-                .items_center()
-                .px_3()
-                .child(div().w_full().px_2().child(self.workspace_mode_header(cx)))
-        } else {
-            h_flex().w_full().h_full().items_center().px_2().child(self.navigation_controls(cx))
-        };
-        column_bar(div().id("navigation-bar"), cx.theme().sidebar, true, false, window, content)
+    pub(super) fn navigation_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if SEPARATE_BAR {
+            return None;
+        }
+        let content = h_flex().w_full().h_full().items_center().px_2().child(self.navigation_controls(cx));
+        Some(column_bar(div().id("navigation-bar"), cx.theme().sidebar, true, false, window, content))
     }
 
     fn drawer_toggle(&self, cx: &mut Context<Self>) -> Button {
@@ -438,14 +432,16 @@ mod tests {
                 view.open_file_tab("notes.md", cx);
             });
             window.render_frame(cx);
-            let left = window.find("navigation-bar").bounds();
             let center = window.find("workspace-bar").bounds();
             let expected_top = if SEPARATE_BAR { tokens::WINDOW_BAR_HEIGHT } else { 0. };
             assert_eq!(center.top(), px(expected_top));
-            assert_eq!(left.top(), center.top());
-            assert_eq!(left.size.height, px(tokens::TITLE_BAR_HEIGHT));
             assert_eq!(center.size.height, px(tokens::TITLE_BAR_HEIGHT));
-            assert_eq!(center.center().y, left.center().y);
+            if !SEPARATE_BAR {
+                let left = window.find("navigation-bar").bounds();
+                assert_eq!(left.top(), center.top());
+                assert_eq!(left.size.height, px(tokens::TITLE_BAR_HEIGHT));
+                assert_eq!(center.center().y, left.center().y);
+            }
             assert_eq!(tokens::TITLE_BAR_HEIGHT, 46.);
             assert_eq!(tokens::TITLE_BAR_TOP_PADDING, 8.);
             for bounds in [
@@ -462,11 +458,10 @@ mod tests {
                 assert!(bar.contains(&search.center()));
                 assert!((f32::from(search.center().x) - f32::from(bar.center().x)).abs() <= 0.5);
                 assert_eq!(search.center().y, bar.center().y);
-                assert!(left.contains(&window.find("work-mode-coding").bounds().center()));
             } else {
                 assert_eq!(search.top(), center.top() + px(tokens::TITLE_BAR_TOP_PADDING));
                 assert_eq!(search.center().y, center.center().y);
-                assert!(left.contains(&search.center()));
+                assert!(window.find("navigation-bar").bounds().contains(&search.center()));
             }
             assert!(center.contains(&window.find("session-title").bounds().center()));
             assert!(center.contains(&window.find(("preview-tab", 0usize)).bounds().center()));
@@ -573,7 +568,6 @@ mod tests {
                     cwd: None,
                     model: None,
                     permission_mode: Default::default(),
-                    work_mode: Default::default(),
                     status: "idle".into(),
                     last_event_seq: 0,
                     created_at: 0,
@@ -588,15 +582,20 @@ mod tests {
             window.render_frame(cx);
 
             assert!(window.try_find("workspace-bar").is_none());
-            let navigation = window.find("navigation-bar").bounds();
             let conversation_pane = window.find("conversation-pane").bounds();
             let preview_pane = window.find("preview-pane").bounds();
             let conversation_bar = window.find("conversation-bar").bounds();
             let preview_bar = window.find("preview-bar").bounds();
-            assert_eq!(conversation_bar.top(), navigation.top());
-            assert_eq!(preview_bar.top(), navigation.top());
-            assert_eq!(conversation_bar.center().y, navigation.center().y);
-            assert_eq!(preview_bar.center().y, navigation.center().y);
+            if SEPARATE_BAR {
+                let window_bar = window.find("window-bar").bounds();
+                assert_eq!(conversation_bar.top(), window_bar.bottom());
+            } else {
+                let navigation = window.find("navigation-bar").bounds();
+                assert_eq!(conversation_bar.top(), navigation.top());
+                assert_eq!(conversation_bar.center().y, navigation.center().y);
+            }
+            assert_eq!(preview_bar.top(), conversation_bar.top());
+            assert_eq!(preview_bar.center().y, conversation_bar.center().y);
             assert_eq!(conversation_bar.size.width, conversation_pane.size.width);
             assert_eq!(preview_bar.size.width, preview_pane.size.width);
             assert!(conversation_bar.contains(&window.find("session-title").bounds().center()));

@@ -7,7 +7,7 @@ mod status;
 use clap::{Args, Subcommand, ValueEnum};
 use device::DeviceCmd;
 use kith::{resolve_cli_locale, resolve_token};
-use kith_client::{Endpoint, HttpSseTransport, WorkMode};
+use kith_client::{Endpoint, HttpSseTransport};
 use kith_protocol::ids::{ProjectId, SessionId};
 use kith_protocol::permission::PermissionMode;
 use std::path::PathBuf;
@@ -80,15 +80,12 @@ enum Cmd {
         /// Working directory for tool execution (defaults to current directory).
         #[arg(long)]
         cwd: Option<String>,
-        /// Use the work mode's directory under KITH_HOME without registering a project.
+        /// Use the default workspace directory under KITH_HOME without registering a project.
         #[arg(long, conflicts_with_all = ["project", "cwd", "session"])]
         no_project: bool,
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
-        /// Work mode (coding or office) for a new session, or a switch for --session.
-        #[arg(long)]
-        work_mode: Option<WorkMode>,
     },
     /// Interactive chat in the terminal.
     Chat {
@@ -104,15 +101,12 @@ enum Cmd {
         /// Working directory for tool execution (defaults to current directory).
         #[arg(long)]
         cwd: Option<String>,
-        /// Use the work mode's directory under KITH_HOME without registering a project.
+        /// Use the default workspace directory under KITH_HOME without registering a project.
         #[arg(long, conflicts_with_all = ["project", "cwd", "session"])]
         no_project: bool,
         /// Permission mode override for a new session.
         #[arg(long, value_enum)]
         mode: Option<CliMode>,
-        /// Work mode (coding or office) for a new session, or a switch for --session.
-        #[arg(long)]
-        work_mode: Option<WorkMode>,
     },
     /// List or manage sessions.
     Session {
@@ -304,9 +298,6 @@ enum PluginCmd {
         /// Compute effective state for this project (project ID).
         #[arg(long)]
         project: Option<String>,
-        /// Compute effective state for this work mode (defaults to Coding).
-        #[arg(long)]
-        work_mode: Option<WorkMode>,
     },
     /// Turn a plugin on globally (and start it), or in one project with --project.
     Enable {
@@ -501,7 +492,7 @@ async fn main() -> ExitCode {
     let ep = Endpoint { base_url: cli.url, token };
     let locale = resolve_cli_locale(cli.locale.as_deref());
     match cli.cmd {
-        Cmd::Run { prompt, session, project, model, cwd, no_project, mode, work_mode } => {
+        Cmd::Run { prompt, session, project, model, cwd, no_project, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::run::RunOptions {
                 prompt,
@@ -511,7 +502,6 @@ async fn main() -> ExitCode {
                 cwd,
                 no_project,
                 mode: mode.map(Into::into),
-                work_mode,
             };
             let stdin = std::io::stdin();
             let mut reader = stdin.lock();
@@ -531,7 +521,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Cmd::Chat { session, project, model, cwd, no_project, mode, work_mode } => {
+        Cmd::Chat { session, project, model, cwd, no_project, mode } => {
             let client = HttpSseTransport::new(ep);
             let opts = kith::chat::ChatOptions {
                 session: session.map(SessionId::new),
@@ -540,7 +530,6 @@ async fn main() -> ExitCode {
                 cwd,
                 no_project,
                 mode: mode.map(Into::into),
-                work_mode,
             };
             let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
             let mut stdout = std::io::stdout();
@@ -757,8 +746,8 @@ async fn main() -> ExitCode {
         Cmd::Plugin { action } => {
             let client = HttpSseTransport::new(ep);
             let mapped = match action {
-                PluginCmd::List { project, work_mode } => {
-                    kith::plugin::PluginAction::List { project: project.map(ProjectId::new), work_mode }
+                PluginCmd::List { project } => {
+                    kith::plugin::PluginAction::List { project: project.map(ProjectId::new) }
                 }
                 PluginCmd::Enable { id, project } => {
                     kith::plugin::PluginAction::Enable { id, project: project.map(ProjectId::new) }

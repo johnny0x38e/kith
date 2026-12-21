@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! K-158: after a work mode switch or a plugin toggle, history can contain calls to tools that are
-//! no longer in the request's `tools` list. The request builders must replay those calls and their
-//! paired results unchanged. These are offline body checks; they do not prove a real provider
-//! accepts the request (that needs API keys and was not run).
+//! K-158: after a plugin toggle, history can contain calls to tools that are no longer in the
+//! request's `tools` list. The request builders must replay those calls and their paired results
+//! unchanged. These are offline body checks; they do not prove a real provider accepts the request
+//! (that needs API keys and was not run).
 
 use kith_core::provider::anthropic::request as anthropic;
 use kith_core::provider::deepseek;

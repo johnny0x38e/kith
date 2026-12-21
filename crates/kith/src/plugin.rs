@@ -1,16 +1,15 @@
 //! `kith plugin *`: list, toggle, and reload plugins managed by `kithd` (K-068, K-158).
 
-use kith_client::{HttpSseTransport, PluginSummary, WorkMode};
+use kith_client::{HttpSseTransport, PluginSummary};
 use kith_i18n::{FluentValue, I18n};
 use kith_protocol::ids::ProjectId;
 use std::io::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginAction {
-    /// List plugins; effective state is computed for `project` and `work_mode` when given.
+    /// List plugins; effective state is computed for `project` when given.
     List {
         project: Option<ProjectId>,
-        work_mode: Option<WorkMode>,
     },
     /// Global: persist "on" and start now. Project: set the project override to on.
     Enable {
@@ -85,8 +84,8 @@ pub async fn execute_plugin<WOut: Write>(
 ) -> anyhow::Result<()> {
     let i18n = I18n::global();
     match action {
-        PluginAction::List { project, work_mode } => {
-            let plugins = client.list_plugins_for(project.as_ref(), work_mode).await?;
+        PluginAction::List { project } => {
+            let plugins = client.list_plugins_for(project.as_ref()).await?;
             if plugins.is_empty() {
                 writeln!(out, "{}", i18n.t(locale, "cli-plugin-empty"))?;
             } else {

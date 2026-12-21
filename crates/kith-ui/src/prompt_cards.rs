@@ -564,7 +564,6 @@ mod tests {
             cwd: None,
             model: None,
             permission_mode: PermissionMode::Ask,
-            work_mode: Default::default(),
             status: status.into(),
             leaf_entry_id: None,
             last_event_seq: 1,

@@ -909,10 +909,6 @@ pub(super) struct ServiceView {
     pub collapsed_projects: std::collections::HashSet<kith_protocol::ids::ProjectId>,
     pub collapsed_space: bool,
     pub collapsed_project_list: bool,
-    pub inactive_current: Option<kith_protocol::ids::SessionId>,
-    pub inactive_draft: String,
-    pub inactive_draft_project: Option<kith_protocol::model::Project>,
-    pub inactive_draft_git_branch: Option<String>,
 }
 
 #[cfg(all(test, feature = "gpui"))]
@@ -957,7 +953,6 @@ mod switch_tests {
             cwd: None,
             model: None,
             permission_mode: Default::default(),
-            work_mode: Default::default(),
             status: "idle".into(),
             last_event_seq: 0,
             created_at: 0,

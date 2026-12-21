@@ -17,8 +17,7 @@ CREATE TABLE projects (
 -- A session can run without a project. cwd records its working directory.
 -- Child sessions name their subagent and are deleted with their parent. Archiving sets
 -- archived_at and keeps the conversation available for later use.
--- owner_config stores OwnerConfig as JSON. permission_mode controls tool approval,
--- while work_mode selects the coding or office defaults. status tracks execution.
+-- owner_config stores OwnerConfig as JSON. permission_mode controls tool approval.
 -- leaf_entry_id selects the active branch. last_event_seq tracks the separate event stream.
 CREATE TABLE sessions (
   id                TEXT PRIMARY KEY,
@@ -31,7 +30,6 @@ CREATE TABLE sessions (
   provider          TEXT,
   model             TEXT,
   permission_mode   TEXT NOT NULL DEFAULT 'auto',
-  work_mode         TEXT NOT NULL DEFAULT 'coding' CHECK (work_mode IN ('coding','office')),
   -- Effective memory layers at session start. Later switch changes apply to new sessions.
   memory_project    INTEGER NOT NULL DEFAULT 1 CHECK (memory_project IN (0, 1)),
   memory_global     INTEGER NOT NULL DEFAULT 1 CHECK (memory_global IN (0, 1)),
@@ -53,7 +51,7 @@ CREATE TABLE entries (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   parent_id  TEXT REFERENCES entries(id),
   seq        INTEGER NOT NULL,
-  kind       TEXT NOT NULL CHECK (kind IN ('message','compaction','mode_change','work_mode_change','model_change','note')),
+  kind       TEXT NOT NULL CHECK (kind IN ('message','compaction','mode_change','model_change','note')),
   payload    TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   UNIQUE (session_id, seq)
@@ -215,14 +213,14 @@ CREATE TABLE plugins (
   version       TEXT NOT NULL,
   manifest_json TEXT NOT NULL,
   granted_caps  TEXT NOT NULL DEFAULT '[]',
-  -- NULL follows the work-mode default; 0/1 is the global override (K-158).
+  -- NULL means no global override (the plugin stays off); 0/1 is the global override (K-158).
   enabled       INTEGER CHECK (enabled IN (0,1)),
   config_json   TEXT NOT NULL DEFAULT '{}',
   installed_at  INTEGER NOT NULL
 );
 
 -- Deleting the project or uninstalling the plugin clears its project-specific setting.
--- A row exists only while a project override is set (K-158); effective = project ?? global ?? mode default.
+-- A row exists only while a project override is set (K-158); effective = project ?? global ?? off.
 CREATE TABLE project_plugin_overrides (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   plugin_id  TEXT NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,

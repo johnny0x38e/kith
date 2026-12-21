@@ -7,7 +7,6 @@ use kith_protocol::event::{AgentEvent, EventEnvelope};
 use kith_protocol::ids::{EntryId, SessionId};
 use kith_protocol::message::{ImageAttachment, Message};
 use kith_protocol::permission::PermissionMode;
-use kith_protocol::work_mode::WorkMode;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,11 +56,6 @@ struct ModeChangePayload {
     mode: PermissionMode,
 }
 
-#[derive(Serialize, Deserialize)]
-struct WorkModeChangePayload {
-    mode: WorkMode,
-}
-
 fn json_enum<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
@@ -79,11 +73,6 @@ fn encode_entry_kind(kind: &EntryKind) -> Result<(&'static str, String)> {
         EntryKind::ModeChange(mode) => Ok((
             "mode_change",
             serde_json::to_string(&ModeChangePayload { mode: *mode })
-                .map_err(|e| StoreError::Invalid(e.to_string()))?,
-        )),
-        EntryKind::WorkModeChange(mode) => Ok((
-            "work_mode_change",
-            serde_json::to_string(&WorkModeChangePayload { mode: *mode })
                 .map_err(|e| StoreError::Invalid(e.to_string()))?,
         )),
     }
@@ -105,11 +94,6 @@ fn decode_entry_kind(kind: &str, payload: &str) -> Result<Option<EntryKind>> {
             let m: ModeChangePayload = serde_json::from_str(payload)
                 .map_err(|e| StoreError::Invalid(format!("bad mode_change entry: {e}")))?;
             Ok(Some(EntryKind::ModeChange(m.mode)))
-        }
-        "work_mode_change" => {
-            let m: WorkModeChangePayload = serde_json::from_str(payload)
-                .map_err(|e| StoreError::Invalid(format!("bad work_mode_change entry: {e}")))?;
-            Ok(Some(EntryKind::WorkModeChange(m.mode)))
         }
         // Reserved entry kinds (`model_change`, `note`) do not produce conversation messages.
         "model_change" | "note" => Ok(None),
@@ -138,19 +122,6 @@ impl Store {
         let n = self.conn.execute(
             "UPDATE sessions SET permission_mode = ?2, updated_at = ?3 WHERE id = ?1",
             params![id.as_str(), json_enum(&mode), now],
-        )?;
-        if n == 0 {
-            return Err(StoreError::NotFound("session"));
-        }
-        Ok(())
-    }
-
-    /// Persist the session's work mode (K-158); the entry tree records the switch separately as a
-    /// `work_mode_change` entry.
-    pub fn set_session_work_mode(&self, id: &SessionId, mode: WorkMode, now: i64) -> Result<()> {
-        let n = self.conn.execute(
-            "UPDATE sessions SET work_mode = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id.as_str(), mode.as_str(), now],
         )?;
         if n == 0 {
             return Err(StoreError::NotFound("session"));
@@ -304,8 +275,8 @@ impl Store {
         let owner_config = serde_json::to_string(&source.owner_config)
             .map_err(|e| StoreError::Invalid(format!("encode owner_config: {e}")))?;
         tx.execute(
-            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, work_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at, memory_project, memory_global)
-             VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, ?8, NULL, 0, 'idle', ?9, ?9, ?10, ?11)",
+            "INSERT INTO sessions(id, project_id, parent_session_id, subagent, title, archived_at, cwd, model, permission_mode, owner_config, leaf_entry_id, last_event_seq, status, created_at, updated_at, memory_project, memory_global)
+             VALUES (?1, ?2, NULL, NULL, ?3, NULL, ?4, ?5, ?6, ?7, NULL, 0, 'idle', ?8, ?8, ?9, ?10)",
             params![
                 new_session_id.as_str(),
                 source.project_id.as_ref().map(|id| id.as_str()),
@@ -313,7 +284,6 @@ impl Store {
                 source.cwd.as_deref(),
                 source.model.as_deref(),
                 json_enum(&source.permission_mode),
-                source.work_mode.as_str(),
                 owner_config,
                 now,
                 i64::from(source.memory_project),

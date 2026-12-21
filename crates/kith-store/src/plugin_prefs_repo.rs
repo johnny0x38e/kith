@@ -1,6 +1,6 @@
 //! Plugin toggle persistence (K-158): global three-state overrides and per-project overrides.
 //!
-//! `plugins.enabled` is nullable: `NULL` means "follow the work-mode default". Project rows exist
+//! `plugins.enabled` is nullable: `NULL` means "no global override" (off). Project rows exist
 //! only while an override is set; removing the override deletes the row.
 
 use crate::StoreError;

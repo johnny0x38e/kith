@@ -211,11 +211,7 @@ pub enum AgentEvent {
         max_attempts: u32,
         delay_ms: u64,
     },
-    /// The session switched work mode (K-158). Takes effect from the next turn.
-    WorkModeChanged {
-        mode: crate::work_mode::WorkMode,
-    },
-    /// A plugin effective for this turn failed to start; the turn continues without it (K-158).
+    /// A plugin enabled for this turn failed to start; the turn continues without it (K-158).
     PluginUnavailable {
         plugin_id: crate::ids::PluginId,
         error: String,
@@ -244,7 +240,6 @@ impl AgentEvent {
             | AgentEvent::SessionTitleUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
             | AgentEvent::RetryScheduled { .. }
-            | AgentEvent::WorkModeChanged { .. }
             | AgentEvent::PluginUnavailable { .. }
             | AgentEvent::TurnFinished { .. }
             | AgentEvent::Error { .. } => EventDurability::Durable,

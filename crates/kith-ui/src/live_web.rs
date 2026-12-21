@@ -58,19 +58,16 @@ pub(super) enum UiCmd {
     SaveWebSearch(SaveWebSearchRequest),
     RefreshPlugins {
         project: Option<kith_protocol::ids::ProjectId>,
-        mode: Option<kith_client::WorkMode>,
     },
     SetPluginGlobal {
         id: String,
         enabled: Option<bool>,
         project: Option<kith_protocol::ids::ProjectId>,
-        mode: Option<kith_client::WorkMode>,
     },
     SetProjectPlugin {
         project: kith_protocol::ids::ProjectId,
         id: String,
         enabled: Option<bool>,
-        mode: Option<kith_client::WorkMode>,
     },
     RefreshSkills {
         project: Option<kith_protocol::ids::ProjectId>,
@@ -86,7 +83,6 @@ pub(super) enum UiCmd {
     },
     StartSession {
         epoch: u64,
-        mode: kith_client::WorkMode,
         project: Option<Project>,
         permission_mode: kith_protocol::permission::PermissionMode,
         model: Option<String>,
@@ -443,16 +439,16 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::RefreshPlugins { project, mode } => {
-            match client.list_plugins_for(project.as_ref(), mode).await {
+        UiCmd::RefreshPlugins { project } => {
+            match client.list_plugins_for(project.as_ref()).await {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
                 Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
         }
-        UiCmd::SetPluginGlobal { id, enabled, project, mode } => {
+        UiCmd::SetPluginGlobal { id, enabled, project } => {
             let result = match client.set_plugin_global(&id, enabled).await {
-                Ok(_) => client.list_plugins_for(project.as_ref(), mode).await,
+                Ok(_) => client.list_plugins_for(project.as_ref()).await,
                 Err(err) => Err(err),
             };
             match result {
@@ -461,9 +457,9 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::SetProjectPlugin { project, id, enabled, mode } => {
+        UiCmd::SetProjectPlugin { project, id, enabled } => {
             let result = match client.set_project_plugin(&project, &id, enabled).await {
-                Ok(_) => client.list_plugins_for(Some(&project), mode).await,
+                Ok(_) => client.list_plugins_for(Some(&project)).await,
                 Err(err) => Err(err),
             };
             match result {
@@ -898,10 +894,9 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             }
             CmdEffect::Stay
         }
-        UiCmd::StartSession { epoch, mode, project, permission_mode, model, text, images } => {
+        UiCmd::StartSession { epoch, project, permission_mode, model, text, images } => {
             out.epoch = epoch;
             let mut opts = kith_client::CreateSessionOpts {
-                work_mode: Some(mode),
                 permission_mode: Some(permission_mode),
                 model,
                 ..Default::default()

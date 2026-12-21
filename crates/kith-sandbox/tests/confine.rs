@@ -217,16 +217,16 @@ if echo bad > .git/hooks/pre-commit; then exit 1; fi
 fn workspace_exposes_only_the_active_directory_inside_kith_home() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
-    let root = home.join("workspaces/coding");
+    let root = home.join("workspace");
     fs::create_dir_all(&root).unwrap();
-    fs::create_dir_all(home.join("workspaces/office")).unwrap();
+    fs::create_dir_all(home.join("projects")).unwrap();
     fs::write(home.join("token"), "private").unwrap();
-    fs::write(home.join("workspaces/office/note"), "private").unwrap();
+    fs::write(home.join("projects/note"), "private").unwrap();
     let mut runtime = kith_sandbox::SandboxRuntime::off();
     runtime.enabled = true;
     runtime.kith_home = Some(home);
     runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
-    let script = "echo ok > file && cat file && ! cat ../../token && ! cat ../office/note && ! touch ../../config.toml";
+    let script = "echo ok > file && cat file && ! cat ../token && ! cat ../projects/note && ! touch ../../config.toml";
     let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]).unwrap();
     assert_eq!(plan.program, runtime.helper.unwrap());
     let output = Command::new(plan.program).args(plan.args).current_dir(root).output().unwrap();

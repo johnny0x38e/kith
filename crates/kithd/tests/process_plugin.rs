@@ -20,7 +20,6 @@ use kith_protocol::event::AgentEvent;
 use kith_protocol::ids::PluginId;
 use kith_protocol::message::ContentBlock;
 use kith_protocol::permission::{PermissionMode, Risk};
-use kith_protocol::work_mode::WorkMode;
 use kith_store::layout::DataLayout;
 use kithd::auth::{AuthConfig, load_or_create_token};
 use kithd::open_and_reconcile_store;
@@ -687,28 +686,7 @@ fn run_test_plugin_server(mode: &str, extra: &[String]) {
 }
 
 fn write_plugin_manifest(plugins_dir: &Path, id: &str, version: &str, cmd: &str, args: &[&str]) {
-    write_plugin_manifest_modes(plugins_dir, id, version, cmd, args, Vec::new());
-}
-
-/// Eager manifest (tools sent every turn) for tests that check tool schemas directly.
-fn write_plugin_manifest_modes(
-    plugins_dir: &Path,
-    id: &str,
-    version: &str,
-    cmd: &str,
-    args: &[&str],
-    work_modes: Vec<WorkMode>,
-) {
-    write_plugin_manifest_with(
-        plugins_dir,
-        id,
-        version,
-        cmd,
-        args,
-        work_modes,
-        PluginLoad::Eager,
-        "Test stdio JSON-RPC plugin",
-    );
+    write_plugin_manifest_with(plugins_dir, id, version, cmd, args, PluginLoad::Eager, "Test stdio JSON-RPC plugin");
 }
 
 #[expect(clippy::too_many_arguments, reason = "test fixture writer")]
@@ -718,7 +696,6 @@ fn write_plugin_manifest_with(
     version: &str,
     cmd: &str,
     args: &[&str],
-    work_modes: Vec<WorkMode>,
     load: PluginLoad,
     description: &str,
 ) {
@@ -730,7 +707,6 @@ fn write_plugin_manifest_with(
         runtime: PluginRuntime::Process { command: cmd.into(), args: args.iter().map(|s| (*s).to_owned()).collect() },
         capabilities: vec![Capability::ProvideTools, Capability::Hooks],
         description: description.into(),
-        work_modes,
         load,
         prompt: String::new(),
     };
@@ -749,7 +725,6 @@ fn write_mcp(home: &Path, manifest: &PluginManifest) {
         }
         _ => panic!("expected an MCP server"),
     };
-    entry["workModes"] = json!(manifest.work_modes);
     entry["load"] = json!(manifest.load);
     let config = json!({"mcpServers": {(manifest.id.as_str()): entry}});
     std::fs::create_dir_all(home).unwrap();
@@ -775,7 +750,6 @@ fn test_manifest(id: &str, exe: &str, mode: &str, load: PluginLoad, prompt: &str
         },
         capabilities: vec![Capability::ProvideTools, Capability::Hooks],
         description: format!("{id} plugin"),
-        work_modes: Vec::new(),
         load,
         prompt: prompt.into(),
     }
@@ -1276,28 +1250,20 @@ async fn test_crash_loop_exhausts_restarts_and_watcher_recovers_failed_plugin() 
 }
 
 /// K-158b: each turn starts and exposes only the plugins effective for its project and work mode;
-/// a plugin that fails to start is reported and the turn still runs.
-async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
+/// K-255: only effective plugins start, and the per-plugin override layers decide what is effective.
+async fn test_turns_start_only_effective_plugins_per_project() {
     let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
     let tmp = tempfile::tempdir().unwrap();
     let layout = DataLayout::new(tmp.path());
     let server_args = ["--kith-test-plugin-server", "v1"];
-    write_plugin_manifest_modes(&layout.plugins_dir(), "both", "0.1.0", &exe, &server_args, Vec::new());
-    write_plugin_manifest_modes(&layout.plugins_dir(), "office", "0.1.0", &exe, &server_args, vec![WorkMode::Office]);
-    write_plugin_manifest_modes(
-        &layout.plugins_dir(),
-        "broken",
-        "0.1.0",
-        "/nonexistent-kith-plugin-bin",
-        &[],
-        Vec::new(),
-    );
+    write_plugin_manifest(&layout.plugins_dir(), "alpha", "0.1.0", &exe, &server_args);
+    write_plugin_manifest(&layout.plugins_dir(), "broken", "0.1.0", "/nonexistent-kith-plugin-bin", &[]);
 
     let store = open_and_reconcile_store(tmp.path()).unwrap();
     let token = load_or_create_token(tmp.path()).unwrap();
     let provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::text("coding"),
-        FakeOutcome::text("office"),
+        FakeOutcome::text("default"),
+        FakeOutcome::text("global"),
         FakeOutcome::text("project override"),
     ]));
     let mut cfg = SessionManagerConfig::new(provider.clone());
@@ -1334,16 +1300,26 @@ async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
         v
     };
 
-    // Nothing starts before a turn needs it.
-    assert_eq!(state("both").await, PluginState::Installed);
-    assert_eq!(state("office").await, PluginState::Installed);
+    // Nothing is on by default and nothing starts before a turn needs it.
+    assert_eq!(state("alpha").await, PluginState::Installed);
+    assert_eq!(state("broken").await, PluginState::Installed);
 
-    // Coding turn: "both" starts on demand, office-only stays off, broken is reported.
-    client.send_message(&session.id, "coding").await.unwrap();
+    // Without overrides no plugin runs, so the broken one is not reported either.
+    client.send_message(&session.id, "default").await.unwrap();
     let events = collect_turn(&mut sub).await;
-    assert_eq!(names(0), vec!["both.echo"]);
-    assert_eq!(state("both").await, PluginState::Active);
-    assert_eq!(state("office").await, PluginState::Installed);
+    assert!(names(0).is_empty());
+    assert_eq!(state("alpha").await, PluginState::Installed);
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::PluginUnavailable { .. })));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished { .. })));
+
+    // A global override turns the plugin on; the broken one is reported.
+    let mgr = sessions.plugins();
+    mgr.set_global(&PluginId::new("alpha"), Some(true)).await.unwrap();
+    mgr.set_global(&PluginId::new("broken"), Some(true)).await.unwrap();
+    client.send_message(&session.id, "global").await.unwrap();
+    let events = collect_turn(&mut sub).await;
+    assert_eq!(names(1), vec!["alpha.echo"]);
+    assert_eq!(state("alpha").await, PluginState::Active);
     assert!(
         events
             .iter()
@@ -1351,23 +1327,18 @@ async fn test_turns_start_only_effective_plugins_per_mode_and_project() {
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnFinished { .. })));
 
-    // Office turn: the office-only plugin joins.
-    sessions.set_work_mode(&session.id, WorkMode::Office).await.unwrap();
-    client.send_message(&session.id, "office").await.unwrap();
-    collect_turn(&mut sub).await;
-    assert_eq!(names(1), vec!["both.echo", "office.echo"]);
-
-    // A project override beats the default; a global disable silences the broken plugin.
-    let mgr = sessions.plugins();
-    mgr.set_project_override(session.project_id.as_ref().unwrap(), &PluginId::new("both"), Some(false)).await.unwrap();
+    // A project override beats the global one; a global disable silences the broken plugin.
+    mgr.set_project_override(session.project_id.as_ref().unwrap(), &PluginId::new("alpha"), Some(false))
+        .await
+        .unwrap();
     mgr.disable(&PluginId::new("broken")).await.unwrap();
     assert!(mgr.disable(&PluginId::new("builtin.memory")).await.is_err());
-    client.send_message(&session.id, "override").await.unwrap();
+    client.send_message(&session.id, "project override").await.unwrap();
     let events = collect_turn(&mut sub).await;
-    assert_eq!(names(2), vec!["office.echo"]);
+    assert!(names(2).is_empty());
     assert!(!events.iter().any(|e| matches!(e, AgentEvent::PluginUnavailable { .. })));
     let view = mgr.prefs_view(session.project_id.as_ref()).await.unwrap();
-    assert_eq!(view.project.get(&PluginId::new("both")), Some(&false));
+    assert_eq!(view.project.get(&PluginId::new("alpha")), Some(&false));
     assert_eq!(view.global.get(&PluginId::new("broken")), Some(&false));
 
     server.abort();
@@ -1387,17 +1358,9 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
             env: [("KITH_TEST_MCP_PATH".into(), "PATH".into())].into(),
         };
         manifest.capabilities = vec![Capability::ProvideTools];
-        manifest.work_modes = vec![WorkMode::Office];
         write_mcp(tmp.path(), &manifest);
     } else {
-        write_plugin_manifest_modes(
-            &layout.plugins_dir(),
-            "zeta",
-            "0.1.0",
-            &exe,
-            &["--kith-test-plugin-server", "v1"],
-            vec![WorkMode::Office],
-        );
+        write_plugin_manifest(&layout.plugins_dir(), "zeta", "0.1.0", &exe, &["--kith-test-plugin-server", "v1"]);
     }
 
     let store = open_and_reconcile_store(tmp.path()).unwrap();
@@ -1422,19 +1385,15 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
         client.create_session(kith_client::CreateSessionOpts { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
     let project = s1.project_id.clone().unwrap();
 
-    // Listing: office-only plugin is off in coding, on in office; builtin memory is not toggleable.
+    // Listing: a plugin without overrides is off; builtin memory is not toggleable.
     let find = |list: &[kith_client::PluginSummary], id: &str| list.iter().find(|p| p.id == id).cloned().unwrap();
-    let coding = client.list_plugins_for(Some(&project), None).await.unwrap();
-    let zeta = find(&coding, "zeta");
+    let listed = client.list_plugins_for(Some(&project)).await.unwrap();
+    let zeta = find(&listed, "zeta");
     assert!(zeta.toggleable);
-    assert_eq!(zeta.work_modes, vec![WorkMode::Office]);
     assert_eq!((zeta.global, zeta.project, zeta.effective), (None, None, Some(false)));
-    assert_eq!(zeta.work_mode, Some(WorkMode::Coding));
-    assert!(!find(&coding, "builtin.memory").toggleable);
-    let office = client.list_plugins_for(Some(&project), Some(WorkMode::Office)).await.unwrap();
-    assert_eq!(find(&office, "zeta").effective, Some(true));
+    assert!(!find(&listed, "builtin.memory").toggleable);
 
-    // Project override turns it on in coding; unknown project is 404, builtin memory is 400.
+    // Project override turns it on; unknown project is 404, builtin memory is 400.
     let set = client.set_project_plugin(&project, "zeta", Some(true)).await.unwrap();
     assert_eq!((set.project, set.effective), (Some(true), Some(true)));
     let missing = kith_protocol::ids::ProjectId::new("nope");
@@ -1450,7 +1409,6 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
     assert_eq!(ctx.plugins.len(), 1);
     assert!(!ctx.plugins[0].running);
     assert!(ctx.tools.iter().all(|t| t.source != "zeta"));
-    assert!(ctx.prompt_segments.iter().any(|s| s.name == "work_mode"));
     assert!(ctx.approx_tokens.total >= ctx.approx_tokens.system + ctx.approx_tokens.tools);
 
     let mut sub = client.subscribe_events(&s1.id, None).await.unwrap();
@@ -1465,7 +1423,7 @@ async fn test_toggle_api_context_view_and_zero_overhead_when_disabled(mcp: bool)
     let global = client.set_plugin_global("zeta", Some(false)).await.unwrap();
     assert_eq!(global.global, Some(false));
     client.set_project_plugin(&project, "zeta", None).await.unwrap();
-    let after = find(&client.list_plugins_for(Some(&project), Some(WorkMode::Office)).await.unwrap(), "zeta");
+    let after = find(&client.list_plugins_for(Some(&project)).await.unwrap(), "zeta");
     assert_eq!((after.global, after.project, after.effective), (Some(false), None, Some(false)));
     assert_eq!(after.state, "disabled");
 

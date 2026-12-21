@@ -22,7 +22,6 @@ use kith_plugin_api::host::{PluginHost, PluginLifecycleEvent, PluginState, Resta
 use kith_plugin_api::manifest::{PluginManifest, PluginRuntime};
 use kith_plugin_api::{Contributions, HostApi, Plugin, PluginContext, PluginError};
 use kith_protocol::ids::{PluginId, ProjectId, SessionId};
-use kith_protocol::work_mode::WorkMode;
 use kith_tools::Tool;
 use process::{CrashNotice, CrashSink};
 use serde::{Deserialize, Serialize};
@@ -86,8 +85,8 @@ pub struct PluginSummary {
     pub restart_count: u32,
 }
 
-/// A plugin's toggle layers and the resulting effective state for one project and work mode
-/// (`GET /v1/plugins?project=&work_mode=`, K-158).
+/// A plugin's toggle layers and the resulting effective state for one project
+/// (`GET /v1/plugins?project=`, K-158).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginToggleState {
     #[serde(flatten)]
@@ -96,13 +95,9 @@ pub struct PluginToggleState {
     pub toggleable: bool,
     /// Project-declared servers can only be enabled in their own project.
     pub project_only: bool,
-    /// Modes the plugin is on by default in; empty means every mode.
-    #[serde(default)]
-    pub work_modes: Vec<WorkMode>,
     pub global: Option<bool>,
     pub project: Option<bool>,
     pub effective: bool,
-    pub work_mode: WorkMode,
 }
 
 fn runtime_kind_label(runtime: &PluginRuntime) -> &'static str {
@@ -531,9 +526,9 @@ impl PluginManager {
         }
     }
 
-    /// Plugins effective for a session in `project` running in `mode`:
-    /// project override ?? global override ?? manifest work-mode default (K-158 D1).
-    pub async fn effective_ids(&self, project: Option<&ProjectId>, mode: WorkMode) -> BTreeSet<PluginId> {
+    /// Plugins effective for a session in `project`:
+    /// project override ?? global override ?? off (K-158 D1, K-255).
+    pub async fn effective_ids(&self, project: Option<&ProjectId>) -> BTreeSet<PluginId> {
         let view = match self.prefs_view(project).await {
             Ok(view) => view,
             Err(err) => {
@@ -548,7 +543,7 @@ impl PluginManager {
                 is_toggleable(&e.manifest.id)
                     && match &e.project_scope {
                         Some(owner) => project == Some(owner) && view.project.get(&e.manifest.id) == Some(&true),
-                        None => view.effective(&e.manifest, mode),
+                        None => view.effective(&e.manifest.id),
                     }
             })
             .map(|e| e.manifest.id.clone())
@@ -582,22 +577,18 @@ impl PluginManager {
         self.inner.enable_internal(id).await
     }
 
-    /// Toggle layers and effective state of every plugin for `project` in `mode`.
-    pub async fn toggle_states(
-        &self,
-        project: Option<&ProjectId>,
-        mode: WorkMode,
-    ) -> Result<Vec<PluginToggleState>, PluginError> {
+    /// Toggle layers and effective state of every plugin for `project`.
+    pub async fn toggle_states(&self, project: Option<&ProjectId>) -> Result<Vec<PluginToggleState>, PluginError> {
         let summaries = self.list_summaries().await;
         let view = self.prefs_view(project).await?;
-        let manifests: BTreeMap<PluginId, (PluginManifest, Option<ProjectId>)> = {
+        let scopes: BTreeMap<PluginId, Option<ProjectId>> = {
             let guard = self.inner.entries.lock().await;
-            guard.iter().map(|(id, e)| (id.clone(), (e.manifest.clone(), e.project_scope.clone()))).collect()
+            guard.iter().map(|(id, e)| (id.clone(), e.project_scope.clone())).collect()
         };
         Ok(summaries
             .into_iter()
             .filter_map(|summary| {
-                let (manifest, scope) = manifests.get(&summary.id)?;
+                let scope = scopes.get(&summary.id)?;
                 if scope.as_ref().is_some_and(|owner| Some(owner) != project) {
                     return None;
                 }
@@ -605,17 +596,15 @@ impl PluginManager {
                 Some(PluginToggleState {
                     toggleable,
                     project_only: scope.is_some(),
-                    work_modes: manifest.work_modes.clone(),
                     global: view.global.get(&summary.id).copied(),
                     project: view.project.get(&summary.id).copied(),
                     effective: if scope.is_some() {
                         view.project.get(&summary.id) == Some(&true)
                     } else if toggleable {
-                        view.effective(manifest, mode)
+                        view.effective(&summary.id)
                     } else {
                         summary.state == PluginState::Active
                     },
-                    work_mode: mode,
                     summary,
                 })
             })
@@ -641,7 +630,7 @@ impl PluginManager {
         Ok(())
     }
 
-    /// Clear the global override so the plugin follows its work-mode default again. A running
+    /// Clear the global override so the plugin falls back to the default (off). A running
     /// instance keeps running until disabled or idle; turns only see it while it is effective.
     pub async fn reset_global(&self, id: &PluginId) -> Result<(), PluginError> {
         self.set_global(id, None).await

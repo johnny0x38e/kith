@@ -4,7 +4,6 @@ use crate::{StoreError, layout::safe_segment, session::SessionStatus};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId};
 use kith_protocol::owner::OwnerConfig;
 use kith_protocol::permission::PermissionMode;
-use kith_protocol::work_mode::WorkMode;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +17,6 @@ pub struct OwnerSession {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
-    pub work_mode: WorkMode,
     pub owner_config: OwnerConfig,
     /// Project memory layer as it was when the session started.
     pub memory_project: bool,
@@ -39,7 +37,6 @@ pub struct NewOwnerSession<'a> {
     pub cwd: Option<&'a str>,
     pub model: Option<&'a str>,
     pub permission_mode: PermissionMode,
-    pub work_mode: WorkMode,
     pub owner_config: OwnerConfig,
     pub created_at: i64,
 }
@@ -77,8 +74,8 @@ impl<'a> OwnerSessionRepository<'a> {
         let (provider, model) =
             session.model.and_then(|s| s.split_once('/')).map_or((None, session.model), |(p, m)| (Some(p), Some(m)));
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, work_mode, owner_config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?10,?8,?9,?9,?11,?12,?13)",
-            params![session.id.as_str(), session.project_id.map(ProjectId::as_str), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, session.work_mode.as_str(), i64::from(memory_project), i64::from(memory_global), provider],
+            "INSERT INTO sessions (id, project_id, parent_session_id, subagent, cwd, model, permission_mode, owner_config, created_at, updated_at, memory_project, memory_global, provider) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11,?12)",
+            params![session.id.as_str(), session.project_id.map(ProjectId::as_str), session.parent_session_id.map(SessionId::as_str), session.subagent, session.cwd, model, mode, config, session.created_at, i64::from(memory_project), i64::from(memory_global), provider],
         )?;
         Ok(())
     }
@@ -86,7 +83,7 @@ impl<'a> OwnerSessionRepository<'a> {
     pub fn get(&self, id: &SessionId) -> Result<Option<OwnerSession>, StoreError> {
         self.conn
             .query_row(
-                "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
+                "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE id = ?1",
                 [id.as_str()],
                 session_row,
             )
@@ -105,7 +102,7 @@ impl<'a> OwnerSessionRepository<'a> {
         limit: usize,
     ) -> Result<Vec<OwnerSession>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, work_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
+            "SELECT id, project_id, parent_session_id, subagent, title, cwd, CASE WHEN provider IS NULL THEN model ELSE provider || '/' || model END, permission_mode, leaf_entry_id, last_event_seq, status, created_at, updated_at, owner_config, archived_at, memory_project, memory_global FROM sessions WHERE (?1 IS NULL OR project_id = ?1) AND parent_session_id IS NULL AND (?3 OR archived_at IS NULL) ORDER BY updated_at DESC, id LIMIT ?2",
         )?;
         let sessions = stmt
             .query_map(
@@ -181,9 +178,9 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
     let mode: String = row.get(7)?;
     let mode = serde_json::from_value(serde_json::Value::String(mode))
         .map_err(|err| rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err)))?;
-    let status: String = row.get(11)?;
+    let status: String = row.get(10)?;
     let status = serde_json::from_value(serde_json::Value::String(status))
-        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(err)))?;
+        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(err)))?;
     Ok(OwnerSession {
         id: SessionId::new(row.get::<_, String>(0)?),
         project_id: row.get::<_, Option<String>>(1)?.map(ProjectId::new),
@@ -193,25 +190,19 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<OwnerSession> {
         cwd: row.get(5)?,
         model: row.get(6)?,
         permission_mode: mode,
-        work_mode: {
-            let text: String = row.get(8)?;
-            text.parse().map_err(|err: kith_protocol::work_mode::ParseWorkModeError| {
-                rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(err))
-            })?
-        },
         owner_config: {
-            let text: String = row.get(14)?;
+            let text: String = row.get(13)?;
             serde_json::from_str(&text).map_err(|err| {
-                rusqlite::Error::FromSqlConversionFailure(14, rusqlite::types::Type::Text, Box::new(err))
+                rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(err))
             })?
         },
-        memory_project: row.get::<_, i64>(16)? != 0,
-        memory_global: row.get::<_, i64>(17)? != 0,
-        leaf_entry_id: row.get::<_, Option<String>>(9)?.map(EntryId::new),
-        last_event_seq: row.get(10)?,
+        memory_project: row.get::<_, i64>(15)? != 0,
+        memory_global: row.get::<_, i64>(16)? != 0,
+        leaf_entry_id: row.get::<_, Option<String>>(8)?.map(EntryId::new),
+        last_event_seq: row.get(9)?,
         status,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
-        archived_at: row.get(15)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        archived_at: row.get(14)?,
     })
 }

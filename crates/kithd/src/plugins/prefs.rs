@@ -1,10 +1,9 @@
-//! Plugin toggle preferences (K-158): three-state overrides resolved per project and work mode.
+//! Plugin toggle preferences (K-158): three-state overrides resolved per project.
 
 use async_trait::async_trait;
 use kith_plugin_api::PluginError;
 use kith_plugin_api::manifest::PluginManifest;
 use kith_protocol::ids::{PluginId, ProjectId};
-use kith_protocol::work_mode::WorkMode;
 use kith_store::StoreHandle;
 use kith_store::plugin_prefs_repo::PluginPrefsRepository;
 use std::collections::BTreeMap;
@@ -18,15 +17,15 @@ pub struct PluginPrefsView {
 }
 
 impl PluginPrefsView {
-    /// Whether `manifest` is on for a session in `mode` under these overrides.
-    pub fn effective(&self, manifest: &PluginManifest, mode: WorkMode) -> bool {
-        effective(self.project.get(&manifest.id).copied(), self.global.get(&manifest.id).copied(), manifest, mode)
+    /// Whether plugin `id` is on under these overrides.
+    pub fn effective(&self, id: &PluginId) -> bool {
+        effective(self.project.get(id).copied(), self.global.get(id).copied())
     }
 }
 
-/// effective = project ?? global ?? work-mode default (D1).
-pub fn effective(project: Option<bool>, global: Option<bool>, manifest: &PluginManifest, mode: WorkMode) -> bool {
-    project.or(global).unwrap_or_else(|| manifest.default_enabled_in(mode))
+/// effective = project ?? global ?? false: plugins stay off until enabled (K-255).
+pub fn effective(project: Option<bool>, global: Option<bool>) -> bool {
+    project.or(global).unwrap_or(false)
 }
 
 /// Storage for plugin overrides; the daemon uses SQLite, bare managers keep them in memory.
@@ -152,7 +151,7 @@ mod tests {
     use super::*;
     use kith_plugin_api::manifest::{PLUGIN_API_VERSION, PluginRuntime};
 
-    fn manifest(modes: Vec<WorkMode>) -> PluginManifest {
+    fn manifest() -> PluginManifest {
         PluginManifest {
             id: PluginId::new("acme"),
             name: "Acme".into(),
@@ -161,23 +160,18 @@ mod tests {
             runtime: PluginRuntime::Builtin,
             capabilities: Vec::new(),
             description: String::new(),
-            work_modes: modes,
             load: Default::default(),
             prompt: String::new(),
         }
     }
 
     #[test]
-    fn project_beats_global_beats_mode_default() {
-        let office_only = manifest(vec![WorkMode::Office]);
-        assert!(!effective(None, None, &office_only, WorkMode::Coding));
-        assert!(effective(None, None, &office_only, WorkMode::Office));
-        assert!(effective(None, Some(true), &office_only, WorkMode::Coding));
-        assert!(!effective(None, Some(false), &office_only, WorkMode::Office));
-        assert!(effective(Some(true), Some(false), &office_only, WorkMode::Coding));
-        assert!(!effective(Some(false), Some(true), &office_only, WorkMode::Office));
-        let every = manifest(Vec::new());
-        assert!(effective(None, None, &every, WorkMode::Coding) && effective(None, None, &every, WorkMode::Office));
+    fn project_beats_global_beats_default_off() {
+        assert!(!effective(None, None));
+        assert!(effective(None, Some(true)));
+        assert!(!effective(None, Some(false)));
+        assert!(effective(Some(true), Some(false)));
+        assert!(!effective(Some(false), Some(true)));
     }
 
     #[tokio::test]
@@ -193,7 +187,7 @@ mod tests {
             })
             .await
             .unwrap();
-        store.register(&manifest(Vec::new())).await.unwrap();
+        store.register(&manifest()).await.unwrap();
         assert_eq!(store.view(Some(&project)).await.unwrap(), PluginPrefsView::default());
 
         store.set_global(&id, Some(false)).await.unwrap();
@@ -201,13 +195,13 @@ mod tests {
         let view = store.view(Some(&project)).await.unwrap();
         assert_eq!(view.global.get(&id), Some(&false));
         assert_eq!(view.project.get(&id), Some(&true));
-        assert!(view.effective(&manifest(Vec::new()), WorkMode::Coding));
+        assert!(view.effective(&id));
         assert!(store.view(None).await.unwrap().project.is_empty());
 
         // Re-registering keeps the override; clearing restores the default.
-        store.register(&manifest(Vec::new())).await.unwrap();
+        store.register(&manifest()).await.unwrap();
         store.set_project(&project, &id, None).await.unwrap();
-        assert!(!store.view(Some(&project)).await.unwrap().effective(&manifest(Vec::new()), WorkMode::Coding));
+        assert!(!store.view(Some(&project)).await.unwrap().effective(&id));
         store.set_global(&id, None).await.unwrap();
         assert_eq!(store.view(Some(&project)).await.unwrap(), PluginPrefsView::default());
     }

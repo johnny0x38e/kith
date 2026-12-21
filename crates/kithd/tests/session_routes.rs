@@ -970,7 +970,6 @@ async fn child_session_cannot_switch_to_a_looser_mode_than_its_parent() {
                     cwd: parent.cwd.as_deref(),
                     model: None,
                     permission_mode: PermissionMode::Auto,
-                    work_mode: Default::default(),
                     owner_config: Default::default(),
                     created_at: 1,
                 },
@@ -2152,13 +2151,11 @@ async fn post_projects_registers_git_root_once_and_rejects_bad_paths() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["root_path"], root.to_str().unwrap());
     assert_eq!(created["name"], "repo");
-    assert!(created.get("default_work_mode").is_none());
 
     let (status, again) =
         send_json(&app, Method::POST, "/v1/projects", Some(json!({"path": root.to_str().unwrap()})), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again["id"], created["id"]);
-    assert!(again.get("default_work_mode").is_none());
 
     let (_, body) = send_json(&app, Method::GET, "/v1/projects", None, None).await;
     let list: ListProjectsResponse = serde_json::from_value(body).unwrap();

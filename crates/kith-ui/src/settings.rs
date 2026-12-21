@@ -171,7 +171,7 @@ impl AppView {
         let Some(project) = self.settings.as_ref().and_then(|page| page.project_id.clone()) else { return };
         let _ = self
             .cmd_tx
-            .unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: Some(self.workspace) });
+            .unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()) });
         let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
             scope: kith_protocol::memory::MemoryScope::Project,
             project: Some(project.clone()),
@@ -1528,7 +1528,6 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mode = Some(self.workspace);
         let mut rows = Vec::new();
         for (index, plugin) in self.plugins.iter().enumerate() {
             if plugin.id == kith_protocol::plugins::MEMORY {
@@ -1554,7 +1553,6 @@ impl AppView {
                                         project: project.clone(),
                                         id: id.clone(),
                                         enabled: value,
-                                        mode,
                                     })
                                     .is_err()
                                 {
@@ -1582,7 +1580,6 @@ impl AppView {
                                         id: id.clone(),
                                         enabled: value,
                                         project: project.clone(),
-                                        mode,
                                     })
                                     .is_err()
                                 {
@@ -1627,7 +1624,6 @@ impl AppView {
         let mut visible: Vec<_> = self
             .archived_sessions
             .iter()
-            .filter(|session| session.work_mode == self.workspace)
             .filter(|session| match &filter {
                 None => true,
                 Some(None) => session.project_id.is_none(),
@@ -2921,7 +2917,7 @@ mod tests {
             assert!((f32::from(modal.center().y) - f32::from(layer.center().y)).abs() <= 1.);
             assert!(f32::from(modal.size.width) <= tokens::SETTINGS_MODAL_WIDTH);
             assert!(f32::from(modal.size.height) <= tokens::SETTINGS_MODAL_MAX_HEIGHT);
-            assert!(window.try_find("navigation-bar").is_some());
+            assert!(window.try_find("workspace-bar").is_some());
 
             window.click("settings-title", cx);
             window.render_frame(cx);
@@ -2949,7 +2945,7 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_none());
             assert!(window.try_find("modal-focus-trap").is_none());
-            assert!(window.try_find("navigation-bar").is_some());
+            assert!(window.try_find("workspace-bar").is_some());
 
             app.update(cx, |view, cx| view.show_settings(window, cx));
             window.render_frame(cx);

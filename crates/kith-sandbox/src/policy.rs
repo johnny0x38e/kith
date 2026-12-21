@@ -124,9 +124,9 @@ pub fn writable_roots(project_root: &Path, cwd: &Path) -> Vec<PathBuf> {
     dedup_paths(roots)
 }
 
-/// Only the two managed directories may be exposed inside the private data directory.
+/// Only the shared workspace directory may be exposed inside the private data directory.
 pub fn is_workspace(home: &Path, root: &Path) -> bool {
-    kith_protocol::work_mode::WorkMode::ALL.iter().any(|mode| root == home.join("workspaces").join(mode.as_str()))
+    root == home.join("workspace")
 }
 
 /// Paths the sandbox should hide when the backend can deny reads.

@@ -16,7 +16,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kith_client::{SessionSummary, WorkMode};
+use kith_client::SessionSummary;
 use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
@@ -56,20 +56,7 @@ pub(super) enum CachedGitDiff {
 }
 
 #[derive(Default)]
-struct InactiveWorkspace {
-    sessions: Vec<SessionSummary>,
-    current: Option<SessionId>,
-    draft: String,
-    draft_project: Option<Project>,
-    draft_git_branch: Option<String>,
-    drawer_open: bool,
-    drawer_tab: usize,
-    scroll: ScrollHandle,
-}
-
 pub struct AppView {
-    pub(super) workspace: WorkMode,
-    inactive: InactiveWorkspace,
     initialized: bool,
     _updates: Task<()>,
     #[cfg(feature = "gpui")]
@@ -378,8 +365,6 @@ impl AppView {
             stick_bottom: true,
             scroll_to_bottom: true,
             link: t("link-connecting").to_string(),
-            workspace: WorkMode::Coding,
-            inactive: InactiveWorkspace::default(),
             initialized: false,
             sessions: Vec::new(),
             archived_sessions: Vec::new(),
@@ -512,7 +497,6 @@ impl AppView {
     pub(super) fn session_status(&self, id: &SessionId) -> Option<&str> {
         self.sessions
             .iter()
-            .chain(self.inactive.sessions.iter())
             .find(|session| &session.id == id)
             .map(|session| session.status.as_str())
     }
@@ -634,57 +618,7 @@ impl AppView {
         self.save_ui_prefs();
     }
 
-    pub(super) fn switch_workspace(&mut self, mode: WorkMode, window: &mut Window, cx: &mut Context<Self>) {
-        if mode == self.workspace {
-            return;
-        }
-        self.workspace = mode;
-        self.initialized = true;
-        let previous = &mut self.inactive;
-        std::mem::swap(&mut self.sessions, &mut previous.sessions);
-        std::mem::swap(&mut self.drawer_open, &mut previous.drawer_open);
-        std::mem::swap(&mut self.drawer_tab, &mut previous.drawer_tab);
-        std::mem::swap(&mut self.chat_scroll, &mut previous.scroll);
-        std::mem::swap(&mut self.draft_project, &mut previous.draft_project);
-        std::mem::swap(&mut self.draft_git_branch, &mut previous.draft_git_branch);
-        let resume = std::mem::replace(&mut previous.current, self.current.take());
-        let draft = std::mem::replace(&mut previous.draft, self.composer.read(cx).value().to_string());
-        self.persist_panel_state();
-        self.composer.update(cx, |state, cx| state.set_value(&draft, window, cx));
-        self.drawer_scroll.scroll_to_item(self.drawer_tab);
-        self.settings = None;
-        self.approval = None;
-        self.question = None;
-        self.plugins.clear();
-        self.extensions = Default::default();
-        self.listed_memories.clear();
-        self.editing_memory = None;
-        self.current_usage = Default::default();
-        self.current_project_usage = Default::default();
-        self.run_status = Default::default();
-        self.compact_notice = None;
-        self.link.clear();
-        self.file_tree.set_root(None);
-        if let Some(id) = resume
-            .filter(|id| self.sessions.iter().any(|s| &s.id == id))
-            .or_else(|| self.sessions.first().map(|s| s.id.clone()))
-        {
-            self.open_session(id, cx);
-        } else {
-            self.reset_transcript(cx);
-            self.epoch = self.epoch.saturating_add(1);
-            let _ = self.cmd_tx.unbounded_send(UiCmd::BrowseWorkspace(self.epoch));
-            if let Some(project) = &self.draft_project {
-                let _ = self.cmd_tx.unbounded_send(UiCmd::ProjectGitStatus(project.id.clone()));
-            }
-        }
-        cx.notify();
-    }
-
     pub(super) fn other_waiting(&self) -> bool {
-        if self.inactive.sessions.iter().any(|s| s.status == "waiting_permission") {
-            return true;
-        }
         #[cfg(feature = "gpui")]
         {
             let shown = live::service_key(&self.server);
@@ -708,12 +642,10 @@ impl AppView {
         }
     }
 
-    /// Sessions of the shown service, including the other work mode.
+    /// Sessions of the shown service.
     #[cfg(feature = "gpui")]
     pub(super) fn shown_service_sessions(&self) -> Vec<SessionSummary> {
-        let mut sessions = self.sessions.clone();
-        sessions.extend(self.inactive.sessions.iter().cloned());
-        sessions
+        self.sessions.clone()
     }
 
     #[cfg(feature = "gpui")]
@@ -732,8 +664,7 @@ impl AppView {
 
     #[cfg(feature = "gpui")]
     pub(super) fn capture_service_view(&self, cx: &App) -> super::connection::ServiceView {
-        let mut sessions = self.sessions.clone();
-        sessions.extend(self.inactive.sessions.iter().cloned());
+        let sessions = self.sessions.clone();
         let cached = self.service_views.get(&live::service_key(&self.server));
         let summary = cached.is_some_and(|view| view.summary);
         let version = cached.map(|view| view.version.clone()).unwrap_or_default();
@@ -759,10 +690,6 @@ impl AppView {
             collapsed_projects: self.collapsed_projects.clone(),
             collapsed_space: self.collapsed_space,
             collapsed_project_list: self.collapsed_project_list,
-            inactive_current: self.inactive.current.clone(),
-            inactive_draft: self.inactive.draft.clone(),
-            inactive_draft_project: self.inactive.draft_project.clone(),
-            inactive_draft_git_branch: self.inactive.draft_git_branch.clone(),
         }
     }
 
@@ -774,13 +701,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<kith_protocol::ids::SessionId> {
         let resume = view.current.clone().filter(|id| view.sessions.iter().any(|session| &session.id == id));
-        if let Some(id) = &resume
-            && let Some(mode) = view.sessions.iter().find(|session| &session.id == id).map(|session| session.work_mode)
-        {
-            self.workspace = mode;
-        }
-        (self.sessions, self.inactive.sessions) =
-            view.sessions.into_iter().partition(|session| session.work_mode == self.workspace);
+        self.sessions = view.sessions;
         self.projects = view.projects;
         self.link = view.link;
         self.tabs = view.tabs;
@@ -793,10 +714,6 @@ impl AppView {
         self.draft_permission_overridden = view.draft_permission_overridden;
         self.draft_model = view.draft_model;
         let attachments = view.attachments;
-        self.inactive.current = view.inactive_current;
-        self.inactive.draft = view.inactive_draft;
-        self.inactive.draft_project = view.inactive_draft_project;
-        self.inactive.draft_git_branch = view.inactive_draft_git_branch;
         self.composer.update(cx, |state, cx| state.set_value(&view.draft, window, cx));
         self.settings = None;
         self.approval = None;
@@ -825,17 +742,10 @@ impl AppView {
         resume
     }
 
-    /// Reload plugin toggle rows for the current session's project and work mode.
+    /// Reload plugin toggle rows for the current session's project.
     pub(super) fn refresh_plugins(&mut self) {
-        let (project, mode) = self.plugin_scope();
-        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project, mode });
-    }
-
-    pub(super) fn plugin_scope(&self) -> (Option<kith_protocol::ids::ProjectId>, Option<kith_client::WorkMode>) {
-        match self.current_session() {
-            Some(session) => (session.project_id.clone(), Some(session.work_mode)),
-            None => (None, Some(self.workspace)),
-        }
+        let project = self.current_session().and_then(|session| session.project_id.clone());
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project });
     }
 
     pub(super) fn persist_panel_state(&self) {
@@ -1300,7 +1210,6 @@ impl AppView {
                 self.epoch = self.epoch.saturating_add(1);
                 UiCmd::StartSession {
                     epoch: self.epoch,
-                    mode: self.workspace,
                     project: self.draft_project.clone(),
                     permission_mode: self.draft_permission_mode,
                     model: self.draft_model.clone(),
@@ -1715,7 +1624,6 @@ impl AppView {
             UiUpdate::SessionDeleted(id) => {
                 self.tabs.remove(&id);
                 self.sessions.retain(|s| s.id != id);
-                self.inactive.sessions.retain(|s| s.id != id);
                 if self.current.as_ref() == Some(&id) {
                     self.current = None;
                     self.reset_transcript(cx);
@@ -1739,10 +1647,7 @@ impl AppView {
                     page.project_tab = super::settings::ProjectDetailTab::General;
                 }
                 self.sessions.retain(|s| s.project_id.as_ref() != Some(&id));
-                self.inactive.sessions.retain(|s| s.project_id.as_ref() != Some(&id));
-                self.tabs.retain(|sid, _| {
-                    self.sessions.iter().any(|s| &s.id == sid) || self.inactive.sessions.iter().any(|s| &s.id == sid)
-                });
+                self.tabs.retain(|sid, _| self.sessions.iter().any(|s| &s.id == sid));
                 if let Some(cur) = &self.current
                     && !self.sessions.iter().any(|s| &s.id == cur)
                 {
@@ -1854,13 +1759,7 @@ impl AppView {
                 let rows: Vec<_> = rows.into_iter().filter(|session| session.archived_at.is_none()).collect();
                 #[cfg(feature = "gpui")]
                 self.notify_status_changes(&rows, window, cx);
-                (self.sessions, self.inactive.sessions) = rows.into_iter().partition(|s| s.work_mode == self.workspace);
-                if let Some(id) = &self.current
-                    && self.inactive.sessions.iter().any(|s| &s.id == id)
-                {
-                    self.current = None;
-                    self.reset_transcript(cx);
-                }
+                self.sessions = rows;
                 self.sync_file_tree_from_session();
             }
             UiUpdate::Queue(id, rows) => {
@@ -1875,9 +1774,7 @@ impl AppView {
                 return;
             }
             UiUpdate::Snapshot(snap) => {
-                if snap.work_mode != self.workspace
-                    || (self.current.is_some() && self.current.as_ref() != Some(&snap.id))
-                {
+                if self.current.is_some() && self.current.as_ref() != Some(&snap.id) {
                     return;
                 }
                 self.current = Some(snap.id.clone());
@@ -1887,7 +1784,6 @@ impl AppView {
                     row.title.clone_from(&snap.title);
                     row.cwd.clone_from(&snap.cwd);
                     row.permission_mode = snap.permission_mode;
-                    row.work_mode = snap.work_mode;
                     row.status.clone_from(&snap.status);
                 }
                 self.current_usage = snap.usage.clone();
@@ -2129,7 +2025,7 @@ impl Render for AppView {
                                     .size_full()
                                     .rounded_bl(radii.bottom_left)
                                     .bg(theme.sidebar)
-                                    .child(navigation)
+                                    .when_some(navigation, |el, navigation| el.child(navigation))
                                     .child(div().flex_1().min_h_0().child(self.render_sidebar(window, cx))),
                             ),
                     )

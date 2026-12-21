@@ -85,16 +85,6 @@ const COMMANDS: &[RegisteredCommand] = &[
         shortcut: Some(DRAWER_SHORTCUT_LABEL),
         run: |view, _, cx| view.toggle_drawer(cx),
     },
-    RegisteredCommand {
-        label: "palette-toggle-work-mode",
-        icon: gpui_kit::assets::IconName::ArrowLeftRight,
-        shortcut: None,
-        run: |view, window, cx| {
-            use kith_client::WorkMode;
-            let next = if view.workspace == WorkMode::Coding { WorkMode::Office } else { WorkMode::Coding };
-            view.switch_workspace(next, window, cx)
-        },
-    },
 ];
 
 fn tab_label(label: SharedString, count: usize) -> SharedString {
@@ -382,7 +372,7 @@ impl AppView {
                 } else {
                     let view = self.service_views.get(&key).cloned().unwrap_or_default();
                     (
-                        view.sessions.into_iter().filter(|session| session.work_mode == self.workspace).collect(),
+                        view.sessions,
                         view.projects,
                     )
                 };
@@ -582,7 +572,6 @@ mod tests {
                         cwd: None,
                         model: None,
                         permission_mode: Default::default(),
-                        work_mode: Default::default(),
                         status: "idle".into(),
                         last_event_seq: 0,
                         created_at: 0,

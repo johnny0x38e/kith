@@ -43,8 +43,6 @@ struct Server {
     headers: BTreeMap<String, String>,
     #[serde(rename = "staticHeaders")]
     static_headers: BTreeMap<String, String>,
-    #[serde(rename = "workModes")]
-    work_modes: Vec<WorkMode>,
     load: PluginLoad,
     description: String,
     prompt: String,
@@ -93,7 +91,6 @@ fn parse(bytes: &[u8], project: Option<&ProjectId>) -> Result<BTreeMap<PluginId,
             runtime,
             capabilities: vec![Capability::ProvideTools],
             description: server.description,
-            work_modes: server.work_modes,
             load: server.load,
             prompt: server.prompt,
         };
