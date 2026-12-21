@@ -8,6 +8,8 @@ pub(super) enum SettingsTab {
     General,
     Appearance,
     Preview,
+    #[cfg(feature = "gpui")]
+    Connection,
     Model,
     Usage,
     Projects,
@@ -18,8 +20,6 @@ pub(super) enum SettingsTab {
     Skills,
     Plugins,
     Permissions,
-    #[cfg(feature = "gpui")]
-    Connection,
     Devices,
     About,
 }
@@ -33,6 +33,8 @@ impl SettingsTab {
             Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
             Self::Preview => IconName::PanelsTopLeft,
+            #[cfg(feature = "gpui")]
+            Self::Connection => IconName::Server,
             Self::Model => IconName::Bot,
             Self::Usage => IconName::ChartPie,
             Self::Projects => IconName::Folder,
@@ -43,8 +45,6 @@ impl SettingsTab {
             Self::Skills => IconName::Sparkles,
             Self::Plugins => IconName::Puzzle,
             Self::Permissions => IconName::ShieldCheck,
-            #[cfg(feature = "gpui")]
-            Self::Connection => IconName::Server,
             Self::Devices => IconName::MonitorSmartphone,
             Self::About => IconName::Info,
         }
@@ -52,11 +52,11 @@ impl SettingsTab {
 
     pub(super) fn group_heading(self) -> Option<&'static str> {
         match self {
-            Self::General => Some("settings-group-preferences"),
+            Self::General => Some("settings-group-app"),
             Self::Model => Some("settings-group-models"),
             Self::Projects => Some("settings-group-projects"),
             Self::Memory => Some("settings-group-extensions"),
-            Self::Permissions => Some("settings-group-system"),
+            Self::Permissions => Some("settings-group-security"),
             _ => None,
         }
     }
@@ -68,6 +68,8 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::General, "settings-tab-general"),
     (SettingsTab::Appearance, "settings-appearance"),
     (SettingsTab::Preview, "settings-tab-preview"),
+    #[cfg(feature = "gpui")]
+    (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Model, "settings-tab-model"),
     (SettingsTab::Usage, "settings-tab-usage"),
     (SettingsTab::Projects, "settings-tab-projects"),
@@ -78,8 +80,6 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::Skills, "settings-tab-skills"),
     (SettingsTab::Plugins, "settings-tab-plugins"),
     (SettingsTab::Permissions, "settings-tab-permissions"),
-    #[cfg(feature = "gpui")]
-    (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Devices, "settings-tab-devices"),
     (SettingsTab::About, "settings-tab-about"),
 ];
@@ -94,13 +94,22 @@ mod tests {
         assert_eq!(
             groups,
             [
-                "settings-group-preferences",
+                "settings-group-app",
                 "settings-group-models",
                 "settings-group-projects",
                 "settings-group-extensions",
-                "settings-group-system",
+                "settings-group-security",
             ]
         );
+        #[cfg(feature = "gpui")]
+        {
+            let tabs: Vec<_> = SETTINGS_TABS.iter().map(|(tab, _)| *tab).collect();
+            let connection = tabs.iter().position(|tab| *tab == SettingsTab::Connection).unwrap();
+            let model = tabs.iter().position(|tab| *tab == SettingsTab::Model).unwrap();
+            assert!(connection < model, "Services belongs in the upper App section");
+        }
+        assert_eq!(SETTINGS_TABS.last().map(|(tab, _)| *tab), Some(SettingsTab::About));
+        assert!(SettingsTab::About.group_heading().is_none());
     }
 
     #[test]

@@ -57,13 +57,20 @@ impl AppView {
             }
             menu
         });
+        let in_settings = self.settings.is_some();
         let view = cx.entity().downgrade();
         let sidebar = self.sidebar_hint();
         let drawer = self.drawer_hint();
         let display = menu_button("menu-view").dropdown_menu(move |menu, _, _| {
-            menu.item(command(&view, "toolbar-search", Self::open_palette))
-                .item(command(&view, sidebar, |this, _, cx| this.toggle_sidebar(cx)))
-                .item(command(&view, drawer, |this, _, cx| this.toggle_drawer(cx)))
+            if in_settings {
+                menu.item(PopupMenuItem::new(t("toolbar-search")).disabled(true))
+                    .item(PopupMenuItem::new(t(sidebar)).disabled(true))
+                    .item(PopupMenuItem::new(t(drawer)).disabled(true))
+            } else {
+                menu.item(command(&view, "toolbar-search", Self::open_palette))
+                    .item(command(&view, sidebar, |this, _, cx| this.toggle_sidebar(cx)))
+                    .item(command(&view, drawer, |this, _, cx| this.toggle_drawer(cx)))
+            }
         });
         let view = cx.entity().downgrade();
         let help = menu_button("menu-help").dropdown_menu(move |menu, _, _| {
@@ -73,7 +80,7 @@ impl AppView {
         });
 
         // Exclude only the controls from the native caption hit test. Leave the remaining width draggable.
-        let controls = h_flex()
+        let mut controls = h_flex()
             .id("window-menu")
             .flex_none()
             .h_full()
@@ -83,44 +90,45 @@ impl AppView {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_double_click(|_, _, cx| cx.stop_propagation())
-            .child(self.sidebar_toggle(cx))
-            .child(file)
-            .child(edit)
-            .child(display)
-            .child(help);
+            .on_double_click(|_, _, cx| cx.stop_propagation());
+        if !in_settings {
+            controls = controls.child(self.sidebar_toggle(cx));
+        }
+        let controls = controls.child(file).child(edit).child(display).child(help);
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let radii = window_corner_radii(window, cx);
-        let search = h_flex()
-            .id("workspace-search")
-            .test_support()
-            .flex_none()
-            .w(px(tokens::WINDOW_SEARCH_WIDTH))
-            .h(px(tokens::WINDOW_SEARCH_HEIGHT))
-            .px(px(tokens::SPACE_3))
-            .gap(px(tokens::SPACE_2))
-            .items_center()
-            .rounded(px(tokens::RADIUS_PILL))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .text_color(theme.muted_foreground)
-            .cursor_pointer()
-            .occlude()
-            .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_double_click(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-            .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
-            .child(div().flex_1().min_w_0().truncate().text_ui_small().child(t("toolbar-search")))
-            .child(div().flex_none().text_caption().text_color(kit.text_faint).child("Ctrl+K"));
-        // Center the search trigger against the full window width rather than the TitleBar inner track
-        // shrunk by the window buttons. Leave the wrapper non-occluding so drag and button hits pass through.
-        let search_layer = h_flex().absolute().inset_0().items_center().justify_center().child(search);
+        let search_layer = (!in_settings).then(|| {
+            let search = h_flex()
+                .id("workspace-search")
+                .test_support()
+                .flex_none()
+                .w(px(tokens::WINDOW_SEARCH_WIDTH))
+                .h(px(tokens::WINDOW_SEARCH_HEIGHT))
+                .px(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_2))
+                .items_center()
+                .rounded(px(tokens::RADIUS_PILL))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .occlude()
+                .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_double_click(|_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().text_ui_small().child(t("toolbar-search")))
+                .child(div().flex_none().text_caption().text_color(kit.text_faint).child("Ctrl+K"));
+            // Center the search trigger against the full window width rather than the TitleBar inner track
+            // shrunk by the window buttons. Leave the wrapper non-occluding so drag and button hits pass through.
+            h_flex().absolute().inset_0().items_center().justify_center().child(search)
+        });
 
         let row = div()
             .id("window-bar")
@@ -133,18 +141,23 @@ impl AppView {
             .rounded_tr(radii.top_right)
             .bg(theme.sidebar);
         if cfg!(target_os = "linux") && !matches!(window.window_decorations(), Decorations::Client { .. }) {
-            return row
-                .child(h_flex().size_full().items_center().px(px(tokens::SPACE_2)).child(controls))
-                .child(search_layer);
+            let mut row = row.child(h_flex().size_full().items_center().px(px(tokens::SPACE_2)).child(controls));
+            if let Some(search_layer) = search_layer {
+                row = row.child(search_layer);
+            }
+            return row;
         }
-        row.child(
+        let mut row = row.child(
             TitleBar::new()
                 .h(px(tokens::WINDOW_BAR_HEIGHT))
                 .pl(px(tokens::SPACE_2))
                 .border_b_0()
                 .bg(theme.sidebar)
                 .child(controls),
-        )
-        .child(search_layer)
+        );
+        if let Some(search_layer) = search_layer {
+            row = row.child(search_layer);
+        }
+        row
     }
 }

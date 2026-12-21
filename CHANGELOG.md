@@ -13,6 +13,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Settings now opens as a full-window page instead of a modal overlay, hiding the left sidebar, right drawer, and command palette while open, restoring sidebar states on exit, and allowing dialogs to open cleanly on top of Settings.
+- Reorganize Settings navigation into local App preferences (General, Appearance, Content preview, and Services on Desktop), a current-service card with OS icon, status dot, and multi-service switcher on Desktop, service-scoped groups (Models & usage, Project management, Tools & extensions, Security & access with Permissions and Remote access), and About at the bottom; move `busy_mode` from `config.toml` to local client UI preferences (`ui.json` / `kith.ui-prefs`).
+- Redesign adding a remote project as a dedicated folder-browser dialog (triggered from the sidebar or Settings → Projects header) with Enter-to-navigate, left-aligned folder rows, and a toggle for hidden folders (off by default).
+- Add Web password set and clear controls on the local Remote access settings page; when viewing a remote service or signed in with a password or device token, Remote access is read-only (with a quick switch back to the local device on Desktop) and no longer leaks `403` errors into the global connection status.
+- Fix the sidebar service card status dot staying gray for a connected service that has no sessions or projects yet.
+- Restrict `/v1/auth/devices*`, `/v1/auth/password`, and `/v1/remote` strictly to local daemon tokens and `Local` browser sessions exchanged from them; device tokens (`kith_dev_`), device-derived sessions, and password sessions now receive `403 Forbidden` even over a `127.0.0.1` reverse proxy, while retaining full access to daily operations and regular settings.
 - The conversation permission mode control now has a hover tooltip.
 - Remote access settings show the connection protocol before the entrance switches.
 - The About page labels the daemon connection status without repeating its value.
@@ -34,6 +40,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 设置由居中弹窗改为占满整个窗口的完整页面：打开期间隐藏左右侧栏与命令面板，离开后恢复进入前的左右侧栏开合状态，并支持在设置页内直接打开编辑与确认弹窗。
+- 重排设置侧栏：上段「应用」（通用、外观、内容预览、桌面端服务列表）保存客户端本地偏好，分隔线下方用带操作系统图标与状态点的服务卡片标明当前服务（多服务时支持在设置内直接切换），下段分为「模型与用量」「项目管理」「工具与扩展」「安全与访问（权限、远程访问）」，底部为「关于」；`busy_mode` 从 `config.toml` 迁回客户端本地界面偏好（`ui.json` / `kith.ui-prefs`）。
+- 远程「添加项目」改为独立目录浏览弹窗（可从侧栏或「设置 → 项目」卡片头打开），支持回车跳转、左对齐文件夹列表和隐藏文件夹开关（默认隐藏以 `.` 开头的目录）。
+- 在本地「设置 → 远程访问」页新增 Web 口令设置与清除控件；连接远程服务或使用口令/设备令牌登录时，「远程访问」整页改为只读提示（桌面端提供切回本机设备的快捷按钮），不再向全局连接状态泄露 `403` 错误。
+- 修复已连接但尚无会话与项目的服务在侧栏左下角状态点仍显示灰色的问题。
+- 收口 `/v1/auth/devices*`、`/v1/auth/password` 与 `/v1/remote` 的访问权限：仅允许本机 daemon token 及由其换取的 `Local` 浏览器会话，`kith_dev_` 设备令牌、派生浏览器会话与口令会话一律返回 `403 Forbidden`（即使经由 `127.0.0.1` 反向代理也不放行），日常操控与普通设置权限不受影响。
 - 对话输入框的权限模式控件新增悬停提示。
 - 远程访问设置将连接协议放在远程入口开关之前。
 - 「关于」页面的服务连接状态不再重复显示标题和值。

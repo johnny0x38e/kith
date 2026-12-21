@@ -118,21 +118,16 @@ pub const COMPOSER_TRIGGER_PAD_END: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 8.;
 pub const COMPOSER_TRIGGER_GAP: f32 = 5.;
 
-pub const SETTINGS_RAIL_WIDTH: f32 = 228.;
-pub const SETTINGS_RAIL_NARROW_WIDTH: f32 = 208.;
+pub const SETTINGS_RAIL_WIDTH: f32 = 240.;
 pub const SETTINGS_NARROW_BREAKPOINT: f32 = 800.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
-pub const SETTINGS_MODAL_WIDTH: f32 = 1000.;
-pub const SETTINGS_MODAL_MAX_HEIGHT: f32 = 760.;
-pub const SETTINGS_MODAL_MARGIN: f32 = 32.;
 pub const DIALOG_RADIUS: f32 = RADIUS_2XL;
 pub const DIALOG_WIDTH: f32 = 480.;
 /// Space between a dialog title and the content under it.
 pub const DIALOG_TITLE_GAP: f32 = 12.;
 pub const PALETTE_WIDTH: f32 = 720.;
 pub const SESSION_DETAIL_WIDTH: f32 = 640.;
-pub const SETTINGS_MODAL_RADIUS: f32 = DIALOG_RADIUS;
 pub const SETTINGS_CARD_RADIUS: f32 = CARD_RADIUS;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 /// Vertical padding shared by standard and two-line settings rows.

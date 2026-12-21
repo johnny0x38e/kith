@@ -238,8 +238,6 @@ fn code_size<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
-    pub busy_mode: crate::command::BusyMode,
-    #[serde(default)]
     pub persona: Persona,
     #[serde(default)]
     pub model: ModelPrefs,
@@ -504,7 +502,7 @@ mod tests {
         let config: Config = serde_json::from_str(
             r#"{"locale":"zh-CN","color_mode":"dark","accent_color":"sage","app_icon":"perched",
                 "thinking_display":"collapse","conversation_width":"full","notifications":false,
-                "display":{"ui_font_size":18}}"#,
+                "busy_mode":"follow_up","display":{"ui_font_size":18}}"#,
         )
         .unwrap();
         assert_eq!(config, Config::default());
@@ -517,23 +515,10 @@ mod tests {
             "thinking_display",
             "conversation_width",
             "notifications",
+            "busy_mode",
             "display",
         ] {
             assert!(saved.get(key).is_none(), "{key}");
-        }
-    }
-
-    #[test]
-    fn busy_mode_defaults_to_steer_and_round_trips() {
-        use crate::command::BusyMode;
-        let config: Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(config.busy_mode, BusyMode::Steer);
-        for (name, mode) in
-            [("steer", BusyMode::Steer), ("follow_up", BusyMode::FollowUp), ("send_now", BusyMode::SendNow)]
-        {
-            let config: Config = serde_json::from_value(serde_json::json!({"busy_mode": name})).unwrap();
-            assert_eq!(config.busy_mode, mode);
-            assert_eq!(serde_json::to_value(config).unwrap()["busy_mode"], name);
         }
     }
 

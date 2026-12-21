@@ -165,10 +165,10 @@ async fn config_is_authenticated_and_reads_current_file() {
     let app = api_router_with_auth(AppState::new(SessionManager::new(handle, cfg)), AuthConfig::local("test-token"));
     let (status, _) = send_json(&app, Method::GET, "/v1/config", None, Some(false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    std::fs::write(temp.path().join("config.toml"), "busy_mode = \"steer\"\n").unwrap();
+    std::fs::write(temp.path().join("config.toml"), "[memory]\nrecall_limit = 7\n").unwrap();
     let (status, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["busy_mode"], "steer");
+    assert_eq!(body["memory"]["recall_limit"], 7);
     let memory = json!({"global": false, "recall_limit": 5});
     let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"memory":memory,"busy_mode":"follow_up"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
@@ -176,11 +176,10 @@ async fn config_is_authenticated_and_reads_current_file() {
     assert_eq!(body["permissions"]["mode"], "auto");
     let saved: Value = toml::from_str(&std::fs::read_to_string(temp.path().join("config.toml")).unwrap()).unwrap();
     assert_eq!(saved["memory"], memory);
-    assert_eq!(saved["busy_mode"], "follow_up");
+    assert!(saved.get("busy_mode").is_none());
     let (_, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
     assert_eq!(body["memory"], memory);
-    assert_eq!(body["busy_mode"], "follow_up");
-    // Interface preferences and the reply language are not owner settings (K-229).
+    // Interface preferences and the reply language are not owner settings (K-229, K-237).
     for key in [
         "locale",
         "display",
@@ -190,6 +189,7 @@ async fn config_is_authenticated_and_reads_current_file() {
         "thinking_display",
         "conversation_width",
         "notifications",
+        "busy_mode",
     ] {
         assert!(body.get(key).is_none(), "{key}");
         assert!(saved.get(key).is_none(), "{key}");

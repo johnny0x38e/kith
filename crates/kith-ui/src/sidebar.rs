@@ -873,8 +873,7 @@ impl AppView {
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "gpui")]
         if self.server.remote {
-            self.open_settings_at(SettingsTab::Projects, None, window, cx);
-            self.browse_folder("~".into());
+            self.open_remote_folder_picker(window, cx);
             return;
         }
         #[cfg(not(target_family = "wasm"))]
@@ -1176,7 +1175,7 @@ impl AppView {
     }
 
     #[cfg(feature = "gpui")]
-    fn service_menu_rows(&self) -> Vec<ServiceMenuRow> {
+    pub(super) fn service_menu_rows(&self) -> Vec<ServiceMenuRow> {
         let mut rows = vec![self.service_menu_row(
             None,
             super::live::LOCAL_SERVICE,
@@ -1192,7 +1191,7 @@ impl AppView {
 
     #[cfg(feature = "gpui")]
     fn service_menu_row(&self, id: Option<String>, key: &str, label: String) -> ServiceMenuRow {
-        let (sessions, projects, link) = self.cached_service_lists(key);
+        let (sessions, _projects, link) = self.cached_service_lists(key);
         let view = self.service_views.get(key);
         let endpoint = if key.is_empty() {
             kith_client::Endpoint::default().base_url
@@ -1213,7 +1212,7 @@ impl AppView {
             os: view.map(|view| view.os.clone()).unwrap_or_default(),
             running: sessions.iter().filter(|session| session.status == "running").count(),
             waiting: sessions.iter().filter(|session| session.status == "waiting_permission").count(),
-            empty: sessions.is_empty() && projects.is_empty(),
+            connected: matches!(self.service_status.get(key), Some(super::connection::ServiceStatus::Connected)),
         }
     }
 
@@ -1325,22 +1324,34 @@ enum ServiceAlertTone {
 
 #[cfg(feature = "gpui")]
 #[derive(Clone)]
-struct ServiceMenuRow {
-    id: Option<String>,
-    label: String,
-    link: String,
+pub(super) struct ServiceMenuRow {
+    pub(super) id: Option<String>,
+    pub(super) label: String,
+    pub(super) link: String,
     endpoint: String,
     version: String,
-    os_id: String,
+    pub(super) os_id: String,
     os: String,
     running: usize,
     waiting: usize,
-    empty: bool,
+    pub(super) connected: bool,
 }
 
 #[cfg(feature = "gpui")]
 fn link_failed(link: &str) -> bool {
     !link.is_empty() && link != t("link-connecting").as_ref()
+}
+
+#[cfg(feature = "gpui")]
+pub(super) fn service_card_dot(row: &ServiceMenuRow, kit: &tokens::KithTokens) -> Hsla {
+    let connecting = row.link == t("link-connecting").as_ref();
+    if link_failed(&row.link) {
+        kit.status_unreachable
+    } else if connecting || !row.connected {
+        kit.status_unknown
+    } else {
+        kit.status_healthy
+    }
 }
 
 #[cfg(feature = "gpui")]
@@ -1373,16 +1384,7 @@ fn service_card(
     avatar_background: Hsla,
 ) -> impl IntoElement {
     let kit = theme.kit();
-    let connecting = row.link == t("link-connecting").as_ref();
-    let failed = link_failed(&row.link);
-    let unknown = connecting || row.link.is_empty() && row.empty;
-    let dot = if failed {
-        kit.status_unreachable
-    } else if unknown {
-        kit.status_unknown
-    } else {
-        kit.status_healthy
-    };
+    let dot = service_card_dot(row, &kit);
     let url = service_endpoint_url(&row.endpoint);
     let os = row.os.clone();
     let version = if row.version.is_empty() { String::new() } else { format!("kithd {}", row.version) };
@@ -1901,5 +1903,56 @@ mod tests {
         let opened = std::iter::from_fn(|| commands.try_recv().ok())
             .any(|cmd| matches!(cmd, UiCmd::Open { id, .. } if id == SessionId::new("s-free")));
         assert!(opened);
+    }
+
+    #[cfg(feature = "gpui")]
+    #[gpui::test]
+    fn empty_connected_service_shows_healthy_status_dot(cx: &mut TestAppContext) {
+        use crate::live::UiUpdate;
+        cx.update(gpui_kit::init);
+        let (tx, _commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            let kit = cx.theme().kit();
+            app.update(cx, |view, cx| {
+                // Before the first Link update, the local service is still connecting (unknown/gray).
+                let row = view.service_menu_rows().into_iter().next().unwrap();
+                assert!(!row.connected);
+                assert_eq!(service_card_dot(&row, &kit), kit.status_unknown);
+
+                // Once connected, an empty service (no sessions, no projects) must show healthy (green).
+                view.apply_update(
+                    0,
+                    UiUpdate::FromService(crate::live::LOCAL_SERVICE.into(), Box::new(UiUpdate::Link(String::new()))),
+                    window,
+                    cx,
+                );
+                let row = view.service_menu_rows().into_iter().next().unwrap();
+                assert!(row.connected);
+                assert_eq!(service_card_dot(&row, &kit), kit.status_healthy);
+
+                // Connection errors switch the dot to unreachable (red).
+                view.apply_update(
+                    0,
+                    UiUpdate::FromService(
+                        crate::live::LOCAL_SERVICE.into(),
+                        Box::new(UiUpdate::Link("connection refused".into())),
+                    ),
+                    window,
+                    cx,
+                );
+                let row = view.service_menu_rows().into_iter().next().unwrap();
+                assert!(!row.connected);
+                assert_eq!(service_card_dot(&row, &kit), kit.status_unreachable);
+            });
+        });
     }
 }

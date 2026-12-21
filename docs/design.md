@@ -202,16 +202,11 @@ components:
         trigger-height: 28px
         trigger-radius: "{rounded.lg}"
     settings:
-        rail-width: 256px
-        rail-width-narrow: 240px
+        rail-width: 240px
         page-max-width: 728px
         card-width: 720px
         card-radius: "{rounded.card}"
         card-padding-x: 20px
-        modal-width: 1000px
-        modal-max-height: 760px
-        modal-margin: 32px
-        modal-radius: "{rounded.modal}"
     server-indicator:
         dot-size: 6px
 ---
@@ -435,7 +430,7 @@ OpenCode（`OC:features/settings/src/shell.rs`）：
 - `OC:features/settings/src/lib.rs` 注释写「328 pt rail」，与 `shell.rs` 的 256 / 240 不一致；本文以 `shell.rs` 的实现为准，Kith 也采用 256（窄时 240）。
 - 设置卡片（`OC:features/settings/src/rows.rs`）：底色 layer-01，左右内边距 20，圆角 8，0.5pt border-muted 内描边；行之间用 0.5px border-base 分隔，行上下内边距 20；小节标题 UI_MED，行标题 13/530，说明 13/440 行高 18。
 
-Kith 实现（K-195）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签分组见 [设置页](architecture.md#143-桌面和-web-的界面k-170k-205)。设置以主窗口内居中的弹窗打开，最大宽 1000、最大高 760，与视口边缘至少留 32；可用宽度小于 800 时切换窄版。底层主界面保留并覆盖 `theme.overlay`，点击遮罩或按 Esc 关闭，宽版右上角有关闭按钮，焦点限制在弹窗内。弹窗内部左右两栏使用与弹窗相同的圆角；左侧「设置」标题只显示文字，与组名左对齐。导航列表顶部留 16px。导航列表与右侧内容区在滚动时显示滚动条。
+Kith 实现（K-195、K-253）：`crates/kith-ui/src/settings.rs`、`model_settings.rs` 与 `settings_config.rs`，标签分组见 [设置页](architecture.md#143-桌面和-web-的界面k-170k-205)。设置以完整页面占满主窗口打开；可用宽度小于 800 时切换窄版。打开期间不显示左右侧栏与命令面板，离开设置后恢复左右侧栏进入前的开合状态，页面内可正常打开编辑或确认弹窗。宽版左上角提供返回按钮与「设置」标题、右上角有关闭按钮，并支持按 Esc 关闭（存在页内弹窗时优先关闭弹窗）。导航列表顶部留 16px，导航列表与右侧内容区在滚动时显示滚动条。
 
 目标：
 
@@ -453,7 +448,7 @@ OpenCode：服务器列表行用 6pt 健康状态点，绿色为正常，红色�
 目标：
 
 - 侧栏底部的连接状态改为左对齐的 6pt 状态点 + 服务器名（本地或远程地址）。
-- 桌面端点击它打开菜单，列出「本地」和每台已保存的远程服务，底部有「管理连接…」跳到设置 → 服务器连接。菜单项显示连接状态点；有运行中或待审批时在右侧显示数量。
+- 桌面端点击它打开菜单，列出「本地」和每台已保存的远程服务，底部有「管理连接…」跳到设置 → 服务列表。菜单项显示连接状态点；有运行中或待审批时在右侧显示数量。
 - 其他服务有待审批、连接失败或会话出错时，服务按钮上方显示提示卡片。侧栏收起时，同一张卡片改到窗口左下角。
 - 会话标题不重复显示当前服务名。左下角直接显示当前服务卡片，点开后菜单里的每项也是同一张卡片：左侧加大的圆形头像框里放彩色操作系统品牌标识，右下角叠连接状态点；右侧两行分别是服务名和 `kithd` 版本。本机服务按系统显示为「这台 Mac」「这台 PC」或「这台电脑」。悬停时用两行 tooltip：第一行是完整地址，例如 `http://127.0.0.1:9495`，第二行是操作系统名称。
 - Web 端只显示状态，不提供切换。
@@ -478,7 +473,7 @@ Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](..
 | 6px    | `LIST_ITEM_RADIUS`                                                                                                       | 文件树、变更列表、工具调用行                                                                                                           |
 | 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                                                                        | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航                                                                                     |
 | 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`、`WINDOW_RADIUS`、`WORKSPACE_RADIUS`、`SIDEBAR_SERVICE_CARD_RADIUS` | 卡片、代码块、模型搜索和推理强度浮层、Linux 客户端窗口外框、主工作区左上角、侧栏底部的服务卡片按钮                                     |
-| 16px   | `SETTINGS_MODAL_RADIUS`、`TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                                                         | 设置弹窗、多行输入区、用户消息气泡                                                                                                     |
+| 16px   | `TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                                                                                  | 多行输入区、用户消息气泡                                                                                                               |
 | 20px   | `COMPOSER_RADIUS`                                                                                                        | 主会话输入框                                                                                                                           |
 | 24px   | `COMPOSER_SHELL_RADIUS`                                                                                                  | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）                                                                      |
 | 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                                                                                       | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条、输入框上方的状态与「回到最新」浮层、侧栏服务卡片的操作系统头像框 |

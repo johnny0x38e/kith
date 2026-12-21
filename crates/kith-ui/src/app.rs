@@ -108,10 +108,14 @@ pub struct AppView {
     pub(super) web_search: kith_protocol::config::WebSearchSettings,
     pub(super) rules: Vec<PermissionRule>,
     pub(super) devices: Vec<DeviceTokenSummary>,
+    pub(super) devices_forbidden: bool,
+    pub(super) owner_password_enabled: Option<bool>,
     #[cfg(feature = "gpui")]
     pub(super) local_remote: Option<kith_protocol::remote::RemoteAccessStatus>,
     #[cfg(feature = "gpui")]
     pub(super) local_remote_error: Option<String>,
+    #[cfg(feature = "gpui")]
+    pub(super) folder_picker: Option<WeakEntity<super::remote_files::FolderPickerDialog>>,
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
     pub(super) skills: Vec<kith_client::SkillToggleState>,
@@ -376,10 +380,14 @@ impl AppView {
             web_search: kith_protocol::config::WebSearchSettings::default(),
             rules: Vec::new(),
             devices: Vec::new(),
+            devices_forbidden: false,
+            owner_password_enabled: None,
             #[cfg(feature = "gpui")]
             local_remote: None,
             #[cfg(feature = "gpui")]
             local_remote_error: None,
+            #[cfg(feature = "gpui")]
+            folder_picker: None,
             plugins: Vec::new(),
             skills: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
@@ -710,6 +718,12 @@ impl AppView {
         self.providers = ProviderSettings { default: None, providers: Vec::new() };
         self.rules.clear();
         self.devices.clear();
+        self.devices_forbidden = false;
+        self.owner_password_enabled = None;
+        #[cfg(feature = "gpui")]
+        {
+            self.folder_picker = None;
+        }
         self.epoch = self.epoch.saturating_add(1);
         if let Some(id) = resume.clone() {
             self.current = Some(id);
@@ -743,6 +757,9 @@ impl AppView {
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
         self.sidebar_open = !self.sidebar_open;
         self.persist_panel_state();
         self.reveal_tab();
@@ -750,6 +767,9 @@ impl AppView {
     }
 
     pub(super) fn toggle_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
         self.drawer_open = !self.drawer_open;
         self.persist_panel_state();
         if self.drawer_open && self.drawer_tab == super::drawer::DRAWER_TAB_FILES {
@@ -1185,7 +1205,7 @@ impl AppView {
             return;
         }
         let cmd = match self.current.clone() {
-            Some(id) => UiCmd::Send(id, text, images, self.config.busy_mode),
+            Some(id) => UiCmd::Send(id, text, images, self.ui_prefs.busy_mode),
             None => {
                 self.epoch = self.epoch.saturating_add(1);
                 UiCmd::StartSession {
@@ -1212,6 +1232,22 @@ impl AppView {
         self.composer.update(cx, |state, cx| state.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    #[cfg(feature = "gpui")]
+    fn record_service_link_status(&mut self, service: String, link: &str) {
+        if link == t("link-connecting").as_ref() {
+            self.service_status.remove(&service);
+            return;
+        }
+        self.service_status.insert(
+            service,
+            if link.is_empty() {
+                super::connection::ServiceStatus::Connected
+            } else {
+                super::connection::ServiceStatus::Failed(link.to_owned())
+            },
+        );
     }
 
     /// Route an update from the connection pool: the shown service updates the view, others only
@@ -1272,14 +1308,7 @@ impl AppView {
             UiUpdate::Projects(projects) => entry.projects = projects,
             UiUpdate::Link(link) => {
                 entry.link = link.clone();
-                self.service_status.insert(
-                    service,
-                    if link.is_empty() {
-                        super::connection::ServiceStatus::Connected
-                    } else {
-                        super::connection::ServiceStatus::Failed(link)
-                    },
-                );
+                self.record_service_link_status(service, &link);
             }
             UiUpdate::SummaryAvailable(available) => entry.summary = available,
             UiUpdate::HostInfo { version, os_id, os } => {
@@ -1315,6 +1344,9 @@ impl AppView {
                 | UiUpdate::ProviderSettings(_)
                 | UiUpdate::Rules(_)
                 | UiUpdate::Devices(_)
+                | UiUpdate::DevicesForbidden
+                | UiUpdate::AuthMethods(_)
+                | UiUpdate::PasswordAction(_)
                 | UiUpdate::WebSearchSettings(_)
                 | UiUpdate::McpDocument { .. }
                 | UiUpdate::Version(_)
@@ -1421,9 +1453,15 @@ impl AppView {
                 if let Some(row) = self.sessions.iter_mut().find(|row| row.id == result.session_id) {
                     row.permission_mode = result.permission_mode;
                 }
+                #[cfg(feature = "gpui")]
+                self.record_service_link_status(live::service_key(&self.server), "");
                 self.link.clear();
             }
-            UiUpdate::Link(message) => self.link = message,
+            UiUpdate::Link(message) => {
+                #[cfg(feature = "gpui")]
+                self.record_service_link_status(live::service_key(&self.server), &message);
+                self.link = message;
+            }
             UiUpdate::Created(id) => self.current = Some(id),
             UiUpdate::ComposerPrefill(text) => self.prefill_composer(text, window, cx),
             UiUpdate::StartFailed { text, images, error } => {
@@ -1508,6 +1546,7 @@ impl AppView {
                 Err(err) => self.local_remote_error = Some(err),
             },
             UiUpdate::Devices(devices) => {
+                self.devices_forbidden = false;
                 if let Some(page) = &mut self.settings
                     && let Some(Ok(issued)) = &page.device_result
                     && devices.iter().any(|d| d.id == issued.device.id && d.revoked_at.is_some())
@@ -1516,6 +1555,33 @@ impl AppView {
                 }
                 self.devices = devices;
             }
+            UiUpdate::DevicesForbidden => {
+                self.devices_forbidden = true;
+                self.devices.clear();
+                self.owner_password_enabled = None;
+                if let Some(page) = &mut self.settings {
+                    page.device_result = None;
+                    page.owner_password_status = None;
+                }
+            }
+            UiUpdate::AuthMethods(password_enabled) => {
+                self.owner_password_enabled = Some(password_enabled);
+            }
+            UiUpdate::PasswordAction(result) => match result {
+                Ok(enabled) => {
+                    self.owner_password_enabled = Some(enabled);
+                    if let Some(page) = &mut self.settings {
+                        page.owner_password.update(cx, |state, cx| state.set_value("", window, cx));
+                        let key = if enabled { "settings-password-saved" } else { "settings-password-cleared" };
+                        page.owner_password_status = Some((t(key).to_string(), false));
+                    }
+                }
+                Err(message) => {
+                    if let Some(page) = &mut self.settings {
+                        page.owner_password_status = Some((message, true));
+                    }
+                }
+            },
             UiUpdate::DeviceIssued(result) => {
                 if let Some(page) = &mut self.settings {
                     if result.is_ok() {
@@ -1899,11 +1965,6 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let drawer_open = self.drawer_open;
-        let split_preview = self.split_preview();
-        let navigation = self.navigation_bar(window, cx);
-        let toolbar = (!split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
-        let center = self.render_main(window, cx).into_any_element();
         let mut root = v_flex()
             .id("app-root")
             .relative()
@@ -1929,6 +1990,19 @@ impl Render for AppView {
         if super::chrome::SEPARATE_BAR {
             root = root.bg(theme.sidebar).child(self.window_bar(window, cx));
         }
+        if let Some(page) = self.settings.as_ref() {
+            root = root.child(div().flex_1().min_h_0().child(self.render_settings_page(page, window, cx)));
+            #[cfg(target_family = "wasm")]
+            {
+                root = root.child(web_ime_anchor());
+            }
+            return root;
+        }
+        let drawer_open = self.drawer_open;
+        let split_preview = self.split_preview();
+        let navigation = self.navigation_bar(window, cx);
+        let toolbar = (!split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
+        let center = self.render_main(window, cx).into_any_element();
         let workspace_min_width =
             tokens::CONVERSATION_SPLIT_MIN_WIDTH + if split_preview { tokens::PREVIEW_MIN_WIDTH } else { 0. };
         let content_min_width = workspace_min_width + if drawer_open { tokens::DRAWER_MIN_WIDTH } else { 0. };
@@ -2040,9 +2114,6 @@ impl Render for AppView {
                         .child(self.render_service_alert_card(&alerts, &theme, cx)),
                 );
             }
-        }
-        if let Some(page) = self.settings.as_ref() {
-            root = root.child(self.render_settings_modal(page, window, cx));
         }
         #[cfg(target_family = "wasm")]
         {

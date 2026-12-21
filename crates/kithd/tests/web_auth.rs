@@ -564,3 +564,470 @@ async fn revoking_device_closes_derived_sessions_and_streams_without_affecting_o
     let still_open = tokio::time::timeout(std::time::Duration::from_millis(200), laptop_stream.next()).await;
     assert!(still_open.is_err(), "other device stream should stay open");
 }
+
+struct ManagementTestApp {
+    app: Router,
+    remote: kithd::listen::RemoteAccess,
+    _dir: tempfile::TempDir,
+}
+
+async fn management_app(allowed_hosts: &[&str], allowed_origins: &[&str]) -> ManagementTestApp {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let manager = SessionManager::new(store.clone(), SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let mut auth = AuthConfig::with_store("local-token", store);
+    auth.allowed_hosts = allowed_hosts.iter().map(|host| (*host).to_owned()).collect();
+    auth.set_allowed_origins(allowed_origins.iter().map(|origin| (*origin).to_owned()).collect()).unwrap();
+    let state = AppState::new(manager);
+    let app = api_router_with_auth(state.clone(), auth.clone());
+    let remote = kithd::listen::RemoteAccess::new(kithd::listen::RemoteAccessConfig {
+        home: dir.path().to_path_buf(),
+        port: 19495,
+        loopback_url: "http://127.0.0.1:19495".into(),
+        app: app.clone(),
+        auth,
+        tls_cert: None,
+        tls_key: None,
+        cli_locked: false,
+    });
+    assert!(state.remote.set(remote.clone()).is_ok());
+    ManagementTestApp { app, remote, _dir: dir }
+}
+
+fn json_request(
+    method: Method,
+    path: &str,
+    origin: Option<&str>,
+    cookie: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:19495");
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(bearer) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    }
+    if let Some(body) = body {
+        builder.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_owned()))
+    } else {
+        builder.body(Body::empty())
+    }
+    .unwrap()
+}
+
+async fn login_password_cookie(app: &Router, origin: &str, password: &str) -> String {
+    let body = serde_json::json!({ "password": password }).to_string();
+    let resp = app
+        .clone()
+        .oneshot(json_request(Method::POST, "/v1/auth/session", Some(origin), None, None, Some(&body)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    resp.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn local_credentials_can_manage_devices_password_and_remote_access() {
+    let env = management_app(&[], &[]).await;
+    let origin = "http://127.0.0.1:19495";
+    let local_cookie = login_cookie(&env.app, origin, "local-token").await;
+
+    // Exercise every local-only management endpoint with both the local daemon token and a Local browser session.
+    for (label, cookie, bearer, req_origin) in [
+        ("local-bearer", None, Some("local-token"), None),
+        ("local-session", Some(local_cookie.as_str()), None, Some(origin)),
+    ] {
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::GET, "/v1/remote", req_origin, cookie, bearer, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{label}: GET /v1/remote");
+        if cookie.is_some() {
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        }
+
+        let desired_restore = cookie.is_some();
+        let update_body = serde_json::json!({
+            "enabled": false,
+            "restore_on_start": desired_restore,
+            "scheme": if desired_restore { "http" } else { "https" },
+        })
+        .to_string();
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::PUT, "/v1/remote", req_origin, cookie, bearer, Some(&update_body)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{label}: PUT /v1/remote");
+        let status: kith_protocol::remote::RemoteAccessStatus =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(status.restore_on_start, desired_restore);
+        assert!(!status.enabled);
+
+        let issue_body = format!(r#"{{"label":"{label}-device"}}"#);
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::POST, "/v1/auth/devices", req_origin, cookie, bearer, Some(&issue_body)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "{label}: POST /v1/auth/devices");
+        let issued: kith_protocol::auth::IssuedDeviceToken =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::GET, "/v1/auth/devices", req_origin, cookie, bearer, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{label}: GET /v1/auth/devices");
+        let list_text = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(list_text.contains(&issued.device.id));
+
+        let revoke_path = format!("/v1/auth/devices/{}", issued.device.id);
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::DELETE, &revoke_path, req_origin, cookie, bearer, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{label}: DELETE /v1/auth/devices/{{id}}");
+
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(
+                Method::PUT,
+                "/v1/auth/password",
+                req_origin,
+                cookie,
+                bearer,
+                Some(r#"{"password":"local-owner-password"}"#),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{label}: PUT /v1/auth/password");
+
+        let resp = env
+            .app
+            .clone()
+            .oneshot(json_request(Method::DELETE, "/v1/auth/password", req_origin, cookie, bearer, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "{label}: DELETE /v1/auth/password");
+    }
+
+    // Local browser sessions still require Origin on mutating management requests (anti-CSRF).
+    let missing_origin = env
+        .app
+        .clone()
+        .oneshot(json_request(
+            Method::PUT,
+            "/v1/remote",
+            None,
+            Some(&local_cookie),
+            None,
+            Some(r#"{"restore_on_start":false}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn non_local_credentials_are_rejected_on_management_endpoints_but_keep_daily_access() {
+    let env = management_app(&[], &[]).await;
+    let origin = "http://127.0.0.1:19495";
+
+    let set_pw = env
+        .app
+        .clone()
+        .oneshot(json_request(
+            Method::PUT,
+            "/v1/auth/password",
+            None,
+            None,
+            Some("local-token"),
+            Some(r#"{"password":"correct-horse-battery"}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(set_pw.status(), StatusCode::NO_CONTENT);
+
+    let caller_device = issue_device(&env.app, "phone").await;
+    let target_device = issue_device(&env.app, "target-laptop").await;
+    let local_cookie = login_cookie(&env.app, origin, "local-token").await;
+    let device_cookie = login_cookie(&env.app, origin, &caller_device.token).await;
+    let password_cookie = login_password_cookie(&env.app, origin, "correct-horse-battery").await;
+
+    let revoke_target = format!("/v1/auth/devices/{}", target_device.device.id);
+    let management_cases: [(Method, &str, Option<&str>); 7] = [
+        (Method::GET, "/v1/auth/devices", None),
+        (Method::POST, "/v1/auth/devices", Some(r#"{"label":"rogue-device"}"#)),
+        (Method::DELETE, &revoke_target, None),
+        (Method::PUT, "/v1/auth/password", Some(r#"{"password":"hijacked-password"}"#)),
+        (Method::DELETE, "/v1/auth/password", None),
+        (Method::GET, "/v1/remote", None),
+        (Method::PUT, "/v1/remote", Some(r#"{"enabled":true,"restore_on_start":true,"scheme":"http"}"#)),
+    ];
+
+    // Device Bearer, Device cookie, Password cookie, and a mixed request carrying both a Local
+    // cookie and a Device Bearer (Bearer takes precedence) must all be rejected with 403.
+    let non_local_creds = [
+        ("device-bearer", None, Some(caller_device.token.as_str()), None),
+        ("device-session", Some(device_cookie.as_str()), None, Some(origin)),
+        ("password-session", Some(password_cookie.as_str()), None, Some(origin)),
+        (
+            "local-cookie-with-device-bearer",
+            Some(local_cookie.as_str()),
+            Some(caller_device.token.as_str()),
+            Some(origin),
+        ),
+    ];
+
+    for (cred_label, cookie, bearer, req_origin) in non_local_creds {
+        for (method, path, body) in &management_cases {
+            let resp = env
+                .app
+                .clone()
+                .oneshot(json_request(method.clone(), path, req_origin, cookie, bearer, *body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{cred_label} must be rejected on {method} {path}");
+            if bearer.is_none() && cookie.is_some() {
+                assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            }
+            let payload: serde_json::Value =
+                serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            assert_eq!(payload["error"]["code"], "forbidden", "{cred_label} on {method} {path}");
+        }
+    }
+
+    // Confirm none of the rejected management attempts mutated state.
+    let remote = env.remote.status();
+    assert!(!remote.enabled);
+    assert!(!remote.restore_on_start);
+    assert_eq!(remote.scheme, kith_protocol::remote::RemoteScheme::Https);
+
+    let list_resp = env
+        .app
+        .clone()
+        .oneshot(json_request(Method::GET, "/v1/auth/devices", None, None, Some("local-token"), None))
+        .await
+        .unwrap();
+    let list: kithd::auth::ListDevicesResponse =
+        serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(list.devices.len(), 2);
+    assert!(list.devices.iter().all(|d| d.revoked_at.is_none() && d.label != "rogue-device"));
+
+    // Original owner password is still intact and hijacked password does not work.
+    let still_valid = env
+        .app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/v1/auth/session",
+            Some(origin),
+            None,
+            None,
+            Some(r#"{"password":"correct-horse-battery"}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(still_valid.status(), StatusCode::NO_CONTENT);
+
+    // Non-local credentials retain identical access to daily operations and regular settings.
+    for (cred_label, cookie, bearer, req_origin) in [
+        ("device-bearer", None, Some(caller_device.token.as_str()), None),
+        ("device-session", Some(device_cookie.as_str()), None, Some(origin)),
+        ("password-session", Some(password_cookie.as_str()), None, Some(origin)),
+    ] {
+        for (path, expected) in [
+            ("/v1/sessions", StatusCode::OK),
+            ("/v1/config", StatusCode::OK),
+            ("/v1/auth/session", StatusCode::NO_CONTENT),
+        ] {
+            let resp = env
+                .app
+                .clone()
+                .oneshot(json_request(Method::GET, path, req_origin, cookie, bearer, None))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected, "{cred_label} should access {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn loopback_reverse_proxy_does_not_grant_local_management_access() {
+    let proxy_host = "kith.example.com";
+    let proxy_origin = "https://kith.example.com";
+    let env = management_app(&[proxy_host], &[proxy_origin]).await;
+
+    let set_pw = env
+        .app
+        .clone()
+        .oneshot(json_request(
+            Method::PUT,
+            "/v1/auth/password",
+            None,
+            None,
+            Some("local-token"),
+            Some(r#"{"password":"proxy-owner-password"}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(set_pw.status(), StatusCode::NO_CONTENT);
+
+    let caller_device = issue_device(&env.app, "remote-browser").await;
+    let target_device = issue_device(&env.app, "other-device").await;
+
+    // Bind a real loopback listener to simulate a reverse proxy forwarding external traffic over 127.0.0.1.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn({
+        let app = env.app.clone();
+        async move {
+            let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+
+    let exchange_cookie = |auth_header: Option<&str>, password: Option<&str>| {
+        let client = client.clone();
+        let url = format!("{base}/v1/auth/session");
+        let auth_header = auth_header.map(str::to_owned);
+        let password = password.map(str::to_owned);
+        async move {
+            let mut req = client
+                .post(url)
+                .header(reqwest::header::HOST, proxy_host)
+                .header(reqwest::header::ORIGIN, proxy_origin)
+                .header("X-Forwarded-For", "203.0.113.10")
+                .header("X-Forwarded-Proto", "https");
+            if let Some(token) = auth_header {
+                req = req.bearer_auth(token);
+            }
+            if let Some(password) = password {
+                req = req.json(&serde_json::json!({ "password": password }));
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+            resp.headers()[reqwest::header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned()
+        }
+    };
+
+    let device_cookie = exchange_cookie(Some(&caller_device.token), None).await;
+    let password_cookie = exchange_cookie(None, Some("proxy-owner-password")).await;
+    let local_cookie = exchange_cookie(Some("local-token"), None).await;
+
+    let revoke_target = format!("/v1/auth/devices/{}", target_device.device.id);
+    let management_endpoints: [(reqwest::Method, &str, Option<serde_json::Value>); 7] = [
+        (reqwest::Method::GET, "/v1/auth/devices", None),
+        (reqwest::Method::POST, "/v1/auth/devices", Some(serde_json::json!({ "label": "proxied-rogue" }))),
+        (reqwest::Method::DELETE, &revoke_target, None),
+        (reqwest::Method::PUT, "/v1/auth/password", Some(serde_json::json!({ "password": "proxied-hijack" }))),
+        (reqwest::Method::DELETE, "/v1/auth/password", None),
+        (reqwest::Method::GET, "/v1/remote", None),
+        (
+            reqwest::Method::PUT,
+            "/v1/remote",
+            Some(serde_json::json!({ "enabled": true, "restore_on_start": true, "scheme": "http" })),
+        ),
+    ];
+
+    // Test both proxy styles over real 127.0.0.1 loopback sockets:
+    // 1. Proxy preserving external Host (`kith.example.com`) + X-Forwarded-* headers.
+    // 2. Proxy rewriting Host to loopback (`127.0.0.1:<port>`).
+    let loopback_host = format!("127.0.0.1:{}", addr.port());
+    let loopback_origin = format!("http://{loopback_host}");
+    for (host, origin) in [(proxy_host, proxy_origin), (loopback_host.as_str(), loopback_origin.as_str())] {
+        for (cred_label, cookie, bearer) in [
+            ("device-bearer", None, Some(caller_device.token.as_str())),
+            ("device-session", Some(device_cookie.as_str()), None),
+            ("password-session", Some(password_cookie.as_str()), None),
+        ] {
+            for (method, path, body) in &management_endpoints {
+                let mut req = client
+                    .request(method.clone(), format!("{base}{path}"))
+                    .header(reqwest::header::HOST, host)
+                    .header(reqwest::header::ORIGIN, origin)
+                    .header("X-Forwarded-For", "203.0.113.10")
+                    .header("X-Forwarded-Proto", "https");
+                if let Some(cookie) = cookie {
+                    req = req.header(reqwest::header::COOKIE, cookie);
+                }
+                if let Some(bearer) = bearer {
+                    req = req.bearer_auth(bearer);
+                }
+                if let Some(body) = body {
+                    req = req.json(body);
+                }
+                let resp = req.send().await.unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "loopback proxy (host={host}) must reject {cred_label} on {method} {path}"
+                );
+                let json: serde_json::Value = resp.json().await.unwrap();
+                assert_eq!(json["error"]["code"], "forbidden");
+            }
+
+            // Daily endpoints continue working through the same 127.0.0.1 reverse proxy.
+            let mut daily = client
+                .get(format!("{base}/v1/sessions"))
+                .header(reqwest::header::HOST, host)
+                .header(reqwest::header::ORIGIN, origin)
+                .header("X-Forwarded-For", "203.0.113.10");
+            if let Some(cookie) = cookie {
+                daily = daily.header(reqwest::header::COOKIE, cookie);
+            }
+            if let Some(bearer) = bearer {
+                daily = daily.bearer_auth(bearer);
+            }
+            assert_eq!(daily.send().await.unwrap().status(), reqwest::StatusCode::OK);
+        }
+    }
+
+    // Sanity check: local daemon token and Local browser session are accepted on the same loopback listener.
+    let local_bearer_ok = client
+        .get(format!("{base}/v1/remote"))
+        .header(reqwest::header::HOST, &loopback_host)
+        .bearer_auth("local-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_bearer_ok.status(), reqwest::StatusCode::OK);
+
+    let local_cookie_ok = client
+        .get(format!("{base}/v1/auth/devices"))
+        .header(reqwest::header::HOST, proxy_host)
+        .header(reqwest::header::ORIGIN, proxy_origin)
+        .header(reqwest::header::COOKIE, &local_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_cookie_ok.status(), reqwest::StatusCode::OK);
+
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}

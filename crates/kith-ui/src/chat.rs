@@ -2281,10 +2281,10 @@ mod tests {
                 view.run_status = crate::run_status::RunStatus::from_status("running");
                 view.send_text("same".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::Steer))));
-                view.config.busy_mode = BusyMode::FollowUp;
+                view.ui_prefs.busy_mode = BusyMode::FollowUp;
                 view.send_text("same".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::FollowUp))));
-                view.config.busy_mode = BusyMode::SendNow;
+                view.ui_prefs.busy_mode = BusyMode::SendNow;
                 view.send_text("urgent".into(), cx);
                 assert!(matches!(commands.try_recv(), Ok(UiCmd::Send(_, _, _, BusyMode::SendNow))));
                 view.composer.update(cx, |state, cx| state.set_value("draft", window, cx));

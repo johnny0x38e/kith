@@ -2,7 +2,8 @@
 
 use crate::auth::{
     AuthConfig, AuthLifetime, auth_methods, clear_owner_password, create_web_session, delete_web_session, issue_device,
-    list_devices, revoke_device, security_and_auth_middleware, set_owner_password, web_security_middleware,
+    list_devices, require_local_credential_middleware, revoke_device, security_and_auth_middleware, set_owner_password,
+    web_security_middleware,
 };
 use crate::plugins::{PluginSummary, PluginToggleState};
 use crate::session::{
@@ -384,7 +385,6 @@ fn api_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/version", get(move || version(started)))
         .route("/v1/config", get(config).put(save_config))
-        .route("/v1/remote", get(remote_status).put(update_remote_status))
         .route("/v1/search/config", get(web_search_settings).put(save_web_search_settings))
         .route("/v1/rules", get(list_rules).post(create_rule))
         .route("/v1/rules/{id}", delete(delete_rule).put(update_rule))
@@ -452,13 +452,22 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
         ]);
     let sessions = Router::new()
         .route("/v1/auth/methods", get(auth_methods))
-        .route("/v1/auth/password", put(set_owner_password).delete(clear_owner_password))
-        .route("/v1/auth/devices", get(list_devices).post(issue_device))
-        .route("/v1/auth/devices/{id}", delete(revoke_device))
         .route("/v1/auth/session", get(web_session_status).post(create_web_session).delete(delete_web_session))
         .with_state(auth.clone());
+    let local_management = Router::new()
+        .route("/v1/remote", get(remote_status).put(update_remote_status))
+        .with_state(state.clone())
+        .merge(
+            Router::new()
+                .route("/v1/auth/password", put(set_owner_password).delete(clear_owner_password))
+                .route("/v1/auth/devices", get(list_devices).post(issue_device))
+                .route("/v1/auth/devices/{id}", delete(revoke_device))
+                .with_state(auth.clone()),
+        )
+        .layer(middleware::from_fn(require_local_credential_middleware));
     api_router(state)
         .merge(sessions)
+        .merge(local_management)
         .layer(middleware::from_fn_with_state(auth.clone(), security_and_auth_middleware))
         .layer(cors)
         .layer(middleware::from_fn_with_state(auth, web_security_middleware))

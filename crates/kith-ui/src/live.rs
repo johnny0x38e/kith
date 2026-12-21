@@ -131,6 +131,9 @@ pub(super) enum UiCmd {
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
+    RefreshAuthMethods,
+    SetOwnerPassword(String),
+    ClearOwnerPassword,
     RefreshRemote,
     UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
     CreateDevice {
@@ -246,6 +249,9 @@ pub(super) enum UiUpdate {
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
+    DevicesForbidden,
+    AuthMethods(bool),
+    PasswordAction(Result<bool, String>),
     RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
@@ -674,14 +680,39 @@ async fn apply_cmd(
             CmdEffect::Stay
         }
         UiCmd::RefreshDevices => {
-            if let Err(err) = publish_devices(client, out).await {
-                out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
+            match publish_devices(client, out).await {
+                Ok(()) => {}
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshAuthMethods => {
+            if let Ok(methods) = client.auth_methods().await {
+                out.send(UiUpdate::AuthMethods(methods.password_enabled));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetOwnerPassword(password) => {
+            match client.set_owner_password(&password).await {
+                Ok(()) => out.send(UiUpdate::PasswordAction(Ok(true))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(err) => out.send(UiUpdate::PasswordAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ClearOwnerPassword => {
+            match client.clear_owner_password().await {
+                Ok(()) => out.send(UiUpdate::PasswordAction(Ok(false))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(err) => out.send(UiUpdate::PasswordAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::RefreshRemote => {
             match client.remote_access().await {
                 Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(err) => out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
@@ -689,6 +720,7 @@ async fn apply_cmd(
         UiCmd::UpdateRemote(req) => {
             match client.update_remote_access(&req).await {
                 Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(err) => {
                     out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err))));
                     if let Ok(status) = client.remote_access().await {
@@ -704,18 +736,20 @@ async fn apply_cmd(
                     let _ = publish_devices(client, out).await;
                     out.send(UiUpdate::DeviceIssued(Ok(issued)));
                 }
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
         UiCmd::RevokeDevice(id) => {
             match client.revoke_device(&id).await {
-                Ok(()) => {
-                    if let Err(err) = publish_devices(client, out).await {
-                        out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
-                    }
-                }
-                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+                Ok(()) => match publish_devices(client, out).await {
+                    Ok(()) => {}
+                    Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                    Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
+                },
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }

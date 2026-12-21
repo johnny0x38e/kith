@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::config::PreviewLayout;
 
-fn column_bar(
+pub(super) fn column_bar(
     container: Stateful<Div>,
     background: Hsla,
     first: bool,

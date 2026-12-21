@@ -1,11 +1,13 @@
-//! Interface preferences kept on the current device (K-229).
+//! Interface preferences kept on the current device (K-229, K-237).
 //!
 //! Theme, accent color, app icon, fonts and display settings, conversation layout, thinking
-//! display, desktop notifications, and the interface language belong to the device or browser,
-//! not to a `kithd`. Desktop keeps them in `<KITH_DATA_HOME>/state/desktop/ui.json`; Web keeps
-//! them in the browser's `localStorage`. A missing or invalid store falls back to the defaults.
-//! The reply language stays in the service's `config.locale`.
+//! display, busy-turn sending behavior, desktop notifications, and the interface language belong
+//! to the device or browser, not to a `kithd`. Desktop keeps them in
+//! `<KITH_DATA_HOME>/state/desktop/ui.json`; Web keeps them in the browser's `localStorage`. A
+//! missing or invalid store falls back to the defaults. The reply language stays in the service's
+//! `config.locale`.
 
+use kith_protocol::command::BusyMode;
 use kith_protocol::config::{AccentColor, AppIcon, ColorMode, ConversationWidth, DisplayPrefs, ThinkingDisplay};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +21,8 @@ pub(super) struct UiPrefs {
     pub(super) app_icon: AppIcon,
     pub(super) thinking_display: ThinkingDisplay,
     pub(super) conversation_width: ConversationWidth,
+    /// How a message sent while a turn is running is delivered (`steer` / `follow_up` / `send_now`).
+    pub(super) busy_mode: BusyMode,
     /// Desktop system notifications when a turn finishes or needs approval. Default on.
     pub(super) notifications: bool,
     pub(super) display: DisplayPrefs,
@@ -33,6 +37,7 @@ impl Default for UiPrefs {
             app_icon: AppIcon::default(),
             thinking_display: ThinkingDisplay::default(),
             conversation_width: ConversationWidth::default(),
+            busy_mode: BusyMode::default(),
             notifications: true,
             display: DisplayPrefs::default(),
         }
@@ -161,6 +166,7 @@ mod tests {
             locale: Some("zh-CN".into()),
             color_mode: ColorMode::Dark,
             accent_color: AccentColor::Sage,
+            busy_mode: BusyMode::FollowUp,
             notifications: false,
             display: DisplayPrefs { ui_font_size: 18, ..DisplayPrefs::default() },
             ..UiPrefs::default()

@@ -5,6 +5,8 @@
 //! 1. Validate `Host` (anti-DNS-rebinding) and `Origin` (anti-CSRF) against loopback + allow-lists.
 //! 2. Reject non-JSON `Content-Type` on mutating methods (`POST`/`PUT`/`PATCH`/`DELETE`).
 //! 3. Authenticate non-public routes with a Bearer token or browser session cookie.
+//! 4. Restrict remote-access, device-token, and owner-password management routes to local daemon
+//!    credentials (`LocalBearer` or `LocalSession`), never by loopback IP or UDS.
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -457,6 +459,7 @@ impl AuthConfig {
 /// Credential that created a browser session.
 #[derive(Clone, PartialEq, Eq)]
 enum SessionSource {
+    /// Exchanged from the local daemon token (or a local one-time login code).
     Local,
     Password,
     Device(String),
@@ -474,6 +477,41 @@ impl SessionSource {
 enum BearerKind {
     Local,
     Device(String),
+}
+
+/// Authenticated credential kind attached to every non-public request by
+/// [`security_and_auth_middleware`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthCredential {
+    /// Local daemon token sent as `Authorization: Bearer`.
+    LocalBearer,
+    /// Browser session cookie exchanged from the local daemon token (or a local one-time login code).
+    LocalSession,
+    /// Named device token (`kith_dev_...`) sent as `Authorization: Bearer`.
+    DeviceBearer(String),
+    /// Browser session cookie exchanged from a named device token.
+    DeviceSession(String),
+    /// Browser session cookie exchanged from the owner password.
+    PasswordSession,
+}
+
+impl AuthCredential {
+    /// Whether this credential may manage remote access, device tokens, and the owner password.
+    ///
+    /// Strictly based on credential type; never inferred from loopback IP or UDS.
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::LocalBearer | Self::LocalSession)
+    }
+
+    fn kind_label(&self) -> &'static str {
+        match self {
+            Self::LocalBearer => "local_bearer",
+            Self::LocalSession => "local_session",
+            Self::DeviceBearer(_) => "device_bearer",
+            Self::DeviceSession(_) => "device_session",
+            Self::PasswordSession => "password_session",
+        }
+    }
 }
 
 /// Lifetime of an authenticated request that may outlive a single HTTP round-trip.
@@ -623,13 +661,17 @@ pub async fn security_and_auth_middleware(
             Some(token) => cfg.authenticate_bearer(token).await,
             None => None,
         };
-        if let Some(kind) = bearer {
-            if let BearerKind::Device(id) = kind {
-                let lifetime = cfg.device_lifetime(&id);
-                if !lifetime.is_active() {
-                    return unauthorized_response("missing or invalid credentials");
+        let credential = if let Some(kind) = bearer {
+            match kind {
+                BearerKind::Local => AuthCredential::LocalBearer,
+                BearerKind::Device(id) => {
+                    let lifetime = cfg.device_lifetime(&id);
+                    if !lifetime.is_active() {
+                        return unauthorized_response("missing or invalid credentials");
+                    }
+                    req.extensions_mut().insert(lifetime);
+                    AuthCredential::DeviceBearer(id)
                 }
-                req.extensions_mut().insert(lifetime);
             }
         } else if !req.headers().contains_key(header::AUTHORIZATION)
             && let Some(session) = extract_session_cookie(req.headers()).and_then(|token| cfg.get_web_session(token))
@@ -639,9 +681,15 @@ pub async fn security_and_auth_middleware(
             }
             req.extensions_mut().insert(session.lifetime());
             cookie_authenticated = true;
+            match &session.source {
+                SessionSource::Local => AuthCredential::LocalSession,
+                SessionSource::Password => AuthCredential::PasswordSession,
+                SessionSource::Device(id) => AuthCredential::DeviceSession(id.clone()),
+            }
         } else {
             return unauthorized_response("missing or invalid credentials");
-        }
+        };
+        req.extensions_mut().insert(credential);
     }
 
     let mut response = next.run(req).await;
@@ -649,6 +697,31 @@ pub async fn security_and_auth_middleware(
         response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
+}
+
+/// Axum middleware restricting remote-access, device-token, and owner-password management routes
+/// to local daemon credentials ([`AuthCredential::LocalBearer`] and [`AuthCredential::LocalSession`]).
+pub async fn require_local_credential_middleware(req: Request<Body>, next: Next) -> Response {
+    let credential = req.extensions().get::<AuthCredential>();
+    if credential.is_some_and(AuthCredential::is_local) {
+        return next.run(req).await;
+    }
+    tracing::warn!(
+        method = %req.method(),
+        path = %req.uri().path(),
+        credential = credential.map_or("missing", AuthCredential::kind_label),
+        "rejected non-local credential on local management endpoint"
+    );
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorEnvelope {
+            error: ErrorPayload::new(
+                ErrorCode::Forbidden,
+                "local daemon credentials required to manage remote access, device tokens, and owner password",
+            ),
+        }),
+    )
+        .into_response()
 }
 
 fn validate_host(
@@ -1475,6 +1548,15 @@ mod tests {
         assert!(verify_password("correct-horse-battery", &h1));
         assert!(!verify_password("wrong-password", &h1));
         assert!(!verify_password("correct-horse-battery", "not-a-phc-hash"));
+    }
+
+    #[test]
+    fn auth_credential_local_predicate_matches_only_local_credentials() {
+        assert!(AuthCredential::LocalBearer.is_local());
+        assert!(AuthCredential::LocalSession.is_local());
+        assert!(!AuthCredential::DeviceBearer("dev-1".into()).is_local());
+        assert!(!AuthCredential::DeviceSession("dev-1".into()).is_local());
+        assert!(!AuthCredential::PasswordSession.is_local());
     }
 
     #[test]

@@ -342,7 +342,7 @@ impl Render for PaletteView {
 
 impl AppView {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+        if self.settings.is_some() || window.has_active_dialog(cx) {
             return;
         }
 

@@ -122,6 +122,9 @@ pub(super) enum UiCmd {
     DeleteRule(RuleId),
     RefreshRules,
     RefreshDevices,
+    RefreshAuthMethods,
+    SetOwnerPassword(String),
+    ClearOwnerPassword,
     CreateDevice {
         label: String,
     },
@@ -204,6 +207,9 @@ pub(super) enum UiUpdate {
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
+    DevicesForbidden,
+    AuthMethods(bool),
+    PasswordAction(Result<bool, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -631,8 +637,35 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             CmdEffect::Stay
         }
         UiCmd::RefreshDevices => {
-            if let Err(err) = publish_devices(client, out).await {
-                report_error(out, err);
+            match publish_devices(client, out).await {
+                Ok(()) => {}
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshAuthMethods => {
+            if let Ok(methods) = client.auth_methods().await {
+                out.send(UiUpdate::AuthMethods(methods.password_enabled));
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetOwnerPassword(password) => {
+            match client.set_owner_password(&password).await {
+                Ok(()) => out.send(UiUpdate::PasswordAction(Ok(true))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::PasswordAction(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ClearOwnerPassword => {
+            match client.clear_owner_password().await {
+                Ok(()) => out.send(UiUpdate::PasswordAction(Ok(false))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::PasswordAction(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }
@@ -642,6 +675,7 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
                     let _ = publish_devices(client, out).await;
                     out.send(UiUpdate::DeviceIssued(Ok(issued)));
                 }
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(err) => {
                     if matches!(err, ClientError::Unauthorized) {
                         reload_login();
@@ -653,12 +687,15 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         }
         UiCmd::RevokeDevice(id) => {
             match client.revoke_device(&id).await {
-                Ok(()) => {
-                    if let Err(err) = publish_devices(client, out).await {
-                        report_error(out, err);
-                    }
-                }
-                Err(err) => report_error(out, err),
+                Ok(()) => match publish_devices(client, out).await {
+                    Ok(()) => {}
+                    Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                    Err(ClientError::Unauthorized) => reload_login(),
+                    Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
+                },
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::DeviceIssued(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }

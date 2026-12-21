@@ -7,12 +7,12 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 - 本机：用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
 - 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
 - 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销。撤销后该令牌、用它换取的浏览器会话和仍打开的事件流一并失效，本机 `token`、口令登录和其他设备不受影响。
-- 本机远程入口：Desktop「设置 → 远程设备」可开关。默认只监听回环；重启后默认不恢复远程监听。也可用 `GET` / `PUT /v1/remote`。`--allow-remote` 仍可在启动时打开远程入口。
+- 本机远程入口：Desktop「设置 → 远程访问」可开关。默认只监听回环；重启后默认不恢复远程监听。也可用 `GET` / `PUT /v1/remote`。`--allow-remote` 仍可在启动时打开远程入口。
 - 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。全部鉴权机制见 [`auth.md`](auth.md)。
 
 ## 远程部署
 
-`kithd` 默认只监听 `127.0.0.1:9495`。本机 Desktop 可在「设置 → 远程设备」打开远程入口；服务器部署仍用 `--allow-remote`。监听非回环地址时，默认必须同时启用远程监听、TLS 证书与私钥以及有效鉴权，否则启动直接失败。受信任的局域网内可以显式改用明文 HTTP，见下面的「方式三」。
+`kithd` 默认只监听 `127.0.0.1:9495`。本机 Desktop 可在「设置 → 远程访问」打开远程入口；服务器部署仍用 `--allow-remote`。监听非回环地址时，默认必须同时启用远程监听、TLS 证书与私钥以及有效鉴权，否则启动直接失败。受信任的局域网内可以显式改用明文 HTTP，见下面的「方式三」。
 
 推荐用 `kith service install --enable --now` 管理后台常驻服务：它把参数写进用户级系统服务（launchd / systemd --user / Windows 计划任务），登录自启，失败时自动重启。调试时用参数相同的 `kith service run` 在前台运行。也可以直接运行 `kithd`，参数见 [`reference.md`](reference.md) §2 和 §3。
 

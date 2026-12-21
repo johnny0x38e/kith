@@ -8,14 +8,15 @@ use super::live::UiCmd;
 use super::session_actions::session_label;
 use super::settings_config::{SETTINGS_TABS, SettingsTab};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
-use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -41,8 +42,6 @@ pub(super) enum ProjectDetailTab {
 pub(super) struct SettingsPage {
     #[cfg(feature = "gpui")]
     pub(super) connection: super::connection::ConnectionForm,
-    #[cfg(feature = "gpui")]
-    pub(super) picker: super::remote_files::FolderPicker,
     pub(super) tab: SettingsTab,
     /// Project shown in the Projects tab; `None` shows the project list overview.
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
@@ -53,6 +52,8 @@ pub(super) struct SettingsPage {
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
+    pub(super) owner_password: Entity<InputState>,
+    pub(super) owner_password_status: Option<(String, bool)>,
     pub(super) search_api_key: Entity<InputState>,
     pub(super) search_status: Option<(String, bool)>,
     pub(super) web_fetch_domains: Entity<TextareaState>,
@@ -107,6 +108,9 @@ impl AppView {
     ) {
         let newly_opened = self.settings.is_none();
         if newly_opened {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             self.init_settings_page(window, cx);
         }
         if let Some(page) = &mut self.settings
@@ -116,10 +120,6 @@ impl AppView {
             page.project_tab = ProjectDetailTab::General;
         }
         self.select_settings_tab(tab, cx);
-        #[cfg(feature = "gpui")]
-        if tab == SettingsTab::Devices {
-            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
-        }
         if newly_opened {
             self.settings_focus.focus(window, cx);
         }
@@ -134,10 +134,6 @@ impl AppView {
             page.project_tab = ProjectDetailTab::General;
         }
         self.select_settings_tab(tab, cx);
-        #[cfg(feature = "gpui")]
-        if tab == SettingsTab::Devices {
-            let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
-        }
     }
 
     /// Switch tabs and load what the new tab lists.
@@ -175,6 +171,19 @@ impl AppView {
             SettingsTab::Archive => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListArchivedSessions);
             }
+            SettingsTab::Devices => {
+                #[cfg(feature = "gpui")]
+                if !self.server.remote {
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
+                }
+                #[cfg(not(feature = "gpui"))]
+                {
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -193,6 +202,8 @@ impl AppView {
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
+        let owner_password =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("settings-password-placeholder")));
         let search_placeholder = web_search_key_placeholder(&self.web_search);
         let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(search_placeholder));
         let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-archive-search")));
@@ -208,8 +219,6 @@ impl AppView {
         self.settings = Some(SettingsPage {
             #[cfg(feature = "gpui")]
             connection: super::connection::ConnectionForm::new(window, cx),
-            #[cfg(feature = "gpui")]
-            picker: super::remote_files::FolderPicker::new(window, cx),
             tab: SettingsTab::General,
             project_id: None,
             project_tab: ProjectDetailTab::General,
@@ -218,6 +227,8 @@ impl AppView {
             models,
             device_label,
             device_result: None,
+            owner_password,
+            owner_password_status: None,
             search_api_key,
             search_status: None,
             web_fetch_domains,
@@ -228,7 +239,6 @@ impl AppView {
             archive_filter: None,
         });
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRules);
-        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
         self.refresh_plugins();
@@ -334,77 +344,16 @@ impl AppView {
         cx.notify();
     }
 
-    fn settings_modal_size(window: &Window) -> (f32, f32) {
-        let viewport = window.viewport_size();
-        let margin = tokens::SETTINGS_MODAL_MARGIN * 2.;
-        let width = (f32::from(viewport.width) - margin).clamp(0., tokens::SETTINGS_MODAL_WIDTH);
-        let height = (f32::from(viewport.height) - margin).clamp(0., tokens::SETTINGS_MODAL_MAX_HEIGHT);
-        (width, height)
-    }
-
-    pub(super) fn render_settings_modal(
+    pub(super) fn render_settings_page(
         &self,
         page: &SettingsPage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let (width, height) = Self::settings_modal_size(window);
-        let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let backdrop = div()
-            .id("settings-backdrop")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .rounded_tl(radii.top_left)
-            .rounded_tr(radii.top_right)
-            .rounded_bl(radii.bottom_left)
-            .rounded_br(radii.bottom_right)
-            .occlude()
-            .bg(theme.overlay)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.settings.is_some() {
-                    this.settings = None;
-                    cx.notify();
-                }
-            }));
-        let card = div()
-            .id("settings-modal")
-            .test_support()
-            .occlude()
-            .relative()
-            .w(px(width))
-            .h(px(height))
-            .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_xl()
-            .overflow_hidden()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.settings.is_some() {
-                    this.settings = None;
-                    cx.notify();
-                }
-            }))
-            .child(self.render_settings(page, window, cx))
-            .focus_trap("modal-focus-trap", &self.settings_focus);
-        v_flex()
-            .id("settings-layer")
-            .test_support()
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .child(backdrop)
-            .child(card)
-            .into_any_element()
-    }
-
-    fn render_settings(&self, page: &SettingsPage, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let kit = theme.kit();
-        let narrow = Self::settings_modal_size(window).0 < tokens::SETTINGS_NARROW_BREAKPOINT;
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let narrow = f32::from(window.viewport_size().width) < tokens::SETTINGS_NARROW_BREAKPOINT;
         let title = tab_label(page.tab);
         let cards = self.settings_cards(page, &theme, &kit, cx);
         let mut content = v_flex()
@@ -426,138 +375,337 @@ impl AppView {
         if !self.link.is_empty() {
             content = content.child(div().text_ui_small().text_color(theme.muted_foreground).child(self.link.clone()));
         }
-        if narrow {
-            let tab_choices = SETTINGS_TABS
-                .iter()
-                .copied()
-                .map(|(tab, key)| {
-                    let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
-                    (tab.group_heading(), choice(t(key), page.tab == tab, handler))
-                })
-                .collect();
-            v_flex()
-                .size_full()
-                .min_h_0()
-                .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
-                .overflow_hidden()
-                .bg(theme.background)
-                .child(
-                    h_flex()
-                        .h(px(tokens::TITLE_BAR_HEIGHT))
-                        .flex_none()
-                        .px(px(tokens::SPACE_2))
-                        .gap(px(tokens::SPACE_2))
-                        .items_center()
-                        .child(
-                            Button::new("settings-back")
-                                .ghost()
-                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .rounded(px(tokens::RADIUS_PILL))
-                                .icon(IconName::ChevronLeft)
-                                .tooltip(t("settings-close"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().flex_1().min_w_0().child(grouped_choice_button(
-                            "nav-tab-menu",
-                            title.clone(),
-                            tab_choices,
-                            &kit,
-                        )))
-                        .child(
-                            Button::new("settings-close-narrow")
-                                .ghost()
-                                .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                                .rounded(px(tokens::RADIUS_PILL))
-                                .icon(IconName::Close)
-                                .tooltip(t("settings-close"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll-narrow").child(content))
-                .into_any_element()
-        } else {
-            h_flex()
-                .size_full()
-                .min_h_0()
-                .rounded(px(tokens::SETTINGS_MODAL_RADIUS))
-                .overflow_hidden()
-                .bg(theme.background)
-                .child(
-                    v_flex()
-                        .w(px(tokens::SETTINGS_RAIL_WIDTH))
-                        .h_full()
-                        .flex_none()
-                        .rounded_tl(px(tokens::SETTINGS_MODAL_RADIUS))
-                        .rounded_bl(px(tokens::SETTINGS_MODAL_RADIUS))
-                        .bg(theme.sidebar)
-                        .border_r_1()
-                        .border_color(theme.border)
-                        .child(
-                            h_flex()
-                                .h(px(tokens::TITLE_BAR_HEIGHT))
-                                .flex_none()
-                                .px(px(tokens::SPACE_5))
-                                .items_center()
-                                .child(div().text_title().child(t("sidebar-settings"))),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .id("settings-nav")
-                                .px(px(tokens::SPACE_2))
-                                .pt(px(tokens::SPACE_4))
-                                .pb(px(tokens::SPACE_1))
-                                .gap(px(tokens::SPACE_0_5))
-                                .children(
-                                    SETTINGS_TABS.iter().copied().map(|(tab, key)| {
+        let body =
+            if narrow {
+                let service_label = self.settings_current_service_label();
+                let tab_choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)> = SETTINGS_TABS
+                    .iter()
+                    .copied()
+                    .map(|(tab, key)| {
+                        let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
+                        (tab, tab.group_heading(), choice(t(key), page.tab == tab, handler))
+                    })
+                    .collect();
+                let top_content = h_flex()
+                    .w_full()
+                    .h_full()
+                    .px(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_2))
+                    .items_center()
+                    .child(
+                        Button::new("settings-back")
+                            .ghost()
+                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                            .rounded(px(tokens::RADIUS_PILL))
+                            .icon(IconName::ChevronLeft)
+                            .tooltip(t("settings-close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().child(settings_tab_menu_button(
+                        "nav-tab-menu",
+                        title.clone(),
+                        service_label,
+                        tab_choices,
+                        &kit,
+                    )))
+                    .child(
+                        Button::new("settings-close-narrow")
+                            .ghost()
+                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                            .rounded(px(tokens::RADIUS_PILL))
+                            .icon(IconName::Close)
+                            .tooltip(t("settings-close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings = None;
+                                cx.notify();
+                            })),
+                    );
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
+                    .overflow_hidden()
+                    .bg(theme.background)
+                    .child(super::chrome::column_bar(
+                        div().id("settings-top-bar"),
+                        theme.background,
+                        true,
+                        true,
+                        window,
+                        top_content,
+                    ))
+                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll-narrow").child(content))
+                    .into_any_element()
+            } else {
+                let rail_header = h_flex()
+                    .w_full()
+                    .h_full()
+                    .px(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_1))
+                    .items_center()
+                    .child(
+                        Button::new("settings-back-wide")
+                            .ghost()
+                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .rounded(px(tokens::RADIUS_PILL))
+                            .icon(IconName::ChevronLeft)
+                            .tooltip(t("settings-close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().text_title().truncate().child(t("sidebar-settings")));
+                let content_header = h_flex()
+                    .w_full()
+                    .h_full()
+                    .pl(px(tokens::SETTINGS_CONTENT_INSET))
+                    .pr(px(tokens::SPACE_2 + 2.))
+                    .items_center()
+                    .justify_between()
+                    .child(div().id("settings-title").test_support().text_title().child(title))
+                    .child(
+                        Button::new("settings-close")
+                            .ghost()
+                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                            .rounded(px(tokens::RADIUS_PILL))
+                            .icon(IconName::Close)
+                            .tooltip(t("settings-close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings = None;
+                                cx.notify();
+                            })),
+                    );
+                let mut right = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .bg(theme.background)
+                    .rounded_br(radii.bottom_right)
+                    .child(super::chrome::column_bar(
+                        div().id("settings-content-bar"),
+                        theme.background,
+                        false,
+                        true,
+                        window,
+                        content_header,
+                    ))
+                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll").child(content));
+                if super::chrome::SEPARATE_BAR {
+                    right = right.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
+                }
+                h_flex()
+                    .size_full()
+                    .min_h_0()
+                    .bg(if super::chrome::SEPARATE_BAR { theme.sidebar } else { theme.background })
+                    .child(
+                        v_flex()
+                            .w(px(tokens::SETTINGS_RAIL_WIDTH))
+                            .h_full()
+                            .flex_none()
+                            .rounded_bl(radii.bottom_left)
+                            .bg(theme.sidebar)
+                            .when(!super::chrome::SEPARATE_BAR, |rail| rail.border_r_1().border_color(theme.border))
+                            .child(super::chrome::column_bar(
+                                div().id("settings-rail-bar"),
+                                theme.sidebar,
+                                true,
+                                false,
+                                window,
+                                rail_header,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scrollbar()
+                                    .id("settings-nav")
+                                    .px(px(tokens::SPACE_2))
+                                    .pt(px(tokens::SPACE_4))
+                                    .pb(px(tokens::SPACE_1))
+                                    .gap(px(tokens::SPACE_0_5))
+                                    .children(SETTINGS_TABS.iter().copied().map(|(tab, key)| {
                                         self.settings_nav_item(tab, key, page.tab == tab, &theme, cx)
-                                    }),
-                                ),
-                        ),
+                                    })),
+                            ),
+                    )
+                    .child(right)
+                    .into_any_element()
+            };
+        div()
+            .id("settings-page")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .track_focus(&self.settings_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.settings.is_some() && !window.has_active_dialog(cx) {
+                    this.settings = None;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn settings_current_service_label(&self) -> SharedString {
+        #[cfg(feature = "gpui")]
+        let service = self.service_label(&super::live::service_key(&self.server));
+        #[cfg(not(feature = "gpui"))]
+        let service = t("server-this-device").to_string();
+        t_args("settings-devices-current-service", &[("service", kith_i18n::FluentValue::from(service.as_str()))])
+    }
+
+    fn settings_service_card(&self, active_tab: SettingsTab, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let kit = theme.kit();
+        #[cfg(feature = "gpui")]
+        let (service_name, os_id, dot, menu_rows) = {
+            let rows = self.service_menu_rows();
+            let current = rows
+                .iter()
+                .find(|row| row.id.as_deref() == self.server.id.as_deref())
+                .cloned()
+                .unwrap_or_else(|| rows[0].clone());
+            let dot = super::sidebar::service_card_dot(&current, &kit);
+            (current.label, current.os_id, dot, rows)
+        };
+        #[cfg(not(feature = "gpui"))]
+        let (service_name, dot) = {
+            let dot = if self.link.is_empty() {
+                kit.status_healthy
+            } else if self.link == t("link-connecting").as_ref() {
+                kit.status_unknown
+            } else {
+                kit.status_unreachable
+            };
+            (t("server-this-device").to_string(), dot)
+        };
+
+        let avatar_bg = if theme.is_dark() { kit.layer_02 } else { theme.background };
+        let avatar_icon = {
+            #[cfg(feature = "gpui")]
+            {
+                super::os_icon::os_icon(&os_id, 13., theme.foreground)
+            }
+            #[cfg(not(feature = "gpui"))]
+            {
+                Icon::new(IconName::Server).size(px(13.)).text_color(theme.foreground).into_any_element()
+            }
+        };
+        let avatar = div()
+            .relative()
+            .flex_none()
+            .size(px(24.))
+            .rounded_full()
+            .bg(avatar_bg)
+            .border_1()
+            .border_color(kit.border_muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(avatar_icon)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(-1.))
+                    .bottom(px(-1.))
+                    .size(px(7.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(kit.layer_01)
+                    .bg(dot),
+            );
+
+        let body = h_flex().w_full().items_center().gap(px(tokens::SPACE_2)).child(avatar).child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(kit.text_faint)
+                        .child(t("settings-service-scope")),
                 )
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .h_full()
+                    div()
+                        .text_ui_small()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child(service_name),
+                ),
+        );
+
+        #[cfg(feature = "gpui")]
+        if menu_rows.len() > 1 {
+            let view = cx.entity().downgrade();
+            let current_id = self.server.id.clone();
+            return div()
+                .w_full()
+                .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+                .bg(kit.layer_01)
+                .border_1()
+                .border_color(kit.border_muted)
+                .overflow_hidden()
+                .child(
+                    Button::new("settings-service-divider")
+                        .ghost()
+                        .w_full()
+                        .h(px(46.))
+                        .justify_start()
+                        .px(px(10.))
+                        .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
                         .child(
-                            h_flex()
-                                .h(px(tokens::TITLE_BAR_HEIGHT))
-                                .flex_none()
-                                .pl(px(tokens::SETTINGS_CONTENT_INSET))
-                                .pr(px(tokens::SPACE_2 + 2.))
-                                .items_center()
-                                .justify_between()
-                                .child(div().id("settings-title").test_support().text_title().child(title))
-                                .child(
-                                    Button::new("settings-close-modal")
-                                        .ghost()
-                                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                                        .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                                        .rounded(px(tokens::RADIUS_PILL))
-                                        .icon(IconName::Close)
-                                        .tooltip(t("settings-close"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings = None;
-                                            cx.notify();
-                                        })),
-                                ),
+                            body.child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(tokens::ICON_SIZE_SMALL))
+                                    .flex_none()
+                                    .text_color(kit.text_faint),
+                            ),
                         )
-                        .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll").child(content)),
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                            let mut menu = menu;
+                            for row in &menu_rows {
+                                let id = row.id.clone();
+                                let selected = row.id.as_deref() == current_id.as_deref();
+                                let view = view.clone();
+                                menu = menu.item(PopupMenuItem::new(row.label.clone()).checked(selected).on_click(
+                                    move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.switch_server(id.clone(), window, cx);
+                                            this.open_settings_at(active_tab, None, window, cx);
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
                 )
-                .into_any_element()
+                .into_any_element();
         }
+        #[cfg(not(feature = "gpui"))]
+        let _ = (active_tab, cx);
+
+        body.id("settings-service-divider")
+            .test_support()
+            .h(px(46.))
+            .px(px(10.))
+            .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+            .bg(kit.layer_01)
+            .border_1()
+            .border_color(kit.border_muted)
+            .into_any_element()
     }
 
     fn settings_nav_item(
@@ -568,6 +716,7 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let active_tab = self.settings.as_ref().map_or(tab, |page| page.tab);
         let item = h_flex()
             .id(("settings-nav", tab as usize))
             .test_support()
@@ -590,12 +739,35 @@ impl AppView {
             }))
             .child(t(key))
             .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)));
+        if tab == SettingsTab::About {
+            return v_flex()
+                .flex_none()
+                .w_full()
+                .pt(px(tokens::SPACE_3))
+                .gap(px(tokens::SPACE_2))
+                .child(div().w_full().h(px(1.)).bg(theme.border))
+                .child(item)
+                .into_any_element();
+        }
         let Some(group) = tab.group_heading() else { return item.into_any_element() };
-        v_flex()
+        let mut section = v_flex()
             .flex_none()
             .w_full()
             .gap(px(tokens::SPACE_1))
-            .when(tab != SettingsTab::General, |group| group.pt(px(tokens::SPACE_4)))
+            .when(!matches!(tab, SettingsTab::General | SettingsTab::Model), |group| group.pt(px(tokens::SPACE_4)));
+        if tab == SettingsTab::Model {
+            section = section.child(
+                v_flex()
+                    .flex_none()
+                    .w_full()
+                    .pt(px(tokens::SPACE_3))
+                    .pb(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_3))
+                    .child(div().w_full().h(px(1.)).bg(theme.border))
+                    .child(self.settings_service_card(active_tab, theme, cx)),
+            );
+        }
+        section
             .child(
                 div()
                     .px(px(tokens::SPACE_3))
@@ -737,10 +909,10 @@ impl AppView {
                 .map(|(mode, key)| {
                     choice(
                         t(key),
-                        self.config.busy_mode == mode,
+                        self.ui_prefs.busy_mode == mode,
                         cx.listener(move |this, _, _, cx| {
-                            this.config.busy_mode = mode;
-                            this.save_config(false, cx);
+                            this.ui_prefs.busy_mode = mode;
+                            this.save_ui_prefs();
                             cx.notify();
                         }),
                     )
@@ -867,7 +1039,7 @@ impl AppView {
                         Some(t("settings-busy-mode-hint")),
                         settings_choice_button(
                             "setting-busy-mode",
-                            t(match self.config.busy_mode {
+                            t(match self.ui_prefs.busy_mode {
                                 BusyMode::Steer => "queue-steer",
                                 BusyMode::FollowUp => "queue-follow",
                                 BusyMode::SendNow => "queue-now",
@@ -1293,6 +1465,56 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        #[cfg(feature = "gpui")]
+        if self.server.remote || self.devices_forbidden {
+            let service_name = self.service_label(&super::live::service_key(&self.server));
+            let detail = if self.server.remote {
+                t("settings-devices-remote-only-hint")
+            } else {
+                t("settings-devices-local-credential-hint")
+            };
+            let control = if self.server.remote {
+                let local_name = self.service_label(super::live::LOCAL_SERVICE);
+                let label = t_args(
+                    "settings-devices-switch-local",
+                    &[("device", kith_i18n::FluentValue::from(local_name.as_str()))],
+                );
+                action_button(Button::new("switch-to-local-service"))
+                    .primary()
+                    .label(label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_server(None, window, cx);
+                        this.open_settings_at(SettingsTab::Devices, None, window, cx);
+                    }))
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            let title = t_args(
+                "settings-devices-current-service",
+                &[("service", kith_i18n::FluentValue::from(service_name.as_str()))],
+            );
+            return vec![settings_card(
+                theme,
+                kit,
+                t("settings-devices-local-only-title"),
+                vec![settings_detail_row(theme, title, Some(detail), control)],
+            )];
+        }
+        #[cfg(not(feature = "gpui"))]
+        if self.devices_forbidden {
+            return vec![settings_card(
+                theme,
+                kit,
+                t("settings-devices-local-only-title"),
+                vec![settings_detail_row(
+                    theme,
+                    t("settings-devices"),
+                    Some(t("settings-devices-local-credential-hint")),
+                    div().into_any_element(),
+                )],
+            )];
+        }
         let mut rows = vec![settings_row(
             theme,
             t("settings-device-label-placeholder"),
@@ -1374,8 +1596,85 @@ impl AppView {
         let mut cards = Vec::new();
         #[cfg(feature = "gpui")]
         cards.push(settings_card(theme, kit, t("server-allow-others"), self.local_remote_rows(theme, cx)));
+        cards.push(self.owner_password_card(page, theme, kit, cx));
         cards.push(settings_card(theme, kit, t("settings-devices"), rows));
         cards
+    }
+
+    fn owner_password_card(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let enabled = self.owner_password_enabled.unwrap_or(false);
+        let label = h_flex()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .child(t("settings-password-label"))
+            .child(settings_status_dot("owner-password-status", enabled, kit));
+        let mut controls = h_flex()
+            .gap(px(tokens::SPACE_1))
+            .items_center()
+            .child(Input::new(&page.owner_password).w(px(tokens::SETTINGS_CONTROL_WIDTH)))
+            .child(
+                action_button(Button::new("save-owner-password"))
+                    .primary()
+                    .label(if enabled { t("settings-password-update") } else { t("settings-password-set") })
+                    .on_click(cx.listener(|this, _, _, cx| this.save_owner_password(cx))),
+            );
+        if enabled {
+            controls = controls.child(
+                action_button(Button::new("clear-owner-password"))
+                    .ghost()
+                    .label(t("settings-password-clear"))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_owner_password(cx))),
+            );
+        }
+        let mut rows = vec![settings_row(theme, label, Some(t("settings-password-hint")), controls.into_any_element())];
+        if let Some((message, is_error)) = &page.owner_password_status {
+            rows.push(
+                div()
+                    .id("owner-password-feedback")
+                    .test_support()
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(if *is_error { theme.danger } else { theme.muted_foreground })
+                    .child(message.clone())
+                    .into_any_element(),
+            );
+        }
+        settings_card(theme, kit, t("settings-password-card"), rows)
+    }
+
+    fn save_owner_password(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings else { return };
+        let password = page.owner_password.read(cx).value().to_string();
+        if password.chars().count() < 8 {
+            if let Some(page) = &mut self.settings {
+                page.owner_password_status = Some((t("settings-password-too-short").to_string(), true));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(page) = &mut self.settings {
+            page.owner_password_status = None;
+        }
+        if self.cmd_tx.unbounded_send(UiCmd::SetOwnerPassword(password)).is_err() {
+            self.link = t("settings-link-closed").to_string();
+        }
+        cx.notify();
+    }
+
+    fn clear_owner_password(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.settings {
+            page.owner_password_status = None;
+        }
+        if self.cmd_tx.unbounded_send(UiCmd::ClearOwnerPassword).is_err() {
+            self.link = t("settings-link-closed").to_string();
+        }
+        cx.notify();
     }
 
     fn about_cards(&self, _page: &SettingsPage, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
@@ -1873,16 +2172,10 @@ impl AppView {
         {
             return self.project_detail_cards(project, page.project_tab, theme, kit, cx);
         }
-        self.project_overview_cards(page, theme, kit, cx)
+        self.project_overview_cards(theme, kit, cx)
     }
 
-    fn project_overview_cards(
-        &self,
-        #[cfg_attr(not(feature = "gpui"), allow(unused_variables))] page: &SettingsPage,
-        theme: &Theme,
-        kit: &KithTokens,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn project_overview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         if self.projects.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-project-empty")));
@@ -1958,22 +2251,13 @@ impl AppView {
             }
         }
 
-        let list_card = settings_card(theme, kit, t("settings-tab-projects"), rows);
-        #[cfg(feature = "gpui")]
-        if self.server.remote {
-            let folder_card = div()
-                .w_full()
-                .max_w(px(tokens::SETTINGS_CARD_WIDTH))
-                .rounded(px(tokens::SETTINGS_CARD_RADIUS))
-                .border_1()
-                .border_color(theme.border)
-                .bg(kit.layer_01)
-                .p(px(tokens::SETTINGS_CARD_PAD_X))
-                .child(self.folder_panel(&page.picker, cx))
-                .into_any_element();
-            return vec![folder_card, list_card];
-        }
-        vec![list_card]
+        let add_button = action_button(Button::new("settings-add-project"))
+            .primary()
+            .icon(IconName::Plus)
+            .label(t("sidebar-add-project"))
+            .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)))
+            .into_any_element();
+        vec![settings_card_with_header(theme, kit, t("settings-tab-projects"), Some(add_button), rows)]
     }
 
     fn project_detail_cards(
@@ -2362,6 +2646,37 @@ pub(super) fn settings_choice_button(
     grouped_choice_button(id, current, choices.into_iter().map(|item| (None, item)).collect(), kit)
 }
 
+fn settings_tab_menu_button(
+    id: impl Into<ElementId>,
+    current: impl Into<SharedString>,
+    service_label: SharedString,
+    choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)>,
+    kit: &KithTokens,
+) -> AnyElement {
+    dropdown_trigger(id, current.into(), kit)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let mut menu = menu;
+            for (tab, heading, (label, selected, handler)) in &choices {
+                if *tab == SettingsTab::Model {
+                    menu = menu.separator().label(service_label.clone());
+                } else if *tab == SettingsTab::About {
+                    menu = menu.separator();
+                }
+                if let Some(key) = heading {
+                    menu = menu.label(t(key));
+                }
+                let label = label.clone();
+                let selected = *selected;
+                let handler = handler.clone();
+                menu = menu.item(PopupMenuItem::new(label).checked(selected).on_click(move |event, window, cx| {
+                    handler(event, window, cx);
+                }));
+            }
+            menu
+        })
+        .into_any_element()
+}
+
 fn grouped_choice_button(
     id: impl Into<ElementId>,
     current: impl Into<SharedString>,
@@ -2725,6 +3040,7 @@ mod tests {
     use crate::app::AppView;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
 
@@ -2794,6 +3110,58 @@ mod tests {
             app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Devices(vec![device]), window, cx));
             window.render_frame(cx);
             assert!(window.try_find("copy-token-test-device").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn non_local_devices_tab_hides_controls_without_polluting_link(cx: &mut TestAppContext) {
+        use super::UiCmd;
+        use crate::live::UiUpdate;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut commands) = unbounded();
+        let (_updates, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::Link(String::new()), window, cx);
+                // Opening General must not eagerly query /v1/auth/devices.
+                view.open_settings_at(SettingsTab::General, None, window, cx);
+            });
+            let general_cmds: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+            assert!(!general_cmds.iter().any(|cmd| matches!(cmd, UiCmd::RefreshDevices)));
+
+            // Receiving DevicesForbidden hides management controls without poisoning `self.link`.
+            app.update(cx, |view, cx| {
+                view.open_settings_at(SettingsTab::Devices, None, window, cx);
+                view.apply_update(0, UiUpdate::DevicesForbidden, window, cx);
+                assert!(view.link.is_empty());
+            });
+            while commands.try_recv().is_ok() {}
+            window.render_frame(cx);
+            assert!(window.try_find("create-device").is_none());
+
+            #[cfg(feature = "gpui")]
+            {
+                app.update(cx, |view, cx| {
+                    view.devices_forbidden = false;
+                    view.server.id = Some("remote-1".into());
+                    view.server.remote = true;
+                    view.open_settings_at(SettingsTab::Devices, None, window, cx);
+                });
+                let remote_cmds: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+                assert!(!remote_cmds.iter().any(|cmd| matches!(cmd, UiCmd::RefreshDevices | UiCmd::RefreshRemote)));
+                window.render_frame(cx);
+                assert!(window.try_find("create-device").is_none());
+                assert!(window.try_find("switch-to-local-service").is_some());
+            }
         });
     }
 
@@ -3081,7 +3449,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn settings_modal_stays_centered_and_closes_from_the_main_window(cx: &mut TestAppContext) {
+    fn settings_page_fills_window_hides_chrome_and_restores_sidebars(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (cmd_tx, _cmd_rx) = unbounded();
         let (_update_tx, update_rx) = unbounded();
@@ -3095,24 +3463,41 @@ mod tests {
         cx.simulate_resize(gpui_kit::size(px(1200.), px(396.)));
         cx.update(|window, cx| {
             window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sidebar_open = true;
+                view.drawer_open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("workspace-bar").is_some());
+
             app.update(cx, |view, cx| view.show_settings(window, cx));
             window.render_frame(cx);
 
-            let layer = window.find("settings-layer").bounds();
-            let modal = window.find("modal-focus-trap").bounds();
-            assert!((f32::from(modal.center().x) - f32::from(layer.center().x)).abs() <= 1.);
-            assert!((f32::from(modal.center().y) - f32::from(layer.center().y)).abs() <= 1.);
-            assert!(f32::from(modal.size.width) <= tokens::SETTINGS_MODAL_WIDTH);
-            assert!(f32::from(modal.size.height) <= tokens::SETTINGS_MODAL_MAX_HEIGHT);
-            assert!(window.try_find("workspace-bar").is_some());
+            let page = window.find("settings-page").bounds();
+            let expected_top = if crate::chrome::SEPARATE_BAR { tokens::WINDOW_BAR_HEIGHT } else { 0. };
+            assert!((f32::from(page.size.width) - 1200.).abs() <= 1.);
+            assert!((f32::from(page.size.height) - (396. - expected_top)).abs() <= 1.);
+            assert!(window.try_find("workspace-bar").is_none());
+            assert!(window.try_find("workspace-search").is_none());
+            assert!(window.try_find("sidebar-toggle").is_none());
+
+            // Sidebar, drawer, and command palette shortcuts are ignored while Settings is open.
+            app.update(cx, |view, cx| {
+                view.toggle_sidebar(cx);
+                view.toggle_drawer(cx);
+                view.open_palette(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(app.read(cx).sidebar_open);
+            assert!(app.read(cx).drawer_open);
 
             window.click("settings-title", cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_some());
             let title_top = window.find("settings-title").bounds().top();
             let before = window.find("settings-content").bounds().top();
-            // Content is taller than the scroll viewport in this short window, so its centre lies
-            // outside the modal. Dispatch the wheel event over a row that is visible on screen.
             window.scroll("setting-language", ScrollDelta::Pixels(point(px(0.), px(-160.))), cx);
             window.render_frame(cx);
             assert_eq!(window.find("settings-title").bounds().top(), title_top);
@@ -3128,17 +3513,36 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Usage));
 
-            window.click_at("settings-backdrop", point(px(8.), px(8.)), cx);
+            // Sub-dialogs opened inside Settings sit cleanly on the dialog layer and handle Escape first.
+            window.open_dialog(cx, |dialog, _, _| dialog.title("Inner dialog").child("Body"));
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(app.read(cx).settings.is_some());
+            window.close_dialog(cx);
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(app.read(cx).settings.is_some());
+
+            // Closing Settings via back button restores both sidebars' pre-entry states.
+            window.click("settings-back-wide", cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_none());
-            assert!(window.try_find("modal-focus-trap").is_none());
+            assert!(app.read(cx).sidebar_open);
+            assert!(app.read(cx).drawer_open);
             assert!(window.try_find("workspace-bar").is_some());
 
-            app.update(cx, |view, cx| view.show_settings(window, cx));
+            // Closing via close button and Escape also preserves closed sidebar states.
+            app.update(cx, |view, cx| {
+                view.sidebar_open = false;
+                view.drawer_open = false;
+                view.show_settings(window, cx);
+            });
             window.render_frame(cx);
-            window.click("settings-close-modal", cx);
+            window.click("settings-close", cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.is_none());
+            assert!(!app.read(cx).sidebar_open);
+            assert!(!app.read(cx).drawer_open);
 
             app.update(cx, |view, cx| view.show_settings(window, cx));
             window.render_frame(cx);
@@ -3444,6 +3848,115 @@ mod tests {
             // The tab label counts enabled project skills.
             let tab = window.find(("project-tab", super::ProjectDetailTab::Skills as usize));
             assert_eq!(tab.label(), Some(format!("{} · 1", crate::i18n::t("settings-skills")).as_str()));
+        });
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_shows_current_service_divider_and_updates_for_remote(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::General, None, window, cx));
+            window.render_frame(cx);
+
+            let local_label = app.read(cx).settings_current_service_label();
+            assert!(!local_label.contains("本机"), "service divider must not use 本机: {local_label}");
+            assert!(window.try_find("settings-service-divider").is_some());
+
+            app.update(cx, |view, cx| {
+                view.server = crate::live::ServerConfig {
+                    url: "https://fedora.example:3849".into(),
+                    token: "kith_dev_remote".into(),
+                    remote: true,
+                    name: Some("fedora".into()),
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            let remote_label = app.read(cx).settings_current_service_label();
+            assert!(remote_label.contains("fedora"), "expected remote service name in {remote_label}");
+        });
+    }
+
+    #[gpui::test]
+    fn devices_tab_manages_owner_password_on_local_service_only(cx: &mut TestAppContext) {
+        use crate::live::{UiCmd, UiUpdate};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Devices, None, window, cx));
+            window.render_frame(cx);
+
+            let initial: Vec<_> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+            assert!(initial.iter().any(|cmd| matches!(cmd, UiCmd::RefreshAuthMethods)));
+            assert!(window.try_find("save-owner-password").is_some());
+            assert!(window.try_find("clear-owner-password").is_none());
+
+            // Short password is rejected client-side before sending any command.
+            app.update(cx, |view, cx| {
+                let input = view.settings.as_ref().unwrap().owner_password.clone();
+                input.update(cx, |state, cx| state.set_value("short", window, cx));
+            });
+            window.click("save-owner-password", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("owner-password-feedback").is_some());
+            assert!(
+                !std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SetOwnerPassword(_)))
+            );
+
+            // Valid password dispatches SetOwnerPassword and clears input once saved.
+            app.update(cx, |view, cx| {
+                let input = view.settings.as_ref().unwrap().owner_password.clone();
+                input.update(cx, |state, cx| state.set_value("correct-horse-battery", window, cx));
+            });
+            window.click("save-owner-password", cx);
+            window.render_frame(cx);
+            assert!(
+                std::iter::from_fn(|| cmd_rx.try_recv().ok())
+                    .any(|cmd| matches!(cmd, UiCmd::SetOwnerPassword(p) if p == "correct-horse-battery"))
+            );
+
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::PasswordAction(Ok(true)), window, cx));
+            window.render_frame(cx);
+            assert!(app.read(cx).settings.as_ref().unwrap().owner_password.read(cx).value().is_empty());
+            assert!(window.try_find("clear-owner-password").is_some());
+
+            // Clearing dispatches ClearOwnerPassword and hides the clear button after success.
+            window.click("clear-owner-password", cx);
+            window.render_frame(cx);
+            assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::ClearOwnerPassword)));
+
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::PasswordAction(Ok(false)), window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("clear-owner-password").is_none());
+
+            // Forbidden hides owner password controls as well as device token controls.
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::DevicesForbidden, window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("save-owner-password").is_none());
+            assert!(window.try_find("create-device").is_none());
         });
     }
 }
