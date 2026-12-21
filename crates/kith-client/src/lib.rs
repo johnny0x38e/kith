@@ -248,6 +248,7 @@ pub struct SetModeResult {
 }
 
 /// Path for `GET /v1/plugins` with an optional project filter.
+#[cfg(any(feature = "native", target_arch = "wasm32"))]
 pub(crate) fn plugins_path(project: Option<&ProjectId>) -> String {
     let mut params = Vec::new();
     if let Some(project) = project {

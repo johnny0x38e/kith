@@ -1,13 +1,16 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
-use super::settings::{action_button, settings_card, settings_detail_row, settings_row, settings_switch};
+use super::settings::{
+    action_button, choice, settings_card, settings_detail_row, settings_row, settings_segmented_control,
+    settings_switch,
+};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
@@ -764,6 +767,44 @@ impl AppView {
             }));
             cx.notify();
         });
+        let scheme_choices = [
+            (kith_protocol::remote::RemoteScheme::Https, "HTTPS"),
+            (kith_protocol::remote::RemoteScheme::Http, "HTTP"),
+        ]
+        .into_iter()
+        .map(|(value, label)| {
+            choice(
+                label,
+                scheme == value,
+                cx.listener(move |this, _, _, cx| {
+                    if scheme == value {
+                        return;
+                    }
+                    this.local_remote_error = None;
+                    let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
+                        kith_protocol::remote::UpdateRemoteAccessRequest { scheme: Some(value), ..Default::default() },
+                    ));
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
+        let scheme_control = settings_segmented_control("local-remote-scheme", &theme.kit(), scheme_choices);
+        if scheme == kith_protocol::remote::RemoteScheme::Http {
+            rows.push(settings_detail_row(
+                theme,
+                t("server-remote-scheme"),
+                Some(t("server-insecure")),
+                scheme_control,
+            ));
+        } else {
+            rows.push(settings_row(
+                theme,
+                t("server-remote-scheme"),
+                Some(t("server-remote-scheme-hint")),
+                scheme_control,
+            ));
+        }
         if let Some(error) = &self.local_remote_error {
             rows.push(settings_detail_row(theme, t("server-remote-access"), Some(error.clone().into()), remote_access));
         } else {
@@ -790,61 +831,6 @@ impl AppView {
                 cx.notify();
             }),
         ));
-        let scheme_control = h_flex()
-            .gap(px(tokens::SPACE_2))
-            .child(
-                action_button(Button::new("local-remote-https"))
-                    .label("HTTPS")
-                    .disabled(scheme == kith_protocol::remote::RemoteScheme::Https)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.local_remote_error = None;
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
-                            kith_protocol::remote::UpdateRemoteAccessRequest {
-                                scheme: Some(kith_protocol::remote::RemoteScheme::Https),
-                                ..Default::default()
-                            },
-                        ));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button(Button::new("local-remote-http"))
-                    .label("HTTP")
-                    .disabled(scheme == kith_protocol::remote::RemoteScheme::Http)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.local_remote_error = None;
-                        let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
-                            kith_protocol::remote::UpdateRemoteAccessRequest {
-                                scheme: Some(kith_protocol::remote::RemoteScheme::Http),
-                                ..Default::default()
-                            },
-                        ));
-                        cx.notify();
-                    })),
-            )
-            .into_any_element();
-        if scheme == kith_protocol::remote::RemoteScheme::Http {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-scheme"),
-                Some(t("server-insecure")),
-                scheme_control,
-            ));
-        } else if !tls_available {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-scheme"),
-                Some(t("server-remote-tls-missing")),
-                scheme_control,
-            ));
-        } else {
-            rows.push(settings_row(
-                theme,
-                t("server-remote-scheme"),
-                Some(t("server-remote-scheme-hint")),
-                scheme_control,
-            ));
-        }
         if enabled {
             let addresses = if status.candidate_urls.is_empty() {
                 div().text_color(theme.muted_foreground).child(t("server-remote-no-address")).into_any_element()
@@ -940,6 +926,7 @@ mod switch_tests {
     use super::{AppView, SavedService};
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
     use kith_client::SessionSummary;
     use kith_protocol::ids::SessionId;
@@ -958,6 +945,52 @@ mod switch_tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[gpui::test]
+    fn remote_protocol_precedes_switches_and_selects_scheme(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use crate::settings_config::SettingsTab;
+        use kith_protocol::remote::{RemoteAccessStatus, RemoteScheme};
+
+        cx.update(gpui_kit::init);
+        let (tx, mut commands) = unbounded();
+        let (_updates, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.local_remote = Some(RemoteAccessStatus {
+                    enabled: false,
+                    restore_on_start: false,
+                    scheme: RemoteScheme::Https,
+                    tls_available: false,
+                    port: 0,
+                    loopback_url: String::new(),
+                    candidate_urls: Vec::new(),
+                    error: None,
+                });
+                view.open_settings_at(SettingsTab::Devices, None, window, cx);
+            });
+            while commands.try_recv().is_ok() {}
+            window.render_frame(cx);
+            assert!(
+                window.find("local-remote-scheme").bounds().top() < window.find("local-remote-enabled").bounds().top()
+            );
+            assert!(
+                window.find("local-remote-enabled").bounds().top() < window.find("local-remote-restore").bounds().top()
+            );
+            window.click("local-remote-scheme-1", cx);
+            assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(|command| {
+                matches!(command, UiCmd::UpdateRemote(request) if request.scheme == Some(RemoteScheme::Http))
+            }));
+        });
     }
 
     #[gpui::test]

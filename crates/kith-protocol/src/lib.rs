@@ -14,6 +14,7 @@ pub mod extensions;
 pub mod files;
 pub mod ids;
 pub mod locale;
+pub mod mcp;
 pub mod memory;
 pub mod message;
 pub mod model;

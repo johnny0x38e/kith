@@ -13,6 +13,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- The conversation permission mode control now has a hover tooltip.
+- Remote access settings show the connection protocol before the entrance switches.
+- The About page labels the daemon connection status without repeating its value.
+- Settings use switches for boolean values, segmented controls for two choices, and menus for larger sets of choices; theme colors and app icons retain their visual pickers.
+- In light mode, the current device avatar uses the conversation background color.
+- Tavily and model provider API key settings show a status dot beside the label.
+- Manage global and project MCP servers in Settings, including editing individual configurations and enabling or disabling servers. The form provides examples and field hints; MCP servers appear under MCP servers rather than in the plug-in list. MCP and plug-in cards show enabled and total counts.
 - The project Skills tab now counts enabled skills.
 - Fix the global skill switch and global `kith skill` commands returning 404.
 - Global and project skills in Settings are collapsed by default; expand a skill to read its description.
@@ -27,6 +34,13 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 对话输入框的权限模式控件新增悬停提示。
+- 远程访问设置将连接协议放在远程入口开关之前。
+- 「关于」页面的服务连接状态不再重复显示标题和值。
+- 设置中的布尔值使用开关，两个选项使用分段切换，更多选项使用下拉菜单；主题配色和应用图标保留可视化选择。
+- 浅色模式下，左下角设备头像的背景色与对话区域一致。
+- Tavily 和模型服务商的 API key 设置在标题旁显示配置状态圆点。
+- 设置中可以管理全局和项目 MCP 服务器，按服务编辑配置并开启或关闭；表单提供输入示例和字段提示，MCP 服务器不再重复显示在插件列表中。MCP 和插件卡片显示已启用数与总数。
 - 项目 Skills 标签的数字改为已启用技能数。
 - 修复全局技能开关和 `kith skill` 全局开关命令返回 404 的问题。
 - 设置中的全局和项目技能默认折叠，展开后可查看技能介绍。

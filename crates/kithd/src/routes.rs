@@ -44,11 +44,17 @@ pub struct AppState {
     pub(crate) login: crate::oauth::LoginSlot,
     pub sessions: SessionManager,
     pub remote: std::sync::Arc<std::sync::OnceLock<crate::listen::RemoteAccess>>,
+    mcp_write: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
     pub fn new(sessions: SessionManager) -> Self {
-        Self { sessions, login: Default::default(), remote: std::sync::Arc::new(std::sync::OnceLock::new()) }
+        Self {
+            sessions,
+            login: Default::default(),
+            remote: std::sync::Arc::new(std::sync::OnceLock::new()),
+            mcp_write: Default::default(),
+        }
     }
 }
 
@@ -421,6 +427,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/plugins/{id}/global", put(set_plugin_global))
         .route("/v1/projects/{pid}/plugins/{id}", put(set_project_plugin))
         .route("/v1/skills", get(list_skills).put(set_global_skill))
+        .route("/v1/mcp", get(get_global_mcp).put(put_global_mcp))
+        .route("/v1/projects/{pid}/mcp", get(get_project_mcp).put(put_project_mcp))
         .route("/v1/projects/{pid}/skills", get(list_project_skills).put(set_project_skill))
         .route("/v1/plugins/{id}/enable", post(enable_plugin))
         .route("/v1/plugins/{id}/disable", post(disable_plugin))
@@ -1269,6 +1277,72 @@ async fn project_or_404(state: &AppState, id: ProjectId) -> Result<Project, ApiE
         .call(move |s| kith_store::project_repo::ProjectRepository::new(&s.conn).get(&id))
         .await?
         .ok_or_else(|| ApiError::NotFound("project not found".into()))
+}
+
+async fn mcp_document(
+    state: &AppState,
+    project: Option<&Project>,
+) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    let root = match project {
+        Some(project) => PathBuf::from(&project.root_path),
+        None => state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?,
+    };
+    let document = crate::plugins::mcp_config::load_document(&root, project.map(|p| &p.id))?;
+    Ok(Json(kith_protocol::mcp::McpDocument { document }))
+}
+
+async fn save_mcp_document(
+    state: &AppState,
+    project: Option<&Project>,
+    request: kith_protocol::mcp::SaveMcpDocument,
+) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    let _guard = state.mcp_write.lock().await;
+    let root = match project {
+        Some(project) => PathBuf::from(&project.root_path),
+        None => state.sessions.home().ok_or_else(|| ApiError::BadRequest("MCP home is unavailable".into()))?,
+    };
+    let id = project.map(|p| &p.id);
+    if crate::plugins::mcp_config::load_document(&root, id)? != request.previous {
+        return Err(ApiError::Session(SessionError::Store(StoreError::Conflict(
+            "MCP configuration changed; reload before saving".into(),
+        ))));
+    }
+    crate::plugins::mcp_config::save_document(&root, id, &request.document)?;
+    if let Some(project) = project {
+        state.sessions.plugins().discover_project(&project.id, &root).await;
+    } else {
+        state.sessions.plugins().refresh_from_dir().await;
+        state.sessions.plugins().sync_registry().await;
+    }
+    Ok(Json(kith_protocol::mcp::McpDocument { document: request.document }))
+}
+
+async fn get_global_mcp(State(state): State<AppState>) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    mcp_document(&state, None).await
+}
+
+async fn put_global_mcp(
+    State(state): State<AppState>,
+    Json(req): Json<kith_protocol::mcp::SaveMcpDocument>,
+) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    save_mcp_document(&state, None, req).await
+}
+
+async fn get_project_mcp(
+    State(state): State<AppState>,
+    Path(pid): Path<String>,
+) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    let project = project_or_404(&state, ProjectId::new(pid)).await?;
+    mcp_document(&state, Some(&project)).await
+}
+
+async fn put_project_mcp(
+    State(state): State<AppState>,
+    Path(pid): Path<String>,
+    Json(req): Json<kith_protocol::mcp::SaveMcpDocument>,
+) -> Result<Json<kith_protocol::mcp::McpDocument>, ApiError> {
+    let project = project_or_404(&state, ProjectId::new(pid)).await?;
+    save_mcp_document(&state, Some(&project), req).await
 }
 
 fn reject_builtin_toggle(id: &PluginId) -> Result<(), ApiError> {

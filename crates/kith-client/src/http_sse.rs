@@ -929,6 +929,34 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn mcp_document(
+        &self,
+        project: Option<&ProjectId>,
+    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
+        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+        let response = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(response).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn save_mcp_document(
+        &self,
+        project: Option<&ProjectId>,
+        request: &kith_protocol::mcp::SaveMcpDocument,
+    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
+        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+        let response = self
+            .with_auth(self.client.put(self.url(&path)))
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(response).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn set_skill_global(
         &self,
         name: &str,

@@ -1,3 +1,4 @@
+pub(super) mod mcp;
 mod rules;
 
 use super::app::AppView;
@@ -34,6 +35,7 @@ pub(super) enum ProjectDetailTab {
     Memory,
     Plugins,
     Skills,
+    Mcp,
 }
 
 pub(super) struct SettingsPage {
@@ -46,6 +48,7 @@ pub(super) struct SettingsPage {
     pub(super) project_id: Option<kith_protocol::ids::ProjectId>,
     pub(super) project_tab: ProjectDetailTab,
     expanded_skills: HashSet<String>,
+    pub(super) mcp: mcp::McpState,
     pub(super) models: super::model_settings::ModelSettingsState,
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
@@ -66,6 +69,14 @@ fn scope_key(scope: RuleScope) -> &'static str {
         RuleScope::Project => "settings-rule-scope-project",
         RuleScope::Session => "settings-rule-scope-session",
     }
+}
+
+fn is_visible_plugin(plugin: &kith_client::PluginSummary) -> bool {
+    plugin.id != kith_protocol::plugins::MEMORY && !matches!(plugin.runtime.as_str(), "mcp_stdio" | "mcp_http")
+}
+
+fn web_search_key_placeholder(settings: &kith_protocol::config::WebSearchSettings) -> SharedString {
+    if settings.key_from_env || settings.has_stored_key { t("settings-web-search-keep-key") } else { "tvly-…".into() }
 }
 
 pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::SharedString {
@@ -149,7 +160,14 @@ impl AppView {
                 }
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
             }
-            SettingsTab::Plugins => self.refresh_plugins(),
+            SettingsTab::Plugins => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: None });
+            }
+            SettingsTab::Mcp => {
+                page.mcp.reset(None);
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshPlugins { project: None });
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project: None });
+            }
             SettingsTab::Skills => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: None });
             }
@@ -175,7 +193,8 @@ impl AppView {
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let device_label = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-device-label-placeholder")));
-        let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("tvly-…"));
+        let search_placeholder = web_search_key_placeholder(&self.web_search);
+        let search_api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(search_placeholder));
         let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("settings-archive-search")));
         let initial_domains = self.config.web_fetch.allowed_domains.join("\n");
         let web_fetch_domains = cx.new(|cx| {
@@ -195,6 +214,7 @@ impl AppView {
             project_id: None,
             project_tab: ProjectDetailTab::General,
             expanded_skills: HashSet::new(),
+            mcp: mcp::McpState::new(window, cx),
             models,
             device_label,
             device_result: None,
@@ -220,7 +240,11 @@ impl AppView {
         let key = page.search_api_key.read(cx).value().trim().to_owned();
         if key.is_empty() {
             if let Some(page) = &mut self.settings {
-                page.search_status = Some((t("settings-api-key-enter").to_string(), true));
+                page.search_status = if self.web_search.key_from_env || self.web_search.has_stored_key {
+                    None
+                } else {
+                    Some((t("settings-api-key-enter").to_string(), true))
+                };
             }
             cx.notify();
             return;
@@ -232,6 +256,13 @@ impl AppView {
             page.search_status = Some((t("settings-link-closed").to_string(), true));
         }
         cx.notify();
+    }
+
+    pub(super) fn refresh_web_search_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = web_search_key_placeholder(&self.web_search);
+        if let Some(page) = &self.settings {
+            page.search_api_key.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+        }
     }
 
     fn clear_web_search_key(&mut self, cx: &mut Context<Self>) {
@@ -595,7 +626,7 @@ impl AppView {
             SettingsTab::Archive => self.archive_cards(page, theme, kit, cx),
             SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
             SettingsTab::Tools => self.tools_cards(page, theme, kit, cx),
-            SettingsTab::Mcp => self.mcp_cards(theme, kit),
+            SettingsTab::Mcp => self.mcp_cards(None, theme, kit, cx),
             SettingsTab::Skills => self.global_skills_cards(theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
@@ -785,7 +816,16 @@ impl AppView {
             theme,
             t("settings-language"),
             None,
-            settings_segmented_control("setting-language", kit, languages),
+            settings_choice_button(
+                "setting-language",
+                match saved_locale.as_deref() {
+                    Some("en") => "English".into(),
+                    Some("zh-CN") => "简体中文".into(),
+                    _ => t("settings-language-system"),
+                },
+                languages,
+                kit,
+            ),
         )];
         #[cfg(feature = "gpui")]
         let general_rows = {
@@ -825,7 +865,16 @@ impl AppView {
                         theme,
                         t("settings-busy-mode"),
                         Some(t("settings-busy-mode-hint")),
-                        settings_segmented_control("setting-busy-mode", kit, modes),
+                        settings_choice_button(
+                            "setting-busy-mode",
+                            t(match self.config.busy_mode {
+                                BusyMode::Steer => "queue-steer",
+                                BusyMode::FollowUp => "queue-follow",
+                                BusyMode::SendNow => "queue-now",
+                            }),
+                            modes,
+                            kit,
+                        ),
                     ),
                 ],
             ),
@@ -908,7 +957,16 @@ impl AppView {
                         theme,
                         t("settings-color"),
                         None,
-                        settings_segmented_control("setting-color", kit, colors),
+                        settings_choice_button(
+                            "setting-color",
+                            t(match color {
+                                kith_protocol::config::ColorMode::System => "settings-color-system",
+                                kith_protocol::config::ColorMode::Light => "settings-color-light",
+                                kith_protocol::config::ColorMode::Dark => "settings-color-dark",
+                            }),
+                            colors,
+                            kit,
+                        ),
                     ),
                     settings_row(theme, t("settings-accent-color"), None, self.accent_picker(theme, cx)),
                     settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
@@ -1017,7 +1075,16 @@ impl AppView {
                         theme,
                         t("settings-diff-changes"),
                         None,
-                        settings_segmented_control("setting-diff-changes", kit, diff_styles),
+                        settings_choice_button(
+                            "setting-diff-changes",
+                            t(match display.diff_changes {
+                                DiffChangeStyle::Both => "settings-diff-both",
+                                DiffChangeStyle::Color => "settings-diff-color",
+                                DiffChangeStyle::Signs => "settings-diff-signs",
+                            }),
+                            diff_styles,
+                            kit,
+                        ),
                     ),
                 ],
             ),
@@ -1338,20 +1405,11 @@ impl AppView {
                 ),
                 settings_detail_row(
                     theme,
-                    t("settings-about-connected"),
+                    t("settings-about-connection-status"),
                     Some(connection.into()),
                     div().into_any_element(),
                 ),
             ],
-        )]
-    }
-
-    fn mcp_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
-        vec![settings_card(
-            theme,
-            kit,
-            t("settings-tab-mcp"),
-            vec![settings_empty_row(theme, t("settings-mcp-placeholder"))],
         )]
     }
 
@@ -1390,15 +1448,12 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let search_status = if self.web_search.key_from_env {
-            Some(t("settings-web-search-status-env"))
-        } else if self.web_search.has_stored_key {
-            Some(t("settings-web-search-status-stored"))
-        } else {
-            None
-        };
-        let search_hint = (!self.web_search.key_from_env && !self.web_search.has_stored_key)
-            .then_some(t("settings-web-search-status-unset"));
+        let configured = self.web_search.key_from_env || self.web_search.has_stored_key;
+        let label = h_flex()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .child(t("settings-web-search-key"))
+            .child(settings_status_dot("web-search-key-status", configured, kit));
         let mut search_controls = h_flex()
             .gap(px(tokens::SPACE_1))
             .items_center()
@@ -1417,11 +1472,7 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.clear_web_search_key(cx))),
             );
         }
-        let mut search_rows = vec![if let Some(status) = search_status {
-            settings_detail_row(theme, t("settings-web-search-key"), Some(status), search_controls.into_any_element())
-        } else {
-            settings_row(theme, t("settings-web-search-key"), search_hint, search_controls.into_any_element())
-        }];
+        let mut search_rows = vec![settings_row(theme, label, None, search_controls.into_any_element())];
         if let Some((message, is_error)) = &page.search_status {
             search_rows.push(
                 div()
@@ -1520,10 +1571,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        let mut total = 0;
+        let mut enabled = 0;
         for (index, plugin) in self.plugins.iter().enumerate() {
-            if plugin.id == kith_protocol::plugins::MEMORY {
+            if !is_visible_plugin(plugin) || (project.is_none() && plugin.project_only) {
                 continue;
             }
+            total += 1;
+            enabled += usize::from(plugin.effective.unwrap_or(false));
             let mut control = h_flex().gap(px(tokens::SPACE_2)).items_center();
             if !plugin.toggleable {
                 control = control
@@ -1594,7 +1649,13 @@ impl AppView {
         if rows.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-plugins-empty")));
         }
-        vec![settings_card(theme, kit, t("settings-plugins"), rows)]
+        vec![settings_card_with_header(
+            theme,
+            kit,
+            t("settings-plugins"),
+            settings_count_header("settings-plugins-count", "settings-plugins-count", kit, enabled, total),
+            rows,
+        )]
     }
 
     fn archive_cards(
@@ -1925,8 +1986,15 @@ impl AppView {
     ) -> Vec<AnyElement> {
         let project_id = project.id.clone();
         let memory_count = self.listed_memories.len();
-        let plugin_count = self.plugins.iter().filter(|plugin| plugin.id != kith_protocol::plugins::MEMORY).count();
+        let plugin_count = self.plugins.iter().filter(|plugin| is_visible_plugin(plugin)).count();
         let skill_count = self.skills.iter().filter(|skill| skill.effective).count();
+        let mcp_count = self
+            .plugins
+            .iter()
+            .filter(|plugin| {
+                matches!(plugin.runtime.as_str(), "mcp_stdio" | "mcp_http") && plugin.effective == Some(true)
+            })
+            .count();
 
         let tab_label = |label: SharedString, count: usize| -> SharedString {
             if count > 0 { format!("{label} · {count}").into() } else { label }
@@ -1936,6 +2004,7 @@ impl AppView {
             (ProjectDetailTab::Memory, tab_label(t("settings-tab-memory"), memory_count)),
             (ProjectDetailTab::Plugins, tab_label(t("settings-plugins"), plugin_count)),
             (ProjectDetailTab::Skills, tab_label(t("settings-skills"), skill_count)),
+            (ProjectDetailTab::Mcp, tab_label(t("settings-tab-mcp"), mcp_count)),
         ];
         let mut tab_strip = segment_bar(kit);
         for (tab, label) in detail_tabs {
@@ -1943,10 +2012,16 @@ impl AppView {
             tab_strip = tab_strip.child(segment_button(("project-tab", tab as usize), label, selected, kit).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if let Some(page) = &mut this.settings {
-                        if page.project_tab != tab {
+                        let changed = page.project_tab != tab;
+                        if changed {
                             page.expanded_skills.clear();
                         }
                         page.project_tab = tab;
+                        if changed && tab == ProjectDetailTab::Mcp {
+                            let project = page.project_id.clone();
+                            page.mcp.reset(project.clone());
+                            let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshMcp { project });
+                        }
                     }
                     cx.notify();
                 }),
@@ -2091,6 +2166,9 @@ impl AppView {
             }
             ProjectDetailTab::Skills => {
                 cards.push(self.skill_card(project_id.clone(), theme, kit, cx));
+            }
+            ProjectDetailTab::Mcp => {
+                cards.extend(self.mcp_cards(Some(project_id), theme, kit, cx));
             }
         }
         cards
@@ -2370,17 +2448,24 @@ pub(super) fn settings_card(theme: &Theme, kit: &KithTokens, title: SharedString
 
 /// Card header action with the enabled / total skill counts; hidden while the list is empty.
 fn skills_count_header(kit: &KithTokens, skills: &[kith_client::SkillToggleState]) -> Option<AnyElement> {
-    if skills.is_empty() {
+    let enabled = skills.iter().filter(|skill| skill.effective).count();
+    settings_count_header("settings-skills-count", "settings-skills-count", kit, enabled, skills.len())
+}
+
+fn settings_count_header(
+    id: &'static str,
+    key: &'static str,
+    kit: &KithTokens,
+    enabled: usize,
+    total: usize,
+) -> Option<AnyElement> {
+    if total == 0 {
         return None;
     }
-    let enabled = skills.iter().filter(|skill| skill.effective).count();
-    let count = t_args(
-        "settings-skills-count",
-        &[("enabled", (enabled as i64).into()), ("total", (skills.len() as i64).into())],
-    );
+    let count = t_args(key, &[("enabled", (enabled as i64).into()), ("total", (total as i64).into())]);
     Some(
         div()
-            .id("settings-skills-count")
+            .id(id)
             .aria_label(count.clone())
             .test_support()
             .text_caption()
@@ -2481,6 +2566,20 @@ pub(super) fn settings_hint(hint: impl Into<SharedString>, theme: &Theme) -> imp
         .aria_label(t("settings-hint"))
         .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
         .tooltip(move |window, cx| super::tooltip::caption_tooltip(hint.clone(), window, cx))
+}
+
+pub(super) fn settings_status_dot(id: impl Into<ElementId>, configured: bool, kit: &KithTokens) -> AnyElement {
+    let status = t(if configured { "settings-status-configured" } else { "settings-provider-no-key" });
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(status.clone())
+        .flex_none()
+        .size(px(tokens::SIDEBAR_STATUS_DOT))
+        .rounded_full()
+        .bg(if configured { kit.status_healthy } else { kit.status_unknown })
+        .tooltip(move |window, cx| super::tooltip::caption_tooltip(status.clone(), window, cx))
+        .into_any_element()
 }
 
 fn settings_row_content(
@@ -2629,6 +2728,33 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px};
 
+    #[test]
+    fn plugin_list_excludes_mcp_servers_and_builtin_memory() {
+        let mut plugin = kith_client::PluginSummary {
+            id: "example".into(),
+            name: "Example".into(),
+            version: "1".into(),
+            runtime: "process".into(),
+            state: "installed".into(),
+            description: String::new(),
+            tools: Vec::new(),
+            error: None,
+            toggleable: true,
+            project_only: false,
+            global: None,
+            project: None,
+            effective: Some(false),
+        };
+        assert!(super::is_visible_plugin(&plugin));
+        plugin.runtime = "mcp_stdio".into();
+        assert!(!super::is_visible_plugin(&plugin));
+        plugin.runtime = "mcp_http".into();
+        assert!(!super::is_visible_plugin(&plugin));
+        plugin.runtime = "builtin".into();
+        plugin.id = kith_protocol::plugins::MEMORY.into();
+        assert!(!super::is_visible_plugin(&plugin));
+    }
+
     #[gpui::test]
     fn device_copy_uses_only_the_new_token_and_disappears_on_revocation(cx: &mut TestAppContext) {
         use crate::live::UiUpdate;
@@ -2695,10 +2821,14 @@ mod tests {
             app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Appearance, None, window, cx));
             window.render_frame(cx);
             let dark = ThemeMode::from(window.appearance()).is_dark();
-            window.click(if dark { "setting-color-1" } else { "setting-color-2" }, cx);
+            window.click("setting-color", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(if dark { 1usize } else { 2usize }, cx);
             window.render_frame(cx);
             assert_ne!(Theme::global(cx).is_dark(), dark);
-            window.click("setting-color-0", cx);
+            window.click("setting-color", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(0usize, cx);
             window.render_frame(cx);
             assert_eq!(Theme::global(cx).is_dark(), dark);
             assert_eq!(app.read(cx).ui_prefs.color_mode, ColorMode::System);
@@ -3130,7 +3260,9 @@ mod tests {
             window.render_frame(cx);
 
             assert!(window.try_find("save-web-search-key").is_some());
+            assert_eq!(window.find("web-search-key-status").label(), Some(crate::i18n::t("settings-provider-no-key").as_ref()));
             assert!(window.try_find("clear-web-search-key").is_none());
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().search_api_key.read(cx).presentation().placeholder().as_ref(), "tvly-…");
             assert!(window.try_find("setting-web-fetch-allowlist").is_some());
             assert!(window.try_find("save-web-fetch-domains").is_none());
 
@@ -3164,7 +3296,12 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("clear-web-search-key").is_some());
+            assert_eq!(window.find("web-search-key-status").label(), Some(crate::i18n::t("settings-status-configured").as_ref()));
             assert!(app.read(cx).settings.as_ref().unwrap().search_api_key.read(cx).value().is_empty());
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().search_api_key.read(cx).presentation().placeholder().as_ref(),
+                crate::i18n::t("settings-web-search-keep-key").as_ref());
+            window.click("save-web-search-key", cx);
+            assert!(!std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| matches!(cmd, UiCmd::SaveWebSearch(_))));
 
             window.click("clear-web-search-key", cx);
             window.render_frame(cx);

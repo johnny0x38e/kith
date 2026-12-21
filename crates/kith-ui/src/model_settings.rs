@@ -6,7 +6,7 @@ use super::provider_icon::provider_icon;
 use super::settings::{
     action_button, choice, dropdown_trigger, provider_name, segment_bar, segment_button, settings_card,
     settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_row,
-    settings_switch,
+    settings_status_dot, settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -129,7 +129,15 @@ impl ModelSettingsState {
         self.edit_kind = option.kind.clone();
         self.edit_require_key = option.require_api_key;
         self.openai_auth = if option.plan_account.is_some() { OpenAiAuthTab::Plan } else { OpenAiAuthTab::ApiKey };
-        self.api_key.update(cx, |s, cx| s.set_value("", window, cx));
+        let placeholder = if option.has_stored_key || option.key_from_env {
+            t("settings-web-search-keep-key")
+        } else {
+            t("settings-api-key-enter")
+        };
+        self.api_key.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder(placeholder, window, cx);
+        });
         self.edit_base_url.update(cx, |s, cx| s.set_value(option.base_url.clone(), window, cx));
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         self.new_model_id.update(cx, |s, cx| s.set_value("", window, cx));
@@ -897,41 +905,14 @@ impl AppView {
                         .mask_toggle()
                         .w(px(tokens::SETTINGS_CONTROL_WIDTH))
                         .into_any_element();
-                    if option.has_stored_key && option.key_from_env {
-                        rows.push(settings_detail_row(
-                            theme,
-                            t("settings-api-key"),
-                            Some(t_args("settings-provider-key-both", &[("env", option.api_key_env.as_str().into())])),
-                            key_input,
-                        ));
-                    } else if option.has_stored_key {
-                        rows.push(settings_detail_row(
-                            theme,
-                            t("settings-api-key"),
-                            Some(t("settings-api-key-placeholder")),
-                            key_input,
-                        ));
-                    } else if option.key_from_env {
-                        rows.push(settings_detail_row(
-                            theme,
-                            t("settings-api-key"),
-                            Some(t_args(
-                                "settings-provider-status-env",
-                                &[("env", option.api_key_env.as_str().into())],
-                            )),
-                            key_input,
-                        ));
-                    } else {
-                        rows.push(settings_row(
-                            theme,
-                            t("settings-api-key"),
-                            Some(t_args(
-                                "settings-provider-key-env-hint",
-                                &[("env", option.api_key_env.as_str().into())],
-                            )),
-                            key_input,
-                        ));
-                    }
+                    let label = h_flex().items_center().gap(px(tokens::SPACE_2)).child(t("settings-api-key")).child(
+                        settings_status_dot(
+                            "provider-api-key-status",
+                            option.has_stored_key || option.key_from_env,
+                            kit,
+                        ),
+                    );
+                    rows.push(settings_row(theme, label, None, key_input));
                 }
 
                 let mut left_actions = h_flex().gap(px(tokens::SPACE_2)).items_center();
@@ -1592,16 +1573,13 @@ impl AppView {
         // 2. Reasoning configuration: read-only when detected, customizable only when unknown.
         let reasoning_unknown = matches!(detected.reasoning, Capability::Unknown);
         let reasoning_control: AnyElement = if reasoning_unknown {
-            action_button(Button::new("editor-reasoning-custom"))
-                .ghost()
-                .h(px(tokens::SETTINGS_CHOICE_HEIGHT))
-                .px(px(tokens::SETTINGS_CHOICE_PADDING))
-                .bg(kit.layer_02)
-                .toggled(editor.custom_reasoning)
-                .label(t("model-reasoning-custom"))
-                .on_click(cx.listener(|this, _, _, cx| {
+            h_flex()
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-reasoning-custom")))
+                .child(settings_switch("editor-reasoning-custom", editor.custom_reasoning, cx, |this, value, _, cx| {
                     if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
-                        ed.custom_reasoning = !ed.custom_reasoning;
+                        ed.custom_reasoning = value;
                     }
                     cx.notify();
                 }))
@@ -1686,11 +1664,17 @@ impl AppView {
                         .child(
                             div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-default")),
                         )
-                        .child(settings_choice_button("editor-effort-default", default_label, default_choices, kit)),
+                        .child(if default_choices.len() == 2 {
+                            super::settings::settings_segmented_control("editor-effort-default", kit, default_choices)
+                        } else if default_choices.len() == 1 {
+                            readonly_cap_value(default_label.to_string(), theme)
+                        } else {
+                            settings_choice_button("editor-effort-default", default_label, default_choices, kit)
+                        }),
                 );
         }
 
-        // 3. Other capabilities: read-only when detected, Supported/Unsupported choices only when unknown.
+        // 3. Detected capabilities are read-only; unknown capabilities can be overridden or left unknown.
         let make_flag_control = |id: &'static str,
                                  current: Option<bool>,
                                  detected_cap: &Capability<bool>,
@@ -1700,18 +1684,18 @@ impl AppView {
             if !matches!(detected_cap, Capability::Unknown) {
                 return readonly_cap_value(describe_detected_flag(detected_cap), theme);
             }
-            let choices = [true, false]
+            let choices = [None, Some(true), Some(false)]
                 .into_iter()
                 .map(|supported| {
                     choice(
-                        flag_choice_label(Some(supported)),
-                        current == Some(supported),
+                        flag_choice_label(supported),
+                        current == supported,
                         cx.listener(move |this, _, _, cx| {
                             if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
                                 match field {
-                                    0 => ed.tools = Some(supported),
-                                    1 => ed.images = Some(supported),
-                                    _ => ed.fast = Some(supported),
+                                    0 => ed.tools = supported,
+                                    1 => ed.images = supported,
+                                    _ => ed.fast = supported,
                                 }
                             }
                             cx.notify();

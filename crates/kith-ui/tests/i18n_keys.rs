@@ -317,6 +317,9 @@ fn scan_finds_literal_and_helper_keys() {
     ] {
         assert!(found.contains(key), "scanner missed {key}");
     }
+    for id in ["composer-tray-tab-messages", "composer-tray-tab-todos", "composer-tray-tab-tasks"] {
+        assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
+    }
     assert!(found.len() > 50, "scanner found only {} keys", found.len());
 }
 

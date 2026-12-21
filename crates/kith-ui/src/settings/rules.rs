@@ -211,7 +211,11 @@ impl AppView {
                 theme,
                 t("settings-rule-effect"),
                 None,
-                segmented_control("rule-effect", kit, effects, editor.saving),
+                if editor.saving {
+                    dropdown_trigger("rule-effect", t(effect_key(editor.effect)), kit).disabled(true).into_any_element()
+                } else {
+                    settings_choice_button("rule-effect", t(effect_key(editor.effect)), effects, kit)
+                },
             ))
             .child(rows)
             .child(

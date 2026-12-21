@@ -71,6 +71,13 @@ pub(super) enum UiCmd {
     RefreshSkills {
         project: Option<kith_protocol::ids::ProjectId>,
     },
+    RefreshMcp {
+        project: Option<ProjectId>,
+    },
+    SaveMcp {
+        project: Option<ProjectId>,
+        request: kith_protocol::mcp::SaveMcpDocument,
+    },
     SetSkillGlobal {
         name: String,
         enabled: Option<bool>,
@@ -211,6 +218,10 @@ pub(super) enum UiUpdate {
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
     Skills(Vec<kith_client::SkillToggleState>),
+    McpDocument {
+        project: Option<ProjectId>,
+        result: Result<String, String>,
+    },
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
@@ -522,6 +533,29 @@ async fn apply_cmd(
                 Ok(list) => out.send(UiUpdate::Skills(list)),
                 Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshMcp { project } => {
+            let result = client
+                .mcp_document(project.as_ref())
+                .await
+                .map(|value| value.document)
+                .map_err(|err| super::i18n::localize_client_error(&err));
+            out.send(UiUpdate::McpDocument { project, result });
+            CmdEffect::Stay
+        }
+        UiCmd::SaveMcp { project, request } => {
+            let result = client
+                .save_mcp_document(project.as_ref(), &request)
+                .await
+                .map(|value| value.document)
+                .map_err(|err| super::i18n::localize_client_error(&err));
+            if result.is_ok()
+                && let Ok(list) = client.list_plugins_for(project.as_ref()).await
+            {
+                out.send(UiUpdate::Plugins(list));
+            }
+            out.send(UiUpdate::McpDocument { project, result });
             CmdEffect::Stay
         }
         UiCmd::SetSkillGlobal { name, enabled } => {

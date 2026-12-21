@@ -104,11 +104,44 @@ pub(super) fn home(plugins: &Path) -> Option<&Path> {
     plugins.parent().filter(|_| plugins.ends_with("plugins"))
 }
 
+fn config_path(root: &Path, project: Option<&ProjectId>) -> PathBuf {
+    if project.is_some() { root.join(".kith/mcp.json") } else { root.join("mcp.json") }
+}
+
+/// Read and validate the configuration before exposing it to an editor.
+pub fn load_document(root: &Path, project: Option<&ProjectId>) -> Result<String, PluginError> {
+    let path = config_path(root, project);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("{\n  \"mcpServers\": {}\n}\n".into()),
+        Err(e) => return Err(PluginError::Manifest(format!("cannot read {}: {e}", path.display()))),
+    };
+    parse(&bytes, project)?;
+    String::from_utf8(bytes).map_err(|_| PluginError::Manifest("mcp.json must be UTF-8".into()))
+}
+
+/// Validate a replacement before atomically writing it to the selected configuration file.
+pub fn save_document(root: &Path, project: Option<&ProjectId>, document: &str) -> Result<(), PluginError> {
+    use std::io::Write as _;
+
+    parse(document.as_bytes(), project)?;
+    let path = config_path(root, project);
+    let parent = path.parent().ok_or_else(|| PluginError::Manifest("invalid MCP configuration path".into()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| PluginError::Manifest(format!("cannot create MCP configuration directory: {e}")))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| PluginError::Manifest(format!("cannot create MCP configuration file: {e}")))?;
+    temp.write_all(document.as_bytes())
+        .map_err(|e| PluginError::Manifest(format!("cannot write MCP configuration: {e}")))?;
+    temp.persist(&path).map_err(|e| PluginError::Manifest(format!("cannot save MCP configuration: {}", e.error)))?;
+    Ok(())
+}
+
 pub(super) fn read(
     root: &Path,
     project: Option<&ProjectId>,
 ) -> Result<BTreeMap<PluginId, PluginManifest>, PluginError> {
-    let path = if project.is_some() { root.join(".kith/mcp.json") } else { root.join("mcp.json") };
+    let path = config_path(root, project);
     match std::fs::read(&path) {
         Ok(bytes) => parse(&bytes, project),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -196,6 +229,26 @@ impl PluginManagerInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_validates_and_saves_global_and_project_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = ProjectId::new("example-project");
+        let global = r#"{"mcpServers":{"local":{"command":"server","env":{"TOKEN":"secret"}}}}"#;
+        let local = r#"{"mcpServers":{"remote":{"type":"sse","url":"https://example.org/sse"}}}"#;
+
+        assert!(load_document(temp.path(), None).unwrap().contains("mcpServers"));
+        save_document(temp.path(), None, global).unwrap();
+        save_document(temp.path(), Some(&project), local).unwrap();
+        assert_eq!(load_document(temp.path(), None).unwrap(), global);
+        assert_eq!(load_document(temp.path(), Some(&project)).unwrap(), local);
+        assert!(save_document(temp.path(), None, r#"{"mcpServers":{"bad":{"command":"","url":"x"}}}"#).is_err());
+        assert_eq!(load_document(temp.path(), None).unwrap(), global);
+        assert!(
+            save_document(temp.path(), None, r#"{"mcpServers":{"x":{"command":"a"},"x":{"command":"b"}}}"#).is_err()
+        );
+        assert_eq!(load_document(temp.path(), None).unwrap(), global);
+    }
 
     #[tokio::test]
     async fn refresh_replaces_only_changed_servers_and_preserves_valid_config_on_parse_error() {

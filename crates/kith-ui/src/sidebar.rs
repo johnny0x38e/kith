@@ -339,7 +339,13 @@ impl AppView {
                 .justify_start()
                 .px(px(tokens::SPACE_1))
                 .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
-                .child(service_card("server-footer-card", &current_row, cx.theme(), cx.theme().sidebar))
+                .child(service_card(
+                    "server-footer-card",
+                    &current_row,
+                    cx.theme(),
+                    cx.theme().sidebar,
+                    if cx.theme().is_dark() { cx.theme().kit().layer_01 } else { cx.theme().background },
+                ))
                 .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, &menu_rows, current_id.as_deref()))
                 .into_any_element()
         };
@@ -1359,7 +1365,13 @@ fn service_endpoint_url(endpoint: &str) -> String {
 }
 
 #[cfg(feature = "gpui")]
-fn service_card(id: impl Into<ElementId>, row: &ServiceMenuRow, theme: &Theme, border: Hsla) -> impl IntoElement {
+fn service_card(
+    id: impl Into<ElementId>,
+    row: &ServiceMenuRow,
+    theme: &Theme,
+    border: Hsla,
+    avatar_background: Hsla,
+) -> impl IntoElement {
     let kit = theme.kit();
     let connecting = row.link == t("link-connecting").as_ref();
     let failed = link_failed(&row.link);
@@ -1411,7 +1423,7 @@ fn service_card(id: impl Into<ElementId>, row: &ServiceMenuRow, theme: &Theme, b
                 .flex_none()
                 .size(px(tokens::SIDEBAR_SERVICE_AVATAR))
                 .rounded_full()
-                .bg(kit.layer_01)
+                .bg(avatar_background)
                 .border_1()
                 .border_color(kit.border_muted)
                 .flex()
@@ -1618,10 +1630,17 @@ fn server_menu(
             PopupMenuItem::element(move |_, cx| {
                 let theme = cx.theme().clone();
                 let card = match card_id.clone() {
-                    Some(id) => service_card(id, &row_for_card, &theme, theme.popover).into_any_element(),
-                    None => {
-                        service_card("server-menu-card-local", &row_for_card, &theme, theme.popover).into_any_element()
+                    Some(id) => {
+                        service_card(id, &row_for_card, &theme, theme.popover, theme.kit().layer_01).into_any_element()
                     }
+                    None => service_card(
+                        "server-menu-card-local",
+                        &row_for_card,
+                        &theme,
+                        theme.popover,
+                        theme.kit().layer_01,
+                    )
+                    .into_any_element(),
                 };
                 h_flex()
                     .w_full()

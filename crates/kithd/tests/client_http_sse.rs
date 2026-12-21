@@ -82,6 +82,74 @@ async fn http_client_global_skill_toggle_roundtrips() {
 }
 
 #[tokio::test]
+async fn http_client_manages_global_and_project_mcp_documents() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let store = open_and_reconcile_store(temp.path()).unwrap();
+    let token = load_or_create_token(temp.path()).unwrap();
+    let mut config = SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![])));
+    config.data_layout = Some(kith_store::layout::DataLayout::new(temp.path()));
+    config.plugin_config.watch_dir = false;
+    let app = api_router_with_auth(AppState::new(SessionManager::new(store, config)), AuthConfig::local(token.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = HttpSseTransport::new(Endpoint { base_url: format!("http://{addr}"), token: Some(token) });
+    let project = client.add_project(project_dir.to_str().unwrap()).await.unwrap();
+    let global = client.mcp_document(None).await.unwrap().document;
+    let document = r#"{"mcpServers":{"global":{"command":"server"}}}"#.to_owned();
+    client
+        .save_mcp_document(
+            None,
+            &kith_protocol::mcp::SaveMcpDocument { previous: global.clone(), document: document.clone() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.mcp_document(None).await.unwrap().document, document);
+    client.set_plugin_global("global", Some(true)).await.unwrap();
+    assert_eq!(
+        client.list_plugins_for(None).await.unwrap().iter().find(|p| p.id == "global").unwrap().effective,
+        Some(true)
+    );
+    assert!(
+        client
+            .save_mcp_document(
+                None,
+                &kith_protocol::mcp::SaveMcpDocument { previous: document.clone(), document: "{}".into() }
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(client.mcp_document(None).await.unwrap().document, document);
+    assert!(
+        client
+            .save_mcp_document(None, &kith_protocol::mcp::SaveMcpDocument { previous: global, document: "{}".into() })
+            .await
+            .is_err()
+    );
+    let initial = client.mcp_document(Some(&project.id)).await.unwrap().document;
+    let local = r#"{"mcpServers":{"local":{"url":"https://example.org/mcp"}}}"#.to_owned();
+    client
+        .save_mcp_document(
+            Some(&project.id),
+            &kith_protocol::mcp::SaveMcpDocument { previous: initial, document: local.clone() },
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.mcp_document(Some(&project.id)).await.unwrap().document, local);
+    let id = format!("project_mcp.{}.local", project.id);
+    let before = client.list_plugins_for(Some(&project.id)).await.unwrap();
+    assert_eq!(before.iter().find(|p| p.id == id).unwrap().effective, Some(false));
+    client.set_project_plugin(&project.id, &id, Some(true)).await.unwrap();
+    let after = client.list_plugins_for(Some(&project.id)).await.unwrap();
+    assert_eq!(after.iter().find(|p| p.id == id).unwrap().effective, Some(true));
+    server.abort();
+}
+
+#[tokio::test]
 async fn http_client_set_mode_updates_the_session_snapshot() {
     let daemon = LiveDaemon::start(vec![]).await;
     let client = daemon.client();

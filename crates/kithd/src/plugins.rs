@@ -5,7 +5,7 @@
 //! 2.0 over stdin/stdout (schema in [`kith_plugin_api::rpc`]).
 
 mod mcp_bridge;
-mod mcp_config;
+pub mod mcp_config;
 mod mcp_http;
 mod mcp_sse;
 mod prefs;

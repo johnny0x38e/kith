@@ -1316,6 +1316,7 @@ impl AppView {
                 | UiUpdate::Rules(_)
                 | UiUpdate::Devices(_)
                 | UiUpdate::WebSearchSettings(_)
+                | UiUpdate::McpDocument { .. }
                 | UiUpdate::Version(_)
                 | UiUpdate::CompactStarted(_)
                 | UiUpdate::CompactFinished { .. }
@@ -1454,6 +1455,13 @@ impl AppView {
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
             UiUpdate::Skills(skills) => self.skills = skills,
+            UiUpdate::McpDocument { project, result } => {
+                if let Some(page) = &mut self.settings
+                    && page.mcp.project == project
+                {
+                    page.mcp.apply(result);
+                }
+            }
             UiUpdate::Projects(projects) => {
                 self.projects = projects;
                 if let Some(selected) = self.draft_project.as_ref().map(|p| p.id.clone()) {
@@ -1701,10 +1709,12 @@ impl AppView {
             }
             UiUpdate::WebSearchSettings(settings) => {
                 self.web_search = settings;
+                self.refresh_web_search_placeholder(window, cx);
             }
             UiUpdate::WebSearchSaved { result, cleared } => match result {
                 Ok(settings) => {
                     self.web_search = settings;
+                    self.refresh_web_search_placeholder(window, cx);
                     if let Some(page) = &mut self.settings {
                         page.search_api_key.update(cx, |state, cx| state.set_value("", window, cx));
                         let key = if cleared { "settings-web-search-cleared" } else { "settings-web-search-saved" };

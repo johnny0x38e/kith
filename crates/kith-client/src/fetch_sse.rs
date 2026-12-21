@@ -424,6 +424,23 @@ impl FetchSse {
         self.json("GET", &path, None).await
     }
 
+    pub async fn mcp_document(
+        &self,
+        project: Option<&ProjectId>,
+    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
+        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+        self.json("GET", &path, None).await
+    }
+
+    pub async fn save_mcp_document(
+        &self,
+        project: Option<&ProjectId>,
+        request: &kith_protocol::mcp::SaveMcpDocument,
+    ) -> Result<kith_protocol::mcp::McpDocument, ClientError> {
+        let path = project.map_or_else(|| "/v1/mcp".to_owned(), |p| format!("/v1/projects/{p}/mcp"));
+        self.json("PUT", &path, Some(json!(request))).await
+    }
+
     pub async fn set_skill_global(
         &self,
         name: &str,

@@ -870,6 +870,7 @@ impl AppView {
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+                .tooltip(t("mode-permission-label"))
                 .child(
                     h_flex()
                         .items_center()
