@@ -18,7 +18,7 @@ gpui = [
     "dep:raw-window-handle", "dep:x11rb", "dep:resvg",
 ]
 web = [
-    "dep:gpui-kit", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
+    "dep:gpui-kit", "gpui-kit/syntect", "dep:futures", "dep:serde", "dep:base64", "dep:gloo-timers",
     "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys",
 ]
 

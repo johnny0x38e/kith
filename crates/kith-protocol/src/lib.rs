@@ -23,6 +23,7 @@ pub mod plugins;
 pub mod provider;
 pub mod reasoning;
 pub mod remote;
+pub mod services;
 pub mod usage;
 
 /// Version of the HTTP/SSE JSON protocol between kithd and clients. Returned by `GET /v1/version`.

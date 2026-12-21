@@ -306,10 +306,13 @@ impl AppView {
         let view = cx.entity().downgrade();
         let groups = self.sidebar_groups(&view, &theme, cx);
 
-        #[cfg(feature = "gpui")]
         let menu_rows = self.service_menu_rows();
         #[cfg(feature = "gpui")]
         let current_id = self.server.id.clone();
+        #[cfg(not(feature = "gpui"))]
+        let current_id = self.web_active_service.clone();
+        #[cfg(not(feature = "gpui"))]
+        let web_local_session = self.web_local_session;
         let current_row = self.current_service_row();
 
         let status_button = Button::new("server-status")
@@ -333,7 +336,9 @@ impl AppView {
             .into_any_element();
         #[cfg(not(feature = "gpui"))]
         let status = status_button
-            .dropdown_menu(move |menu, _, _| web_server_menu(menu, &menu_view, &current_row))
+            .dropdown_menu(move |menu, _, _| {
+                web_server_menu(menu, &menu_view, &menu_rows, current_id.as_deref(), web_local_session)
+            })
             .into_any_element();
 
         let new_session = h_flex()
@@ -857,7 +862,6 @@ impl AppView {
             })
             .detach();
         }
-
     }
 
     pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1133,27 +1137,120 @@ impl AppView {
     }
 
     #[cfg(not(feature = "gpui"))]
-    pub(super) fn current_service_row(&self) -> ServiceMenuRow {
+    fn web_origin_row(&self, active: bool) -> ServiceMenuRow {
         let location = web_sys::window().map(|window| window.location());
         let hostname = location.as_ref().and_then(|location| location.hostname().ok()).unwrap_or_default();
         let endpoint = location.and_then(|location| location.origin().ok()).unwrap_or_default();
+        let os_id = if active { &self.daemon_os_id } else { &self.web_local_os_id };
+        let os = if active { &self.daemon_os } else { &self.web_local_os };
+        let version =
+            if active { self.daemon_version.clone().unwrap_or_default() } else { self.web_local_version.clone() };
         let label = match hostname.as_str() {
-            "localhost" | "127.0.0.1" | "::1" | "[::1]" => super::app::local_service_name(&self.daemon_os_id),
+            "localhost" | "127.0.0.1" | "::1" | "[::1]" => super::app::local_service_name(os_id),
             "" => t("server-remote").to_string(),
             host if host.ends_with(".ts.net") => host.split('.').next().unwrap_or(host).to_owned(),
             _ => hostname,
         };
+        let link = if active {
+            self.link.clone()
+        } else {
+            match self.web_service_status.get("") {
+                Some(super::connection::ServiceStatus::Failed(err)) => err.clone(),
+                _ => String::new(),
+            }
+        };
         ServiceMenuRow {
+            id: None,
             label,
-            link: self.link.clone(),
+            link: link.clone(),
             endpoint,
-            version: self.daemon_version.clone().unwrap_or_default(),
-            os_id: self.daemon_os_id.clone(),
-            os: self.daemon_os.clone(),
-            running: self.sessions.iter().filter(|session| session.status == "running").count(),
-            waiting: self.sessions.iter().filter(|session| session.status == "waiting_permission").count(),
-            connected: self.link.is_empty(),
+            version,
+            os_id: os_id.clone(),
+            os: os.clone(),
+            running: if active {
+                self.sessions.iter().filter(|session| session.status == "running").count()
+            } else {
+                0
+            },
+            waiting: if active {
+                self.sessions.iter().filter(|session| session.status == "waiting_permission").count()
+            } else {
+                0
+            },
+            connected: if active {
+                self.link.is_empty()
+            } else {
+                !matches!(self.web_service_status.get(""), Some(super::connection::ServiceStatus::Failed(_)))
+            },
         }
+    }
+
+    #[cfg(not(feature = "gpui"))]
+    pub(super) fn service_menu_rows(&self) -> Vec<ServiceMenuRow> {
+        if !self.web_local_session {
+            return vec![self.current_service_row()];
+        }
+        let mut rows = vec![self.web_origin_row(self.web_active_service.is_none())];
+        for service in &self.web_services {
+            let active = self.web_active_service.as_deref() == Some(service.id.as_str());
+            let link = if active {
+                self.link.clone()
+            } else {
+                match self.web_service_status.get(&service.id) {
+                    Some(super::connection::ServiceStatus::Failed(err)) => err.clone(),
+                    _ => String::new(),
+                }
+            };
+            rows.push(ServiceMenuRow {
+                id: Some(service.id.clone()),
+                label: service.label(),
+                link: link.clone(),
+                endpoint: service.url.clone(),
+                version: if active { self.daemon_version.clone().unwrap_or_default() } else { String::new() },
+                os_id: if active { self.daemon_os_id.clone() } else { String::new() },
+                os: if active { self.daemon_os.clone() } else { String::new() },
+                running: if active {
+                    self.sessions.iter().filter(|session| session.status == "running").count()
+                } else {
+                    0
+                },
+                waiting: if active {
+                    self.sessions.iter().filter(|session| session.status == "waiting_permission").count()
+                } else {
+                    0
+                },
+                connected: if active {
+                    self.link.is_empty()
+                } else {
+                    matches!(
+                        self.web_service_status.get(&service.id),
+                        Some(super::connection::ServiceStatus::Connected)
+                    )
+                },
+            });
+        }
+        rows
+    }
+
+    #[cfg(not(feature = "gpui"))]
+    pub(super) fn current_service_row(&self) -> ServiceMenuRow {
+        if let Some(active_id) = &self.web_active_service
+            && let Some(service) = self.web_services.iter().find(|s| &s.id == active_id)
+        {
+            return ServiceMenuRow {
+                id: Some(service.id.clone()),
+                label: service.label(),
+                link: self.link.clone(),
+                endpoint: service.url.clone(),
+                version: self.daemon_version.clone().unwrap_or_default(),
+                os_id: self.daemon_os_id.clone(),
+                os: self.daemon_os.clone(),
+                running: self.sessions.iter().filter(|session| session.status == "running").count(),
+                waiting: self.sessions.iter().filter(|session| session.status == "waiting_permission").count(),
+                connected: self.link.is_empty(),
+            };
+        }
+        self.web_origin_row(true)
     }
 
     #[cfg(feature = "gpui")]
@@ -1264,7 +1361,6 @@ enum ServiceAlertTone {
 
 #[derive(Clone)]
 pub(super) struct ServiceMenuRow {
-    #[cfg(feature = "gpui")]
     pub(super) id: Option<String>,
     pub(super) label: String,
     pub(super) link: String,
@@ -1539,18 +1635,49 @@ fn service_menu_card(row: &ServiceMenuRow, id: String) -> PopupMenuItem {
 }
 
 #[cfg(not(feature = "gpui"))]
-fn web_server_menu(menu: PopupMenu, view: &WeakEntity<AppView>, row: &ServiceMenuRow) -> PopupMenu {
-    let logout_view = view.clone();
-    menu.min_w(px(320.)).item(service_menu_card(row, "server-menu-card-current".into()).checked(true)).separator().item(
-        PopupMenuItem::new(t("settings-logout")).on_click(move |_, _, cx| {
-            let _ = logout_view.update(cx, |this, cx| {
-                if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
-                    this.link = t("settings-link-closed").to_string();
-                    cx.notify();
-                }
+fn web_server_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<AppView>,
+    rows: &[ServiceMenuRow],
+    current_id: Option<&str>,
+    is_local_session: bool,
+) -> PopupMenu {
+    let mut menu = menu.min_w(px(320.));
+    if is_local_session {
+        for row in rows {
+            let service_view = view.clone();
+            let target = row.id.clone();
+            let checked = match &row.id {
+                Some(id) => current_id == Some(id.as_str()),
+                None => current_id.is_none(),
+            };
+            let card_id = row
+                .id
+                .as_ref()
+                .map_or_else(|| "server-menu-card-local".to_owned(), |id| format!("server-menu-card-{id}"));
+            menu = menu.item(service_menu_card(row, card_id).checked(checked).on_click(move |_, window, cx| {
+                let target = target.clone();
+                let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));
+            }));
+        }
+        let manage_view = view.clone();
+        menu = menu.separator().item(PopupMenuItem::new(t("server-manage")).on_click(move |_, window, cx| {
+            let _ = manage_view.update(cx, |this, cx| {
+                this.open_settings_at(super::settings_config::SettingsTab::Connection, None, window, cx)
             });
-        }),
-    )
+        }));
+    } else if let Some(row) = rows.first() {
+        menu = menu.item(service_menu_card(row, "server-menu-card-current".into()).checked(true)).separator();
+    }
+    let logout_view = view.clone();
+    menu.item(PopupMenuItem::new(t("settings-logout")).on_click(move |_, _, cx| {
+        let _ = logout_view.update(cx, |this, cx| {
+            if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
+                this.link = t("settings-link-closed").to_string();
+                cx.notify();
+            }
+        });
+    }))
 }
 
 #[cfg(feature = "gpui")]

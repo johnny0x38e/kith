@@ -11,6 +11,7 @@ pub mod plugins;
 pub mod project;
 pub mod provider_config;
 pub mod routes;
+mod services;
 pub mod session;
 mod tailscale;
 pub mod tls;

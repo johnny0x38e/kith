@@ -87,6 +87,41 @@ impl FetchSse {
         serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
     }
 
+    pub async fn list_services(&self) -> Result<Vec<kith_protocol::services::SavedServiceSummary>, ClientError> {
+        let resp: kith_protocol::services::SavedServicesResponse = self.json("GET", "/v1/services", None).await?;
+        Ok(resp.services)
+    }
+
+    pub async fn create_service(
+        &self,
+        req: &kith_protocol::services::SaveServiceRequest,
+    ) -> Result<kith_protocol::services::SavedServiceSummary, ClientError> {
+        let body = serde_json::to_value(req).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("POST", "/v1/services", Some(body)).await
+    }
+
+    pub async fn update_service(
+        &self,
+        id: &str,
+        req: &kith_protocol::services::SaveServiceRequest,
+    ) -> Result<kith_protocol::services::SavedServiceSummary, ClientError> {
+        let body = serde_json::to_value(req).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("PUT", &format!("/v1/services/{id}"), Some(body)).await
+    }
+
+    pub async fn delete_service(&self, id: &str) -> Result<(), ClientError> {
+        self.request("DELETE", &format!("/v1/services/{id}"), None, None, None).await?;
+        Ok(())
+    }
+
+    pub async fn test_service(
+        &self,
+        req: &kith_protocol::services::TestServiceRequest,
+    ) -> Result<kith_protocol::services::ServiceTestResult, ClientError> {
+        let body = serde_json::to_value(req).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("POST", "/v1/services/test", Some(body)).await
+    }
+
     pub async fn healthz(&self) -> Result<(), ClientError> {
         self.request("GET", "/healthz", None, None, None).await?;
         Ok(())

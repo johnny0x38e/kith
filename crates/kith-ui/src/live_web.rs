@@ -181,6 +181,21 @@ pub(super) enum UiCmd {
         scope: kith_protocol::memory::MemoryScope,
         project: Option<ProjectId>,
     },
+    RefreshServices,
+    SaveService {
+        id: Option<String>,
+        request: kith_protocol::services::SaveServiceRequest,
+    },
+    DeleteService(String),
+    TestService {
+        key: String,
+        request: kith_protocol::services::TestServiceRequest,
+    },
+    TestLocalService,
+    SwitchService {
+        id: Option<String>,
+        epoch: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -236,6 +251,11 @@ pub(super) enum UiUpdate {
     CompactStarted(SessionId),
     CompactFinished { session: SessionId, result: Result<CompactResult, String> },
     ArchivedSessions(Vec<SessionSummary>),
+    Services(Vec<kith_protocol::services::SavedServiceSummary>),
+    ServicesForbidden,
+    ServiceSaved(Result<kith_protocol::services::SavedServiceSummary, String>),
+    ServiceDeleted(Result<String, String>),
+    ServiceTested { key: String, result: Result<(), String> },
 }
 
 struct LinkOut {
@@ -302,6 +322,15 @@ async fn publish_devices(client: &FetchSse, out: &LinkOut) -> Result<(), ClientE
     Ok(())
 }
 
+async fn publish_services(local_client: &FetchSse, out: &LinkOut) {
+    match local_client.list_services().await {
+        Ok(services) => out.send(UiUpdate::Services(services)),
+        Err(ClientError::Forbidden(_)) => out.send(UiUpdate::ServicesForbidden),
+        Err(ClientError::Unauthorized) => reload_login(),
+        Err(_) => {}
+    }
+}
+
 async fn publish_sessions(client: &FetchSse, out: &LinkOut) -> Result<(), ClientError> {
     out.send(UiUpdate::Projects(client.list_projects().await?));
     publish_rules(client, out).await?;
@@ -356,6 +385,12 @@ async fn open_and_publish(client: &FetchSse, id: &SessionId, out: &LinkOut) -> O
 enum CmdEffect {
     Stay,
     Reopen,
+    SwitchService(Option<String>),
+}
+
+enum FollowOutcome {
+    Exit,
+    SwitchService(Option<String>),
 }
 
 async fn refresh_scoped_memories(
@@ -373,7 +408,13 @@ async fn refresh_scoped_memories(
     }
 }
 
-async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<SessionId>, cmd: UiCmd) -> CmdEffect {
+async fn apply_cmd(
+    client: &FetchSse,
+    local_client: &FetchSse,
+    out: &mut LinkOut,
+    current: &mut Option<SessionId>,
+    cmd: UiCmd,
+) -> CmdEffect {
     match cmd {
         UiCmd::Browse(req, tool) => {
             let client = client.clone();
@@ -393,11 +434,100 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             CmdEffect::Stay
         }
         UiCmd::Logout => {
-            match client.logout().await {
+            match local_client.logout().await {
                 Ok(()) | Err(ClientError::Unauthorized) => reload_login(),
                 Err(err) => report_error(out, err),
             }
             CmdEffect::Stay
+        }
+        UiCmd::RefreshServices => {
+            publish_services(local_client, out).await;
+            CmdEffect::Stay
+        }
+        UiCmd::SaveService { id, request } => {
+            let test_req = kith_protocol::services::TestServiceRequest {
+                id: id.clone(),
+                url: request.url.clone(),
+                token: request.token.clone(),
+            };
+            match local_client.test_service(&test_req).await {
+                Ok(test) if !test.ok => {
+                    let msg = test.error.unwrap_or_else(|| super::i18n::t("server-invalid").to_string());
+                    out.send(UiUpdate::ServiceSaved(Err(msg)));
+                }
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    out.send(UiUpdate::ServiceSaved(Err(super::i18n::localize_client_error(&err))));
+                }
+                Ok(_) => {
+                    let saved = match id {
+                        Some(id) => local_client.update_service(&id, &request).await,
+                        None => local_client.create_service(&request).await,
+                    };
+                    match saved {
+                        Ok(summary) => {
+                            publish_services(local_client, out).await;
+                            out.send(UiUpdate::ServiceSaved(Ok(summary)));
+                        }
+                        Err(err) => {
+                            if matches!(err, ClientError::Unauthorized) {
+                                reload_login();
+                            }
+                            out.send(UiUpdate::ServiceSaved(Err(super::i18n::localize_client_error(&err))));
+                        }
+                    }
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::DeleteService(id) => {
+            match local_client.delete_service(&id).await {
+                Ok(()) => {
+                    publish_services(local_client, out).await;
+                    out.send(UiUpdate::ServiceDeleted(Ok(id)));
+                }
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    out.send(UiUpdate::ServiceDeleted(Err(super::i18n::localize_client_error(&err))));
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::TestLocalService => {
+            let result = match local_client.list_projects().await {
+                Ok(_) => Ok(()),
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    Err(super::i18n::localize_client_error(&err))
+                }
+            };
+            out.send(UiUpdate::ServiceTested { key: String::new(), result });
+            CmdEffect::Stay
+        }
+        UiCmd::TestService { key, request } => {
+            let result = match local_client.test_service(&request).await {
+                Ok(resp) if resp.ok => Ok(()),
+                Ok(resp) => Err(resp.error.unwrap_or_else(|| super::i18n::t("server-invalid").to_string())),
+                Err(err) => {
+                    if matches!(err, ClientError::Unauthorized) {
+                        reload_login();
+                    }
+                    Err(super::i18n::localize_client_error(&err))
+                }
+            };
+            out.send(UiUpdate::ServiceTested { key, result });
+            CmdEffect::Stay
+        }
+        UiCmd::SwitchService { id, epoch } => {
+            out.epoch = epoch;
+            *current = None;
+            CmdEffect::SwitchService(id)
         }
         UiCmd::GitStatus(id) => {
             let client = client.clone();
@@ -1080,10 +1210,11 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
 
 async fn follow(
     client: &FetchSse,
+    local_client: &FetchSse,
     out: &mut LinkOut,
     cmds: &mut UnboundedReceiver<UiCmd>,
     mut current: Option<SessionId>,
-) {
+) -> FollowOutcome {
     let mut after = 0;
     let mut reopen = true;
     loop {
@@ -1092,10 +1223,14 @@ async fn follow(
             loop {
                 futures::select! {
                     cmd = cmds.next().fuse() => {
-                        let Some(cmd) = cmd else { return };
-                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
-                            after = 0;
-                            reopen = true;
+                        let Some(cmd) = cmd else { return FollowOutcome::Exit };
+                        match apply_cmd(client, local_client, out, &mut current, cmd).await {
+                            CmdEffect::Reopen => {
+                                after = 0;
+                                reopen = true;
+                            }
+                            CmdEffect::SwitchService(next) => return FollowOutcome::SwitchService(next),
+                            CmdEffect::Stay => {}
                         }
                         if current.is_some() {
                             break;
@@ -1139,10 +1274,14 @@ async fn follow(
                 let mut wait = TimeoutFuture::new(1000).fuse();
                 futures::select! {
                     cmd = cmds.next().fuse() => {
-                        let Some(cmd) = cmd else { return };
-                        if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) {
-                            after = 0;
-                            reopen = true;
+                        let Some(cmd) = cmd else { return FollowOutcome::Exit };
+                        match apply_cmd(client, local_client, out, &mut current, cmd).await {
+                            CmdEffect::Reopen => {
+                                after = 0;
+                                reopen = true;
+                            }
+                            CmdEffect::SwitchService(next) => return FollowOutcome::SwitchService(next),
+                            CmdEffect::Stay => {}
                         }
                     }
                     _ = wait => {
@@ -1180,8 +1319,15 @@ async fn follow(
                     status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
                 }
                 cmd = cmds.next().fuse() => {
-                    let Some(cmd) = cmd else { abort.abort(); return; };
-                    if matches!(apply_cmd(client, out, &mut current, cmd).await, CmdEffect::Reopen) { break; }
+                    let Some(cmd) = cmd else { abort.abort(); return FollowOutcome::Exit; };
+                    match apply_cmd(client, local_client, out, &mut current, cmd).await {
+                        CmdEffect::Reopen => break,
+                        CmdEffect::SwitchService(next) => {
+                            abort.abort();
+                            return FollowOutcome::SwitchService(next);
+                        }
+                        CmdEffect::Stay => {}
+                    }
                 }
                 ev = ev_rx.next().fuse() => {
                     match ev {
@@ -1213,17 +1359,36 @@ async fn follow(
 }
 
 async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u64, UiUpdate)>) {
-    let client = FetchSse::new(Endpoint { base_url: String::new(), token: None });
+    let local_client = FetchSse::new(Endpoint { base_url: String::new(), token: None });
     let mut out = LinkOut { tx, epoch: 0 };
+    publish_services(&local_client, &out).await;
+    let mut active_service: Option<String> = None;
     loop {
+        let client = match &active_service {
+            None => local_client.clone(),
+            Some(id) => FetchSse::new(Endpoint { base_url: format!("/v1/services/{id}"), token: None }),
+        };
         match connect(&client, &out).await {
-            Ok(current) => {
-                follow(&client, &mut out, &mut cmds, current).await;
-                return;
-            }
+            Ok(current) => match follow(&client, &local_client, &mut out, &mut cmds, current).await {
+                FollowOutcome::Exit => return,
+                FollowOutcome::SwitchService(next) => active_service = next,
+            },
             Err(err) => {
                 report_error(&out, err);
-                TimeoutFuture::new(2000).await;
+                let mut wait = TimeoutFuture::new(2000).fuse();
+                let mut dummy_current = None;
+                loop {
+                    futures::select! {
+                        cmd = cmds.next().fuse() => {
+                            let Some(cmd) = cmd else { return };
+                            if let CmdEffect::SwitchService(next) = apply_cmd(&client, &local_client, &mut out, &mut dummy_current, cmd).await {
+                                active_service = next;
+                                break;
+                            }
+                        }
+                        _ = wait => break,
+                    }
+                }
             }
         }
     }

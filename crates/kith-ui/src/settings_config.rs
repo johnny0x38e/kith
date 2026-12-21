@@ -8,7 +8,6 @@ pub(super) enum SettingsTab {
     General,
     Appearance,
     Preview,
-    #[cfg(feature = "gpui")]
     Connection,
     Model,
     Usage,
@@ -33,7 +32,6 @@ impl SettingsTab {
             Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
             Self::Preview => IconName::PanelsTopLeft,
-            #[cfg(feature = "gpui")]
             Self::Connection => IconName::Server,
             Self::Model => IconName::Bot,
             Self::Usage => IconName::ChartPie,
@@ -68,7 +66,6 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::General, "settings-tab-general"),
     (SettingsTab::Appearance, "settings-appearance"),
     (SettingsTab::Preview, "settings-tab-preview"),
-    #[cfg(feature = "gpui")]
     (SettingsTab::Connection, "settings-tab-server"),
     (SettingsTab::Model, "settings-tab-model"),
     (SettingsTab::Usage, "settings-tab-usage"),

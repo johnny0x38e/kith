@@ -165,4 +165,74 @@ mod tests {
             assert!(preview("link/token").is_err());
         }
     }
+
+    #[test]
+    fn tree_respects_gitignore_boundaries_and_excludes_git_and_private_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("kith-home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "git").unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored.txt\nignored_dir/\n").unwrap();
+        std::fs::write(root.join("ignored.txt"), "secret").unwrap();
+        std::fs::create_dir(root.join("ignored_dir")).unwrap();
+        std::fs::write(root.join("ignored_dir/nested.txt"), "x").unwrap();
+        std::fs::write(root.join("visible.rs"), "fn main() {}").unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn ok() {}").unwrap();
+
+        let tree = |path: &str| {
+            browse(Browse::Tree { session: SessionId::new("s"), path: path.into() }, root.to_str(), Some(&home))
+        };
+        let Ok(Contents::Directory { entries, truncated, .. }) = tree("") else {
+            panic!("expected root directory listing");
+        };
+        assert!(!truncated);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"visible.rs"), "expected visible.rs in {names:?}");
+        assert!(names.contains(&"src"), "expected src in {names:?}");
+        assert!(!names.contains(&".git"), ".git must be excluded: {names:?}");
+        assert!(!names.contains(&"kith-home"), "private kith home must be excluded: {names:?}");
+        assert!(!names.contains(&"ignored.txt"), ".gitignore file must be excluded: {names:?}");
+        assert!(!names.contains(&"ignored_dir"), ".gitignore dir must be excluded: {names:?}");
+
+        assert!(tree("src").is_ok());
+        for forbidden in ["../", ".git", "kith-home", "/outside"] {
+            assert!(tree(forbidden).is_err(), "expected error for {forbidden}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, root.join("link")).unwrap();
+            assert!(tree("link").is_err());
+        }
+    }
+
+    #[test]
+    fn tree_enforces_entry_limit_and_preview_rejects_binary_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for i in 0..=LIMIT {
+            std::fs::write(root.join(format!("f{i:04}.txt")), "ok").unwrap();
+        }
+        std::fs::write(root.join("nul.bin"), b"hello\0world").unwrap();
+        std::fs::write(root.join("badutf8.bin"), [0xff, 0xfe, 0xfd]).unwrap();
+
+        let Ok(Contents::Directory { entries, truncated, .. }) =
+            browse(Browse::Tree { session: SessionId::new("s"), path: String::new() }, root.to_str(), None)
+        else {
+            panic!("expected directory listing");
+        };
+        assert_eq!(entries.len(), LIMIT);
+        assert!(truncated);
+
+        assert!(
+            browse(Browse::Preview { session: SessionId::new("s"), path: "nul.bin".into() }, root.to_str(), None,)
+                .is_err()
+        );
+        assert!(
+            browse(Browse::Preview { session: SessionId::new("s"), path: "badutf8.bin".into() }, root.to_str(), None,)
+                .is_err()
+        );
+    }
 }

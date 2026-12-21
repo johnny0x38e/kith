@@ -125,6 +125,20 @@ pub struct AppView {
     pub(super) daemon_os_id: String,
     #[cfg(not(feature = "gpui"))]
     pub(super) daemon_os: String,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_local_session: bool,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_active_service: Option<String>,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_services: Vec<kith_protocol::services::SavedServiceSummary>,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_service_status: std::collections::HashMap<String, super::connection::ServiceStatus>,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_local_version: String,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_local_os_id: String,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) web_local_os: String,
     /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
     theme_env: Option<ThemeMode>,
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
@@ -397,6 +411,20 @@ impl AppView {
             daemon_os_id: String::new(),
             #[cfg(not(feature = "gpui"))]
             daemon_os: String::new(),
+            #[cfg(not(feature = "gpui"))]
+            web_local_session: false,
+            #[cfg(not(feature = "gpui"))]
+            web_active_service: None,
+            #[cfg(not(feature = "gpui"))]
+            web_services: Vec::new(),
+            #[cfg(not(feature = "gpui"))]
+            web_service_status: std::collections::HashMap::new(),
+            #[cfg(not(feature = "gpui"))]
+            web_local_version: String::new(),
+            #[cfg(not(feature = "gpui"))]
+            web_local_os_id: String::new(),
+            #[cfg(not(feature = "gpui"))]
+            web_local_os: String::new(),
             theme_env,
             extensions: kith_protocol::extensions::SessionExtensions::default(),
             memory_edit,
@@ -632,7 +660,7 @@ impl AppView {
         }
         #[cfg(not(feature = "gpui"))]
         {
-            (String::new(), path)
+            (self.web_active_service.clone().unwrap_or_default(), path)
         }
     }
 
@@ -887,7 +915,18 @@ impl AppView {
         }
         #[cfg(not(feature = "gpui"))]
         {
-            false
+            self.web_active_service.is_some()
+        }
+    }
+
+    pub(super) fn can_manage_services(&self) -> bool {
+        #[cfg(feature = "gpui")]
+        {
+            true
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            self.web_local_session
         }
     }
 
@@ -954,7 +993,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn reset_transcript(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.has_project = false;
         self.git_status = None;
         self.git_diffs.clear();
@@ -1388,8 +1427,19 @@ impl AppView {
         let service_update = service_update
             || matches!(
                 update,
-                UiUpdate::RemoteAccess(_) | UiUpdate::LoginLink(..)
+                UiUpdate::RemoteAccess(_)
+                    | UiUpdate::LoginLink(..)
                     | UiUpdate::Browsed(kith_protocol::files::Browse::Folders { .. }, ..)
+            );
+        #[cfg(not(feature = "gpui"))]
+        let service_update = service_update
+            || matches!(
+                update,
+                UiUpdate::Services(_)
+                    | UiUpdate::ServicesForbidden
+                    | UiUpdate::ServiceSaved(_)
+                    | UiUpdate::ServiceDeleted(_)
+                    | UiUpdate::ServiceTested { .. }
             );
         if epoch != self.epoch && !service_update {
             return;
@@ -1806,6 +1856,11 @@ impl AppView {
                 }
                 #[cfg(not(feature = "gpui"))]
                 {
+                    if self.web_active_service.is_none() {
+                        self.web_local_version = version.clone();
+                        self.web_local_os_id = os_id.clone();
+                        self.web_local_os = os.clone();
+                    }
                     self.daemon_version = Some(version);
                     self.daemon_os_id = os_id;
                     self.daemon_os = os;
@@ -2023,6 +2078,68 @@ impl AppView {
             }
             #[cfg(feature = "gpui")]
             UiUpdate::SummaryAvailable(_) | UiUpdate::FromService(_, _) => {}
+            #[cfg(not(feature = "gpui"))]
+            UiUpdate::Services(services) => {
+                self.web_local_session = true;
+                self.web_services = services;
+            }
+            #[cfg(not(feature = "gpui"))]
+            UiUpdate::ServicesForbidden => {
+                self.web_local_session = false;
+                self.web_services.clear();
+            }
+            #[cfg(not(feature = "gpui"))]
+            UiUpdate::ServiceSaved(result) => match result {
+                Ok(saved) => {
+                    self.web_service_status.insert(saved.id.clone(), super::connection::ServiceStatus::Connected);
+                    self.edit_service(None, window, cx);
+                    if let Some(page) = self.settings.as_mut() {
+                        page.connection.message = t("settings-provider-connected").to_string();
+                    }
+                }
+                Err(error) => {
+                    if let Some(page) = self.settings.as_mut() {
+                        page.connection.message = error;
+                    }
+                }
+            },
+            #[cfg(not(feature = "gpui"))]
+            UiUpdate::ServiceDeleted(result) => match result {
+                Ok(id) => {
+                    self.web_service_status.remove(&id);
+                    if self.web_active_service.as_deref() == Some(id.as_str()) {
+                        self.switch_server(None, window, cx);
+                    } else if self
+                        .settings
+                        .as_ref()
+                        .is_some_and(|page| page.connection.editing.as_deref() == Some(id.as_str()))
+                    {
+                        self.edit_service(None, window, cx);
+                    }
+                }
+                Err(error) => {
+                    if let Some(page) = self.settings.as_mut() {
+                        page.connection.message = error;
+                    }
+                }
+            },
+            #[cfg(not(feature = "gpui"))]
+            UiUpdate::ServiceTested { key, result } => {
+                if key == "__form__" {
+                    if let Some(page) = self.settings.as_mut() {
+                        page.connection.message = match result {
+                            Ok(()) => t("settings-provider-connected").to_string(),
+                            Err(err) => err,
+                        };
+                    }
+                } else {
+                    let status = match result {
+                        Ok(()) => super::connection::ServiceStatus::Connected,
+                        Err(err) => super::connection::ServiceStatus::Failed(err),
+                    };
+                    self.web_service_status.insert(key, status);
+                }
+            }
         }
         self.sync_approval(window, cx);
         self.sync_question(window, cx);

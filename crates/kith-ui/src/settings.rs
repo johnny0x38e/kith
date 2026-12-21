@@ -40,7 +40,6 @@ pub(super) enum ProjectDetailTab {
 }
 
 pub(super) struct SettingsPage {
-    #[cfg(feature = "gpui")]
     pub(super) connection: super::connection::ConnectionForm,
     pub(super) tab: SettingsTab,
     /// Project shown in the Projects tab; `None` shows the project list overview.
@@ -144,6 +143,7 @@ impl AppView {
 
     /// Switch tabs and load what the new tab lists.
     fn select_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        let can_manage_services = self.can_manage_services();
         let Some(page) = &mut self.settings else { return };
         page.expanded_skills.clear();
         page.login_link = None;
@@ -179,6 +179,14 @@ impl AppView {
             SettingsTab::Projects => self.refresh_project_settings(),
             SettingsTab::Archive => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListArchivedSessions);
+            }
+            SettingsTab::Connection => {
+                if !can_manage_services {
+                    page.tab = SettingsTab::General;
+                } else {
+                    #[cfg(not(feature = "gpui"))]
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshServices);
+                }
             }
             SettingsTab::Devices => {
                 if !self.is_saved_remote_service() {
@@ -220,7 +228,6 @@ impl AppView {
         });
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
-            #[cfg(feature = "gpui")]
             connection: super::connection::ConnectionForm::new(window, cx),
             tab: SettingsTab::General,
             project_id: None,
@@ -383,172 +390,181 @@ impl AppView {
         if !self.link.is_empty() {
             content = content.child(div().text_ui_small().text_color(theme.muted_foreground).child(self.link.clone()));
         }
-        let body =
-            if narrow {
-                let service_label = self.settings_current_service_label();
-                let tab_choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)> = SETTINGS_TABS
-                    .iter()
-                    .copied()
-                    .map(|(tab, key)| {
-                        let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
-                        (tab, tab.group_heading(), choice(t(key), page.tab == tab, handler))
-                    })
-                    .collect();
-                let top_content = h_flex()
-                    .w_full()
-                    .h_full()
-                    .px(px(tokens::SPACE_2))
-                    .gap(px(tokens::SPACE_2))
-                    .items_center()
-                    .child(
-                        Button::new("settings-back")
-                            .ghost()
-                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .rounded(px(tokens::RADIUS_PILL))
-                            .icon(IconName::ChevronLeft)
-                            .tooltip(t("settings-close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().flex_1().min_w_0().child(settings_tab_menu_button(
-                        "nav-tab-menu",
-                        title.clone(),
-                        service_label,
-                        tab_choices,
-                        &kit,
-                    )))
-                    .child(
-                        Button::new("settings-close-narrow")
-                            .ghost()
-                            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .w(px(tokens::SIDEBAR_ROW_HEIGHT))
-                            .rounded(px(tokens::RADIUS_PILL))
-                            .icon(IconName::Close)
-                            .tooltip(t("settings-close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings = None;
-                                cx.notify();
-                            })),
-                    );
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .rounded_bl(radii.bottom_left)
-                    .rounded_br(radii.bottom_right)
-                    .overflow_hidden()
-                    .bg(theme.background)
-                    .child(super::chrome::column_bar(
-                        div().id("settings-top-bar"),
-                        theme.background,
-                        true,
-                        true,
-                        window,
-                        top_content,
-                    ))
-                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll-narrow").child(content))
-                    .into_any_element()
-            } else {
-                let rail_header = h_flex()
-                    .w_full()
-                    .h_full()
-                    .px(px(tokens::SPACE_2))
-                    .gap(px(tokens::SPACE_1))
-                    .items_center()
-                    .child(
-                        Button::new("settings-back-wide")
-                            .ghost()
-                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::RADIUS_PILL))
-                            .icon(IconName::ChevronLeft)
-                            .tooltip(t("settings-close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().text_title().truncate().child(t("sidebar-settings")));
-                let content_header = h_flex()
-                    .w_full()
-                    .h_full()
-                    .pl(px(tokens::SETTINGS_CONTENT_INSET))
-                    .pr(px(tokens::SPACE_2 + 2.))
-                    .items_center()
-                    .justify_between()
-                    .child(div().id("settings-title").test_support().text_title().child(title))
-                    .child(
-                        Button::new("settings-close")
-                            .ghost()
-                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::RADIUS_PILL))
-                            .icon(IconName::Close)
-                            .tooltip(t("settings-close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings = None;
-                                cx.notify();
-                            })),
-                    );
-                let mut right = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .bg(theme.background)
-                    .rounded_br(radii.bottom_right)
-                    .child(super::chrome::column_bar(
-                        div().id("settings-content-bar"),
-                        theme.background,
-                        false,
-                        true,
-                        window,
-                        content_header,
-                    ))
-                    .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll").child(content));
-                if super::chrome::SEPARATE_BAR {
-                    right = right.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
-                }
-                h_flex()
-                    .size_full()
-                    .min_h_0()
-                    .bg(if super::chrome::SEPARATE_BAR { theme.sidebar } else { theme.background })
-                    .child(
-                        v_flex()
-                            .w(px(tokens::SETTINGS_RAIL_WIDTH))
-                            .h_full()
-                            .flex_none()
-                            .rounded_bl(radii.bottom_left)
-                            .bg(theme.sidebar)
-                            .when(!super::chrome::SEPARATE_BAR, |rail| rail.border_r_1().border_color(theme.border))
-                            .child(super::chrome::column_bar(
-                                div().id("settings-rail-bar"),
-                                theme.sidebar,
-                                true,
-                                false,
-                                window,
-                                rail_header,
-                            ))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scrollbar()
-                                    .id("settings-nav")
-                                    .px(px(tokens::SPACE_2))
-                                    .pt(px(tokens::SPACE_4))
-                                    .pb(px(tokens::SPACE_1))
-                                    .gap(px(tokens::SPACE_0_5))
-                                    .children(SETTINGS_TABS.iter().copied().map(|(tab, key)| {
-                                        self.settings_nav_item(tab, key, page.tab == tab, &theme, cx)
-                                    })),
-                            ),
-                    )
-                    .child(right)
-                    .into_any_element()
-            };
+        let body = if narrow {
+            let service_label = self.settings_current_service_label();
+            let can_manage_services = self.can_manage_services();
+            let tab_choices: Vec<(SettingsTab, Option<&'static str>, SettingsChoice)> = SETTINGS_TABS
+                .iter()
+                .copied()
+                .filter(|(tab, _)| *tab != SettingsTab::Connection || can_manage_services)
+                .map(|(tab, key)| {
+                    let handler = cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx));
+                    (tab, tab.group_heading(), choice(t(key), page.tab == tab, handler))
+                })
+                .collect();
+            let top_content = h_flex()
+                .w_full()
+                .h_full()
+                .px(px(tokens::SPACE_2))
+                .gap(px(tokens::SPACE_2))
+                .items_center()
+                .child(
+                    Button::new("settings-back")
+                        .ghost()
+                        .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                        .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .icon(IconName::ChevronLeft)
+                        .tooltip(t("settings-close"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings = None;
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1().min_w_0().child(settings_tab_menu_button(
+                    "nav-tab-menu",
+                    title.clone(),
+                    service_label,
+                    tab_choices,
+                    &kit,
+                )))
+                .child(
+                    Button::new("settings-close-narrow")
+                        .ghost()
+                        .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+                        .w(px(tokens::SIDEBAR_ROW_HEIGHT))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .icon(IconName::Close)
+                        .tooltip(t("settings-close"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings = None;
+                            cx.notify();
+                        })),
+                );
+            v_flex()
+                .size_full()
+                .min_h_0()
+                .rounded_bl(radii.bottom_left)
+                .rounded_br(radii.bottom_right)
+                .overflow_hidden()
+                .bg(theme.background)
+                .child(super::chrome::column_bar(
+                    div().id("settings-top-bar"),
+                    theme.background,
+                    true,
+                    true,
+                    window,
+                    top_content,
+                ))
+                .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll-narrow").child(content))
+                .into_any_element()
+        } else {
+            let rail_header = h_flex()
+                .w_full()
+                .h_full()
+                .px(px(tokens::SPACE_2))
+                .gap(px(tokens::SPACE_1))
+                .items_center()
+                .child(
+                    Button::new("settings-back-wide")
+                        .ghost()
+                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .icon(IconName::ChevronLeft)
+                        .tooltip(t("settings-close"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings = None;
+                            cx.notify();
+                        })),
+                )
+                .child(div().text_title().truncate().child(t("sidebar-settings")));
+            let content_header = h_flex()
+                .w_full()
+                .h_full()
+                .pl(px(tokens::SETTINGS_CONTENT_INSET))
+                .pr(px(tokens::SPACE_2 + 2.))
+                .items_center()
+                .justify_between()
+                .child(div().id("settings-title").test_support().text_title().child(title))
+                .child(
+                    Button::new("settings-close")
+                        .ghost()
+                        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                        .rounded(px(tokens::RADIUS_PILL))
+                        .icon(IconName::Close)
+                        .tooltip(t("settings-close"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings = None;
+                            cx.notify();
+                        })),
+                );
+            let mut right = v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .bg(theme.background)
+                .rounded_br(radii.bottom_right)
+                .child(super::chrome::column_bar(
+                    div().id("settings-content-bar"),
+                    theme.background,
+                    false,
+                    true,
+                    window,
+                    content_header,
+                ))
+                .child(div().flex_1().min_h_0().overflow_y_scrollbar().id("settings-scroll").child(content));
+            if super::chrome::SEPARATE_BAR {
+                right = right.rounded_tl(px(tokens::WORKSPACE_RADIUS)).overflow_hidden();
+            }
+            h_flex()
+                .size_full()
+                .min_h_0()
+                .bg(if super::chrome::SEPARATE_BAR { theme.sidebar } else { theme.background })
+                .child(
+                    v_flex()
+                        .w(px(tokens::SETTINGS_RAIL_WIDTH))
+                        .h_full()
+                        .flex_none()
+                        .rounded_bl(radii.bottom_left)
+                        .bg(theme.sidebar)
+                        .when(!super::chrome::SEPARATE_BAR, |rail| rail.border_r_1().border_color(theme.border))
+                        .child(super::chrome::column_bar(
+                            div().id("settings-rail-bar"),
+                            theme.sidebar,
+                            true,
+                            false,
+                            window,
+                            rail_header,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .id("settings-nav")
+                                .px(px(tokens::SPACE_2))
+                                .pt(px(tokens::SPACE_4))
+                                .pb(px(tokens::SPACE_1))
+                                .gap(px(tokens::SPACE_0_5))
+                                .children(
+                                    SETTINGS_TABS
+                                        .iter()
+                                        .copied()
+                                        .filter(|(tab, _)| {
+                                            *tab != SettingsTab::Connection || self.can_manage_services()
+                                        })
+                                        .map(|(tab, key)| {
+                                            self.settings_nav_item(tab, key, page.tab == tab, &theme, cx)
+                                        }),
+                                ),
+                        ),
+                )
+                .child(right)
+                .into_any_element()
+        };
         div()
             .id("settings-page")
             .test_support()
@@ -576,7 +592,6 @@ impl AppView {
         let dot = super::sidebar::service_card_dot(&current, &kit);
         let service_name = current.label;
         let os_id = current.os_id;
-        #[cfg(feature = "gpui")]
         let menu_rows = self.service_menu_rows();
 
         let avatar_bg = if theme.is_dark() { kit.layer_02 } else { theme.background };
@@ -627,10 +642,12 @@ impl AppView {
                 ),
         );
 
-        #[cfg(feature = "gpui")]
         if menu_rows.len() > 1 {
             let view = cx.entity().downgrade();
+            #[cfg(feature = "gpui")]
             let current_id = self.server.id.clone();
+            #[cfg(not(feature = "gpui"))]
+            let current_id = self.web_active_service.clone();
             return div()
                 .w_full()
                 .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
@@ -674,8 +691,6 @@ impl AppView {
                 )
                 .into_any_element();
         }
-        #[cfg(not(feature = "gpui"))]
-        let _ = (active_tab, cx);
 
         body.id("settings-service-divider")
             .test_support()
@@ -783,7 +798,6 @@ impl AppView {
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
             SettingsTab::About => self.about_cards(page, theme, kit),
-            #[cfg(feature = "gpui")]
             SettingsTab::Connection => vec![self.connection_panel(&page.connection, cx)],
         }
     }
@@ -1452,9 +1466,11 @@ impl AppView {
             } else {
                 t("settings-devices-local-credential-hint")
             };
-            #[cfg(feature = "gpui")]
             let control = if saved_remote {
+                #[cfg(feature = "gpui")]
                 let local_name = self.service_label(super::live::LOCAL_SERVICE);
+                #[cfg(not(feature = "gpui"))]
+                let local_name = self.web_local_service_label();
                 let label = t_args(
                     "settings-devices-switch-local",
                     &[("device", kith_i18n::FluentValue::from(local_name.as_str()))],
@@ -1470,8 +1486,6 @@ impl AppView {
             } else {
                 div().into_any_element()
             };
-            #[cfg(not(feature = "gpui"))]
-            let control = div().into_any_element();
             return vec![settings_card(
                 theme,
                 kit,

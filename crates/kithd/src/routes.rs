@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
@@ -457,6 +457,14 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
         .with_state(auth.clone());
     let local_management = Router::new()
         .route("/v1/remote", get(remote_status).put(update_remote_status))
+        .route("/v1/services", get(crate::services::list_services).post(crate::services::create_service))
+        .route("/v1/services/test", post(crate::services::test_service))
+        .route("/v1/services/{id}", put(crate::services::update_service).delete(crate::services::delete_service))
+        .route(
+            "/v1/services/{id}/{*path}",
+            any(crate::services::proxy_service_request)
+                .layer(DefaultBodyLimit::max(crate::services::MAX_PROXY_BODY_BYTES)),
+        )
         .with_state(state.clone())
         .merge(
             Router::new()

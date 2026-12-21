@@ -19,6 +19,9 @@ mod chat;
 mod chrome;
 #[cfg(feature = "gpui")]
 mod connection;
+#[cfg(all(feature = "web", not(feature = "gpui")))]
+#[path = "connection_web.rs"]
+mod connection;
 mod copy_cache;
 #[cfg(feature = "gpui")]
 pub use connection::configure_desktop;
