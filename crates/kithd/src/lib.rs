@@ -12,6 +12,7 @@ pub mod project;
 pub mod provider_config;
 pub mod routes;
 pub mod session;
+mod tailscale;
 pub mod tls;
 
 use kith_core::audit::now_ms;

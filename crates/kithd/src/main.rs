@@ -260,8 +260,11 @@ async fn main() -> anyhow::Result<()> {
     });
     let _ = state.remote.set(remote.clone());
     remote.start_if_requested(allow_remote, allow_insecure_http).await.map_err(anyhow::Error::msg)?;
-
     let listener = tokio::net::TcpListener::bind(loopback).await?;
+    let tailscale = remote.clone();
+    tokio::spawn(async move {
+        tailscale.refresh_tailscale().await;
+    });
     let _pid_guard = PidFileGuard::acquire(&home)?;
     tracing::info!(%loopback, pid = std::process::id(), tls = false, "kithd listening");
     let serve_res = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())

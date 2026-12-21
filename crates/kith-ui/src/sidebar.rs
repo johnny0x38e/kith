@@ -10,9 +10,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-#[cfg(feature = "gpui")]
-use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::v_flex;
@@ -304,61 +302,38 @@ impl SidebarItem for SidebarSectionGroup {
 impl AppView {
     pub(super) fn render_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        #[cfg(not(feature = "gpui"))]
-        let kit = theme.kit();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let view = cx.entity().downgrade();
         let groups = self.sidebar_groups(&view, &theme, cx);
 
-        #[cfg(not(feature = "gpui"))]
-        let connecting = self.link == t("link-connecting").as_ref();
-        #[cfg(not(feature = "gpui"))]
-        let dot = if self.link_is_error() {
-            kit.status_unreachable
-        } else if connecting {
-            kit.status_unknown
-        } else {
-            kit.status_healthy
-        };
-        #[cfg(not(feature = "gpui"))]
-        let server_name = t("app-name").to_string();
         #[cfg(feature = "gpui")]
-        let status = {
-            let menu_view = view.clone();
-            let menu_rows = self.service_menu_rows();
-            let current_id = self.server.id.clone();
-            let current_row = menu_rows
-                .iter()
-                .find(|row| row.id.as_deref() == current_id.as_deref())
-                .cloned()
-                .unwrap_or_else(|| menu_rows[0].clone());
-            Button::new("server-status")
-                .ghost()
-                .w_full()
-                .h(px(tokens::SIDEBAR_SERVICE_CARD_HEIGHT))
-                .justify_start()
-                .px(px(tokens::SPACE_1))
-                .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
-                .child(service_card(
-                    "server-footer-card",
-                    &current_row,
-                    cx.theme(),
-                    cx.theme().sidebar,
-                    if cx.theme().is_dark() { cx.theme().kit().layer_01 } else { cx.theme().background },
-                ))
-                .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, &menu_rows, current_id.as_deref()))
-                .into_any_element()
-        };
-        #[cfg(not(feature = "gpui"))]
-        let status = h_flex()
+        let menu_rows = self.service_menu_rows();
+        #[cfg(feature = "gpui")]
+        let current_id = self.server.id.clone();
+        let current_row = self.current_service_row();
+
+        let status_button = Button::new("server-status")
+            .ghost()
             .w_full()
-            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
-            .px(px(tokens::SPACE_1))
+            .h(px(tokens::SIDEBAR_SERVICE_CARD_HEIGHT))
             .justify_start()
-            .gap(px(tokens::SPACE_2))
-            .items_center()
-            .child(div().flex_none().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot))
-            .child(div().min_w_0().truncate().text_ui().child(server_name))
+            .px(px(tokens::SPACE_1))
+            .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+            .child(service_card(
+                "server-footer-card",
+                &current_row,
+                cx.theme(),
+                cx.theme().sidebar,
+                if cx.theme().is_dark() { cx.theme().kit().layer_01 } else { cx.theme().background },
+            ));
+        let menu_view = view.clone();
+        #[cfg(feature = "gpui")]
+        let status = status_button
+            .dropdown_menu(move |menu, _, _| server_menu(menu, &menu_view, &menu_rows, current_id.as_deref()))
+            .into_any_element();
+        #[cfg(not(feature = "gpui"))]
+        let status = status_button
+            .dropdown_menu(move |menu, _, _| web_server_menu(menu, &menu_view, &current_row))
             .into_any_element();
 
         let new_session = h_flex()
@@ -571,10 +546,7 @@ impl AppView {
                                             let project = new_project.clone();
                                             let service = new_service.clone();
                                             let _ = new_view.update(cx, |this, cx| {
-                                                #[cfg(feature = "gpui")]
                                                 this.focus_service(service, window, cx);
-                                                #[cfg(not(feature = "gpui"))]
-                                                let _ = (&service, window);
                                                 this.new_session_for_project(Some(project), cx);
                                             });
                                         }),
@@ -720,10 +692,7 @@ impl AppView {
                             .on_click(move |_, window, cx| {
                                 let service = add_service.clone();
                                 let _ = add_view.update(cx, |this, cx| {
-                                    #[cfg(feature = "gpui")]
                                     this.focus_service(service, window, cx);
-                                    #[cfg(not(feature = "gpui"))]
-                                    let _ = &service;
                                     this.add_project(window, cx);
                                 });
                             }),
@@ -788,13 +757,7 @@ impl AppView {
             .hover(|row| row.bg(theme.sidebar_accent.opacity(0.8)).text_color(theme.sidebar_accent_foreground))
             .on_click(move |_, window, cx| {
                 let _ = click_view.update(cx, |this, cx| {
-                    #[cfg(feature = "gpui")]
                     this.open_session_on_service(click_service.clone(), click_id.clone(), window, cx);
-                    #[cfg(not(feature = "gpui"))]
-                    {
-                        let _ = (&click_service, window);
-                        this.open_session(click_id.clone(), cx);
-                    }
                 });
             })
             .child(
@@ -871,8 +834,7 @@ impl AppView {
     }
 
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(feature = "gpui")]
-        if self.server.remote {
+        if cfg!(target_family = "wasm") || self.is_saved_remote_service() {
             self.open_remote_folder_picker(window, cx);
             return;
         }
@@ -895,60 +857,7 @@ impl AppView {
             })
             .detach();
         }
-        #[cfg(target_family = "wasm")]
-        {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("sidebar-add-project-placeholder")));
-            let focus = input.focus_handle(cx);
-            let view = cx.entity().downgrade();
-            window.open_dialog(cx, move |dialog, _, _| {
-                let input = input.clone();
-                let view = view.clone();
-                let submit_input = input.clone();
-                let submit_view = view.clone();
-                dialog
-                    .w(px(tokens::DIALOG_WIDTH))
-                    .rounded(px(tokens::DIALOG_RADIUS))
-                    .close_button(false)
-                    .title(dialog_header(t("sidebar-add-project")))
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(div().text_ui().child(t("sidebar-add-project-hint")))
-                            .child(Input::new(&input)),
-                    )
-                    .footer(
-                        DialogFooter::new()
-                            .child(
-                                dialog_action_button(Button::new("add-project-cancel"))
-                                    .ghost()
-                                    .label(t("session-checkpoint-cancel"))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                dialog_action_button(Button::new("add-project-confirm"))
-                                    .primary()
-                                    .label(t("sidebar-add-project"))
-                                    .on_click(move |_, window, cx| {
-                                        let path = submit_input.read(cx).value().trim().to_string();
-                                        if path.is_empty() {
-                                            return;
-                                        }
-                                        let _ = submit_view.update(cx, |this, cx| this.send_add_project(path, cx));
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                    )
-                    .on_ok(move |_, _, cx| {
-                        let path = input.read(cx).value().trim().to_string();
-                        if path.is_empty() {
-                            return false;
-                        }
-                        let _ = view.update(cx, |this, cx| this.send_add_project(path, cx));
-                        true
-                    })
-            });
-            focus.focus(window, cx);
-        }
+
     }
 
     pub(super) fn send_add_project(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1217,6 +1126,37 @@ impl AppView {
     }
 
     #[cfg(feature = "gpui")]
+    pub(super) fn current_service_row(&self) -> ServiceMenuRow {
+        let id = self.server.id.clone().filter(|id| self.services.iter().any(|service| &service.id == id));
+        let key = id.as_deref().unwrap_or(super::live::LOCAL_SERVICE);
+        self.service_menu_row(id.clone(), key, self.service_label(key))
+    }
+
+    #[cfg(not(feature = "gpui"))]
+    pub(super) fn current_service_row(&self) -> ServiceMenuRow {
+        let location = web_sys::window().map(|window| window.location());
+        let hostname = location.as_ref().and_then(|location| location.hostname().ok()).unwrap_or_default();
+        let endpoint = location.and_then(|location| location.origin().ok()).unwrap_or_default();
+        let label = match hostname.as_str() {
+            "localhost" | "127.0.0.1" | "::1" | "[::1]" => super::app::local_service_name(&self.daemon_os_id),
+            "" => t("server-remote").to_string(),
+            host if host.ends_with(".ts.net") => host.split('.').next().unwrap_or(host).to_owned(),
+            _ => hostname,
+        };
+        ServiceMenuRow {
+            label,
+            link: self.link.clone(),
+            endpoint,
+            version: self.daemon_version.clone().unwrap_or_default(),
+            os_id: self.daemon_os_id.clone(),
+            os: self.daemon_os.clone(),
+            running: self.sessions.iter().filter(|session| session.status == "running").count(),
+            waiting: self.sessions.iter().filter(|session| session.status == "waiting_permission").count(),
+            connected: self.link.is_empty(),
+        }
+    }
+
+    #[cfg(feature = "gpui")]
     pub(super) fn render_service_alert_card(
         &self,
         alerts: &[ServiceAlert],
@@ -1322,9 +1262,9 @@ enum ServiceAlertTone {
     Danger,
 }
 
-#[cfg(feature = "gpui")]
 #[derive(Clone)]
 pub(super) struct ServiceMenuRow {
+    #[cfg(feature = "gpui")]
     pub(super) id: Option<String>,
     pub(super) label: String,
     pub(super) link: String,
@@ -1337,12 +1277,10 @@ pub(super) struct ServiceMenuRow {
     pub(super) connected: bool,
 }
 
-#[cfg(feature = "gpui")]
 fn link_failed(link: &str) -> bool {
     !link.is_empty() && link != t("link-connecting").as_ref()
 }
 
-#[cfg(feature = "gpui")]
 pub(super) fn service_card_dot(row: &ServiceMenuRow, kit: &tokens::KithTokens) -> Hsla {
     let connecting = row.link == t("link-connecting").as_ref();
     if link_failed(&row.link) {
@@ -1354,7 +1292,6 @@ pub(super) fn service_card_dot(row: &ServiceMenuRow, kit: &tokens::KithTokens) -
     }
 }
 
-#[cfg(feature = "gpui")]
 fn service_card_label(row: &ServiceMenuRow) -> String {
     let mut parts = vec![row.label.clone()];
     let url = service_endpoint_url(&row.endpoint);
@@ -1370,12 +1307,10 @@ fn service_card_label(row: &ServiceMenuRow) -> String {
     parts.join(" · ")
 }
 
-#[cfg(feature = "gpui")]
 fn service_endpoint_url(endpoint: &str) -> String {
     endpoint.trim_end_matches('/').to_owned()
 }
 
-#[cfg(feature = "gpui")]
 fn service_card(
     id: impl Into<ElementId>,
     row: &ServiceMenuRow,
@@ -1473,10 +1408,7 @@ fn project_menu(menu: PopupMenu, view: &WeakEntity<AppView>, project: &Project, 
         let project = new_project.clone();
         let service = new_service.clone();
         let _ = new_view.update(cx, |this, cx| {
-            #[cfg(feature = "gpui")]
             this.focus_service(service, window, cx);
-            #[cfg(not(feature = "gpui"))]
-            let _ = (&service, window);
             this.new_session_for_project(Some(project), cx);
         });
     }));
@@ -1496,10 +1428,7 @@ fn project_settings_and_remove(
         let project_id = settings_id.clone();
         let service = settings_service.clone();
         let _ = settings_view.update(cx, |this, cx| {
-            #[cfg(feature = "gpui")]
             this.focus_service(service, window, cx);
-            #[cfg(not(feature = "gpui"))]
-            let _ = &service;
             this.open_settings_at(SettingsTab::Projects, Some(project_id), window, cx);
         });
     }))
@@ -1508,10 +1437,7 @@ fn project_settings_and_remove(
         let project = project.clone();
         let service = service.clone();
         let _ = view.update(cx, |this, cx| {
-            #[cfg(feature = "gpui")]
             this.focus_service(service, window, cx);
-            #[cfg(not(feature = "gpui"))]
-            let _ = &service;
             this.confirm_delete_project(project, window, cx);
         });
     }))
@@ -1536,10 +1462,7 @@ fn session_menu(
         let service = service.clone();
         PopupMenuItem::new(t(label)).on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                #[cfg(feature = "gpui")]
                 this.focus_service(service.clone(), window, cx);
-                #[cfg(not(feature = "gpui"))]
-                let _ = (&service, window);
                 if this.cmd_tx.unbounded_send(command.clone()).is_err() {
                     this.link = t("settings-link-closed").to_string();
                     cx.notify();
@@ -1553,20 +1476,14 @@ fn session_menu(
         let service = service.clone();
         PopupMenuItem::new(t(label)).on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                #[cfg(feature = "gpui")]
                 this.focus_service(service.clone(), window, cx);
-                #[cfg(not(feature = "gpui"))]
-                let _ = &service;
                 this.show_session_details(&session, request.clone(), window, cx);
             });
         })
     };
     menu.item(PopupMenuItem::new(t("session-rename")).on_click(move |_, window, cx| {
         let _ = rename_view.update(cx, |this, cx| {
-            #[cfg(feature = "gpui")]
             this.focus_service(rename_service.clone(), window, cx);
-            #[cfg(not(feature = "gpui"))]
-            let _ = &rename_service;
             this.rename_session_dialog(rename_session.clone(), window, cx);
         });
     }))
@@ -1576,10 +1493,7 @@ fn session_menu(
         let compact_id = id.clone();
         PopupMenuItem::new(t("session-compact")).on_click(move |_, window, cx| {
             let _ = compact_view.update(cx, |this, cx| {
-                #[cfg(feature = "gpui")]
                 this.focus_service(compact_service.clone(), window, cx);
-                #[cfg(not(feature = "gpui"))]
-                let _ = (&compact_service, window);
                 if this.cmd_tx.unbounded_send(UiCmd::CompactSession(compact_id.clone())).is_err() {
                     this.link = t("settings-link-closed").to_string();
                     cx.notify();
@@ -1599,13 +1513,44 @@ fn session_menu(
     ))
     .item(PopupMenuItem::new(t("session-delete")).danger().on_click(move |_, window, cx| {
         let _ = delete_view.update(cx, |this, cx| {
-            #[cfg(feature = "gpui")]
             this.focus_service(delete_service.clone(), window, cx);
-            #[cfg(not(feature = "gpui"))]
-            let _ = &delete_service;
             this.confirm_delete_session(delete_session.clone(), window, cx);
         });
     }))
+}
+
+fn service_menu_card(row: &ServiceMenuRow, id: String) -> PopupMenuItem {
+    let accessibility = service_card_label(row);
+    let row = row.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.theme().clone();
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .py(px(tokens::SPACE_1_5))
+            .child(service_card(id.clone(), &row, &theme, theme.popover, theme.kit().layer_01))
+            .when(row.running > 0, |item| item.child(badge_indicator(SessionBadge::Running, Some(row.running), &theme)))
+            .when(row.waiting > 0, |item| {
+                item.child(badge_indicator(SessionBadge::WaitingApproval, Some(row.waiting), &theme))
+            })
+    })
+    .accessibility_label(accessibility)
+}
+
+#[cfg(not(feature = "gpui"))]
+fn web_server_menu(menu: PopupMenu, view: &WeakEntity<AppView>, row: &ServiceMenuRow) -> PopupMenu {
+    let logout_view = view.clone();
+    menu.min_w(px(320.)).item(service_menu_card(row, "server-menu-card-current".into()).checked(true)).separator().item(
+        PopupMenuItem::new(t("settings-logout")).on_click(move |_, _, cx| {
+            let _ = logout_view.update(cx, |this, cx| {
+                if this.cmd_tx.unbounded_send(UiCmd::Logout).is_err() {
+                    this.link = t("settings-link-closed").to_string();
+                    cx.notify();
+                }
+            });
+        }),
+    )
 }
 
 #[cfg(feature = "gpui")]
@@ -1623,48 +1568,21 @@ fn server_menu(
             Some(id) => current_id == Some(id.as_str()),
             None => current_id.is_none(),
         };
-        let running = row.running;
-        let waiting = row.waiting;
-        let row_for_card = row.clone();
-        let card_id = row.id.as_ref().map(|id| format!("server-menu-card-{id}"));
-        let accessibility = service_card_label(row);
-        menu = menu.item(
-            PopupMenuItem::element(move |_, cx| {
-                let theme = cx.theme().clone();
-                let card = match card_id.clone() {
-                    Some(id) => {
-                        service_card(id, &row_for_card, &theme, theme.popover, theme.kit().layer_01).into_any_element()
-                    }
-                    None => service_card(
-                        "server-menu-card-local",
-                        &row_for_card,
-                        &theme,
-                        theme.popover,
-                        theme.kit().layer_01,
-                    )
-                    .into_any_element(),
-                };
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(tokens::SPACE_2))
-                    .py(px(tokens::SPACE_1_5))
-                    .child(card)
-                    .when(running > 0, |item| item.child(badge_indicator(SessionBadge::Running, Some(running), &theme)))
-                    .when(waiting > 0, |item| {
-                        item.child(badge_indicator(SessionBadge::WaitingApproval, Some(waiting), &theme))
-                    })
-            })
-            .accessibility_label(accessibility)
-            .checked(checked)
-            .on_click(move |_, window, cx| {
-                let target = target.clone();
-                let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));
-            }),
-        );
+        let card_id =
+            row.id.as_ref().map_or_else(|| "server-menu-card-local".to_owned(), |id| format!("server-menu-card-{id}"));
+        menu = menu.item(service_menu_card(row, card_id).checked(checked).on_click(move |_, window, cx| {
+            let target = target.clone();
+            let _ = service_view.update(cx, |this, cx| this.switch_server(target, window, cx));
+        }));
     }
+    let web_view = view.clone();
+    menu = menu.separator().item(PopupMenuItem::new(t("remote-open-web")).on_click(move |_, _, cx| {
+        let _ = web_view.update(cx, |this, _| {
+            let _ = this.cmd_tx.unbounded_send(UiCmd::OpenWeb);
+        });
+    }));
     let manage_view = view.clone();
-    menu.separator().item(PopupMenuItem::new(t("server-manage")).on_click(move |_, window, cx| {
+    menu.item(PopupMenuItem::new(t("server-manage")).on_click(move |_, window, cx| {
         let _ = manage_view.update(cx, |this, cx| this.open_settings_at(SettingsTab::Connection, None, window, cx));
     }))
 }

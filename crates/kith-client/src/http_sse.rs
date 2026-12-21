@@ -185,6 +185,42 @@ impl HttpSseTransport {
         resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
+    pub async fn issue_login_code(
+        &self,
+        origin: &str,
+        share: bool,
+    ) -> Result<kith_protocol::auth::IssuedLoginCode, ClientError> {
+        let parsed = reqwest::Url::parse(origin).map_err(|e| ClientError::Transport(e.to_string()))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(ClientError::Transport("expected an HTTP or HTTPS server address".into()));
+        }
+        let origin = parsed.origin().ascii_serialization();
+        let req = kith_protocol::auth::IssueLoginCodeRequest { origin: origin.clone(), share };
+        let resp = self
+            .with_auth(self.client.post(self.url("/v1/auth/login-code")))
+            .json(&req)
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let link: kith_protocol::auth::IssuedLoginCode =
+            Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        if !link
+            .url
+            .strip_prefix(&format!("{origin}/?quick-login=1#login="))
+            .is_some_and(|code| code.len() == 64 && code.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ClientError::Transport("invalid sign-in link from service".into()));
+        }
+        Ok(link)
+    }
+
     pub async fn remote_access(&self) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {
         let resp = self
             .with_auth(self.client.get(self.url("/v1/remote")))

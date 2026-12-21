@@ -67,7 +67,10 @@ impl FolderPickerDialog {
         self.requested = Some(path.clone());
         self.loading = true;
         self.error = None;
-        let _ = self.tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None));
+        if self.tx.unbounded_send(UiCmd::Browse(Browse::Folders { path }, None)).is_err() {
+            self.loading = false;
+            self.error = Some(t("settings-link-closed").to_string());
+        }
         cx.notify();
     }
 
@@ -315,14 +318,9 @@ impl Render for FolderPickerDialog {
 
 impl AppView {
     pub(super) fn open_remote_folder_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = super::live::service_key(&self.server);
-        let service_label = self.service_label(&key);
-        let os_id = self
-            .service_menu_rows()
-            .into_iter()
-            .find(|row| row.id.as_deref() == self.server.id.as_deref())
-            .map(|row| row.os_id)
-            .unwrap_or_default();
+        let current = self.current_service_row();
+        let service_label = current.label;
+        let os_id = current.os_id;
         let app = cx.entity().downgrade();
         let tx = self.cmd_tx.clone();
         let dialog_view = cx.new(|cx| {
@@ -348,7 +346,7 @@ impl AppView {
     }
 
     pub(super) fn refresh_preview(&mut self) {
-        if self.server.remote
+        if self.file_tree.remote
             && let Some(TabKind::File { rel_path }) = self.current_tabs().and_then(|tabs| tabs.active_tab())
         {
             self.load_preview(rel_path, None);

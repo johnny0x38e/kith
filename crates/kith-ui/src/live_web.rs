@@ -13,13 +13,15 @@ use kith_protocol::command::{BusyMode, QueueAction, QueuedMessage};
 use kith_protocol::config::{Config, SaveWebSearchRequest, WebSearchSettings};
 use kith_protocol::event::EventEnvelope;
 use kith_protocol::extensions::SessionExtensions;
-use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId};
+use kith_protocol::files::{Browse, Contents};
+use kith_protocol::ids::{EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId, ToolCallId};
 use kith_protocol::model::Project;
 use kith_protocol::permission::{PermissionReply, PermissionRule};
 use kith_protocol::provider::{ProviderSettings, ProviderTestResult, SaveProviderRequest};
 
 #[derive(Debug, Clone)]
 pub(super) enum UiCmd {
+    Browse(Browse, Option<ToolCallId>),
     Send(SessionId, String, Vec<kith_protocol::message::ImageAttachment>, BusyMode),
     Queue(SessionId, i64, QueueAction),
     Interrupt {
@@ -125,6 +127,9 @@ pub(super) enum UiCmd {
     RefreshAuthMethods,
     SetOwnerPassword(String),
     ClearOwnerPassword,
+    RefreshRemote,
+    UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
+    ShareWeb(String),
     CreateDevice {
         label: String,
     },
@@ -180,6 +185,7 @@ pub(super) enum UiCmd {
 
 #[derive(Debug)]
 pub(super) enum UiUpdate {
+    Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
     ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
     QuestionResult { id: QuestionId, result: Result<(), String> },
     RefreshGit,
@@ -204,12 +210,15 @@ pub(super) enum UiUpdate {
     ConfigSaved { result: Result<Config, String>, dismiss: bool },
     ScopedMemories(Vec<kith_protocol::memory::MemoryRecord>),
     Version(Result<String, String>),
+    HostInfo { version: String, os_id: String, os: String },
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
     DevicesForbidden,
     AuthMethods(bool),
     PasswordAction(Result<bool, String>),
+    RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
+    LoginLink(String, Result<kith_protocol::auth::IssuedLoginCode, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -310,6 +319,13 @@ async fn publish_archived(client: &FetchSse, out: &LinkOut) {
 
 async fn connect(client: &FetchSse, out: &LinkOut) -> Result<Option<SessionId>, ClientError> {
     client.healthz().await?;
+    if let Ok(info) = client.version().await {
+        out.send(UiUpdate::HostInfo {
+            version: info.version,
+            os_id: info.os_id.unwrap_or_default(),
+            os: info.os.unwrap_or_default(),
+        });
+    }
     out.send(UiUpdate::Config(client.config().await?));
     publish_rules(client, out).await?;
     publish_providers(client, out).await?;
@@ -359,6 +375,23 @@ async fn refresh_scoped_memories(
 
 async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<SessionId>, cmd: UiCmd) -> CmdEffect {
     match cmd {
+        UiCmd::Browse(req, tool) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = client.browse(&req).await;
+                if matches!(result, Err(ClientError::Unauthorized)) {
+                    reload_login();
+                } else {
+                    reply.send(UiUpdate::Browsed(
+                        req,
+                        tool,
+                        result.map_err(|err| super::i18n::localize_client_error(&err)),
+                    ));
+                }
+            });
+            CmdEffect::Stay
+        }
         UiCmd::Logout => {
             match client.logout().await {
                 Ok(()) | Err(ClientError::Unauthorized) => reload_login(),
@@ -423,7 +456,11 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         }
         UiCmd::RefreshVersion => {
             match client.version().await {
-                Ok(version) => out.send(UiUpdate::Version(Ok(version.version))),
+                Ok(info) => out.send(UiUpdate::HostInfo {
+                    version: info.version,
+                    os_id: info.os_id.unwrap_or_default(),
+                    os: info.os.unwrap_or_default(),
+                }),
                 Err(err) => out.send(UiUpdate::Version(Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
@@ -633,6 +670,49 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
         UiCmd::RefreshRules => {
             if let Err(err) = publish_rules(client, out).await {
                 report_error(out, err);
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshRemote => {
+            match client.remote_access().await {
+                Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err)))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::UpdateRemote(req) => {
+            match client.update_remote_access(&req).await {
+                Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => {
+                    // Resync the real state, but keep the update error so the refreshed status does not hide it.
+                    let localized = super::i18n::localize_client_error(&err);
+                    match client.remote_access().await {
+                        Ok(mut status) => {
+                            if req.tailscale_mode.is_some() {
+                                if status.tailscale.error.is_none() {
+                                    status.tailscale.error = Some(localized);
+                                }
+                            } else if status.error.is_none() {
+                                status.error = Some(localized);
+                            }
+                            out.send(UiUpdate::RemoteAccess(Ok(status)));
+                        }
+                        Err(_) => out.send(UiUpdate::RemoteAccess(Err(localized))),
+                    }
+                }
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ShareWeb(origin) => {
+            match client.issue_login_code(&origin, true).await {
+                Ok(link) => out.send(UiUpdate::LoginLink(origin, Ok(link))),
+                Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
+                Err(ClientError::Unauthorized) => reload_login(),
+                Err(err) => out.send(UiUpdate::LoginLink(origin, Err(super::i18n::localize_client_error(&err)))),
             }
             CmdEffect::Stay
         }

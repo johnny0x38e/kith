@@ -145,7 +145,7 @@ impl FileTree {
             .is_some_and(|entries| entries.iter().any(|entry| entry.is_dir && entry.rel_path == rel_path))
     }
 
-    #[cfg(feature = "gpui")]
+    #[cfg(any(test, feature = "gpui", feature = "web"))]
     pub fn receive(&mut self, path: String, result: Result<kith_protocol::files::Contents, String>) -> Vec<String> {
         let mut reload = Vec::new();
         match result {
@@ -171,7 +171,7 @@ impl FileTree {
         reload
     }
 
-    #[cfg(feature = "gpui")]
+    #[cfg(any(test, feature = "gpui", feature = "web"))]
     pub fn needs_load(&self, path: &str) -> bool {
         self.remote && self.expanded.contains(path) && !self.children.contains_key(path)
     }
@@ -424,6 +424,38 @@ mod tests {
         assert!(tree.error().is_none());
         let paths: Vec<&str> = tree.rows().iter().map(|r| r.rel_path.as_str()).collect();
         assert_eq!(paths, vec!["docs", "docs/a.md", "docs/b.md"]);
+    }
+
+    #[test]
+    fn remote_tree_loads_expanded_directories_and_reloads_them_on_refresh() {
+        use kith_protocol::files::Contents;
+        let mut tree = FileTree { remote: true, ..Default::default() };
+        tree.set_root(Some(PathBuf::from("/server/project")));
+        assert!(tree.rows().is_empty());
+        let root_listing = || Contents::Directory {
+            path: "/server/project".into(),
+            parent: Some("/server".into()),
+            entries: vec![FileEntry { rel_path: "src".into(), name: "src".into(), is_dir: true }],
+            truncated: false,
+        };
+        let src_listing = || Contents::Directory {
+            path: "/server/project/src".into(),
+            parent: Some("/server/project".into()),
+            entries: vec![FileEntry { rel_path: "src/lib.rs".into(), name: "lib.rs".into(), is_dir: false }],
+            truncated: false,
+        };
+        assert!(tree.receive(String::new(), Ok(root_listing())).is_empty());
+        tree.toggle_dir("src");
+        assert!(tree.needs_load("src"));
+        assert!(tree.receive("src".into(), Ok(src_listing())).is_empty());
+        assert!(!tree.needs_load("src"));
+        assert_eq!(tree.rows().iter().map(|row| row.rel_path.as_str()).collect::<Vec<_>>(), ["src", "src/lib.rs"]);
+
+        tree.refresh();
+        assert!(tree.rows().is_empty());
+        assert_eq!(tree.receive(String::new(), Ok(root_listing())), ["src"]);
+        assert!(tree.receive("src".into(), Ok(src_listing())).is_empty());
+        assert_eq!(tree.rows().iter().map(|row| row.rel_path.as_str()).collect::<Vec<_>>(), ["src", "src/lib.rs"]);
     }
 
     #[test]

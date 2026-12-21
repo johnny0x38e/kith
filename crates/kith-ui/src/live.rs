@@ -135,6 +135,8 @@ pub(super) enum UiCmd {
     SetOwnerPassword(String),
     ClearOwnerPassword,
     RefreshRemote,
+    OpenWeb,
+    ShareWeb(String),
     UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest),
     CreateDevice {
         label: String,
@@ -253,6 +255,7 @@ pub(super) enum UiUpdate {
     AuthMethods(bool),
     PasswordAction(Result<bool, String>),
     RemoteAccess(Result<kith_protocol::remote::RemoteAccessStatus, String>),
+    LoginLink(String, Result<kith_protocol::auth::IssuedLoginCode, String>),
     DeviceIssued(Result<IssuedDeviceToken, String>),
     ProviderSettings(ProviderSettings),
     ProviderModelsRefreshed(Result<ProviderSettings, String>),
@@ -709,6 +712,23 @@ async fn apply_cmd(
             }
             CmdEffect::Stay
         }
+        UiCmd::OpenWeb => {
+            match client.issue_login_code(&client.endpoint().base_url, false).await {
+                Ok(link) => {
+                    if let Err(err) = open::that(&link.url) {
+                        out.send(UiUpdate::Link(err.to_string()));
+                    }
+                }
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::ShareWeb(origin) => {
+            let result =
+                client.issue_login_code(&origin, true).await.map_err(|err| super::i18n::localize_client_error(&err));
+            out.send(UiUpdate::LoginLink(origin, result));
+            CmdEffect::Stay
+        }
         UiCmd::RefreshRemote => {
             match client.remote_access().await {
                 Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
@@ -722,9 +742,20 @@ async fn apply_cmd(
                 Ok(status) => out.send(UiUpdate::RemoteAccess(Ok(status))),
                 Err(ClientError::Forbidden(_)) => out.send(UiUpdate::DevicesForbidden),
                 Err(err) => {
-                    out.send(UiUpdate::RemoteAccess(Err(super::i18n::localize_client_error(&err))));
-                    if let Ok(status) = client.remote_access().await {
-                        out.send(UiUpdate::RemoteAccess(Ok(status)));
+                    // Resync the real state, but keep the update error so the refreshed status does not hide it.
+                    let localized = super::i18n::localize_client_error(&err);
+                    match client.remote_access().await {
+                        Ok(mut status) => {
+                            if req.tailscale_mode.is_some() {
+                                if status.tailscale.error.is_none() {
+                                    status.tailscale.error = Some(localized);
+                                }
+                            } else if status.error.is_none() {
+                                status.error = Some(localized);
+                            }
+                            out.send(UiUpdate::RemoteAccess(Ok(status)));
+                        }
+                        Err(_) => out.send(UiUpdate::RemoteAccess(Err(localized))),
                     }
                 }
             }

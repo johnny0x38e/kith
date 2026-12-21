@@ -452,6 +452,7 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
         ]);
     let sessions = Router::new()
         .route("/v1/auth/methods", get(auth_methods))
+        .route("/v1/auth/login-code", post(crate::auth::issue_login_code))
         .route("/v1/auth/session", get(web_session_status).post(create_web_session).delete(delete_web_session))
         .with_state(auth.clone());
     let local_management = Router::new()
@@ -494,7 +495,7 @@ async fn remote_status(
 ) -> Result<Json<kith_protocol::remote::RemoteAccessStatus>, ApiError> {
     let remote =
         state.remote.get().ok_or_else(|| ApiError::NotFound("remote entrance control is unavailable".into()))?;
-    Ok(Json(remote.status()))
+    Ok(Json(remote.refresh_tailscale().await))
 }
 
 async fn update_remote_status(

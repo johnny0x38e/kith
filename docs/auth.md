@@ -1,19 +1,19 @@
 # Kith 鉴权机制
 
-> 状态：汇总 Kith 的全部鉴权机制。标「**现状**」的是代码今天的行为，标「**已决定，尚未实现**」的是已经定下、还没写进代码的规则。以代码为准：服务端见 `crates/kithd/src/auth.rs`、`crates/kithd/src/routes.rs`，Web 登录页见 `crates/kith-web/www/index.html`。
+> 状态：汇总 Kith 的全部鉴权机制。标「**现状**」的是代码今天的行为，以代码为准：服务端见 `crates/kithd/src/auth.rs`、`crates/kithd/src/routes.rs`，Web 登录页见 `crates/kith-web/www/index.html`。
 > 相关文档：架构概览见 [architecture.md](architecture.md) §13，凭据存在哪里见 [data-model.md](data-model.md) §2，Web 部署和登录步骤见 [web.md](web.md)，路由、命令和环境变量清单见 [reference.md](reference.md)，已决定的权限边界见 [ROADMAP §2.20](plan/ROADMAP.md#220-设置侧栏与远程访问管理边界2026-12-20johnny-决定)。
 
 Kith 是单用户的。一个请求要么带着 owner 的凭据，要么被拒绝；没有用户表，也没有角色。鉴权回答的是「请求是不是 owner 发来的」，owner 让 agent 能做什么由权限规则决定（[architecture.md](architecture.md) §7）。
 
 ## 1. 凭据一览
 
-| 凭据              | 形式                                   | 存在哪里                                    | 主要用途                                       | 现状                      |
-| ----------------- | -------------------------------------- | ------------------------------------------- | ---------------------------------------------- | ------------------------- |
-| 本机 daemon token | 32 字节随机数的十六进制，64 个字符     | `<KITH_HOME>/credentials/token`             | 本机 CLI、桌面端的 Bearer 令牌；本机浏览器登录 | 已实现                    |
-| 设备令牌          | `kith_dev_` 加 32 字节随机数的十六进制 | SQLite `credentials` 表，只存 SHA-256 摘要  | 手机、笔记本等其他设备远程连接                 | 已实现                    |
-| owner 口令        | 用户设置的口令                         | SQLite `credentials` 表，只存 Argon2id 哈希 | 只在 `POST /v1/auth/session` 换成浏览器会话    | 已实现，可选              |
-| 浏览器会话        | Cookie `kith_session`                  | `kithd` 进程内存                            | Web 登录后的请求                               | 已实现                    |
-| 一次性登录码      | 待设计                                 | —                                           | 桌面端或 `kith` 打开 Web 时自动登录            | 已决定，尚未实现（K-246） |
+| 凭据              | 形式                                   | 存在哪里                                    | 主要用途                                       | 现状            |
+| ----------------- | -------------------------------------- | ------------------------------------------- | ---------------------------------------------- | --------------- |
+| 本机 daemon token | 32 字节随机数的十六进制，64 个字符     | `<KITH_HOME>/credentials/token`             | 本机 CLI、桌面端的 Bearer 令牌；本机浏览器登录 | 已实现          |
+| 设备令牌          | `kith_dev_` 加 32 字节随机数的十六进制 | SQLite `credentials` 表，只存 SHA-256 摘要  | 手机、笔记本等其他设备远程连接                 | 已实现          |
+| owner 口令        | 用户设置的口令                         | SQLite `credentials` 表，只存 Argon2id 哈希 | 只在 `POST /v1/auth/session` 换成浏览器会话    | 已实现，可选    |
+| 浏览器会话        | Cookie `kith_session`                  | `kithd` 进程内存                            | Web 登录后的请求                               | 已实现          |
+| 一次性登录码      | 32 字节随机数的十六进制                | `kithd` 进程内存，只存 SHA-256 摘要         | 快速打开 Web，或分享登录链接                   | 已实现（K-246） |
 
 `<KITH_HOME>` 优先取 `--home`，其次取 `KITH_HOME`，默认是 `~/.kith`。
 
@@ -21,7 +21,7 @@ Kith 是单用户的。一个请求要么带着 owner 的凭据，要么被拒�
 
 每个 API 请求依次经过：
 
-1. **`Host` 校验**，防 DNS rebinding。只接受回环主机名（`localhost`、`127.0.0.1`、`::1`、`[::1]`）和 `--allowed-hosts` / `KITHD_ALLOWED_HOSTS` 列出的主机名。远程入口打开时，直接用 IPv4 或 IPv6 字面量访问也接受；域名仍须显式列出。不通过返回 403。
+1. **`Host` 校验**，防 DNS rebinding。只接受回环主机名（`localhost`、`127.0.0.1`、`::1`、`[::1]`）和 `--allowed-hosts` / `KITHD_ALLOWED_HOSTS` 列出的主机名。远程入口打开时，直接用 IPv4 或 IPv6 字面量访问也接受；域名须显式列出，或由当前受管 Tailscale HTTPS 入口登记。不通过返回 403。
 2. **`Origin` 校验**，防 CSRF。没有 `Origin` 的请求（CLI、桌面端）通过；有 `Origin` 时，它要与 `Host` 一致、是回环来源，或在 `KITHD_CORS_ORIGINS` 白名单里。
 3. **`Content-Type` 校验**。`POST`/`PUT`/`PATCH`/`DELETE` 带请求体时必须是 `application/json`，否则返回 415。
 4. **凭据校验**。
@@ -29,8 +29,8 @@ Kith 是单用户的。一个请求要么带着 owner 的凭据，要么被拒�
     - 没有 `Authorization` 头时，才看 Cookie `kith_session`。带了 `Authorization` 但令牌无效时直接拒绝，不会退回 Cookie。
     - 用 Cookie 认证时还要满足 §6 的 `Origin` 要求。
 5. **本机管理端点凭据类型校验（K-236）**。
-    - `/v1/auth/devices*`（`GET`/`POST`/`DELETE`）、`/v1/auth/password`（`PUT`/`DELETE`）与 `/v1/remote`（`GET`/`PUT`，含远程入口开关、`restore_on_start` 与 HTTP/HTTPS）只接受本机 daemon token（`LocalBearer`）以及由本机 daemon token 换取的浏览器会话（`LocalSession` / `SessionSource::Local`）。
-    - `kith_dev_` 设备令牌、由设备令牌换取的浏览器会话（`SessionSource::Device`）以及口令登录的浏览器会话（`SessionSource::Password`）访问这些端点一律返回 `403 Forbidden`（`error.code = "forbidden"`）。
+    - `/v1/auth/devices*`（`GET`/`POST`/`DELETE`）、`/v1/auth/password`（`PUT`/`DELETE`）与 `/v1/remote`（`GET`/`PUT`，含远程入口开关、`restore_on_start` 与 HTTP/HTTPS）只接受本机 daemon token（`LocalBearer`）以及 `LocalSession` / `SessionSource::Local`。
+    - `kith_dev_` 设备令牌、由设备令牌换取的浏览器会话（`SessionSource::Device`）、口令登录的浏览器会话（`SessionSource::Password`）以及共享链接会话（`SessionSource::SharedLink`）访问这些端点一律返回 `403 Forbidden`（`error.code = "forbidden"`）。
     - 严格按凭据类型判断，不凭 loopback IP 或 UDS 放行，避免经 `127.0.0.1` 反向代理绕过限制。
     - 在浏览器里手动输入口令或设备令牌，即使浏览器就在这台机器上，也不算本机凭据。
     - 除上述「远程访问」相关管理端点外，口令登录和设备令牌登录对这台 `kithd` 的日常操控和普通设置权限保持一致。
@@ -115,11 +115,12 @@ CLI 和桌面端不用 Cookie，也不用口令。
 
 **Web 登录页**：`crates/kith-web/www/index.html` 里的登录表单。
 
-1. 先请求 `GET /v1/auth/methods`。已设置口令（`password_enabled`）时显示「口令」和「访问令牌」两个选项，默认选「口令」；没有设置口令时只显示令牌输入框。
-2. 再请求 `GET /v1/auth/session`。已有有效 Cookie 时直接进入界面，所以刷新后不用重新登录。
-3. 选「口令」时，提交 `POST /v1/auth/session`，请求体是 `{"password": ...}`。选「访问令牌」时，同一个接口带 `Authorization: Bearer <输入内容>`，本机 daemon token 和设备令牌都可以。
+1. 页面先显示登录状态检查提示，并发请求 `GET /v1/auth/methods` 与 `GET /v1/auth/session`。已有有效 Cookie 时直接加载界面；带一次性登录码时用 `POST /v1/auth/session` 兑换会话。
+2. 需要手动登录时再显示表单。已设置口令（`password_enabled`）时默认选「口令」，也可切换到「访问令牌」；没有设置口令时只显示令牌。鉴权请求超过 10 秒时显示超时提示，仍可手动重试。
+3. 口令通过 `POST /v1/auth/session` 的 JSON 请求体 `{"password": ...}` 提交。访问令牌通过同一接口的 `Authorization: Bearer <输入内容>` 提交，本机 daemon token 和设备令牌都可以。
+4. 鉴权成功后下载、编译 WASM 并初始化图形界面。页面显示下载进度和当前阶段；下载停滞、编译或图形界面初始化超时后可重新加载。
 
-本机浏览器打开 `http://127.0.0.1:9495/` 时也看到这个登录页，要手动贴 `<KITH_HOME>/credentials/token` 的内容，除非已有有效 Cookie。
+直接打开本机地址时，如果没有有效 Cookie，仍显示登录页。也可以通过桌面端「在浏览器中打开」或 `kith web` 自动登录（§9）。
 
 ## 8. 远程监听、TLS 和 allowed hosts 与鉴权的关系（现状）
 
@@ -128,17 +129,18 @@ CLI 和桌面端不用 Cookie，也不用口令。
 - `--allowed-hosts` 校验的是请求里的 `Host` 头，防 DNS rebinding，不是客户端 IP 白名单，也不授予任何权限。
 - 回环地址本身不代表本机凭据。反向代理和 Tailscale serve 都会把远程请求转到 `127.0.0.1`，所以是否本机只看凭据类型。
 
-## 9. 已决定，尚未实现
+## 9. 一次性登录码与管理权限
 
-以下决定见 [ROADMAP §2.20](plan/ROADMAP.md#220-设置侧栏与远程访问管理边界2026-12-20johnny-决定)。服务端端点校验（K-236）和客户端设置页边界与口令管理（K-237）已实现，剩余本机浏览器一次性登录码对应任务 K-246。
+以下决定见 [ROADMAP §2.20](plan/ROADMAP.md#220-设置侧栏与远程访问管理边界2026-12-20johnny-决定)。管理端点和界面的权限边界由 K-236、K-237、K-246 实现。
 
 ### 9.1 本机浏览器与一次性登录码（K-246）
 
-- 本机浏览器应当像桌面端一样，默认就是连接本机的 `kithd`。
+- `POST /v1/auth/login-code` 签发登录码。请求提供目标浏览器来源 `origin` 和用途 `share`。服务端生成 32 字节随机数，仅在内存保存摘要、目标来源、凭据类型和两分钟有效期。
 - 不能因为浏览器开在这台机器上，或请求来自回环地址，就自动给它本机会话。
 - 本机桌面端或 `kith` 用本机令牌签发一次性登录码，在本机浏览器打开这台 `kithd` 的 Web 时，换出的会话记为 `Local`，可以管理「远程访问」。
 - 在浏览器里手动输入口令或设备令牌，即使浏览器就在这台机器上，也不算本机凭据。
-- 发给其他设备的快速登录码，以及打开远程服务的 Web，换出的会话也不算本机凭据。
+- 本机凭据可以为局域网或 Tailscale 地址签发共享码（`share: true`），换出的会话记为 `SharedLink`。设备令牌可以为当前服务签发浏览器登录码（`share: false`），换出的会话沿用设备 ID 和撤销检查。
+- 链接使用 `/?quick-login=1#login=<code>`。不含凭据的查询参数触发独立页面导航，首页响应禁止缓存。浏览器先清除地址栏中的查询标记和 fragment，再通过 `POST /v1/auth/session` 提交 `{"code":"..."}`。服务端核对目标 `Origin` 与 `Host`、有效期及单次使用，成功后设置 HttpOnly 会话 Cookie。过期、来源不一致或已使用的登录码无法再次登录。
 
 ### 9.2 权限对照
 
@@ -146,8 +148,8 @@ CLI 和桌面端不用 Cookie，也不用口令。
 | ---------------------------------------------------------------- | ------------------ | ------------------------------------------------- |
 | 本机 daemon token                                                | 可以               | 可以                                              |
 | 本机 daemon token 换取的浏览器会话（`Local`）                    | 可以               | 可以                                              |
-| 本机桌面端或 `kith` 签发、用于本机浏览器的一次性登录码换出的会话 | 可以               | 可以（记为 `Local`，待 K-246）                    |
+| 本机桌面端或 `kith` 签发、用于本机浏览器的一次性登录码换出的会话 | 可以               | 可以（记为 `Local`）                              |
 | owner 口令换取的浏览器会话（`Password`）                         | 可以               | 不可以                                            |
 | 设备令牌（`kith_dev_`）                                          | 可以               | 不可以                                            |
 | 设备令牌换取的浏览器会话（`Device`）                             | 可以               | 不可以                                            |
-| 发给其他设备的快速登录码，或打开远程服务的 Web 时换出的会话      | 可以               | 不可以（待 K-246）                                |
+| 发给其他设备的快速登录码，或打开远程服务的 Web 时换出的会话      | 可以               | 不可以                                            |

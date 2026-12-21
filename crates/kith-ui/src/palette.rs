@@ -300,13 +300,7 @@ impl Render for PaletteView {
                             if path.section == 0
                                 && let Some((service, id)) = ids.get(path.row)
                             {
-                                #[cfg(feature = "gpui")]
                                 view.open_session_on_service(service.clone(), id.clone(), window, cx);
-                                #[cfg(not(feature = "gpui"))]
-                                {
-                                    let _ = &service;
-                                    view.open_session(id.clone(), cx);
-                                }
                             }
                         }
                         PaletteTab::Commands => match path.section {

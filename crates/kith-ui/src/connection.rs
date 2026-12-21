@@ -1,16 +1,12 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
-use super::settings::{
-    action_button, choice, settings_card, settings_detail_row, settings_row, settings_segmented_control,
-    settings_switch,
-};
+use super::settings::{action_button, settings_card, settings_detail_row, settings_row};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::{Endpoint, HttpSseTransport};
@@ -360,6 +356,7 @@ impl AppView {
         if previous != next {
             self.service_views.insert(previous, self.capture_service_view(cx));
         }
+        self.clear_login_link();
         self.server = candidate.clone();
         let mut restored = self.service_views.get(&next).cloned().unwrap_or_default();
         if let Some(id) = open {
@@ -730,147 +727,6 @@ impl AppView {
             .child(settings_card(&theme, &kit, title, form_rows))
             .into_any_element()
     }
-
-    pub(super) fn local_remote_rows(
-        &self,
-        theme: &gpui_kit::component::Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        let Some(status) = &self.local_remote else {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-access"),
-                Some(self.local_remote_error.clone().unwrap_or_else(|| t("server-remote-loading").to_string()).into()),
-                div().into_any_element(),
-            ));
-            return rows;
-        };
-        let enabled = status.enabled;
-        let scheme = status.scheme;
-        let tls_available = status.tls_available;
-        let remote_access = settings_switch("local-remote-enabled", enabled, cx, move |this, value, _, cx| {
-            if value && scheme == kith_protocol::remote::RemoteScheme::Https && !tls_available {
-                this.local_remote_error = Some(t("server-remote-tls-missing").to_string());
-                cx.notify();
-                return;
-            }
-            this.local_remote_error = None;
-            if !value && let Some(status) = &mut this.local_remote {
-                status.enabled = false;
-                status.candidate_urls.clear();
-            }
-            let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
-                enabled: Some(value),
-                scheme: Some(scheme),
-                ..Default::default()
-            }));
-            cx.notify();
-        });
-        let scheme_choices = [
-            (kith_protocol::remote::RemoteScheme::Https, "HTTPS"),
-            (kith_protocol::remote::RemoteScheme::Http, "HTTP"),
-        ]
-        .into_iter()
-        .map(|(value, label)| {
-            choice(
-                label,
-                scheme == value,
-                cx.listener(move |this, _, _, cx| {
-                    if scheme == value {
-                        return;
-                    }
-                    this.local_remote_error = None;
-                    let _ = this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(
-                        kith_protocol::remote::UpdateRemoteAccessRequest { scheme: Some(value), ..Default::default() },
-                    ));
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
-        let scheme_control = settings_segmented_control("local-remote-scheme", &theme.kit(), scheme_choices);
-        if scheme == kith_protocol::remote::RemoteScheme::Http {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-scheme"),
-                Some(t("server-insecure")),
-                scheme_control,
-            ));
-        } else {
-            rows.push(settings_row(
-                theme,
-                t("server-remote-scheme"),
-                Some(t("server-remote-scheme-hint")),
-                scheme_control,
-            ));
-        }
-        if let Some(error) = &self.local_remote_error {
-            rows.push(settings_detail_row(theme, t("server-remote-access"), Some(error.clone().into()), remote_access));
-        } else {
-            rows.push(settings_row(
-                theme,
-                t("server-remote-access"),
-                Some(t("server-allow-others-hint")),
-                remote_access,
-            ));
-        }
-        rows.push(settings_row(
-            theme,
-            t("server-remote-restore"),
-            Some(t("server-remote-restore-hint")),
-            settings_switch("local-remote-restore", status.restore_on_start, cx, |this, value, _, cx| {
-                if let Some(status) = &mut this.local_remote {
-                    status.restore_on_start = value;
-                }
-                let _ =
-                    this.cmd_tx.unbounded_send(UiCmd::UpdateRemote(kith_protocol::remote::UpdateRemoteAccessRequest {
-                        restore_on_start: Some(value),
-                        ..Default::default()
-                    }));
-                cx.notify();
-            }),
-        ));
-        if enabled {
-            let addresses = if status.candidate_urls.is_empty() {
-                div().text_color(theme.muted_foreground).child(t("server-remote-no-address")).into_any_element()
-            } else {
-                let copy = t("server-remote-copy-address");
-                let mut list = v_flex().gap(px(tokens::SPACE_1)).items_end();
-                for (index, url) in status.candidate_urls.iter().enumerate() {
-                    list = list.child(
-                        h_flex()
-                            .gap(px(tokens::SPACE_2))
-                            .items_center()
-                            .child(div().text_color(theme.muted_foreground).child(url.clone()))
-                            .child(
-                                Clipboard::new(SharedString::from(format!("copy-remote-address-{index}")))
-                                    .small()
-                                    .tooltip(copy.clone())
-                                    .accessibility_label(copy.clone())
-                                    .value(url.clone()),
-                            ),
-                    );
-                }
-                list.into_any_element()
-            };
-            rows.push(settings_row(
-                theme,
-                t("server-remote-addresses"),
-                Some(t("server-remote-addresses-hint")),
-                addresses,
-            ));
-        }
-        if let Some(error) = &status.error {
-            rows.push(settings_detail_row(
-                theme,
-                t("server-remote-error"),
-                Some(error.clone().into()),
-                div().into_any_element(),
-            ));
-        }
-        rows
-    }
 }
 
 /// Cached list and work state of one service, kept while another service is shown (K-230, K-234).
@@ -974,6 +830,7 @@ mod switch_tests {
                     port: 0,
                     loopback_url: String::new(),
                     candidate_urls: Vec::new(),
+                    tailscale: Default::default(),
                     error: None,
                 });
                 view.open_settings_at(SettingsTab::Devices, None, window, cx);

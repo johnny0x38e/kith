@@ -110,11 +110,8 @@ pub struct AppView {
     pub(super) devices: Vec<DeviceTokenSummary>,
     pub(super) devices_forbidden: bool,
     pub(super) owner_password_enabled: Option<bool>,
-    #[cfg(feature = "gpui")]
     pub(super) local_remote: Option<kith_protocol::remote::RemoteAccessStatus>,
-    #[cfg(feature = "gpui")]
     pub(super) local_remote_error: Option<String>,
-    #[cfg(feature = "gpui")]
     pub(super) folder_picker: Option<WeakEntity<super::remote_files::FolderPickerDialog>>,
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
@@ -124,6 +121,10 @@ pub struct AppView {
     pub(super) current_project_usage: UsageSummary,
     pub(super) listed_memories: Vec<MemoryRecord>,
     pub(super) daemon_version: Option<String>,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) daemon_os_id: String,
+    #[cfg(not(feature = "gpui"))]
+    pub(super) daemon_os: String,
     /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
     theme_env: Option<ThemeMode>,
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
@@ -382,11 +383,8 @@ impl AppView {
             devices: Vec::new(),
             devices_forbidden: false,
             owner_password_enabled: None,
-            #[cfg(feature = "gpui")]
             local_remote: None,
-            #[cfg(feature = "gpui")]
             local_remote_error: None,
-            #[cfg(feature = "gpui")]
             folder_picker: None,
             plugins: Vec::new(),
             skills: Vec::new(),
@@ -395,6 +393,10 @@ impl AppView {
             current_project_usage: UsageSummary::default(),
             listed_memories: Vec::new(),
             daemon_version: None,
+            #[cfg(not(feature = "gpui"))]
+            daemon_os_id: String::new(),
+            #[cfg(not(feature = "gpui"))]
+            daemon_os: String::new(),
             theme_env,
             extensions: kith_protocol::extensions::SessionExtensions::default(),
             memory_edit,
@@ -821,7 +823,6 @@ impl AppView {
             return;
         }
         self.file_tree.refresh();
-        #[cfg(feature = "gpui")]
         if self.file_tree.remote {
             self.load_tree("");
         }
@@ -839,13 +840,18 @@ impl AppView {
     fn set_file_tree_cwd(&mut self, cwd: Option<&str>) {
         let root = cwd.map(str::trim).filter(|path| !path.is_empty()).map(PathBuf::from);
         #[cfg(feature = "gpui")]
-        {
-            self.file_tree.remote = self.server.remote;
-            if self.server.remote && root.is_some() && self.file_tree.root() != root.as_deref() {
-                self.load_tree("");
-            }
+        let remote = self.server.remote;
+        #[cfg(not(feature = "gpui"))]
+        let remote = true;
+        if self.file_tree.remote != remote {
+            self.file_tree.set_root(None);
         }
+        self.file_tree.remote = remote;
+        let needs_load = remote && root.is_some() && self.file_tree.root() != root.as_deref();
         self.file_tree.set_root(root);
+        if needs_load {
+            self.load_tree("");
+        }
     }
 
     pub(super) fn reference_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -872,6 +878,31 @@ impl AppView {
             self.link = t("settings-link-closed").to_string();
             cx.notify();
         }
+    }
+
+    pub(super) fn is_saved_remote_service(&self) -> bool {
+        #[cfg(feature = "gpui")]
+        {
+            self.server.remote
+        }
+        #[cfg(not(feature = "gpui"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(not(feature = "gpui"))]
+    pub(super) fn focus_service(&mut self, _: Option<String>, _: &mut Window, _: &mut Context<Self>) {}
+
+    #[cfg(not(feature = "gpui"))]
+    pub(super) fn open_session_on_service(
+        &mut self,
+        _: Option<String>,
+        id: SessionId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_session(id, cx);
     }
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -1028,8 +1059,7 @@ impl AppView {
             self.approval = None;
         }
         if let (Some(request), Some(session)) = (self.transcript.pending.first().cloned(), self.current.clone()) {
-            #[cfg(feature = "gpui")]
-            if self.server.remote
+            if self.file_tree.remote
                 && let Some(line) = self.transcript.tool_by_id(&request.tool_call_id)
                 && line.name == "edit"
                 && line.before.is_none()
@@ -1354,15 +1384,17 @@ impl AppView {
                 | UiUpdate::CompactFinished { .. }
                 | UiUpdate::ArchivedSessions(_)
         );
-        #[cfg(feature = "gpui")]
         let service_update = service_update || matches!(update, UiUpdate::HostInfo { .. });
-        #[cfg(feature = "gpui")]
-        let service_update = service_update || matches!(update, UiUpdate::RemoteAccess(_));
+        let service_update = service_update
+            || matches!(
+                update,
+                UiUpdate::RemoteAccess(_) | UiUpdate::LoginLink(..)
+                    | UiUpdate::Browsed(kith_protocol::files::Browse::Folders { .. }, ..)
+            );
         if epoch != self.epoch && !service_update {
             return;
         }
         match update {
-            #[cfg(feature = "gpui")]
             UiUpdate::Browsed(req, tool, result) => {
                 self.receive_files(req, tool, result, window, cx);
                 cx.notify();
@@ -1534,17 +1566,48 @@ impl AppView {
                     }
                 }
             }
-            #[cfg(feature = "gpui")]
-            UiUpdate::RemoteAccess(result) => match result {
-                Ok(status) => {
-                    self.local_remote = Some(status);
-                    self.local_remote_error = None;
+            UiUpdate::LoginLink(origin, result) => {
+                if let Some(page) = &mut self.settings
+                    && page.login_link_pending
+                    && page.login_link_origin.as_deref() == Some(origin.as_str())
+                {
+                    page.login_link_pending = false;
+                    if let Ok(link) = &result {
+                        let link = link.clone();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(link.expires_in_seconds))
+                                .await;
+                            let _ = this.update(cx, |view, cx| {
+                                if let Some(page) = &mut view.settings
+                                    && page.login_link.as_ref().and_then(|r| r.as_ref().ok()) == Some(&link)
+                                {
+                                    page.login_link = None;
+                                    page.login_link_origin = None;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    page.login_link = Some(result);
                 }
-                Err(err) if err.contains("HTTPS requires tls/") || err.contains("tls/cert.pem") => {
-                    self.local_remote_error = Some(t("server-remote-tls-missing").to_string());
+            }
+            UiUpdate::RemoteAccess(result) => {
+                if let Some(page) = &mut self.settings {
+                    page.tailscale_pending = false;
                 }
-                Err(err) => self.local_remote_error = Some(err),
-            },
+                match result {
+                    Ok(status) => {
+                        self.local_remote = Some(status);
+                        self.local_remote_error = None;
+                    }
+                    Err(err) if err.contains("HTTPS requires tls/") || err.contains("tls/cert.pem") => {
+                        self.local_remote_error = Some(t("server-remote-tls-missing").to_string());
+                    }
+                    Err(err) => self.local_remote_error = Some(err),
+                }
+            }
             UiUpdate::Devices(devices) => {
                 self.devices_forbidden = false;
                 if let Some(page) = &mut self.settings
@@ -1558,6 +1621,7 @@ impl AppView {
             UiUpdate::DevicesForbidden => {
                 self.devices_forbidden = true;
                 self.devices.clear();
+                self.clear_login_link();
                 self.owner_password_enabled = None;
                 if let Some(page) = &mut self.settings {
                     page.device_result = None;
@@ -1731,13 +1795,21 @@ impl AppView {
                     self.daemon_version = Some(version);
                 }
             }
-            #[cfg(feature = "gpui")]
             UiUpdate::HostInfo { version, os_id, os } => {
-                let key = live::service_key(&self.server);
-                let entry = self.service_views.entry(key).or_default();
-                entry.version = version;
-                entry.os_id = os_id;
-                entry.os = os;
+                #[cfg(feature = "gpui")]
+                {
+                    let key = live::service_key(&self.server);
+                    let entry = self.service_views.entry(key).or_default();
+                    entry.version = version;
+                    entry.os_id = os_id;
+                    entry.os = os;
+                }
+                #[cfg(not(feature = "gpui"))]
+                {
+                    self.daemon_version = Some(version);
+                    self.daemon_os_id = os_id;
+                    self.daemon_os = os;
+                }
             }
             UiUpdate::MemoryAction(result) => match result {
                 Ok(()) => {
@@ -1851,8 +1923,7 @@ impl AppView {
                 self.queue_editor = None;
                 self.clear_tool_diffs();
                 self.transcript.apply_snapshot(&snap);
-                #[cfg(feature = "gpui")]
-                if self.server.remote {
+                if self.file_tree.remote {
                     self.approval = None;
                     for line in self.transcript.tools.iter().rev().filter(|line| line.name == "write").take(8) {
                         self.load_before(&line.id);
@@ -1923,8 +1994,7 @@ impl AppView {
                     ..
                 } = &env.event
                 {
-                    #[cfg(feature = "gpui")]
-                    if self.server.remote && name == "write" {
+                    if self.file_tree.remote && name == "write" {
                         self.load_before(tool_call_id);
                     }
                     if !self.file_tree.remote
@@ -2259,11 +2329,11 @@ fn sync_web_ime_position(window: &mut Window, cx: &mut App) {
     LAST_IME_RECT.with(|cell| cell.set(Some(rect)));
 }
 
-/// Local Desktop service name: This Mac, This PC, or This Computer.
-#[cfg(feature = "gpui")]
+/// Local service name based on the daemon's OS.
 pub(super) fn local_service_name(os_id: &str) -> String {
-    let id = if os_id.is_empty() { client_os_id() } else { os_id };
-    match id {
+    #[cfg(feature = "gpui")]
+    let os_id = if os_id.is_empty() { client_os_id() } else { os_id };
+    match os_id {
         "macos" | "darwin" | "apple" => t("server-this-mac").to_string(),
         "windows" => t("server-this-pc").to_string(),
         _ => t("server-this-computer").to_string(),

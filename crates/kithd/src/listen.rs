@@ -10,7 +10,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
-use kith_protocol::remote::{RemoteAccessStatus, RemoteScheme, UpdateRemoteAccessRequest};
+use kith_protocol::remote::{RemoteAccessStatus, RemoteScheme, TailscaleStatus, UpdateRemoteAccessRequest};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,8 @@ pub struct RemoteAccessConfig {
 #[derive(Clone)]
 pub struct RemoteAccess {
     inner: Arc<Mutex<RemoteRuntime>>,
+    tailscale: Arc<Mutex<TailscaleStatus>>,
+    tailscale_operation: Arc<tokio::sync::Mutex<()>>,
     home: PathBuf,
     port: u16,
     loopback_url: String,
@@ -84,6 +86,8 @@ impl RemoteAccess {
                 tasks: Vec::new(),
                 candidate_urls: Vec::new(),
             })),
+            tailscale: Arc::new(Mutex::new(TailscaleStatus::default())),
+            tailscale_operation: Arc::new(tokio::sync::Mutex::new(())),
             home: config.home,
             port: config.port,
             loopback_url: config.loopback_url,
@@ -110,15 +114,32 @@ impl RemoteAccess {
             port: self.port,
             loopback_url: self.loopback_url.clone(),
             candidate_urls: runtime.candidate_urls.clone(),
+            tailscale: self.tailscale.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
             error: runtime.error.clone(),
         }
+    }
+
+    fn record_tailscale(&self, status: TailscaleStatus) {
+        // A failed refresh says nothing about the running Serve/Funnel proxy, so keep the last known host.
+        if status.url.is_some() || status.error.is_none() {
+            self.auth.set_tailscale_host(
+                status.url.as_deref().and_then(|url| url.strip_prefix("https://")).map(str::to_owned),
+            );
+        }
+        *self.tailscale.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+    }
+
+    pub async fn refresh_tailscale(&self) -> RemoteAccessStatus {
+        let _guard = self.tailscale_operation.lock().await;
+        self.record_tailscale(crate::tailscale::status(&self.loopback_url).await);
+        self.status()
     }
 
     /// Open the remote entrance at process start when CLI or restore-on-start asks for it.
     pub async fn start_if_requested(&self, cli_allow_remote: bool, cli_insecure_http: bool) -> Result<(), String> {
         if cli_allow_remote {
             let scheme = if cli_insecure_http { RemoteScheme::Http } else { RemoteScheme::Https };
-            self.apply(UpdateRemoteAccessRequest { enabled: Some(true), restore_on_start: None, scheme: Some(scheme) })
+            self.apply(UpdateRemoteAccessRequest { enabled: Some(true), scheme: Some(scheme), ..Default::default() })
                 .await?;
             return Ok(());
         }
@@ -135,6 +156,21 @@ impl RemoteAccess {
     }
 
     pub async fn apply(&self, req: UpdateRemoteAccessRequest) -> Result<RemoteAccessStatus, String> {
+        if let Some(mode) = req.tailscale_mode {
+            if req.enabled.is_some() || req.scheme.is_some() || req.restore_on_start.is_some() {
+                return Err("Update Tailscale separately from the LAN listener".into());
+            }
+            let _guard = self.tailscale_operation.lock().await;
+            match crate::tailscale::set_mode(&self.loopback_url, mode).await {
+                Ok(status) => self.record_tailscale(status),
+                Err(err) => {
+                    let mut status = crate::tailscale::status(&self.loopback_url).await;
+                    status.error = Some(err);
+                    self.record_tailscale(status);
+                }
+            }
+            return Ok(self.status());
+        }
         if self.cli_locked && req.enabled == Some(false) {
             return Err(
                 "this kithd was started with --allow-remote; restart without that flag to close the remote entrance"

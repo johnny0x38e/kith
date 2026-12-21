@@ -1031,3 +1031,123 @@ async fn loopback_reverse_proxy_does_not_grant_local_management_access() {
     let _ = shutdown_tx.send(());
     let _ = server.await;
 }
+
+async fn issue_code(
+    app: &Router,
+    origin: &str,
+    share: bool,
+    bearer: &str,
+    host: &str,
+) -> kith_protocol::auth::IssuedLoginCode {
+    let body = serde_json::json!({"origin": origin, "share": share}).to_string();
+    let mut req = json_request(Method::POST, "/v1/auth/login-code", None, None, Some(bearer), Some(&body));
+    req.headers_mut().insert(header::HOST, host.parse().unwrap());
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+async fn redeem_code(
+    app: &Router,
+    link: &kith_protocol::auth::IssuedLoginCode,
+    origin: &str,
+    host: &str,
+) -> axum::response::Response {
+    let code = link.url.split_once("#login=").unwrap().1;
+    let body = serde_json::json!({"code": code}).to_string();
+    let mut req = json_request(Method::POST, "/v1/auth/session", Some(origin), None, None, Some(&body));
+    req.headers_mut().insert(header::HOST, host.parse().unwrap());
+    app.clone().oneshot(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn login_codes_are_single_use_and_preserve_management_boundary() {
+    let env = management_app(&["test.example.ts.net", "other.example.ts.net"], &[]).await;
+    let local = "http://127.0.0.1:19495";
+    let local_host = "127.0.0.1:19495";
+    let remote = "https://test.example.ts.net";
+    let remote_host = "test.example.ts.net";
+    let local_link = issue_code(&env.app, local, false, "local-token", local_host).await;
+    assert_eq!(local_link.expires_in_seconds, 120);
+    assert!(local_link.url.starts_with(&format!("{local}/?quick-login=1#login=")));
+    let response = redeem_code(&env.app, &local_link, local, local_host).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let devices = env
+        .app
+        .clone()
+        .oneshot(json_request(Method::GET, "/v1/auth/devices", Some(local), Some(cookie), None, None))
+        .await
+        .unwrap();
+    assert_eq!(devices.status(), StatusCode::OK);
+    assert_eq!(redeem_code(&env.app, &local_link, local, local_host).await.status(), StatusCode::UNAUTHORIZED);
+
+    let share_link = issue_code(&env.app, remote, true, "local-token", local_host).await;
+    let response = redeem_code(&env.app, &share_link, "https://other.example.ts.net", "other.example.ts.net").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = redeem_code(&env.app, &share_link, remote, remote_host).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let header_value = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        header_value.contains("HttpOnly")
+            && header_value.contains("Secure")
+            && header_value.contains("SameSite=Strict")
+    );
+    let cookie = header_value.split(';').next().unwrap();
+    for (path, expected) in [
+        ("/v1/sessions", StatusCode::OK),
+        ("/v1/auth/devices", StatusCode::FORBIDDEN),
+        ("/v1/remote", StatusCode::FORBIDDEN),
+    ] {
+        let mut req = json_request(Method::GET, path, Some(remote), Some(cookie), None, None);
+        req.headers_mut().insert(header::HOST, remote_host.parse().unwrap());
+        assert_eq!(env.app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+    assert_eq!(redeem_code(&env.app, &share_link, remote, remote_host).await.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn remote_device_can_open_web_without_gaining_local_permissions() {
+    let env = management_app(&["test.example.ts.net"], &[]).await;
+    let origin = "https://test.example.ts.net";
+    let host = "test.example.ts.net";
+    let response = env
+        .app
+        .clone()
+        .oneshot(json_request(
+            Method::POST,
+            "/v1/auth/devices",
+            None,
+            None,
+            Some("local-token"),
+            Some(r#"{"label":"desktop"}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let device: kith_protocol::auth::IssuedDeviceToken =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let link = issue_code(&env.app, origin, false, &device.token, host).await;
+    let response = redeem_code(&env.app, &link, origin, host).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let mut req = json_request(Method::GET, "/v1/auth/devices", Some(origin), Some(cookie), None, None);
+    req.headers_mut().insert(header::HOST, host.parse().unwrap());
+    assert_eq!(env.app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let body = serde_json::json!({"origin": origin, "share": true}).to_string();
+    let mut req = json_request(Method::POST, "/v1/auth/login-code", None, None, Some(&device.token), Some(&body));
+    req.headers_mut().insert(header::HOST, host.parse().unwrap());
+    assert_eq!(env.app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    let pending = issue_code(&env.app, origin, false, &device.token, host).await;
+    let revoke_path = format!("/v1/auth/devices/{}", device.device.id);
+    let response = env
+        .app
+        .clone()
+        .oneshot(json_request(Method::DELETE, &revoke_path, None, None, Some("local-token"), None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(redeem_code(&env.app, &pending, origin, host).await.status(), StatusCode::UNAUTHORIZED);
+}

@@ -28,10 +28,15 @@
                 height: 100%;
                 font: 16px sans-serif;
             }
+            #login-content {
+                width: min(360px, 85vw);
+            }
             #login form {
                 display: grid;
                 gap: 12px;
-                width: min(360px, 85vw);
+            }
+            #login [hidden] {
+                display: none !important;
             }
             #login input,
             #login button {
@@ -64,21 +69,26 @@
     </head>
     <body>
         <main id="login">
-            <form>
+            <div id="login-content">
                 <h1>Kith</h1>
-                <div id="mode-tabs" role="group" aria-label="登录方式">
-                    <button type="button" id="tab-password" aria-pressed="true">口令</button>
-                    <button type="button" id="tab-token" aria-pressed="false">访问令牌</button>
-                </div>
-                <label id="credential-label" for="token">访问令牌</label>
-                <input id="token" type="password" autocomplete="off" required />
-                <button id="submit" type="submit">连接</button>
-                <p id="error" role="alert"></p>
-            </form>
+                <p id="login-status" role="status" aria-live="polite">正在检查登录状态…</p>
+                <button id="retry-load" type="button" hidden>重新加载</button>
+                <form hidden>
+                    <div id="mode-tabs" role="group" aria-label="登录方式">
+                        <button type="button" id="tab-password" aria-pressed="true">口令</button>
+                        <button type="button" id="tab-token" aria-pressed="false">访问令牌</button>
+                    </div>
+                    <label id="credential-label" for="token">访问令牌</label>
+                    <input id="token" type="password" autocomplete="off" required />
+                    <button id="submit" type="submit">连接</button>
+                    <p id="error" role="alert"></p>
+                </form>
+            </div>
         </main>
         <script type="module">
-            import init, { run } from "./pkg/kith_web.js";
             const login = document.querySelector("#login");
+            const status = document.querySelector("#login-status");
+            const retryLoad = document.querySelector("#retry-load");
             const form = login.querySelector("form");
             const tabs = document.querySelector("#mode-tabs");
             const tabPassword = document.querySelector("#tab-password");
@@ -89,6 +99,9 @@
             const error = document.querySelector("#error");
             const chinese = navigator.language.toLowerCase().startsWith("zh");
             document.documentElement.lang = chinese ? "zh-CN" : "en";
+            status.textContent = chinese ? "正在检查登录状态…" : "Checking sign-in status…";
+            retryLoad.textContent = chinese ? "重新加载" : "Reload";
+            retryLoad.addEventListener("click", () => location.reload());
             if (!chinese) {
                 tabs.setAttribute("aria-label", "Sign-in method");
                 tabPassword.textContent = "Password";
@@ -114,7 +127,14 @@
             tabToken.addEventListener("click", () => setMode("token"));
             setMode("token");
 
-            const spike = new URLSearchParams(location.search).has("spike");
+            const params = new URLSearchParams(location.search);
+            const spike = params.has("spike");
+            const loginCode = new URLSearchParams(location.hash.slice(1)).get("login");
+            if (loginCode !== null || params.has("quick-login")) {
+                params.delete("quick-login");
+                const query = params.toString();
+                history.replaceState(null, "", location.pathname + (query ? `?${query}` : ""));
+            }
             // Keep IME composition keystrokes (including the leading keydown with keyCode 229
             // before compositionstart) on the hidden textarea so gpui-pre-web does not insert
             // literal first letters or fire shortcuts mid-composition.
@@ -156,82 +176,290 @@
                 true,
             );
 
-            const ready = init();
-            ready.catch(() => {});
-            async function start() {
-                await ready;
-                login.remove();
-                run(false);
-            }
-            if (spike) {
-                login.remove();
-                await ready;
-                run(true);
-            } else {
-                button.disabled = true;
-                form.addEventListener("submit", async (event) => {
-                    event.preventDefault();
-                    error.textContent = "";
-                    button.disabled = true;
-                    try {
-                        const response =
-                            mode === "password"
-                                ? await fetch("/v1/auth/session", {
-                                      method: "POST",
-                                      headers: { "Content-Type": "application/json" },
-                                      body: JSON.stringify({ password: input.value }),
-                                      cache: "no-store",
-                                  })
-                                : await fetch("/v1/auth/session", {
-                                      method: "POST",
-                                      headers: { Authorization: `Bearer ${input.value.trim()}` },
-                                      cache: "no-store",
-                                  });
-                        if (response.status === 429) {
-                            const retry = response.headers.get("Retry-After") || "";
-                            throw new Error(
-                                chinese
-                                    ? `尝试次数过多，请${retry ? `在 ${retry} 秒后` : "稍后"}重试。`
-                                    : `Too many failed attempts. Try again${retry ? ` in ${retry} seconds` : " later"}.`,
-                            );
-                        }
-                        if (!response.ok) {
-                            throw new Error(
-                                mode === "password"
-                                    ? chinese
-                                        ? "登录失败，请检查口令。"
-                                        : "Sign-in failed. Check your password."
-                                    : chinese
-                                      ? "连接失败，请检查访问令牌。"
-                                      : "Connection failed. Check the access token.",
-                            );
-                        }
-                        input.value = "";
-                        await start();
-                    } catch (cause) {
-                        error.textContent =
-                            cause.message || (chinese ? "连接失败，请重试。" : "Connection failed. Try again.");
-                        button.disabled = false;
-                    }
-                });
+            async function requestWithTimeout(path, options = {}, readJson = false) {
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 10000);
                 try {
-                    const methodsResp = await fetch("/v1/auth/methods", { cache: "no-store" });
-                    if (methodsResp.ok) {
-                        const methods = await methodsResp.json();
-                        if (methods.password_enabled) {
-                            tabs.classList.add("visible");
-                            setMode("password");
+                    const response = await fetch(path, { ...options, cache: "no-store", signal: controller.signal });
+                    if (readJson) {
+                        if (!response.ok) {
+                            throw new Error(chinese ? "无法读取登录方式。" : "Could not load sign-in methods.");
                         }
+                        return await response.json();
                     }
-                    const response = await fetch("/v1/auth/session", { cache: "no-store" });
-                    if (response.ok) await start();
-                    else button.disabled = false;
+                    return response;
+                } catch (cause) {
+                    if (controller.signal.aborted) {
+                        throw new Error(chinese ? "请求超时，请重试。" : "Request timed out. Try again.");
+                    }
+                    throw cause;
+                } finally {
+                    clearTimeout(timeout);
+                }
+            }
+
+            async function webAssetVersion() {
+                try {
+                    const responses = await Promise.all([
+                        requestWithTimeout("./pkg/kith_web.js", { method: "HEAD" }),
+                        requestWithTimeout("./pkg/kith_web_bg.wasm", { method: "HEAD" }),
+                    ]);
+                    if (responses.every((response) => response.ok && response.headers.has("Last-Modified"))) {
+                        return responses
+                            .map(
+                                (response) =>
+                                    response.headers.get("Last-Modified") +
+                                    ":" +
+                                    response.headers.get("Content-Length"),
+                            )
+                            .join("|");
+                    }
+                } catch {
+                    // A proxy may block HEAD while still serving Web assets.
+                }
+                return Date.now().toString();
+            }
+
+            async function withDeadline(promise, milliseconds, message) {
+                let timer;
+                try {
+                    return await Promise.race([
+                        promise,
+                        new Promise((_, reject) => {
+                            timer = setTimeout(() => reject(new Error(message)), milliseconds);
+                        }),
+                    ]);
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
+            async function loadWasm(init, url) {
+                const controller = new AbortController();
+                let timer;
+                let rejectTimeout;
+                const timeout = new Promise((_, reject) => {
+                    rejectTimeout = reject;
+                });
+                const arm = (milliseconds, message) => {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => {
+                        rejectTimeout(new Error(message));
+                        controller.abort();
+                    }, milliseconds);
+                };
+                const stalled = chinese ? "界面下载超过 30 秒没有进度。" : "No download progress for 30 seconds.";
+                const compiling = () => {
+                    status.textContent = chinese ? "下载完成，正在编译 Kith 界面…" : "Download complete. Compiling Kith…";
+                    arm(90000, chinese ? "编译界面超时。" : "Kith compilation timed out.");
+                };
+                async function downloadAndInitialize() {
+                    arm(30000, stalled);
+                    const response = await fetch(url, { signal: controller.signal });
+                    if (!response.ok) {
+                        throw new Error(`WASM HTTP ${response.status}`);
+                    }
+                    if (!response.body || typeof ReadableStream !== "function") {
+                        status.textContent = chinese ? "正在下载并编译 Kith 界面…" : "Downloading and compiling Kith…";
+                        arm(90000, chinese ? "下载或编译界面超时。" : "Kith download or compilation timed out.");
+                        await init({ module_or_path: response });
+                        return;
+                    }
+                    const size = response.headers.has("Content-Encoding") ? 0 : Number(response.headers.get("Content-Length"));
+                    const reader = response.body.getReader();
+                    let received = 0;
+                    let updatedAt = 0;
+                    const mib = (bytes) => (bytes / 1048576).toFixed(1);
+                    const stream = new ReadableStream({
+                        async pull(target) {
+                            try {
+                                const { done, value } = await reader.read();
+                                if (done) {
+                                    compiling();
+                                    target.close();
+                                    return;
+                                }
+                                arm(30000, stalled);
+                                received += value.byteLength;
+                                const now = performance.now();
+                                if (now - updatedAt >= 150 || received === size) {
+                                    const amount = size > 0 ? `${mib(received)} / ${mib(size)} MiB` : `${mib(received)} MiB`;
+                                    status.textContent = chinese ? `正在下载 Kith 界面（${amount}）…` : `Downloading Kith (${amount})…`;
+                                    updatedAt = now;
+                                }
+                                target.enqueue(value);
+                            } catch (cause) {
+                                target.error(cause);
+                            }
+                        },
+                        cancel(reason) {
+                            return reader.cancel(reason);
+                        },
+                    });
+                    const wasm = new Response(stream, {
+                        headers: { "Content-Type": response.headers.get("Content-Type") || "application/wasm" },
+                    });
+                    await init({ module_or_path: wasm });
+                }
+                try {
+                    await Promise.race([downloadAndInitialize(), timeout]);
+                } finally {
+                    clearTimeout(timer);
+                    controller.abort();
+                }
+            }
+
+            async function start(spikeMode = false) {
+                form.hidden = true;
+                status.hidden = false;
+                status.textContent = chinese ? "正在加载 Kith 界面…" : "Loading Kith…";
+                retryLoad.hidden = true;
+                try {
+                    const version = await webAssetVersion();
+                    const scriptUrl = new URL("./pkg/kith_web.js", location.href);
+                    const wasmUrl = new URL("./pkg/kith_web_bg.wasm", location.href);
+                    scriptUrl.searchParams.set("v", version);
+                    wasmUrl.searchParams.set("v", version);
+                    status.textContent = chinese ? "正在下载 Kith 界面…" : "Downloading Kith…";
+                    const { default: init, run } = await withDeadline(
+                        import(scriptUrl.href),
+                        30000,
+                        chinese ? "界面脚本加载超时。" : "Kith script download timed out.",
+                    );
+                    await loadWasm(init, wasmUrl);
+                    const webglOnly = !window.isSecureContext;
+                    status.textContent = webglOnly
+                        ? (chinese ? "正在初始化图形界面（WebGL2）…" : "Initializing graphics (WebGL2)…")
+                        : (chinese ? "正在初始化图形界面…" : "Initializing graphics…");
+                    await withDeadline(
+                        run(spikeMode, webglOnly),
+                        45000,
+                        chinese ? "图形界面初始化超时。" : "Graphics initialization timed out.",
+                    );
+                    login.remove();
+                } catch (cause) {
+                    const detail = cause?.message || String(cause);
+                    status.textContent = chinese
+                        ? `Kith 界面加载失败：${detail}`
+                        : `Could not load Kith: ${detail}`;
+                    if (!window.isSecureContext) {
+                        status.textContent += chinese
+                            ? "。请尝试 Tailscale Serve 的 HTTPS 地址。"
+                            : ". Try the Tailscale Serve HTTPS address.";
+                    }
+                    retryLoad.hidden = false;
+                }
+            }
+
+            function showForm(methods, message) {
+                if (methods?.password_enabled !== false) {
+                    tabs.classList.add("visible");
+                    setMode("password");
+                } else {
+                    tabs.classList.remove("visible");
+                    setMode("token");
+                }
+                error.textContent = message;
+                status.hidden = true;
+                retryLoad.hidden = true;
+                form.hidden = false;
+                button.disabled = false;
+            }
+
+            form.addEventListener("submit", async (event) => {
+                event.preventDefault();
+                if (button.disabled) return;
+                error.textContent = "";
+                button.disabled = true;
+                button.textContent = chinese ? "正在登录…" : "Signing in…";
+                tabPassword.disabled = true;
+                tabToken.disabled = true;
+                input.disabled = true;
+                try {
+                    const response =
+                        mode === "password"
+                            ? await requestWithTimeout("/v1/auth/session", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ password: input.value }),
+                              })
+                            : await requestWithTimeout("/v1/auth/session", {
+                                  method: "POST",
+                                  headers: { Authorization: `Bearer ${input.value.trim()}` },
+                              });
+                    if (response.status === 429) {
+                        const retry = response.headers.get("Retry-After") || "";
+                        throw new Error(
+                            chinese
+                                ? `尝试次数过多，请${retry ? `在 ${retry} 秒后` : "稍后"}重试。`
+                                : `Too many failed attempts. Try again${retry ? ` in ${retry} seconds` : " later"}.`,
+                        );
+                    }
+                    if (!response.ok) {
+                        throw new Error(
+                            mode === "password"
+                                ? chinese
+                                    ? "登录失败，请检查口令。"
+                                    : "Sign-in failed. Check your password."
+                                : chinese
+                                  ? "连接失败，请检查访问令牌。"
+                                  : "Connection failed. Check the access token.",
+                        );
+                    }
+                    input.value = "";
+                    await start();
                 } catch (cause) {
                     error.textContent =
                         cause.message || (chinese ? "连接失败，请重试。" : "Connection failed. Try again.");
+                } finally {
                     button.disabled = false;
+                    button.textContent = chinese ? "连接" : "Connect";
+                    tabPassword.disabled = false;
+                    tabToken.disabled = false;
+                    input.disabled = false;
                 }
+            });
+
+            async function initialize() {
+                if (spike) {
+                    await start(true);
+                    return;
+                }
+                const methods = requestWithTimeout("/v1/auth/methods", {}, true).catch(() => null);
+                let message = "";
+                try {
+                    const response =
+                        loginCode !== null
+                            ? await requestWithTimeout("/v1/auth/session", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ code: loginCode }),
+                              })
+                            : await requestWithTimeout("/v1/auth/session");
+                    if (response.ok) {
+                        await start();
+                        return;
+                    }
+                    if (loginCode !== null) {
+                        message = chinese
+                            ? "快速登录链接已失效，请重新生成或手动登录。"
+                            : "This sign-in link is no longer valid. Generate a new link or sign in manually.";
+                    } else if (response.status !== 401) {
+                        message = chinese ? "无法检查登录状态，请手动登录。" : "Could not check sign-in status.";
+                    }
+                } catch (cause) {
+                    message = cause.message || (chinese ? "连接失败，请重试。" : "Connection failed. Try again.");
+                }
+                const available = await methods;
+                if (available === null && !message) {
+                    message = chinese
+                        ? "无法读取登录方式，请尝试手动登录。"
+                        : "Could not load sign-in methods. Try signing in manually.";
+                }
+                showForm(available, message);
             }
+
+            await initialize();
         </script>
     </body>
 </html>

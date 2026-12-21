@@ -609,7 +609,6 @@ impl AppView {
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             if is_dir {
                                                 this.file_tree.toggle_dir(&rel_path);
-                                                #[cfg(feature = "gpui")]
                                                 if this.file_tree.needs_load(&rel_path) {
                                                     this.load_tree(&rel_path);
                                                 }
@@ -703,7 +702,6 @@ impl AppView {
             .tooltip(t("files-refresh"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_file_tree();
-                #[cfg(feature = "gpui")]
                 if this.file_tree.remote {
                     this.refresh_preview();
                 }

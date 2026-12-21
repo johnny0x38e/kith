@@ -13,6 +13,10 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Open the current service in the default browser from Desktop or `kith web`; create one-time, two-minute sign-in links and QR codes for other devices.
+- Web and Desktop share the same service card, including the connected server’s OS icon, version and status; the sign-in page loads the current Web bundle after authentication. Web shows WASM download progress and reports stalled downloads or graphics initialization failures.
+- Web now shares the remote Desktop folder picker, file tree, text preview, tool diff loading and ChatGPT account controls.
+- Remote access settings now group local Web, LAN, Tailscale, password and device credentials; enable private Serve or public Funnel over HTTPS from the same page.
 - Settings now opens as a full-window page instead of a modal overlay, hiding the left sidebar, right drawer, and command palette while open, restoring sidebar states on exit, and allowing dialogs to open cleanly on top of Settings.
 - Reorganize Settings navigation into local App preferences (General, Appearance, Content preview, and Services on Desktop), a current-service card with OS icon, status dot, and multi-service switcher on Desktop, service-scoped groups (Models & usage, Project management, Tools & extensions, Security & access with Permissions and Remote access), and About at the bottom; move `busy_mode` from `config.toml` to local client UI preferences (`ui.json` / `kith.ui-prefs`).
 - Redesign adding a remote project as a dedicated folder-browser dialog (triggered from the sidebar or Settings → Projects header) with Enter-to-navigate, left-aligned folder rows, a toggle for hidden folders (off by default), and a correctly localized Cancel button.
@@ -40,6 +44,10 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 桌面端可在默认浏览器中打开当前服务，CLI 新增 `kith web`；支持为其他设备生成两分钟内有效的一次性登录链接和二维码。
+- Web 与桌面端共用服务卡片，显示所连服务的系统图标、版本和状态；登录成功后加载当前版本的 Web 界面。 显示 WASM 下载进度，下载停滞或图形界面初始化失败时提供重试。
+- Web 共用远程桌面端的项目目录选择、文件树、文本预览、工具差异读取和 ChatGPT 账户操作。
+- 远程访问页按本机 Web、局域网、Tailscale、口令与设备令牌分组，可选择 Tailscale 私有网络（Serve）或公网（Funnel）HTTPS 访问。
 - 设置由居中弹窗改为占满整个窗口的完整页面：打开期间隐藏左右侧栏与命令面板，离开后恢复进入前的左右侧栏开合状态，并支持在设置页内直接打开编辑与确认弹窗。
 - 重排设置侧栏：上段「应用」（通用、外观、内容预览、桌面端服务列表）保存客户端本地偏好，分隔线下方用带操作系统图标与状态点的服务卡片标明当前服务（多服务时支持在设置内直接切换），下段分为「模型与用量」「项目管理」「工具与扩展」「安全与访问（权限、远程访问）」，底部为「关于」；`busy_mode` 从 `config.toml` 迁回客户端本地界面偏好（`ui.json` / `kith.ui-prefs`）。
 - 远程「添加项目」改为独立目录浏览弹窗（可从侧栏或「设置 → 项目」卡片头打开），支持回车跳转、左对齐文件夹列表和隐藏文件夹开关（默认隐藏以 `.` 开头的目录），并修正取消按钮的本地化文案。

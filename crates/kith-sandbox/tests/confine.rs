@@ -226,9 +226,11 @@ fn workspace_exposes_only_the_active_directory_inside_kith_home() {
     runtime.enabled = true;
     runtime.kith_home = Some(home);
     runtime.helper = Some(env!("CARGO_BIN_EXE_kith-sandbox-helper").into());
-    let script = "echo ok > file && cat file && ! cat ../token && ! cat ../projects/note && ! touch ../../config.toml";
+    let script = "echo ok > file && cat file && ! cat ../token && ! cat ../projects/note && ! touch ../config.toml";
     let plan = kith_sandbox::plan_shell(&runtime, &root, &root, "sh".as_ref(), &["-c".into(), script.into()]).unwrap();
     assert_eq!(plan.program, runtime.helper.unwrap());
-    let output = Command::new(plan.program).args(plan.args).current_dir(root).output().unwrap();
+    let output = Command::new(plan.program).args(plan.args).current_dir(&root).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read_to_string(root.join("file")).unwrap().trim(), "ok");
+    assert!(!temp.path().join("config.toml").exists());
 }

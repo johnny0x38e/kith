@@ -92,7 +92,6 @@ impl AppView {
             tabs.open(kind);
         }
         self.reveal_tab();
-        #[cfg(feature = "gpui")]
         self.refresh_preview();
         cx.notify();
     }
@@ -126,7 +125,6 @@ impl AppView {
         {
             self.request_git_diff(&rel_path, staged);
         }
-        #[cfg(feature = "gpui")]
         self.refresh_preview();
         cx.notify();
     }
@@ -136,7 +134,6 @@ impl AppView {
             tabs.close(index);
         }
         self.reveal_tab();
-        #[cfg(feature = "gpui")]
         self.refresh_preview();
         cx.notify();
     }

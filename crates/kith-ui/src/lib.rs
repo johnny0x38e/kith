@@ -43,7 +43,7 @@ mod model_picker;
 mod model_settings;
 #[cfg(feature = "gpui")]
 mod notifications;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod os_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod palette;
@@ -53,7 +53,9 @@ mod prompt_cards;
 mod provider_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod question;
-#[cfg(feature = "gpui")]
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod remote_access;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod remote_files;
 mod run_status;
 #[cfg(any(feature = "gpui", feature = "web"))]
@@ -319,7 +321,7 @@ pub use gpui_app::run;
 
 /// Open the shared interface in a browser with its authenticated session.
 #[cfg(all(feature = "web", not(feature = "gpui")))]
-pub fn open_web(cx: &mut gpui_kit::App) {
+pub fn open_web(cx: &mut gpui_kit::App) -> gpui_kit::Task<Result<(), String>> {
     use gpui_kit::*;
     i18n::apply_process_locale();
     theme::init(cx);
@@ -328,11 +330,11 @@ pub fn open_web(cx: &mut gpui_kit::App) {
         KeyBinding::new(palette::SHORTCUT, palette::OpenPalette, None),
         KeyBinding::new(palette::DRAWER_SHORTCUT, palette::ToggleDrawer, None),
     ]);
-    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+    let window = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
         cx.new(|cx| app::AppView::new(live::spawn_daemon(), window, cx))
-    })
-    .detach_and_log_err(cx);
+    });
     cx.activate(true);
+    cx.spawn(async move |_| window.await.map(|_| ()).map_err(|err| err.to_string()))
 }
 
 #[cfg(all(test, feature = "gpui", not(target_family = "wasm")))]

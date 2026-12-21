@@ -7,18 +7,31 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-236、K-237 与 K-253 已完成。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246 与 K-247 已接入功能，待 Johnny 验证。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 先完成 K-246 与 K-247（同批交付），再按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-21
+
+### K-246 与 K-247 实现，待验证
+
+- K-246 接入两分钟一次性登录码、Web 自动登录、桌面端服务菜单与 `kith web`；局域网和 Tailscale 地址均可生成快速登录链接和二维码。本机管理权限遵循 [auth.md](../auth.md)。
+- K-247 在「远程访问」页接入 Tailscale 状态查询和 Serve/Funnel 切换，局域网监听独立控制；共用 Web 登录流程，保留已有服务配置。
+- 根据 Johnny 的使用反馈，修正 Web 登录脚本，完善登录状态、超时恢复和资源缓存；桌面端与 Web 的左下角及设置页服务卡片共用渲染，Web 读取所连服务的系统和版本信息。
+- Johnny 要求检查 Web 与 Desktop 的视图分支。Web 接入现有 `/v1/browse` 接口，共用目录选择弹窗、文件树、文本预览和工具调用差异读取；合并会话及项目菜单回调、远程访问只读卡片和已登录 ChatGPT 的账户操作区。
+- 根据 Johnny 在 iPhone Chrome 经 Tailscale 设备 IP（HTTP）登录后的反馈，Web 增加 WASM 下载进度、加载阶段超时及图形窗口就绪检查；HTTP 环境直接使用 WebGL2。
+- Johnny 选择自行执行格式化、构建和测试，待验证后归档。统计：共 264 个，done 199，doing 2，todo 44，blocked 8，canceled 11。
+
+### K-246 与 K-247 提前执行
+
+- Johnny 决定将 K-246（桌面端一键打开 Web 端与快速登录链接）和 K-247（Tailscale 跨网与公网访问集成）移到近期执行队列最前面，先实现 K-246，再接入 K-247，同批交付。两项任务共用「远程访问」页的访问地址、快速登录链接和二维码，完成后继续 K-238。
 
 ### 完成 K-236、K-237 与 K-253
 

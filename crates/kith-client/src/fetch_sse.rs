@@ -101,6 +101,14 @@ impl FetchSse {
         Ok(body.projects)
     }
 
+    pub async fn browse(
+        &self,
+        req: &kith_protocol::files::Browse,
+    ) -> Result<kith_protocol::files::Contents, ClientError> {
+        let body = serde_json::to_value(req).map_err(|err| ClientError::Transport(err.to_string()))?;
+        self.json("POST", "/v1/browse", Some(body)).await
+    }
+
     /// Register a project directory on the kithd machine (`POST /v1/projects`).
     pub async fn add_project(&self, path: &str) -> Result<Project, ClientError> {
         self.json("POST", "/v1/projects", Some(serde_json::json!({ "path": path }))).await
@@ -182,6 +190,15 @@ impl FetchSse {
 
     pub async fn version(&self) -> Result<DaemonVersion, ClientError> {
         self.json("GET", "/v1/version", None).await
+    }
+
+    pub async fn issue_login_code(
+        &self,
+        origin: &str,
+        share: bool,
+    ) -> Result<kith_protocol::auth::IssuedLoginCode, ClientError> {
+        self.json("POST", "/v1/auth/login-code", Some(json!({"origin": origin.trim_end_matches('/'), "share": share})))
+            .await
     }
 
     pub async fn remote_access(&self) -> Result<kith_protocol::remote::RemoteAccessStatus, ClientError> {

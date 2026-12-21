@@ -52,6 +52,12 @@ pub(super) struct SettingsPage {
     pub(super) rule_editor: Option<rules::RuleEditor>,
     pub(super) device_label: Entity<InputState>,
     pub(super) device_result: Option<Result<kith_protocol::auth::IssuedDeviceToken, String>>,
+    pub(super) login_link: Option<Result<kith_protocol::auth::IssuedLoginCode, String>>,
+    pub(super) login_link_pending: bool,
+    pub(super) login_link_origin: Option<String>,
+    pub(super) tailscale_pending: bool,
+    /// Shows proxy, link-local, and Tailscale IPv6 addresses in the LAN card.
+    pub(super) show_other_remote_urls: bool,
     pub(super) owner_password: Entity<InputState>,
     pub(super) owner_password_status: Option<(String, bool)>,
     pub(super) search_api_key: Entity<InputState>,
@@ -140,6 +146,9 @@ impl AppView {
     fn select_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         let Some(page) = &mut self.settings else { return };
         page.expanded_skills.clear();
+        page.login_link = None;
+        page.login_link_pending = false;
+        page.login_link_origin = None;
         page.tab = tab;
         match tab {
             SettingsTab::Memory => {
@@ -172,15 +181,9 @@ impl AppView {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListArchivedSessions);
             }
             SettingsTab::Devices => {
-                #[cfg(feature = "gpui")]
-                if !self.server.remote {
+                if !self.is_saved_remote_service() {
                     let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
                     let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
-                }
-                #[cfg(not(feature = "gpui"))]
-                {
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
                     let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
                 }
             }
@@ -227,6 +230,11 @@ impl AppView {
             models,
             device_label,
             device_result: None,
+            login_link: None,
+            login_link_pending: false,
+            login_link_origin: None,
+            tailscale_pending: false,
+            show_other_remote_urls: false,
             owner_password,
             owner_password_status: None,
             search_api_key,
@@ -558,52 +566,21 @@ impl AppView {
     }
 
     fn settings_current_service_label(&self) -> SharedString {
-        #[cfg(feature = "gpui")]
-        let service = self.service_label(&super::live::service_key(&self.server));
-        #[cfg(not(feature = "gpui"))]
-        let service = t("server-this-device").to_string();
+        let service = self.current_service_row().label;
         t_args("settings-devices-current-service", &[("service", kith_i18n::FluentValue::from(service.as_str()))])
     }
 
     fn settings_service_card(&self, active_tab: SettingsTab, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let kit = theme.kit();
+        let current = self.current_service_row();
+        let dot = super::sidebar::service_card_dot(&current, &kit);
+        let service_name = current.label;
+        let os_id = current.os_id;
         #[cfg(feature = "gpui")]
-        let (service_name, os_id, dot, menu_rows) = {
-            let rows = self.service_menu_rows();
-            let current = rows
-                .iter()
-                .find(|row| row.id.as_deref() == self.server.id.as_deref())
-                .cloned()
-                .unwrap_or_else(|| rows[0].clone());
-            let dot = super::sidebar::service_card_dot(&current, &kit);
-            (current.label, current.os_id, dot, rows)
-        };
-        #[cfg(not(feature = "gpui"))]
-        let (service_name, dot) = {
-            let dot = if self.link.is_empty() {
-                kit.status_healthy
-            } else if self.link == t("link-connecting").as_ref() {
-                kit.status_unknown
-            } else {
-                kit.status_unreachable
-            };
-            (t("server-this-device").to_string(), dot)
-        };
+        let menu_rows = self.service_menu_rows();
 
         let avatar_bg = if theme.is_dark() { kit.layer_02 } else { theme.background };
-        let avatar_icon = {
-            #[cfg(feature = "gpui")]
-            {
-                super::os_icon::os_icon(&os_id, 13., theme.foreground)
-            }
-            #[cfg(not(feature = "gpui"))]
-            {
-                Icon::new(gpui_kit::assets::IconName::Server)
-                    .size(px(13.))
-                    .text_color(theme.foreground)
-                    .into_any_element()
-            }
-        };
+        let avatar_icon = super::os_icon::os_icon(&os_id, 13., theme.foreground);
         let avatar = div()
             .relative()
             .flex_none()
@@ -1468,15 +1445,15 @@ impl AppView {
         kit: &KithTokens,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        #[cfg(feature = "gpui")]
-        if self.server.remote || self.devices_forbidden {
-            let service_name = self.service_label(&super::live::service_key(&self.server));
-            let detail = if self.server.remote {
+        let saved_remote = self.is_saved_remote_service();
+        if saved_remote || self.devices_forbidden {
+            let detail = if saved_remote {
                 t("settings-devices-remote-only-hint")
             } else {
                 t("settings-devices-local-credential-hint")
             };
-            let control = if self.server.remote {
+            #[cfg(feature = "gpui")]
+            let control = if saved_remote {
                 let local_name = self.service_label(super::live::LOCAL_SERVICE);
                 let label = t_args(
                     "settings-devices-switch-local",
@@ -1493,29 +1470,13 @@ impl AppView {
             } else {
                 div().into_any_element()
             };
-            let title = t_args(
-                "settings-devices-current-service",
-                &[("service", kith_i18n::FluentValue::from(service_name.as_str()))],
-            );
+            #[cfg(not(feature = "gpui"))]
+            let control = div().into_any_element();
             return vec![settings_card(
                 theme,
                 kit,
                 t("settings-devices-local-only-title"),
-                vec![settings_detail_row(theme, title, Some(detail), control)],
-            )];
-        }
-        #[cfg(not(feature = "gpui"))]
-        if self.devices_forbidden {
-            return vec![settings_card(
-                theme,
-                kit,
-                t("settings-devices-local-only-title"),
-                vec![settings_detail_row(
-                    theme,
-                    t("settings-devices"),
-                    Some(t("settings-devices-local-credential-hint")),
-                    div().into_any_element(),
-                )],
+                vec![settings_detail_row(theme, self.settings_current_service_label(), Some(detail), control)],
             )];
         }
         let mut rows = vec![settings_row(
@@ -1596,9 +1557,7 @@ impl AppView {
                 },
             ));
         }
-        let mut cards = Vec::new();
-        #[cfg(feature = "gpui")]
-        cards.push(settings_card(theme, kit, t("server-allow-others"), self.local_remote_rows(theme, cx)));
+        let mut cards = self.remote_access_cards(theme, kit, cx);
         cards.push(self.owner_password_card(page, theme, kit, cx));
         cards.push(settings_card(theme, kit, t("settings-devices"), rows));
         cards
@@ -2621,7 +2580,7 @@ pub(super) fn settings_segmented_control(
     segmented_control(id, kit, choices, false)
 }
 
-fn segmented_control(
+pub(super) fn segmented_control(
     id: impl Into<SharedString>,
     kit: &KithTokens,
     choices: Vec<SettingsChoice>,

@@ -33,3 +33,24 @@ pub struct IssuedDeviceToken {
     pub device: DeviceTokenSummary,
     pub token: String,
 }
+
+/// Issue a short-lived login link for a browser origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLoginCodeRequest {
+    pub origin: String,
+    /// Shared links always have ordinary remote permissions.
+    pub share: bool,
+}
+
+/// One-time login code returned only to the authenticated caller.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuedLoginCode {
+    pub url: String,
+    pub expires_in_seconds: u64,
+}
+
+impl std::fmt::Debug for IssuedLoginCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedLoginCode").field("expires_in_seconds", &self.expires_in_seconds).finish_non_exhaustive()
+    }
+}

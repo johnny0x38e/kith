@@ -773,8 +773,7 @@ impl AppView {
             } else {
                 rows.push(settings_row(theme, "ChatGPT", Some(t("plan-use-cli")), div().into_any_element()));
             }
-            #[cfg(not(target_family = "wasm"))]
-            {
+            if account.is_some() || !cfg!(target_family = "wasm") {
                 let login = account.is_none();
                 let label = if login { t("plan-login") } else { t("plan-logout") };
                 let mut actions = h_flex().gap(px(tokens::SPACE_2)).child(
@@ -793,9 +792,7 @@ impl AppView {
                         action_button(Button::new("settings-plan-usage"))
                             .icon(IconName::ExternalLink)
                             .label(t("plan-usage"))
-                            .on_click(|_, _, _| {
-                                let _ = open::that("https://chatgpt.com/#settings/Usage");
-                            }),
+                            .on_click(|_, _, cx| cx.open_url("https://chatgpt.com/#settings/Usage")),
                     );
                 }
                 rows.push(
@@ -805,25 +802,6 @@ impl AppView {
                         .gap(px(tokens::SPACE_2))
                         .py(px(tokens::SETTINGS_ROW_PAD_Y))
                         .child(actions)
-                        .into_any_element(),
-                );
-            }
-            #[cfg(target_family = "wasm")]
-            if account.is_some() {
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .child(action_button(Button::new("chatgpt")).label(t("plan-logout")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(page) = &mut this.settings {
-                                    page.models.set_status(t("plan-wait").to_string(), false);
-                                }
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::ChatGpt(false));
-                                cx.notify();
-                            },
-                        )))
                         .into_any_element(),
                 );
             }

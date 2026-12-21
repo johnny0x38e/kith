@@ -35,7 +35,9 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
 
     for (path, expected, expected_type) in [
         ("/", StatusCode::OK, Some("text/html")),
+        ("/?quick-login=1", StatusCode::OK, Some("text/html")),
         ("/pkg/app.wasm", StatusCode::OK, Some("application/wasm")),
+        ("/pkg/app.wasm?v=new", StatusCode::OK, Some("application/wasm")),
         ("/assets/flying.svg", StatusCode::OK, Some("image/svg+xml")),
         ("/assets/perched.svg", StatusCode::OK, Some("image/svg+xml")),
         ("/pkg/missing.wasm", StatusCode::NOT_FOUND, None),
@@ -45,6 +47,12 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         let req = Request::builder().uri(path).header(header::HOST, "localhost:19495").body(Body::empty()).unwrap();
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), expected, "{path}");
+        if matches!(path, "/" | "/?quick-login=1") {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        if path.starts_with("/pkg/app.wasm") {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+        }
         if let Some(mime) = expected_type {
             assert!(response.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with(mime));
         }

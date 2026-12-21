@@ -44,6 +44,7 @@ async fn remote_entrance_defaults_off_and_http_can_be_toggled() {
             enabled: Some(true),
             scheme: Some(RemoteScheme::Http),
             restore_on_start: Some(false),
+            ..Default::default()
         })
         .await;
     if let Ok(status) = opened {

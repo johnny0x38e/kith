@@ -86,7 +86,7 @@ just web-build
 just kithd
 ```
 
-浏览器打开 `http://127.0.0.1:9495/`，用 `<KITH_HOME>/credentials/token` 里的令牌登录。源码运行时 `kithd` 会自动找到 `crates/kith-web/www`，不需要传 `--web-dir`。构建细节、TLS、口令、设备令牌和跨域见 [`docs/web.md`](docs/web.md)。
+执行 `kith web` 直接打开本机 Web 并自动登录，也可以在浏览器手动打开 `http://127.0.0.1:9495/` 并用 `<KITH_HOME>/credentials/token` 里的令牌登录。跨网络访问及扫码登录见 [Web 部署](docs/web.md#tailscale-访问)。源码运行时 `kithd` 会自动找到 `crates/kith-web/www`，不需要传 `--web-dir`。构建细节、TLS、口令、设备令牌和跨域见 [`docs/web.md`](docs/web.md)。
 
 ## 配置模型服务的 API key
 

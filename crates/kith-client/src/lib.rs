@@ -310,3 +310,17 @@ pub struct PluginSummary {
 }
 
 pub use kith_protocol::extensions::SkillToggleState;
+
+/// A QR matrix with the four-module quiet zone required for reliable scanning.
+pub fn login_qr(url: &str) -> Result<Vec<Vec<bool>>, ClientError> {
+    let code = qrcode::QrCode::new(url.as_bytes()).map_err(|err| ClientError::Transport(err.to_string()))?;
+    let width = code.width();
+    let size = width + 8;
+    let mut matrix = vec![vec![false; size]; size];
+    for y in 0..width {
+        for x in 0..width {
+            matrix[y + 4][x + 4] = code[(x, y)] == qrcode::Color::Dark;
+        }
+    }
+    Ok(matrix)
+}

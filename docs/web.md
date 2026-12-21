@@ -4,11 +4,23 @@ Web 客户端与桌面端共用 `kith-ui`。它的用途是**远程访问你自�
 
 ## 鉴权（单 owner）
 
-- 本机：用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
+- 本机：从桌面端的服务菜单「在浏览器中打开」，或执行 `kith web` 自动登录。也可用用户目录中 `credentials/token` 文件的内容登录。浏览器用该令牌换取独立的 `HttpOnly; SameSite=Strict` 会话 Cookie（K-077），启用 TLS 或 HTTPS 来源时自动带 `Secure`。
 - 口令登录：通过 `kith password set`（或 `PUT /v1/auth/password`）设置 owner 口令（Argon2id 哈希存 `credentials` 表，K-079），Web 登录页支持口令与令牌切换，并带失败限速（429 + `Retry-After`）。
 - 设备令牌：通过 `kith device add "<设备名>"`、设置页或 `POST /v1/auth/devices` 为手机、笔记本签发独立的 `kith_dev_...` 令牌（仅显示一次，库内只存 SHA-256 摘要，K-145），可随时按 ID 查看和撤销。撤销后该令牌、用它换取的浏览器会话和仍打开的事件流一并失效，本机 `token`、口令登录和其他设备不受影响。
 - 本机远程入口：Desktop「设置 → 远程访问」可开关。默认只监听回环；重启后默认不恢复远程监听。也可用 `GET` / `PUT /v1/remote`。`--allow-remote` 仍可在启动时打开远程入口。
 - 凭据的存储见 [`data-model.md`](data-model.md) §2，请求鉴权管线见 [`architecture.md`](architecture.md) §13。全部鉴权机制见 [`auth.md`](auth.md)。
+
+## Tailscale 访问
+
+安装 Tailscale CLI 并登录 Tailnet 后，在本机「设置 → 远程访问 → Tailscale」选择私有网络（Serve）或公网（Funnel）。Kith 将 HTTPS 443 转发到本机回环 HTTP 服务，自动登记对应的 `.ts.net` 主机名。若 443 已供其他服务使用，页面会提示冲突。Serve 与 Funnel 的背景配置由 Tailscale 保存，重启后按其配置恢复；可在同一处选择关闭。此入口独立于局域网监听开关。
+
+选择地址旁的「快速登录」，复制链接或用另一台设备扫码。命令行也可以执行：
+
+```sh
+kith web --share https://<你的设备名>.ts.net --qr
+```
+
+Tailscale HTTPS 及 Funnel 权限需要在 Tailnet 中启用，Kith 仍要求自己的登录凭据，见 [auth.md](auth.md)。
 
 ## 远程部署
 
@@ -62,7 +74,7 @@ just kithd
 
 打开 `http://127.0.0.1:9495/`，输入用户目录中 `credentials/token` 文件的内容。用户目录优先使用 `--home`，其次使用 `KITH_HOME`，默认是 `~/.kith`。刷新后可继续使用；设置页可以退出登录。会话最多保持 12 小时，`kithd` 重启后需重新登录。
 
-`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。
+`just web-build` 使用 release 构建，`just web-spike-build` 使用 debug 构建。两者都把浏览器文件写到 `crates/kith-web/www/pkg`，该目录不提交。安装包已含浏览器资源。`kithd` 依次查找 `--web-dir`、`KITH_WEB_DIR`、程序自带位置（macOS Desktop 为 `Contents/Resources/web`、`kithd` 同级的 `web/`、Linux 的 `<prefix>/share/kith/web`）、源码仓库的 `crates/kith-web/www` 和 `<KITH_DATA_HOME>/web`。从源码运行时，执行过 `just web-build` 后不用再传 `--web-dir`。 Web 登录页根据生成的 JS 和 WASM 文件修改时间及大小生成相同的资源版本参数，重新构建后刷新即可加载新界面。
 
 手动部署时，把 `crates/kith-web/www` 下的 `index.html`、`assets` 和 `pkg` 一起复制到该 `web` 子目录。两条 Web 构建命令都会复制图标。只改图标时运行 `just web-icons` 即可。默认监听地址为回环地址，远程部署见上方「远程部署」一节。
 
@@ -78,6 +90,7 @@ KITHD_CORS_ORIGINS=https://app.example.com,http://localhost:3000 just kithd
 
 ## 当前限制
 
-- 浏览器不能直接读取运行 `kithd` 的机器上的工作目录；文件面板的本地目录浏览不可用。这是设计取舍：工具本来就在 `kithd` 所在机器上执行。
-- release WASM 约 29 MiB，kithd 的静态托管没有压缩，远程访问首次加载会很慢，见 K-148。
+- Web 通过服务端浏览接口选择项目目录、查看工作区文件树和文本预览，遵循 [architecture.md](architecture.md) §14 的远程浏览限制。
+- release WASM 约 33 MiB（2026-12-21 构建），kithd 的静态托管未压缩，远程访问首次加载耗时取决于网络（K-148）。登录后显示下载量、编译和图形界面初始化阶段，下载停滞或初始化超时可重新加载。
+- 手机可直接通过 Tailscale Serve 的 HTTPS 地址用口令登录。使用设备 IP 的 HTTP 地址时，浏览器无法访问要求安全上下文的 WebGPU，Kith 使用 WebGL2。HTTPS 地址优先使用 WebGPU，可回退 WebGL2；最终取决于浏览器和设备的图形支持。
 - 聊天内容和控件尚未完整暴露到浏览器无障碍树，见 K-117。真实中文输入法的组字和候选框位置仍需真机验证，见 K-118。

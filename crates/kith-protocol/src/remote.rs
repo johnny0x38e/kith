@@ -28,6 +28,8 @@ pub struct RemoteAccessStatus {
     pub loopback_url: String,
     /// Candidate remote URLs. Listening does not guarantee another device can connect.
     pub candidate_urls: Vec<String>,
+    #[serde(default)]
+    pub tailscale: TailscaleStatus,
     /// Last error from opening or restoring the remote entrance, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -42,4 +44,25 @@ pub struct UpdateRemoteAccessRequest {
     pub restore_on_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme: Option<RemoteScheme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_mode: Option<TailscaleMode>,
+}
+
+/// The exposure of Kith over the Tailscale HTTPS endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleMode {
+    #[default]
+    Off,
+    Serve,
+    Funnel,
+}
+
+/// Status of the local Tailscale integration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TailscaleStatus {
+    pub available: bool,
+    pub mode: TailscaleMode,
+    pub url: Option<String>,
+    pub error: Option<String>,
 }

@@ -157,6 +157,18 @@ enum Cmd {
         #[command(subcommand)]
         action: DeviceCmd,
     },
+    /// Open this service in a browser or create a shareable login link.
+    Web {
+        /// Create a remote login link for this address instead of opening the browser.
+        #[arg(long)]
+        share: Option<String>,
+        /// Print the sign-in link instead of opening it.
+        #[arg(long)]
+        no_browser: bool,
+        /// Print the link and a QR code in the terminal.
+        #[arg(long, requires = "share")]
+        qr: bool,
+    },
     /// Set or clear the owner password for Web sign-in.
     Password {
         #[command(subcommand)]
@@ -795,6 +807,51 @@ async fn main() -> ExitCode {
                 Err(err) => {
                     eprintln!("{}", kith::localize_anyhow_error(locale, &err));
                     ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Web { share, no_browser, qr } => {
+            let sharing = share.is_some();
+            let origin = share.unwrap_or_else(|| ep.base_url.clone());
+            let client = HttpSseTransport::new(ep);
+            match client.issue_login_code(&origin, sharing).await {
+                Ok(link) => {
+                    if sharing || no_browser || qr {
+                        println!("{}", link.url);
+                        if qr {
+                            match kith_client::login_qr(&link.url) {
+                                Ok(matrix) => {
+                                    use std::io::IsTerminal as _;
+                                    let color =
+                                        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+                                    for row in matrix {
+                                        let line: String = row
+                                            .into_iter()
+                                            .map(|dark| match (color, dark) {
+                                                (true, true) => "\x1b[40m  ",
+                                                (true, false) => "\x1b[47m  ",
+                                                (false, true) => "██",
+                                                (false, false) => "  ",
+                                            })
+                                            .collect();
+                                        println!("{line}{}", if color { "\x1b[0m" } else { "" });
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("{}", kith::localize_anyhow_error(locale, &err.into()));
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                        }
+                    } else if let Err(err) = open::that(&link.url) {
+                        eprintln!("{err}");
+                        return ExitCode::FAILURE;
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{}", kith::localize_anyhow_error(locale, &err.into()));
+                    ExitCode::FAILURE
                 }
             }
         }

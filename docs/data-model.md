@@ -30,7 +30,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | owner 口令（argon2id）                  | Web 远程登录                           | 已实现（K-079） |
 | 设备令牌                                | 手机、笔记本等远程设备，可单独撤销     | 已实现（K-145） |
 
-口令哈希（Argon2id）和设备令牌哈希（SHA-256）放在 `credentials` 表（`kind` 为 `password` 或 `device`），见 §8。
+口令哈希（Argon2id）和设备令牌哈希（SHA-256）放在 `credentials` 表（`kind` 为 `password` 或 `device`），见 §8。一次性登录码的 SHA-256 摘要和有效期保存在 `kithd` 进程内存，重启失效，详见 [auth.md §9](auth.md#9-一次性登录码与管理权限)。
 
 ## 3. 语言（locale）
 

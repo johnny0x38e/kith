@@ -287,6 +287,8 @@ pub struct AuthConfig {
     store: Option<StoreHandle>,
     rate_limiter: Arc<LoginRateLimiter>,
     web_sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
+    login_codes: Arc<Mutex<HashMap<String, LoginCode>>>,
+    tailscale_host: Arc<Mutex<Option<String>>>,
     /// Per-device cancellation used to close Bearer event streams after revoke.
     device_lives: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
@@ -302,6 +304,8 @@ impl AuthConfig {
             store: None,
             rate_limiter: Arc::new(LoginRateLimiter::new(DEFAULT_MAX_LOGIN_FAILURES, DEFAULT_LOGIN_WINDOW)),
             web_sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_codes: Arc::new(Mutex::new(HashMap::new())),
+            tailscale_host: Arc::new(Mutex::new(None)),
             device_lives: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -373,6 +377,31 @@ impl AuthConfig {
         }
         self.allowed_origins = origins;
         Ok(())
+    }
+
+    pub(crate) fn set_tailscale_host(&self, host: Option<String>) {
+        *self.tailscale_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = host;
+    }
+
+    fn effective_allowed_hosts(&self) -> Vec<String> {
+        let mut hosts = self.allowed_hosts.clone();
+        if let Some(host) = self.tailscale_host.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+            hosts.push(host.clone());
+        }
+        hosts
+    }
+
+    fn redeem_login_code(&self, code: &str, origin: &str) -> Option<SessionSource> {
+        if code.len() != 64 {
+            return None;
+        }
+        let mut codes = self.login_codes.lock().ok()?;
+        codes.retain(|_, entry| entry.expires_at > Instant::now());
+        let hash = hash_device_token(code);
+        if codes.get(&hash)?.origin != origin {
+            return None;
+        }
+        codes.remove(&hash).map(|entry| entry.source)
     }
 
     pub fn allowed_origins(&self) -> &[String] {
@@ -462,6 +491,7 @@ enum SessionSource {
     /// Exchanged from the local daemon token (or a local one-time login code).
     Local,
     Password,
+    SharedLink,
     Device(String),
 }
 
@@ -469,7 +499,7 @@ impl SessionSource {
     fn device_id(&self) -> Option<&str> {
         match self {
             Self::Device(id) => Some(id),
-            Self::Local | Self::Password => None,
+            Self::Local | Self::Password | Self::SharedLink => None,
         }
     }
 }
@@ -493,6 +523,7 @@ pub enum AuthCredential {
     DeviceSession(String),
     /// Browser session cookie exchanged from the owner password.
     PasswordSession,
+    SharedLinkSession,
 }
 
 impl AuthCredential {
@@ -510,6 +541,7 @@ impl AuthCredential {
             Self::DeviceBearer(_) => "device_bearer",
             Self::DeviceSession(_) => "device_session",
             Self::PasswordSession => "password_session",
+            Self::SharedLinkSession => "shared_link_session",
         }
     }
 }
@@ -620,7 +652,7 @@ pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request
     if let Err(resp) = validate_host(
         req.headers(),
         req.uri().authority().map(|a| a.as_str()),
-        &cfg.allowed_hosts,
+        &cfg.effective_allowed_hosts(),
         cfg.allow_ip_hosts(),
     ) {
         return resp;
@@ -628,7 +660,16 @@ pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request
     if let Err(resp) = validate_origin(req.headers(), &cfg.allowed_origins) {
         return resp;
     }
-    next.run(req).await
+    let cache_policy = match req.uri().path() {
+        "/" => Some("no-store"),
+        path if path.starts_with("/pkg/") => Some("no-cache"),
+        _ => None,
+    };
+    let mut response = next.run(req).await;
+    if let Some(policy) = cache_policy {
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    }
+    response
 }
 
 /// Axum middleware enforcing host, origin, content type, and credential checks.
@@ -640,7 +681,7 @@ pub async fn security_and_auth_middleware(
     if let Err(resp) = validate_host(
         req.headers(),
         req.uri().authority().map(|a| a.as_str()),
-        &cfg.allowed_hosts,
+        &cfg.effective_allowed_hosts(),
         cfg.allow_ip_hosts(),
     ) {
         return resp;
@@ -684,6 +725,7 @@ pub async fn security_and_auth_middleware(
             match &session.source {
                 SessionSource::Local => AuthCredential::LocalSession,
                 SessionSource::Password => AuthCredential::PasswordSession,
+                SessionSource::SharedLink => AuthCredential::SharedLinkSession,
                 SessionSource::Device(id) => AuthCredential::DeviceSession(id.clone()),
             }
         } else {
@@ -794,6 +836,14 @@ fn validate_origin(headers: &HeaderMap, extra_origins: &[String]) -> Result<(), 
     }
 }
 
+const LOGIN_CODE_TTL: Duration = Duration::from_secs(120);
+
+struct LoginCode {
+    origin: String,
+    source: SessionSource,
+    expires_at: Instant,
+}
+
 const SESSION_COOKIE: &str = "kith_session";
 const SESSION_MAX_AGE: u64 = 12 * 60 * 60;
 
@@ -866,6 +916,8 @@ pub struct AuthMethodsResponse {
 struct CreateWebSessionRequest {
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
 }
 
 /// Request body for `PUT /v1/auth/password`.
@@ -1054,7 +1106,62 @@ pub async fn clear_owner_password(State(cfg): State<AuthConfig>) -> Response {
     }
 }
 
-/// Exchange a local Bearer token or owner password for an independent, short-lived browser session.
+/// Issue a code bound to the destination origin and the issuer's permissions.
+pub async fn issue_login_code(
+    State(cfg): State<AuthConfig>,
+    Extension(credential): Extension<AuthCredential>,
+    headers: HeaderMap,
+    Json(req): Json<kith_protocol::auth::IssueLoginCodeRequest>,
+) -> Response {
+    let Some(origin) = parse_origin(&req.origin) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "invalid browser origin");
+    };
+    let Some(authority) = origin.authority() else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request", "invalid browser origin");
+    };
+    let host = canonical_host(authority.as_str());
+    let same_host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case(authority.as_str()));
+    let source = match credential {
+        AuthCredential::LocalBearer if !req.share && same_host && is_loopback_host(&host) => SessionSource::Local,
+        AuthCredential::LocalBearer | AuthCredential::LocalSession => SessionSource::SharedLink,
+        AuthCredential::DeviceBearer(id) if !req.share && same_host => SessionSource::Device(id),
+        _ => return error_response(StatusCode::FORBIDDEN, "forbidden", "local credentials required for shared links"),
+    };
+    let allowed = is_loopback_host(&host)
+        || (cfg.allow_ip_hosts() && is_ip_literal_host(&host))
+        || cfg.effective_allowed_hosts().iter().any(|h| normalize_allowed_host(h).is_some_and(|h| h == host));
+    if !allowed || (req.share && is_loopback_host(&host)) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "browser address is not available for sharing",
+        );
+    }
+    let mut bytes = [0u8; 32];
+    if getrandom::fill(&mut bytes).is_err() {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "random number generator failed");
+    }
+    let code = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let Ok(mut codes) = cfg.login_codes.lock() else {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal", "login code storage unavailable");
+    };
+    let now = Instant::now();
+    codes.retain(|_, entry| entry.expires_at > now);
+    if codes.len() >= 256 {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "too many pending login codes");
+    }
+    let url = format!("{}/?quick-login=1#login={code}", req.origin);
+    codes.insert(hash_device_token(&code), LoginCode { origin: req.origin, source, expires_at: now + LOGIN_CODE_TTL });
+    let mut response = Json(kith_protocol::auth::IssuedLoginCode { url, expires_in_seconds: LOGIN_CODE_TTL.as_secs() })
+        .into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Exchange credentials or a one-time login code for a browser session.
 pub async fn create_web_session(
     State(cfg): State<AuthConfig>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -1092,11 +1199,27 @@ pub async fn create_web_session(
             )
                 .into_response();
         };
-        let Some(password) = parsed.password.filter(|p| !p.is_empty()) else {
-            cfg.rate_limiter.record_failure(&client_key, now);
-            return unauthorized_response("valid credentials required");
-        };
-        if let Some(store) = &cfg.store {
+        if let Some(code) = parsed.code {
+            if parsed.password.is_some() {
+                return error_response(StatusCode::BAD_REQUEST, "invalid_request", "provide only one login credential");
+            }
+            headers
+                .get(header::ORIGIN)
+                .and_then(|value| value.to_str().ok())
+                .filter(|origin| {
+                    parse_origin(origin).and_then(|uri| uri.authority().map(ToString::to_string)).is_some_and(
+                        |authority| {
+                            headers
+                                .get(header::HOST)
+                                .and_then(|host| host.to_str().ok())
+                                .is_some_and(|host| host.eq_ignore_ascii_case(&authority))
+                        },
+                    )
+                })
+                .and_then(|origin| cfg.redeem_login_code(&code, origin))
+        } else if let Some(password) = parsed.password.filter(|p| !p.is_empty())
+            && let Some(store) = &cfg.store
+        {
             let stored_hash =
                 store.call(|s| CredentialRepository::new(&s.conn).get_owner_password_hash()).await.ok().flatten();
             if let Some(hash) = stored_hash {
@@ -1557,6 +1680,20 @@ mod tests {
         assert!(!AuthCredential::DeviceBearer("dev-1".into()).is_local());
         assert!(!AuthCredential::DeviceSession("dev-1".into()).is_local());
         assert!(!AuthCredential::PasswordSession.is_local());
+        assert!(!AuthCredential::SharedLinkSession.is_local());
+    }
+
+    #[test]
+    fn expired_login_codes_cannot_be_redeemed() {
+        let auth = AuthConfig::local("local-token");
+        let code = "a".repeat(64);
+        let origin = "http://127.0.0.1:9495";
+        auth.login_codes.lock().unwrap().insert(
+            hash_device_token(&code),
+            LoginCode { origin: origin.into(), source: SessionSource::Local, expires_at: Instant::now() },
+        );
+        assert!(auth.redeem_login_code(&code, origin).is_none());
+        assert!(auth.login_codes.lock().unwrap().is_empty());
     }
 
     #[test]
