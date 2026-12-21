@@ -20,9 +20,12 @@ if [[ $platform == windows-* ]]; then ext=.exe; fi
 copy_web() {
     local web_dest=$1
     mkdir -p "$web_dest/assets"
-    cp "$www/index.html" "$web_dest/"
+    cp "$www/index.html" "$www/manifest.webmanifest" "$www/sw.js" "$web_dest/"
     cp assets/icons/flying.svg assets/icons/perched.svg "$web_dest/assets/"
+    cp "$www"/assets/*.png "$web_dest/assets/"
     cp -R "$www/pkg" "$web_dest/"
+    # Synced source trees may carry 0600/0700 modes; root-owned packages must keep Web assets readable.
+    chmod -R a+rX "$web_dest"
 }
 
 smoke() (
@@ -213,6 +216,8 @@ package_desktop_linux() {
         "/usr/bin/kithd"
         "/usr/bin/kith-desktop"
         "/usr/share/kith/web/index.html"
+        "/usr/share/kith/web/manifest.webmanifest"
+        "/usr/share/kith/web/sw.js"
         "/usr/share/applications/kith.desktop"
         "/usr/share/icons/hicolor/scalable/apps/kith.svg"
     )

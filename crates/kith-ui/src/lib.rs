@@ -253,6 +253,8 @@ mod gpui_app {
                 ..TitleBar::title_bar_options()
             }),
             #[cfg(target_os = "linux")]
+            app_id: Some("kith".into()),
+            #[cfg(target_os = "linux")]
             window_decorations: Some(WindowDecorations::Client),
             ..TitleBar::window_options()
         };
