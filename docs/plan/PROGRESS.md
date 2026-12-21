@@ -7,18 +7,24 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246、K-247 与 K-078（PWA 与独立移动端外壳）已落地并通过 CI，K-078 剩余 Web Push 与 K-118 真机输入法验证。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246、K-247、K-078 与 K-183 均已验收归档，当前无进行中或阻塞任务。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 先完成 K-246 与 K-247（同批交付），再按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 按 K-238 → K-239 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-22
+
+### 归档 K-246、K-247、K-078 与 K-183
+
+- Johnny 确认 K-246（桌面端一键打开 Web 端与快速登录链接）、K-247（Tailscale 跨网与公网访问集成）与 K-078（PWA 静态壳与独立移动端外壳）均验收通过，连同此前已实现的 K-183（Web 端文件树与文件预览读取接口）一并移入[归档](archive/TASKS-done.md)，对应实现提交 `ff3cc63`、`c5c167b`、`e5cee74`。
+- 同步更新 `TASKS.md`、`ROADMAP.md` §0.3 和 `architecture.md` §20。统计：共 265 个，done 203，doing 0，todo 43，blocked 8，canceled 11。
+- 下一步：按 K-238 → K-239 → K-212 推进。
 
 ### K-078 PWA 与移动端布局、MCP/Skill 体验改进与石英主题
 
