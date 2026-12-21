@@ -19,7 +19,7 @@ use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
-use kith_protocol::extensions::SessionExtensions;
+use kith_protocol::extensions::{SessionExtensions, SkillSummary, SkillToggleState};
 use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
 };
@@ -301,6 +301,13 @@ pub struct SetPluginToggleRequest {
     pub enabled: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct SetSkillToggleRequest {
+    pub name: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
 /// Consistent JSON error response returned by HTTP handlers.
 #[derive(Debug)]
 pub enum ApiError {
@@ -438,6 +445,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/plugins", get(list_plugins))
         .route("/v1/plugins/{id}/global", put(set_plugin_global))
         .route("/v1/projects/{pid}/plugins/{id}", put(set_project_plugin))
+        .route("/v1/skills", get(list_skills).put(set_global_skill))
+        .route("/v1/projects/{pid}/skills", get(list_project_skills).put(set_project_skill))
         .route("/v1/plugins/{id}/enable", post(enable_plugin))
         .route("/v1/plugins/{id}/disable", post(disable_plugin))
         .route("/v1/plugins/{id}/reload", post(reload_plugin))
@@ -1354,6 +1363,94 @@ async fn set_project_plugin(
     state.sessions.plugins().discover_project(&project.id, std::path::Path::new(&project.root_path)).await;
     state.sessions.plugins().set_project_override(&project.id, &pid, req.enabled).await?;
     toggle_state_of(&state, Some(&project), &pid).await
+}
+
+async fn skill_states(state: &AppState, project: Option<&Project>) -> Result<Vec<SkillToggleState>, ApiError> {
+    let home = state.sessions.home();
+    let root = project.map(|p| std::path::PathBuf::from(&p.root_path));
+    let registry = kith_core::extensions::ExtensionRegistry::discover(home.as_deref(), root.as_deref());
+    let project_id = project.map(|p| p.id.clone());
+    let (global, project_overrides) = state
+        .sessions
+        .store()
+        .call(move |s| {
+            let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
+            let global = repo.global_overrides()?;
+            let project = project_id.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default();
+            Ok((global, project))
+        })
+        .await?;
+    Ok(registry
+        .skills()
+        .map(|skill| {
+            let global = global.get(&skill.name).copied();
+            let project = project_overrides.get(&skill.name).copied();
+            SkillToggleState {
+                skill: SkillSummary {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    scope: skill.scope,
+                    source: skill.source.clone(),
+                },
+                global,
+                project,
+                effective: project.or(global).unwrap_or(true),
+            }
+        })
+        .collect())
+}
+
+async fn list_skills(State(state): State<AppState>) -> Result<Json<Vec<SkillToggleState>>, ApiError> {
+    Ok(Json(skill_states(&state, None).await?))
+}
+
+async fn list_project_skills(
+    State(state): State<AppState>,
+    Path(pid): Path<String>,
+) -> Result<Json<Vec<SkillToggleState>>, ApiError> {
+    let project = project_or_404(&state, ProjectId::new(pid)).await?;
+    Ok(Json(skill_states(&state, Some(&project)).await?))
+}
+
+async fn set_global_skill(
+    State(state): State<AppState>,
+    Json(req): Json<SetSkillToggleRequest>,
+) -> Result<Json<Vec<SkillToggleState>>, ApiError> {
+    let name = req.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("skill name is required".into()));
+    }
+    state
+        .sessions
+        .store()
+        .call(move |s| kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn).set_global(&name, req.enabled))
+        .await?;
+    Ok(Json(skill_states(&state, None).await?))
+}
+
+async fn set_project_skill(
+    State(state): State<AppState>,
+    Path(pid): Path<String>,
+    Json(req): Json<SetSkillToggleRequest>,
+) -> Result<Json<Vec<SkillToggleState>>, ApiError> {
+    let name = req.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("skill name is required".into()));
+    }
+    let project = project_or_404(&state, ProjectId::new(pid)).await?;
+    let project_id = project.id.clone();
+    state
+        .sessions
+        .store()
+        .call(move |s| {
+            kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn).set_project(
+                &project_id,
+                &name,
+                req.enabled,
+            )
+        })
+        .await?;
+    Ok(Json(skill_states(&state, Some(&project)).await?))
 }
 
 async fn session_context(

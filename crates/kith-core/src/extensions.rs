@@ -114,6 +114,15 @@ pub struct ExtensionRegistry {
 impl ExtensionRegistry {
     /// Discover and merge extensions from `kith_home` (global) and `project_root` (project).
     pub fn discover(kith_home: Option<&Path>, project_root: Option<&Path>) -> Self {
+        Self::discover_with_plugin_skills(kith_home, project_root, &[])
+    }
+
+    /// Discover regular extensions and the skills directories contributed by active plugins.
+    pub fn discover_with_plugin_skills(
+        kith_home: Option<&Path>,
+        project_root: Option<&Path>,
+        plugin_skills: &[(PathBuf, String)],
+    ) -> Self {
         let mut reg = Self::default();
 
         // 1. Skills: KITH_HOME < .claude/skills < .agents/skills < .kith/skills
@@ -128,6 +137,9 @@ impl ExtensionRegistry {
         }
         for (dir, scope, source) in skill_roots {
             load_skills_dir(&dir, scope, source, &mut reg.skills);
+        }
+        for (dir, source) in plugin_skills {
+            load_skills_dir(dir, ExtensionScope::Global, source, &mut reg.skills);
         }
 
         // 2. Agents: KITH_HOME < .claude/agents < .kith/agents
@@ -161,6 +173,10 @@ impl ExtensionRegistry {
 
     pub fn skills(&self) -> impl Iterator<Item = &DiscoveredSkill> {
         self.skills.values()
+    }
+
+    pub fn retain_skills(&mut self, keep: impl Fn(&str) -> bool) {
+        self.skills.retain(|name, _| keep(name));
     }
 
     pub fn has_skills(&self) -> bool {

@@ -20,6 +20,18 @@ pub struct SkillSummary {
     pub source: String,
 }
 
+/// Skill metadata and its global/project toggle layers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillToggleState {
+    #[serde(flatten)]
+    pub skill: SkillSummary,
+    #[serde(default)]
+    pub global: Option<bool>,
+    #[serde(default)]
+    pub project: Option<bool>,
+    pub effective: bool,
+}
+
 /// Metadata for one custom subagent declared under `agents/*.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomAgentSummary {

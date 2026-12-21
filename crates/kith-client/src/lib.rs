@@ -331,3 +331,5 @@ pub struct PluginSummary {
     #[serde(default)]
     pub work_mode: Option<WorkMode>,
 }
+
+pub use kith_protocol::extensions::SkillToggleState;

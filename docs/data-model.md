@@ -151,7 +151,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 - **全局开关**：`plugins.enabled` 可空：NULL = 不设置，0 / 1 = 显式关 / 开。
 - **项目覆盖**：`project_plugin_overrides(project_id, plugin_id, enabled)`，行不存在 = 不设置，删项目或插件时级联删除。没有会话级覆盖。
 - **项目声明的 MCP server**：声明留在项目目录，开关仍存 `project_plugin_overrides`。
-- **skills 开关**：尚未实现（K-158g），计划存 `skill_overrides(project_id NULL = 全局, name, enabled)`，目前没有这张表。
+- **skills 开关**：存 `skill_overrides(project_id NULL = 全局, name, enabled)`。项目行覆盖全局行，行不存在时按默认启用；关闭的 skill 不进入索引。
 - `builtin.memory` 不进这套开关，见 §5。
 
 ## 7. owner 配置（`config.toml`）
@@ -239,6 +239,7 @@ compatibility = { max_tokens_field = "max_completion_tokens" }
 | `memories` + `memories_fts`        | `scope(global/project), project_id, content, tags, source, status, 来源会话与条目`                                                                                                                      | FTS5 trigram；`CHECK`：global 层 `project_id` 为空，project 层不为空                                                                                                             |
 | `plugins`                          | `id, version, manifest_json, granted_caps, enabled, config_json`                                                                                                                                        | `enabled` 可空（K-158）                                                                                                                                                          |
 | `project_plugin_overrides`         | `project_id, plugin_id, enabled`                                                                                                                                                                        | 项目级插件开关覆盖，行不存在 = 不设置（K-158）                                                                                                                                   |
+| `skill_overrides` | `project_id NULL = 全局, name, enabled` | 全局 / 项目级 skill 开关覆盖，项目行覆盖全局行，行不存在 = 默认启用（K-158g） |
 | `plugin_kv`                        | `plugin_id, key, value`                                                                                                                                                                                 | 插件私有 KV                                                                                                                                                                      |
 | `credentials`                      | `id, kind(password/device), secret_hash, label, expires_at, revoked_at`                                                                                                                                 | 口令登录和设备令牌，见 §2                                                                                                                                                        |
 | `checkpoints` + `checkpoint_files` | `id, session_id, turn, entry_id, prompt_preview, restored_at`；`path, existed, too_large, before_content, after_hash`                                                                                   | 按 turn 记录 `write`/`edit` 写前快照与写后哈希，支持无冲突文件回退（K-140）                                                                                                      |

@@ -72,6 +72,18 @@ pub(super) enum UiCmd {
         enabled: Option<bool>,
         mode: Option<kith_client::WorkMode>,
     },
+    RefreshSkills {
+        project: Option<kith_protocol::ids::ProjectId>,
+    },
+    SetSkillGlobal {
+        name: String,
+        enabled: Option<bool>,
+    },
+    SetProjectSkill {
+        project: kith_protocol::ids::ProjectId,
+        name: String,
+        enabled: Option<bool>,
+    },
     StartSession {
         epoch: u64,
         mode: kith_client::WorkMode,
@@ -175,6 +187,7 @@ pub(super) enum UiUpdate {
     Project(Project),
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
+    Skills(Vec<kith_client::SkillToggleState>),
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
@@ -455,6 +468,27 @@ async fn apply_cmd(client: &FetchSse, out: &mut LinkOut, current: &mut Option<Se
             };
             match result {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshSkills { project } => {
+            match client.list_skills(project.as_ref()).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetSkillGlobal { name, enabled } => {
+            match client.set_skill_global(&name, enabled).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
+                Err(err) => report_error(out, err),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectSkill { project, name, enabled } => {
+            match client.set_project_skill(&project, &name, enabled).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
                 Err(err) => report_error(out, err),
             }
             CmdEffect::Stay

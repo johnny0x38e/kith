@@ -153,6 +153,11 @@ enum Cmd {
         #[command(subcommand)]
         action: PluginCmd,
     },
+    /// List and toggle skills.
+    Skill {
+        #[command(subcommand)]
+        action: SkillCmd,
+    },
     /// Issue, list and revoke remote device tokens.
     Device {
         #[command(subcommand)]
@@ -323,6 +328,29 @@ enum PluginCmd {
     },
     /// Reload an installed plugin.
     Reload { id: String },
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Enable {
+        name: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Disable {
+        name: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Reset {
+        name: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -754,6 +782,29 @@ async fn main() -> ExitCode {
                         &[("message", kith_i18n::FluentValue::from(rendered.as_str()))],
                     );
                     eprintln!("{msg}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Cmd::Skill { action } => {
+            let client = HttpSseTransport::new(ep);
+            let mapped = match action {
+                SkillCmd::List { project } => kith::skill::SkillAction::List { project: project.map(ProjectId::new) },
+                SkillCmd::Enable { name, project } => {
+                    kith::skill::SkillAction::Enable { name, project: project.map(ProjectId::new) }
+                }
+                SkillCmd::Disable { name, project } => {
+                    kith::skill::SkillAction::Disable { name, project: project.map(ProjectId::new) }
+                }
+                SkillCmd::Reset { name, project } => {
+                    kith::skill::SkillAction::Reset { name, project: project.map(ProjectId::new) }
+                }
+            };
+            let mut stdout = std::io::stdout();
+            match kith::skill::execute_skill(&client, mapped, &mut stdout).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{}", kith::localize_anyhow_error(locale, &err));
                     ExitCode::from(1)
                 }
             }

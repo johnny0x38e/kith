@@ -20,6 +20,7 @@ pub mod permission_repo;
 pub mod plugin_prefs_repo;
 pub mod project_repo;
 pub mod session;
+pub mod skill_prefs_repo;
 pub mod usage_repo;
 
 pub use audit::StoreToolAudit;

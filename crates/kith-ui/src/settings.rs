@@ -154,6 +154,9 @@ impl AppView {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
             }
             SettingsTab::Plugins => self.refresh_plugins(),
+            SettingsTab::Skills => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: None });
+            }
             SettingsTab::Projects => self.refresh_project_settings(),
             SettingsTab::Archive => {
                 let _ = self.cmd_tx.unbounded_send(UiCmd::ListArchivedSessions);
@@ -171,8 +174,9 @@ impl AppView {
             .unbounded_send(UiCmd::RefreshPlugins { project: Some(project.clone()), mode: Some(self.workspace) });
         let _ = self.cmd_tx.unbounded_send(UiCmd::ListMemories {
             scope: kith_protocol::memory::MemoryScope::Project,
-            project: Some(project),
+            project: Some(project.clone()),
         });
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: Some(project) });
     }
 
     fn init_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,6 +217,7 @@ impl AppView {
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshVersion);
         let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshWebSearch);
         self.refresh_plugins();
+        let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshSkills { project: None });
     }
 
     fn save_web_search_key(&mut self, cx: &mut Context<Self>) {
@@ -596,7 +601,7 @@ impl AppView {
             SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
             SettingsTab::Tools => self.tools_cards(page, theme, kit, cx),
             SettingsTab::Mcp => self.mcp_cards(theme, kit),
-            SettingsTab::Skills => self.global_skills_cards(theme, kit),
+            SettingsTab::Skills => self.global_skills_cards(theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
             SettingsTab::About => self.about_cards(page, theme, kit),
@@ -1355,13 +1360,36 @@ impl AppView {
         )]
     }
 
-    fn global_skills_cards(&self, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
-        vec![settings_card(
-            theme,
-            kit,
-            t("settings-tab-skills"),
-            vec![settings_empty_row(theme, t("settings-skills-placeholder"))],
-        )]
+    fn global_skills_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for (index, skill) in self.skills.iter().enumerate() {
+            let name = skill.skill.name.clone();
+            let choices = TOGGLES
+                .into_iter()
+                .map(|(value, key)| {
+                    let name = name.clone();
+                    choice(
+                        t(key),
+                        skill.global == value,
+                        cx.listener(move |this, _, _, _| {
+                            let _ = this
+                                .cmd_tx
+                                .unbounded_send(UiCmd::SetSkillGlobal { name: name.clone(), enabled: value });
+                        }),
+                    )
+                })
+                .collect();
+            rows.push(settings_detail_row(
+                theme,
+                SharedString::from(skill.skill.name.clone()),
+                Some(skill.skill.description.clone().into()),
+                settings_segmented_control(format!("skill-global-{index}"), kit, choices),
+            ));
+        }
+        if rows.is_empty() {
+            rows.push(settings_empty_row(theme, t("settings-skills-placeholder")));
+        }
+        vec![settings_card(theme, kit, t("settings-tab-skills"), rows)]
     }
 
     fn web_search_card(
@@ -2080,35 +2108,48 @@ impl AppView {
                 cards.extend(self.plugin_cards(Some(project_id), theme, kit, cx));
             }
             ProjectDetailTab::Skills => {
-                cards.push(self.skill_card(session_here.is_some(), theme, kit));
+                cards.push(self.skill_card(project_id.clone(), theme, kit, cx));
             }
         }
         cards
     }
 
-    fn skill_card(&self, session_here: bool, theme: &Theme, kit: &KithTokens) -> AnyElement {
+    fn skill_card(
+        &self,
+        project: kith_protocol::ids::ProjectId,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut rows = Vec::new();
-        if !session_here {
-            rows.push(settings_empty_row(theme, t("settings-skills-open-session")));
-        } else if self.extensions.skills.is_empty() {
+        if self.skills.is_empty() {
             rows.push(settings_empty_row(theme, t("settings-skills-empty")));
         } else {
-            for skill in &self.extensions.skills {
-                let scope = match skill.scope {
-                    kith_protocol::extensions::ExtensionScope::Global => t("settings-skill-scope-global"),
-                    kith_protocol::extensions::ExtensionScope::Project => t("settings-skill-scope-project"),
-                };
-                let mut description = String::new();
-                if !skill.description.is_empty() {
-                    description.push_str(&skill.description);
-                    description.push_str(" · ");
-                }
-                description.push_str(&skill.source);
+            for (index, skill) in self.skills.iter().enumerate() {
+                let name = skill.skill.name.clone();
+                let choices = TOGGLES
+                    .into_iter()
+                    .map(|(value, key)| {
+                        let name = name.clone();
+                        let project = project.clone();
+                        choice(
+                            t(key),
+                            skill.project == value,
+                            cx.listener(move |this, _, _, _| {
+                                let _ = this.cmd_tx.unbounded_send(UiCmd::SetProjectSkill {
+                                    project: project.clone(),
+                                    name: name.clone(),
+                                    enabled: value,
+                                });
+                            }),
+                        )
+                    })
+                    .collect();
                 rows.push(settings_detail_row(
                     theme,
-                    SharedString::from(skill.name.clone()),
-                    Some(format!("{scope} · {description}").into()),
-                    div().into_any_element(),
+                    SharedString::from(skill.skill.name.clone()),
+                    Some(skill.skill.description.clone().into()),
+                    settings_segmented_control(format!("project-skill-{index}"), kit, choices),
                 ));
             }
         }

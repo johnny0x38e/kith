@@ -616,6 +616,27 @@ impl LiveSession {
             }
         }
         let plugin_snap = self.plugins.snapshot_for(&effective);
+        let skill_project = state.project_id.clone();
+        let skill_prefs = self
+            .store
+            .call(move |s| {
+                let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
+                Ok((
+                    repo.global_overrides()?,
+                    skill_project.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default(),
+                ))
+            })
+            .await
+            .unwrap_or_default();
+        state.skill_global_overrides = skill_prefs.0;
+        state.skill_project_overrides = skill_prefs.1;
+        state.plugin_skill_dirs = plugin_snap
+            .plugins
+            .iter()
+            .filter_map(|slice| {
+                slice.skill_dir.as_ref().map(|dir| (dir.clone(), format!("plugin:{}/skills", slice.manifest.id)))
+            })
+            .collect();
         let mut agent = self.base_agent.clone();
         if let Some((provider, model)) = &*self.selection.lock().await {
             agent.provider = Arc::clone(provider);
@@ -1406,19 +1427,36 @@ impl SessionManager {
     /// Discover skills, custom subagents, and custom slash commands visible to `session_id` (K-141).
     pub async fn session_extensions(&self, session_id: &SessionId) -> Result<SessionExtensions, SessionError> {
         let sid = session_id.clone();
-        let project_root = self
+        let (project_id, project_root) = self
             .inner
             .store
             .call(move |s| {
                 let meta = OwnerSessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session"))?;
-                let Some(id) = meta.project_id else { return Ok(None) };
+                let Some(id) = meta.project_id else { return Ok((None, None)) };
                 let root = ProjectRepository::new(&s.conn).get(&id)?.map(|p| PathBuf::from(p.root_path));
-                Ok(root)
+                Ok((Some(id), root))
             })
             .await?;
         let kith_home = self.home();
+        let prefs = self
+            .store()
+            .call({
+                move |s| {
+                    let repo = kith_store::skill_prefs_repo::SkillPrefsRepository::new(&s.conn);
+                    Ok((
+                        repo.global_overrides()?,
+                        project_id.as_ref().map(|id| repo.project_overrides(id)).transpose()?.unwrap_or_default(),
+                    ))
+                }
+            })
+            .await
+            .unwrap_or_default();
         tokio::task::spawn_blocking(move || {
-            ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref()).summary()
+            let mut registry = ExtensionRegistry::discover(kith_home.as_deref(), project_root.as_deref());
+            registry.retain_skills(|name| {
+                prefs.1.get(name).copied().or_else(|| prefs.0.get(name).copied()).unwrap_or(true)
+            });
+            registry.summary()
         })
         .await
         .map_err(|err| SessionError::Invalid(err.to_string()))

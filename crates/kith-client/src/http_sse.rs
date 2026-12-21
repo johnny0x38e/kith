@@ -4,7 +4,7 @@ use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
     InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
-    Transport, WorkMode,
+    SkillToggleState, Transport, WorkMode,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -921,6 +921,48 @@ impl HttpSseTransport {
         enabled: Option<bool>,
     ) -> Result<PluginSummary, ClientError> {
         self.put_json(&format!("/v1/projects/{project}/plugins/{id}"), json!({ "enabled": enabled })).await
+    }
+
+    pub async fn list_skills(&self, project: Option<&ProjectId>) -> Result<Vec<SkillToggleState>, ClientError> {
+        let path = project.map_or_else(|| "/v1/skills".to_owned(), |p| format!("/v1/projects/{p}/skills"));
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn set_skill_global(
+        &self,
+        name: &str,
+        enabled: Option<bool>,
+    ) -> Result<Vec<SkillToggleState>, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url("/v1/skills/global")))
+            .json(&json!({"name": name, "enabled": enabled}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn set_project_skill(
+        &self,
+        project: &ProjectId,
+        name: &str,
+        enabled: Option<bool>,
+    ) -> Result<Vec<SkillToggleState>, ClientError> {
+        let resp = self
+            .with_auth(self.client.put(self.url(&format!("/v1/projects/{project}/skills"))))
+            .json(&json!({"name": name, "enabled": enabled}))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
     }
 
     /// Switch a session's work mode; the next turn uses it.

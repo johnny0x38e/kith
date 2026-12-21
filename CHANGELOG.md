@@ -11,6 +11,18 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ## [Unreleased]
 
+### English
+
+- Settings → Skills lists every skill with an on / off switch for the whole install; Settings → Projects → a project → Skills has the same switch per project. Disabled skills stay out of the model's context and the skill list.
+- Plugins can now ship their own `skills/` directory; its skills load while the plugin is active.
+- `kith skill list` / `enable` / `disable` / `reset` (add `--project <id>` for project overrides) and `GET` / `PUT /v1/skills`, `GET` / `PUT /v1/projects/{pid}/skills` expose the same switches.
+
+### 简体中文
+
+- 「设置 → 技能」列出全部 skill 并提供全局开关，「设置 → 项目 → 某个项目 → Skills」提供项目级开关。关闭的 skill 不进模型上下文，也不出现在技能列表里。
+- 插件可以自带 `skills/` 目录，插件生效时其中的 skills 可用。
+- 新增 `kith skill list` / `enable` / `disable` / `reset`（加 `--project <id>` 操作项目级覆盖）和 `GET` / `PUT /v1/skills`、`GET` / `PUT /v1/projects/{pid}/skills`。
+
 ## [v0.1.0-alpha.8] - 2026-12-19
 
 ### English

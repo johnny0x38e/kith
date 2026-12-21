@@ -24,7 +24,7 @@ use crate::sse::{SseDecoder, decode_envelope};
 use crate::{
     AuthMethods, ClientError, CompactResult, CreateSessionOpts, CreatedSession, DaemonVersion, Endpoint,
     InterruptResult, PluginSummary, SendResult, SessionSnapshot, SessionSummary, SetModeResult, SetWorkModeResult,
-    Transport, WorkMode,
+    SkillToggleState, Transport, WorkMode,
 };
 use kith_protocol::context::SessionContext;
 use kith_protocol::permission::{PermissionMode, PermissionReply, PermissionRule};
@@ -425,6 +425,29 @@ impl FetchSse {
         enabled: Option<bool>,
     ) -> Result<PluginSummary, ClientError> {
         self.json("PUT", &format!("/v1/projects/{project}/plugins/{id}"), Some(json!({ "enabled": enabled }))).await
+    }
+
+    pub async fn list_skills(&self, project: Option<&ProjectId>) -> Result<Vec<SkillToggleState>, ClientError> {
+        let path = project.map_or_else(|| "/v1/skills".to_owned(), |p| format!("/v1/projects/{p}/skills"));
+        self.json("GET", &path, None).await
+    }
+
+    pub async fn set_skill_global(
+        &self,
+        name: &str,
+        enabled: Option<bool>,
+    ) -> Result<Vec<SkillToggleState>, ClientError> {
+        self.json("PUT", "/v1/skills/global", Some(json!({"name": name, "enabled": enabled}))).await
+    }
+
+    pub async fn set_project_skill(
+        &self,
+        project: &ProjectId,
+        name: &str,
+        enabled: Option<bool>,
+    ) -> Result<Vec<SkillToggleState>, ClientError> {
+        self.json("PUT", &format!("/v1/projects/{project}/skills"), Some(json!({"name": name, "enabled": enabled})))
+            .await
     }
 
     pub async fn logout(&self) -> Result<(), ClientError> {

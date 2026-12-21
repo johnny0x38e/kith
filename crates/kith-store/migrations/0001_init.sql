@@ -230,6 +230,15 @@ CREATE TABLE project_plugin_overrides (
   PRIMARY KEY (project_id, plugin_id)
 );
 
+-- Skill toggle overrides. A NULL project_id is the global scope. Rows exist only while an
+-- override is set, so removing a row follows the default layer again.
+CREATE TABLE skill_overrides (
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  enabled    INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  UNIQUE (project_id, name)
+);
+
 -- Private binary values keyed by plugin and key. Removing a plugins row does
 -- not automatically remove these values.
 CREATE TABLE plugin_kv (

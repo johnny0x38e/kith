@@ -128,6 +128,7 @@ pub struct AppView {
     pub(super) local_remote_error: Option<String>,
     /// Plugins with toggle layers for the current project and work mode (K-158).
     pub(super) plugins: Vec<kith_client::PluginSummary>,
+    pub(super) skills: Vec<kith_client::SkillToggleState>,
     pub(super) providers: ProviderSettings,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
@@ -396,6 +397,7 @@ impl AppView {
             #[cfg(feature = "gpui")]
             local_remote_error: None,
             plugins: Vec::new(),
+            skills: Vec::new(),
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
@@ -1562,6 +1564,7 @@ impl AppView {
                 }
             }
             UiUpdate::Plugins(plugins) => self.plugins = plugins,
+            UiUpdate::Skills(skills) => self.skills = skills,
             UiUpdate::Projects(projects) => {
                 self.projects = projects;
                 if let Some(selected) = self.draft_project.as_ref().map(|p| p.id.clone()) {

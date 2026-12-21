@@ -69,6 +69,18 @@ pub(super) enum UiCmd {
         project: Option<kith_protocol::ids::ProjectId>,
         mode: Option<kith_client::WorkMode>,
     },
+    RefreshSkills {
+        project: Option<kith_protocol::ids::ProjectId>,
+    },
+    SetSkillGlobal {
+        name: String,
+        enabled: Option<bool>,
+    },
+    SetProjectSkill {
+        project: kith_protocol::ids::ProjectId,
+        name: String,
+        enabled: Option<bool>,
+    },
     SetPluginGlobal {
         id: String,
         enabled: Option<bool>,
@@ -202,6 +214,7 @@ pub(super) enum UiUpdate {
     Project(Project),
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
+    Skills(Vec<kith_client::SkillToggleState>),
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
@@ -504,6 +517,27 @@ async fn apply_cmd(
             };
             match result {
                 Ok(list) => out.send(UiUpdate::Plugins(list)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::RefreshSkills { project } => {
+            match client.list_skills(project.as_ref()).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetSkillGlobal { name, enabled } => {
+            match client.set_skill_global(&name, enabled).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
+                Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
+            }
+            CmdEffect::Stay
+        }
+        UiCmd::SetProjectSkill { project, name, enabled } => {
+            match client.set_project_skill(&project, &name, enabled).await {
+                Ok(list) => out.send(UiUpdate::Skills(list)),
                 Err(err) => out.send(UiUpdate::Link(super::i18n::localize_client_error(&err))),
             }
             CmdEffect::Stay

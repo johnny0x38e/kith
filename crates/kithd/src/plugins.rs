@@ -202,6 +202,8 @@ pub struct PluginSlice {
     pub hooks: Vec<Arc<dyn Hook>>,
     /// Prompt section (`initialize` result, else manifest `prompt`), capped; empty when none.
     pub prompt: String,
+    /// Optional `<plugin>/skills` directory, discovered on each turn while the plugin is active.
+    pub skill_dir: Option<PathBuf>,
 }
 
 /// Upper bound for one plugin's prompt section.
@@ -735,6 +737,7 @@ impl PluginManagerInner {
                         tools: contrib.tools.clone(),
                         hooks: contrib.hooks.clone(),
                         prompt: plugin_prompt(&entry.manifest, contrib),
+                        skill_dir: entry.plugin_dir.as_ref().map(|dir| dir.join("skills")).filter(|dir| dir.is_dir()),
                     },
                     counter: entry.lease_counter.clone(),
                 });
