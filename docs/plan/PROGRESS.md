@@ -7,18 +7,24 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-212 正在按验收反馈改 Artifacts 界面与交互。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 等 Johnny 验收 K-212 的 Artifacts 修正；随后按 K-238 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 按 K-238 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-22
+
+### 完成并归档 K-212
+
+- **K-212**（`79079b7`）：新增会话产物记录，覆盖 `edit` / `write`、`shell` 与插件生成的文件，以及对话中的链接。左侧 Artifacts 页汇总全部会话，对话内和右侧面板显示当前会话或本项目产物；本机可外开文件、在文件夹中显示并进入所属会话，Web 与远程连接提供预览和下载。中文界面保持 Artifacts 这一名称。空列表改用 GPUI Kit `Empty`，圆角、tooltip 和 placeholder 按现有界面尺度统一。`just ci` 全部通过。同步更新 `CHANGELOG.md`、`architecture.md` §14.3 与 §20、`design.md`、`data-model.md` 与 `reference.md`。
+- K-212 移入[归档](archive/TASKS-done.md)。统计：共 265 个，done 205，doing 0，todo 41，blocked 8，canceled 11。
+- 下一步：按 K-238 推进。
 
 ### K-212 Artifacts 验收反馈
 
