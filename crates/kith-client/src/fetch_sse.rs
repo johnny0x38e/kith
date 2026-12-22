@@ -42,6 +42,27 @@ fn js_error(error: JsValue) -> ClientError {
 }
 
 impl FetchSse {
+    pub async fn turn_files(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::files::TurnFileResult>, ClientError> {
+        let path = format!("/v1/sessions/{session}/turn-files");
+        self.json("GET", &path, None).await
+    }
+
+    pub async fn turn_file_content(
+        &self,
+        session: &SessionId,
+        turn: u32,
+        file_path: &str,
+    ) -> Result<Option<kith_protocol::files::TurnFileContent>, ClientError> {
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        params.append("path", file_path);
+        let query: String = params.to_string().into();
+        let path = format!("/v1/sessions/{session}/turn-files/{turn}?{query}");
+        self.json("GET", &path, None).await
+    }
+
     pub async fn git_status(
         &self,
         session: &SessionId,

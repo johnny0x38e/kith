@@ -208,7 +208,10 @@ impl AppView {
                 .into_any_element();
         }
 
-        column.child(self.render_conversation(cx)).child(self.render_mobile_composer(window, cx)).into_any_element()
+        column
+            .child(self.render_conversation(false, cx))
+            .child(self.render_mobile_composer(window, cx))
+            .into_any_element()
     }
 
     fn render_mobile_overlay(

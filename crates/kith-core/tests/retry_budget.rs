@@ -58,6 +58,22 @@ fn usage(tokens: u64) -> Usage {
     Usage { input_tokens: tokens, ..Usage::default() }
 }
 
+#[tokio::test]
+async fn turn_output_rate_requires_usage_for_every_model_response() {
+    let output = Usage { output_tokens: 12, ..Usage::default() };
+    let (agent, _, _, _) = setup(vec![FakeOutcome::text_with_usage("done", output)]);
+    let mut state = session();
+    agent.run_turn(&mut state, "go".into(), CancellationToken::new()).await.unwrap();
+    assert_eq!(state.turn_model_calls, 1);
+    assert_eq!(state.turn_output_tokens, Some(12));
+
+    let (agent, _, _, _) = setup(vec![FakeOutcome::text("no usage")]);
+    let mut state = session();
+    agent.run_turn(&mut state, "go".into(), CancellationToken::new()).await.unwrap();
+    assert_eq!(state.turn_model_calls, 1);
+    assert_eq!(state.turn_output_tokens, None);
+}
+
 fn session() -> SessionState {
     SessionState::new("s", std::env::temp_dir(), PermissionEngine::default())
 }

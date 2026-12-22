@@ -11,6 +11,14 @@ use kith_protocol::command::BusyMode;
 use kith_protocol::config::{AccentColor, AppIcon, ColorMode, ConversationWidth, DisplayPrefs, ThinkingDisplay};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ConversationDetail {
+    Concise,
+    #[default]
+    Detailed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct UiPrefs {
@@ -20,6 +28,7 @@ pub(super) struct UiPrefs {
     pub(super) accent_color: AccentColor,
     pub(super) app_icon: AppIcon,
     pub(super) thinking_display: ThinkingDisplay,
+    pub(super) conversation_detail: ConversationDetail,
     pub(super) conversation_width: ConversationWidth,
     /// How a message sent while a turn is running is delivered (`steer` / `follow_up` / `send_now`).
     pub(super) busy_mode: BusyMode,
@@ -36,6 +45,7 @@ impl Default for UiPrefs {
             accent_color: AccentColor::default(),
             app_icon: AppIcon::default(),
             thinking_display: ThinkingDisplay::default(),
+            conversation_detail: ConversationDetail::default(),
             conversation_width: ConversationWidth::default(),
             busy_mode: BusyMode::default(),
             notifications: true,

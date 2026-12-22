@@ -48,3 +48,30 @@ pub struct GitDiff {
     #[serde(default)]
     pub binary: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFileSummary {
+    pub path: String,
+    pub before_exists: bool,
+    pub after_exists: bool,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFileResult {
+    pub turn: u32,
+    pub complete: bool,
+    pub duration_ms: u64,
+    pub model_ms: u64,
+    pub output_tokens: Option<u64>,
+    pub prompt_entry: Option<crate::ids::EntryId>,
+    pub files: Vec<TurnFileSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFileContent {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub binary: bool,
+}

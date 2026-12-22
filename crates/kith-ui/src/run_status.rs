@@ -25,6 +25,7 @@ pub(super) struct RunStatus {
     pub phase: Option<Phase>,
     /// Milliseconds spent in the current phase.
     pub elapsed_ms: u64,
+    pub turn_elapsed_ms: u64,
     /// Milliseconds the latest thinking phase lasted, set when it ends.
     pub last_thinking_ms: Option<u64>,
 }
@@ -37,7 +38,7 @@ impl RunStatus {
             "waiting_permission" => Some(Phase::WaitingApproval),
             _ => None,
         };
-        Self { phase, elapsed_ms: 0, last_thinking_ms: None }
+        Self { phase, elapsed_ms: 0, turn_elapsed_ms: 0, last_thinking_ms: None }
     }
 
     pub(super) fn is_running(&self) -> bool {
@@ -62,6 +63,7 @@ impl RunStatus {
     pub(super) fn tick(&mut self, delta_ms: u64) {
         if self.phase.is_some() {
             self.elapsed_ms = self.elapsed_ms.saturating_add(delta_ms);
+            self.turn_elapsed_ms = self.turn_elapsed_ms.saturating_add(delta_ms);
         }
     }
 
@@ -84,6 +86,7 @@ impl RunStatus {
         let next = match event {
             AgentEvent::TurnStarted { .. } => {
                 self.last_thinking_ms = None;
+                self.turn_elapsed_ms = 0;
                 Some(Phase::Working)
             }
             AgentEvent::ItemDelta { delta: ItemDelta::Thinking { .. }, .. } => Some(Phase::Thinking),
@@ -159,6 +162,7 @@ mod tests {
         assert_eq!(status.phase, Some(Phase::Tool("shell".into())));
         status.tick(3000);
         assert_eq!(status.elapsed_secs(), 3);
+        assert_eq!(status.turn_elapsed_ms, 11_000);
         status.apply(&AgentEvent::PermissionResolved {
             request_id: PermissionRequestId::new("p"),
             tool_call_id: None,

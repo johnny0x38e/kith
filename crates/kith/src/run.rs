@@ -462,6 +462,7 @@ where
                         return Ok(reason);
                     }
                     AgentEvent::TurnStarted { .. }
+                    | AgentEvent::TurnFilesReady { .. }
                     | AgentEvent::ItemStarted { .. }
                     | AgentEvent::ItemDelta { .. }
                     | AgentEvent::ItemCompleted { .. }

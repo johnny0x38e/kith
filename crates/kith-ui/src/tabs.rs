@@ -17,6 +17,10 @@ pub(super) enum TabKind {
         rel_path: String,
         staged: bool,
     },
+    TurnDiff {
+        turn: u32,
+        rel_path: String,
+    },
     /// Read-only preview of a file, by path relative to the session's working directory.
     File {
         rel_path: String,
@@ -34,7 +38,10 @@ impl TabKind {
     pub(super) fn title(&self) -> String {
         let path = match self {
             Self::Diff { path, .. } => path,
-            Self::GitDiff { rel_path, .. } | Self::File { rel_path } | Self::Artifact { rel_path, .. } => rel_path,
+            Self::GitDiff { rel_path, .. }
+            | Self::TurnDiff { rel_path, .. }
+            | Self::File { rel_path }
+            | Self::Artifact { rel_path, .. } => rel_path,
             Self::Task(id) => return id.as_str().to_owned(),
             Self::Todo(id) => return id.clone(),
             Self::Terminal => return String::new(),

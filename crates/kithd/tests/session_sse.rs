@@ -196,6 +196,80 @@ impl SseTestEnv {
 }
 
 #[tokio::test]
+async fn turn_file_result_is_persisted_before_ready_event() {
+    use kith_core::turn_files::FileContents;
+    use kith_protocol::ids::SessionId;
+    use kith_store::turn_files_repo::TurnFilesRepository;
+
+    let (provider, started, release) = GatedProvider::new();
+    let env = SseTestEnv::new(provider, 64);
+    std::fs::write(env._tmp.path().join("example.txt"), b"before").unwrap();
+    let sid = env.create_session().await;
+    env.post_message(&sid, "change file").await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified()).await.unwrap();
+    std::fs::write(env._tmp.path().join("example.txt"), b"after").unwrap();
+    release.notify_one();
+    let session = SessionId::new(&sid);
+    env.sessions.wait_idle(&session).await;
+    let result = env
+        .sessions
+        .store()
+        .call({
+            let session = session.clone();
+            move |store| TurnFilesRepository::new(&store.conn).latest(&session)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.complete);
+    assert!(result.prompt_entry.is_some());
+    assert_eq!(result.output_tokens, None);
+    assert_eq!(result.changes.len(), 1);
+    assert_eq!(result.changes[0].path, std::path::Path::new("example.txt"));
+    assert_eq!(result.changes[0].before, Some(FileContents::Bytes(b"before".to_vec())));
+    assert_eq!(result.changes[0].after, Some(FileContents::Bytes(b"after".to_vec())));
+    let events = env.sessions.store().call(move |store| store.list_events_after(&session, 0)).await.unwrap();
+    let finished = events.iter().position(|event| matches!(event.event, AgentEvent::TurnFinished { .. })).unwrap();
+    let ready = events.iter().position(|event| matches!(event.event, AgentEvent::TurnFilesReady { .. })).unwrap();
+    assert!(ready > finished);
+    let request = Request::builder()
+        .uri(format!("/v1/sessions/{sid}/turn-files"))
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())
+        .unwrap();
+    let response = env.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let turns: Vec<kith_protocol::files::TurnFileResult> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(turns[0].files[0].path, "example.txt");
+    let request = Request::builder()
+        .uri(format!("/v1/sessions/{sid}/turn-files/1?path=example.txt"))
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .body(Body::empty())
+        .unwrap();
+    let response = env.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let content: kith_protocol::files::TurnFileContent = serde_json::from_slice(&body).unwrap();
+    assert_eq!(content.before.as_deref(), Some("before"));
+    assert_eq!(content.after.as_deref(), Some("after"));
+}
+
+#[tokio::test]
+async fn compact_still_rejects_an_actively_running_turn() {
+    let (provider, started, release) = GatedProvider::new();
+    let env = SseTestEnv::new(provider, 64);
+    let sid = env.create_session().await;
+    env.post_message(&sid, "working").await;
+    tokio::time::timeout(Duration::from_secs(10), started.notified()).await.unwrap();
+    let session = kith_protocol::ids::SessionId::new(&sid);
+    let error = env.sessions.compact_session(&session).await.unwrap_err();
+    assert!(error.to_string().contains("cannot compact while a turn is running"));
+    release.notify_one();
+    env.sessions.wait_idle(&session).await;
+}
+
+#[tokio::test]
 async fn sse_streams_live_events_with_matching_ids() {
     let env = SseTestEnv::new(
         Arc::new(FakeProvider::new(vec![FakeOutcome::Stream(vec![

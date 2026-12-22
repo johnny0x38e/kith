@@ -14,6 +14,7 @@ pub mod provider;
 pub mod redact;
 pub mod session;
 pub mod subagent;
+pub mod turn_files;
 
 pub use agent::{Agent, AgentConfig, AgentError, DEFAULT_MAX_STEPS, EventSink, TokenPricing, render_environment_block};
 pub use instructions::{InstructionCache, InstructionEntry, InstructionRefresh};

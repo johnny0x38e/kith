@@ -13,6 +13,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Fix multiline tool inputs overlapping adjacent conversation content in tool call summaries.
+- Allow compaction and checkpoint restore immediately after a turn finishes while its file summary is being saved.
+- Copy a conversation message as Markdown or quote it in the composer without losing the current draft.
+- Choose detailed or concise conversation activity; completed turns show duration, available output speed, and workspace file changes. The Changes panel switches between uncommitted files and the last completed turn.
+- In detailed conversation mode, show the scrolling thinking window while the model thinks and fold it when finished. Show message actions and turn statistics on hover in the desktop layout; keep them visible in the mobile layout, with spacing below both user and assistant messages.
 - Open the current service in the default browser from Desktop or `kith web`; create one-time, two-minute sign-in links and QR codes for other devices.
 - Web and Desktop share the same service card, including the connected server’s OS icon, version and status; the sign-in page loads the current Web bundle after authentication. Web shows WASM download progress and reports stalled downloads or graphics initialization failures.
 - Web now shares the remote Desktop folder picker, file tree, text preview, tool diff loading and ChatGPT account controls.
@@ -54,6 +59,11 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 修复多行工具输入在调用摘要中与对话内容重叠的问题。
+- 修复回合结束后文件汇总尚在保存时，立即压缩或回退检查点会被拒绝的问题。
+- 支持复制对话消息的 Markdown 原文，或将消息引用到输入框并保留已有草稿。
+- 对话过程可选择详细或简洁展示；回合结束后显示耗时、可用的输出速度和工作目录文件变化。右侧「变更」可切换未提交文件与上一回合的变化。
+- 详细模式恢复思考时的滚动窗口，完成后折叠；桌面布局将鼠标移到消息上显示操作和回合统计，移动布局直接显示。操作栏与用户和助手消息均保持间距。
 - 桌面端可在默认浏览器中打开当前服务，CLI 新增 `kith web`；支持为其他设备生成两分钟内有效的一次性登录链接和二维码。
 - Web 与桌面端共用服务卡片，显示所连服务的系统图标、版本和状态；登录成功后加载当前版本的 Web 界面。 显示 WASM 下载进度，下载停滞或图形界面初始化失败时提供重试。
 - Web 共用远程桌面端的项目目录选择、文件树、文本预览、工具差异读取和 ChatGPT 账户操作。

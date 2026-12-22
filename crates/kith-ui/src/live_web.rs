@@ -29,6 +29,12 @@ pub(super) enum UiCmd {
     },
     Logout,
     GitStatus(SessionId),
+    TurnFiles(SessionId),
+    TurnFileContent {
+        id: SessionId,
+        turn: u32,
+        path: String,
+    },
     ProjectGitStatus(ProjectId),
     ListAllArtifacts,
     ListSessionArtifacts(SessionId),
@@ -219,6 +225,13 @@ pub(super) enum UiUpdate {
     },
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
+    TurnFiles(SessionId, Result<Vec<kith_protocol::files::TurnFileResult>, String>),
+    TurnFileContent {
+        session: SessionId,
+        turn: u32,
+        path: String,
+        content: Option<kith_protocol::files::TurnFileContent>,
+    },
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
     AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
     SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
@@ -585,6 +598,24 @@ async fn apply_cmd(
             wasm_bindgen_futures::spawn_local(async move {
                 let status = client.git_status(&id).await.unwrap_or_default();
                 reply.send(UiUpdate::GitStatus(id, status));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::TurnFiles(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = client.turn_files(&id).await.map_err(|err| super::i18n::localize_client_error(&err));
+                reply.send(UiUpdate::TurnFiles(id, result));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::TurnFileContent { id, turn, path } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let content = client.turn_file_content(&id, turn, &path).await.unwrap_or_default();
+                reply.send(UiUpdate::TurnFileContent { session: id, turn, path, content });
             });
             CmdEffect::Stay
         }

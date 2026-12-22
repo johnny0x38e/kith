@@ -22,6 +22,7 @@ pub mod project_repo;
 pub mod session;
 pub mod session_repo;
 pub mod skill_prefs_repo;
+pub mod turn_files_repo;
 pub mod usage_repo;
 
 pub use audit::StoreToolAudit;

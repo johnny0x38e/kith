@@ -223,6 +223,10 @@ pub enum AgentEvent {
     TurnFinished {
         reason: StopReason,
     },
+    /// The file comparison for a completed turn is available to clients.
+    TurnFilesReady {
+        turn: u32,
+    },
     Error {
         message: String,
     },
@@ -247,6 +251,7 @@ impl AgentEvent {
             | AgentEvent::RetryScheduled { .. }
             | AgentEvent::PluginUnavailable { .. }
             | AgentEvent::TurnFinished { .. }
+            | AgentEvent::TurnFilesReady { .. }
             | AgentEvent::Error { .. } => EventDurability::Durable,
         }
     }

@@ -396,6 +396,10 @@ impl Agent {
         session.turn += 1;
         session.last_turn_steps = 0;
         session.turn_usage = Usage::default();
+        session.turn_model_ms = 0;
+        session.turn_output_tokens = Some(0);
+        session.turn_model_calls = 0;
+        session.turn_prompt_entry = None;
         session.turn_cost_usd = 0.0;
         session.refresh_instructions();
         if session.depth == 0 {
@@ -421,6 +425,7 @@ impl Agent {
 
         let prompt_for_cp = user_text;
         self.commit(session, prompt).await?;
+        session.turn_prompt_entry = session.leaf.clone();
         if session.depth == 0 {
             session.active_checkpoint = self.checkpoints.as_ref().map(|_| {
                 let id = CheckpointId::new(session.fresh_id("cp"));
@@ -977,7 +982,22 @@ impl Agent {
                 return Ok(Sample { interrupted: true, ..Sample::default() });
             }
             let item_id = ItemId::new(session.fresh_id("item"));
-            match self.try_sample_once(req, item_id, cancel).await {
+            let request_started = tokio::time::Instant::now();
+            let outcome = self.try_sample_once(req, item_id, cancel).await;
+            session.turn_model_ms = session
+                .turn_model_ms
+                .saturating_add(request_started.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            session.turn_model_calls = session.turn_model_calls.saturating_add(1);
+            match &outcome {
+                Ok(sample) => match (&mut session.turn_output_tokens, &sample.usage) {
+                    (Some(total), Some(usage)) if usage.output_tokens > 0 => {
+                        *total = total.saturating_add(usage.output_tokens)
+                    }
+                    (slot, _) => *slot = None,
+                },
+                Err(_) => session.turn_output_tokens = None,
+            }
+            match outcome {
                 Ok(sample) => return Ok(sample),
                 Err(e) if e.is_retryable() && attempt < policy.max_attempts => {
                     let Ok(delay) = policy.delay_after(attempt, e.retry_after()) else {

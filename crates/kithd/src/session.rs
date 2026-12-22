@@ -377,8 +377,23 @@ struct PendingApproval {
 
 struct RunControl {
     running: bool,
+    finishing: bool,
     status: SessionStatus,
     active_cancel: Option<CancellationToken>,
+}
+
+struct FinalizingSink {
+    inner: Arc<dyn EventSink>,
+    control: Arc<Mutex<RunControl>>,
+}
+
+impl EventSink for FinalizingSink {
+    fn emit(&self, event: AgentEvent) {
+        if matches!(event, AgentEvent::TurnFinished { .. }) {
+            self.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).finishing = true;
+        }
+        self.inner.emit(event);
+    }
 }
 
 // Signal on the store thread before the next queue read can consume the promoted row.
@@ -588,6 +603,24 @@ struct LiveSession {
 }
 
 impl LiveSession {
+    async fn begin_exclusive(&self, busy_message: &'static str) -> Result<(), SessionError> {
+        loop {
+            let notified = self.idle_notify.notified();
+            {
+                let mut ctrl = self.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !ctrl.running {
+                    ctrl.running = true;
+                    ctrl.set_status(&self.store, &self.id, SessionStatus::Running);
+                    return Ok(());
+                }
+                if !ctrl.finishing {
+                    return Err(SessionError::Invalid(busy_message.into()));
+                }
+            }
+            notified.await;
+        }
+    }
+
     async fn refresh_sandbox(&self) {
         let prefs = match self.kith_home.as_deref() {
             Some(home) => crate::load_config(home).map(|config| config.sandbox).unwrap_or_default(),
@@ -1842,14 +1875,7 @@ impl SessionManager {
     /// Rejects compaction while a turn is actively running on the session.
     pub async fn compact_session(&self, session_id: &SessionId) -> Result<CompactOutcome, SessionError> {
         let live = self.get_or_load(session_id).await?;
-        {
-            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if ctrl.running {
-                return Err(SessionError::Invalid("cannot compact while a turn is running".into()));
-            }
-            ctrl.running = true;
-            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
-        }
+        live.begin_exclusive("cannot compact while a turn is running").await?;
 
         struct CompactGuard<'a>(&'a LiveSession);
         impl Drop for CompactGuard<'_> {
@@ -1917,13 +1943,7 @@ impl SessionManager {
         }
 
         let _guard = if !dry_run {
-            let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if ctrl.running {
-                return Err(SessionError::Invalid("cannot restore checkpoint while a turn is running".into()));
-            }
-            ctrl.running = true;
-            ctrl.set_status(&live.store, &live.id, SessionStatus::Running);
-            drop(ctrl);
+            live.begin_exclusive("cannot restore checkpoint while a turn is running").await?;
             Some(RestoreGuard(&live))
         } else {
             None
@@ -2311,7 +2331,9 @@ impl SessionManager {
                     Some(entry_id) => s.load_branch(&sid_branch, entry_id)?,
                     None => Vec::new(),
                 };
-                let max_turn = kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn).max_turn(&sid_branch)?;
+                let max_turn = kith_store::checkpoint_repo::CheckpointRepository::new(&s.conn)
+                    .max_turn(&sid_branch)?
+                    .max(kith_store::turn_files_repo::TurnFilesRepository::new(&s.conn).max_turn(&sid_branch)?);
                 Ok((msgs, max_turn))
             })
             .await?;
@@ -2466,7 +2488,12 @@ impl SessionManager {
         let hub = hub.with_summary(self.inner.summary.clone());
         let hub = Arc::new(hub);
         hub.set_self_ref(Arc::downgrade(&hub));
-        let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
+        let control = Arc::new(Mutex::new(RunControl {
+            running: false,
+            finishing: false,
+            status: meta.status,
+            active_cancel: None,
+        }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
         let questions = Arc::new(SessionQuestionBroker::new());
 
@@ -2717,7 +2744,7 @@ async fn run_turns_withplugin_snapshots(
     let mut reasons = Vec::new();
     if let Some(prompt) = initial_prompt {
         let turn = live.turn_agent(state, true).await;
-        let first = turn.agent.run_turn_message(state, prompt.into_message(), next_cancel()).await?;
+        let first = run_turn_with_file_capture(live, state, &turn.agent, prompt.into_message(), next_cancel()).await?;
         drop(turn);
         reasons.push(first);
         if !matches!(first, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2734,7 +2761,7 @@ async fn run_turns_withplugin_snapshots(
         };
         let Some(next_prompt) = next_prompt else { break };
         let turn = live.turn_agent(state, true).await;
-        let reason = turn.agent.run_turn_message(state, next_prompt, next_cancel()).await?;
+        let reason = run_turn_with_file_capture(live, state, &turn.agent, next_prompt, next_cancel()).await?;
         drop(turn);
         reasons.push(reason);
         if !matches!(reason, StopReason::EndTurn | StopReason::Interrupted) {
@@ -2742,6 +2769,57 @@ async fn run_turns_withplugin_snapshots(
         }
     }
     Ok(reasons)
+}
+
+async fn run_turn_with_file_capture(
+    live: &LiveSession,
+    state: &mut SessionState,
+    agent: &Agent,
+    prompt: Message,
+    cancel: CancellationToken,
+) -> Result<StopReason, AgentError> {
+    const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+    async fn capture(root: PathBuf) -> Option<kith_core::turn_files::Snapshot> {
+        tokio::task::spawn_blocking(move || kith_core::turn_files::capture(&root, MAX_FILE_BYTES, MAX_TOTAL_BYTES))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    live.idle_notify.notify_waiters();
+    let before = capture(state.cwd.clone()).await;
+    let started = std::time::Instant::now();
+    let mut agent = agent.clone();
+    agent.sink = Arc::new(FinalizingSink { inner: Arc::clone(&agent.sink), control: Arc::clone(&live.control) });
+    let outcome = agent.run_turn_message(state, prompt, cancel).await;
+    let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    let after = capture(state.cwd.clone()).await;
+    let changes = before
+        .as_ref()
+        .zip(after.as_ref())
+        .and_then(|(before, after)| kith_core::turn_files::compare(before, after))
+        .filter(|changes| changes.iter().all(|change| change.path.to_str().is_some()));
+    let result = kith_store::turn_files_repo::TurnFiles {
+        turn: state.turn,
+        complete: changes.is_some(),
+        duration_ms,
+        model_ms: state.turn_model_ms,
+        output_tokens: (state.turn_model_calls > 0).then_some(state.turn_output_tokens).flatten(),
+        prompt_entry: state.turn_prompt_entry.clone(),
+        changes: changes.unwrap_or_default(),
+    };
+    let session = state.id.clone();
+    let turn = result.turn;
+    match live
+        .store
+        .call(move |store| kith_store::turn_files_repo::TurnFilesRepository::new(&store.conn).save(&session, &result))
+        .await
+    {
+        Ok(()) => live.hub.emit(AgentEvent::TurnFilesReady { turn }),
+        Err(err) => tracing::warn!(session_id = %live.id, %err, "failed to save turn file comparison"),
+    }
+    outcome
 }
 
 fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserPrompt>) {
@@ -2758,6 +2836,7 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
                 let token = CancellationToken::new();
                 let mut ctrl = control_for_cancel.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 ctrl.active_cancel = Some(token.clone());
+                ctrl.finishing = false;
                 token
             };
 
@@ -2780,6 +2859,7 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
                 }
                 Err(err) => {
                     tracing::warn!(session_id = %live.id, %err, "turn execution failed");
+                    live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).finishing = true;
                     live.hub.emit(AgentEvent::Error { message: err.to_string() });
                     live.hub.emit(AgentEvent::TurnFinished { reason: StopReason::Error });
                     (SessionStatus::Error, false)
@@ -2790,6 +2870,7 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
                 let mut ctrl = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 ctrl.active_cancel = None;
                 ctrl.running = false;
+                ctrl.finishing = false;
                 ctrl.set_status(&live.store, &live.id, final_status);
             }
 

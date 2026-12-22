@@ -54,6 +54,35 @@ struct ListRulesBody {
 }
 
 impl HttpSseTransport {
+    pub async fn turn_files(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::files::TurnFileResult>, ClientError> {
+        let path = format!("/v1/sessions/{session}/turn-files");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
+    pub async fn turn_file_content(
+        &self,
+        session: &SessionId,
+        turn: u32,
+        file_path: &str,
+    ) -> Result<Option<kith_protocol::files::TurnFileContent>, ClientError> {
+        let path = format!("/v1/sessions/{session}/turn-files/{turn}");
+        let resp = self
+            .with_auth(self.client.get(self.url(&path)))
+            .query(&[("path", file_path)])
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+    }
+
     pub async fn git_status(
         &self,
         session: &SessionId,

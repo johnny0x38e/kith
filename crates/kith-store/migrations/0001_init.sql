@@ -315,6 +315,29 @@ CREATE INDEX artifacts_created ON artifacts(updated_at DESC, seq DESC);
 CREATE INDEX artifacts_session ON artifacts(session_id, updated_at DESC, seq DESC);
 CREATE INDEX artifacts_project ON artifacts(project_id, updated_at DESC, seq DESC);
 
+-- Completed turn comparisons are separate from rewind checkpoints.
+CREATE TABLE turn_file_results (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  turn       INTEGER NOT NULL,
+  complete   INTEGER NOT NULL CHECK (complete IN (0,1)),
+  duration_ms INTEGER NOT NULL,
+  model_ms INTEGER NOT NULL,
+  output_tokens INTEGER,
+  prompt_entry TEXT,
+  PRIMARY KEY (session_id, turn)
+);
+CREATE TABLE turn_file_changes (
+  session_id TEXT NOT NULL,
+  turn       INTEGER NOT NULL,
+  path       TEXT NOT NULL,
+  before_content BLOB,
+  after_content  BLOB,
+  additions INTEGER,
+  deletions INTEGER,
+  PRIMARY KEY (session_id, turn, path),
+  FOREIGN KEY (session_id, turn) REFERENCES turn_file_results(session_id, turn) ON DELETE CASCADE
+);
+
 -- Applied migration names. The initial migration records 0 for applied_at.
 -- Pre-release builds can share a version despite differences in schema.
 CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);

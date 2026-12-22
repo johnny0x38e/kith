@@ -63,6 +63,10 @@ pub struct SessionState {
     pub last_turn_steps: u32,
     /// Provider-reported usage for the in-progress turn (reset at `run_turn`).
     pub turn_usage: Usage,
+    pub turn_model_ms: u64,
+    pub turn_output_tokens: Option<u64>,
+    pub turn_model_calls: u32,
+    pub turn_prompt_entry: Option<EntryId>,
     /// Provider-reported usage across the whole session, including subagents folded back in.
     pub session_usage: Usage,
     /// `(input_tokens, covered_messages)` from the most recent provider response (L8).
@@ -104,6 +108,10 @@ impl SessionState {
             turn: 0,
             last_turn_steps: 0,
             turn_usage: Usage::default(),
+            turn_model_ms: 0,
+            turn_output_tokens: Some(0),
+            turn_model_calls: 0,
+            turn_prompt_entry: None,
             session_usage: Usage::default(),
             last_input_tokens: None,
             turn_cost_usd: 0.0,

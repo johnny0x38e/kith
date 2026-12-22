@@ -200,7 +200,7 @@ impl AppView {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(self.render_conversation(cx))
+            .child(self.render_conversation(true, cx))
             .child(self.render_composer(window, cx))
     }
 
@@ -372,8 +372,17 @@ impl AppView {
         let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
             indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
         let file_group = matches!(self.transcript.tools[first].name.as_str(), "edit" | "write");
+        let detailed = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
+        if detailed && !file_group {
+            for ix in indices {
+                if let Some(card) = self.render_tool_row(ix, cx) {
+                    rows.push(card);
+                }
+            }
+            return;
+        }
         let key = format!("group:{}", self.transcript.tools[first].id);
-        let open = self.stream_groups_open.contains(&key);
+        let open = self.stream_groups_open.contains(&key) ^ (detailed || !file_group);
         let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
         let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
         let mut title = t(if file_group { "stream-files" } else { "stream-tools" }).to_string();
@@ -484,6 +493,8 @@ impl AppView {
                 }
                 let tab_id = changes[0].1.id.clone();
                 let has_diff = changes.len() == 1 && changes[0].2.is_some() && !changes[0].3;
+                let tool_names =
+                    changes.iter().map(|(_, line, _, _)| line.name.as_str()).collect::<Vec<_>>().join(", ");
                 let header = h_flex()
                     .id(("stream-file", calls[0]))
                     .w_full()
@@ -498,6 +509,7 @@ impl AppView {
                     .text_ui_small()
                     .text_color(theme.foreground)
                     .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
+                    .when(detailed, |row| row.child(div().text_color(theme.kit().text_muted).child(tool_names)))
                     .child(
                         h_flex()
                             .flex_1()
@@ -599,10 +611,185 @@ impl AppView {
         tools.push(ix);
     }
 
-    pub(super) fn render_conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn pack_work_rows<P: ParentElement>(
+        &mut self,
+        column: P,
+        rows: &mut Vec<AnyElement>,
+        calls: &mut Vec<usize>,
+        key: &mut Option<String>,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> P {
+        if rows.is_empty() {
+            calls.clear();
+            *key = None;
+            return column;
+        }
+        let group_key = key.take().unwrap_or_else(|| "work:pending".to_owned());
+        let indices = std::mem::take(calls);
+        if self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed {
+            return pack_tool_rows(column, rows);
+        }
+        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
+        let active = self.transcript.active_prompt.is_some()
+            || !self.transcript.thinking.is_empty()
+            || indices.iter().any(|&ix| self.transcript.tools[ix].output.is_none());
+        let label = if live && active && self.run_status.is_running() && !self.run_status.is_compacting() {
+            let session = self.current.as_ref().map_or("", |id| id.as_str());
+            let seed = group_key
+                .bytes()
+                .chain(session.bytes())
+                .fold(0usize, |value, byte| value.wrapping_mul(31).wrapping_add(byte as usize));
+            let labels =
+                ["work-busy", "work-thinking", "work-progress", "work-processing", "work-exploring", "work-tinkering"];
+            let slot = (self.run_status.turn_elapsed_ms / 8000) as usize;
+            let mixed = seed.wrapping_add(slot.wrapping_mul(0x9e37_79b9));
+            t(labels[(mixed ^ (mixed >> 11) ^ (mixed >> 19)) % labels.len()])
+        } else {
+            t("work-process")
+        };
+        let mut title = label.to_string();
+        if !indices.is_empty() {
+            title.push_str(&format!(" · {}", t_args("stream-call-count", &[("count", (indices.len() as u32).into())])));
+        }
+        if failed > 0 {
+            title.push_str(&format!(" · {failed} {}", t("stream-failed")));
+        }
+        let open = self.stream_groups_open.contains(&group_key);
+        let toggle = group_key.clone();
+        let header = h_flex()
+            .id(SharedString::from(group_key))
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_ui()
+            .text_color(cx.theme().kit().text_muted)
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
+            .child(title)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.stream_groups_open.remove(&toggle) {
+                    this.stream_groups_open.insert(toggle.clone());
+                }
+                cx.notify();
+            }));
+        let mut group = v_flex().w_full().min_w_0().child(header);
+        if open {
+            group = group.child(v_flex().w_full().min_w_0().pl_4().gap_1().children(std::mem::take(rows)));
+        } else {
+            rows.clear();
+        }
+        column.child(group)
+    }
+
+    fn render_turn_metadata(
+        &mut self,
+        result: &kith_protocol::files::TurnFileResult,
+        action: Option<(usize, String)>,
+        hover_group: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut stats = format!("{} {:.1}s", t("turn-duration"), result.duration_ms as f64 / 1000.0);
+        if let Some(tokens) = result.output_tokens
+            && result.model_ms > 0
+        {
+            stats.push_str(&format!(" · {:.1} tok/s", tokens as f64 * 1000.0 / result.model_ms as f64));
+        }
+        let mut metadata = h_flex()
+            .id(("turn-result-meta", result.turn as usize))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2();
+        if let Some((index, text)) = action {
+            metadata = metadata.child(self.message_actions(index, text, cx));
+        }
+        metadata = metadata.child(
+            div()
+                .id(("turn-stats", result.turn as usize))
+                .test_support()
+                .text_ui_small()
+                .text_color(theme.kit().text_muted)
+                .child(stats),
+        );
+        metadata
+            .when_some(hover_group, |row, group| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
+            .into_any_element()
+    }
+
+    fn render_turn_result(
+        &mut self,
+        result: &kith_protocol::files::TurnFileResult,
+        show_metadata: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !show_metadata && result.complete && result.files.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut body = v_flex().w_full().min_w_0().gap_1();
+        if show_metadata {
+            body = body.child(self.render_turn_metadata(result, None, None, cx));
+        }
+        if !result.complete {
+            body =
+                body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-incomplete")));
+        } else if !result.files.is_empty() {
+            let mut summary = t_args("stream-file-count", &[("count", (result.files.len() as u32).into())]).to_string();
+            if result.files.iter().all(|file| file.additions.is_some() && file.deletions.is_some()) {
+                let added: u64 = result.files.iter().filter_map(|file| file.additions).sum();
+                let removed: u64 = result.files.iter().filter_map(|file| file.deletions).sum();
+                summary.push_str(&format!("  +{added}  -{removed}"));
+            }
+            body = body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(summary));
+            body =
+                body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-external")));
+            for (index, file) in result.files.iter().enumerate() {
+                let path = file.path.clone();
+                let turn = result.turn;
+                let label = match (file.additions, file.deletions) {
+                    (Some(additions), Some(deletions)) => format!("{path}  +{additions}  -{deletions}"),
+                    _ => format!("{path}  {}", t("chat-change-stats-incomplete")),
+                };
+                body = body.child(
+                    Button::new(SharedString::from(format!("turn-result-file-{turn}-{index}")))
+                        .ghost()
+                        .small()
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx))),
+                );
+            }
+        }
+        Some(body.into_any_element())
+    }
+
+    pub(super) fn render_conversation(&mut self, hover_only: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let messages = self.transcript.messages.clone();
+        let prompt_indices = super::transcript::prompt_indices(&messages, &self.transcript.entries);
+        let mut turn_by_prompt = std::collections::HashMap::new();
+        if let Some(Ok(turns)) = &self.turn_files {
+            for turn in turns {
+                if let Some(index) = turn.prompt_entry.as_ref().and_then(|entry| prompt_indices.get(entry)) {
+                    turn_by_prompt.insert(*index, turn.clone());
+                }
+            }
+        }
+        let mut active_result = None;
+        let live_prompt_index =
+            self.transcript.active_prompt.as_ref().and_then(|entry| prompt_indices.get(entry)).copied();
+        let turn_starts: Vec<_> = turn_by_prompt.iter().map(|(&index, result)| (index, result.turn)).collect();
+        let action_indices = super::transcript::turn_action_indices(&messages, &turn_starts, live_prompt_index);
+        let results_for_actions: std::collections::HashMap<_, _> = action_indices
+            .iter()
+            .filter_map(|(turn, &index)| {
+                turn_by_prompt.values().find(|result| result.turn == *turn).map(|result| (index, result.clone()))
+            })
+            .collect();
         let anchors = super::transcript::prompt_anchors(&self.transcript.messages, &self.transcript.prompts);
         let mut shown = std::collections::HashSet::new();
         let show_draft = !self.transcript.draft.is_empty();
@@ -631,6 +818,9 @@ impl AppView {
         let mut history = Vec::new();
         let mut tool_rows: Vec<AnyElement> = Vec::new();
         let mut pending_tools = Vec::new();
+        let mut work_calls = Vec::new();
+        let mut work_key = None;
+        let concise = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Concise;
         let mut extra_thinking = 0;
         for (index, message) in messages.iter().enumerate() {
             match message.role {
@@ -644,8 +834,18 @@ impl AppView {
                         .collect::<Vec<_>>();
                     if !text.is_empty() || !images.is_empty() {
                         self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                        column = pack_tool_rows(column, &mut tool_rows);
-                        let content = self.user_message(index, &text, &images, &theme, &kit);
+                        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                        if turn_by_prompt.contains_key(&index) || live_prompt_index == Some(index) {
+                            if let Some(result) = active_result.take() {
+                                column = column.children(self.render_turn_result(
+                                    &result,
+                                    !action_indices.contains_key(&result.turn),
+                                    cx,
+                                ));
+                            }
+                            active_result = turn_by_prompt.get(&index).cloned();
+                        }
+                        let content = self.user_message(index, &text, &images, hover_only, cx);
                         let bubble = div()
                             .w_full()
                             .py(px(tokens::RHYTHM_S))
@@ -657,11 +857,24 @@ impl AppView {
                 }
                 Role::Assistant => {
                     let mut first_thinking = true;
+                    let last_text = message
+                        .content
+                        .iter()
+                        .rposition(|block| matches!(block, ContentBlock::Text { text } if !text.is_empty()));
                     for (block_index, block) in message.content.iter().enumerate() {
                         match block {
                             ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
                                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                                column = pack_tool_rows(column, &mut tool_rows);
+                                if !concise {
+                                    column = self.pack_work_rows(
+                                        column,
+                                        &mut tool_rows,
+                                        &mut work_calls,
+                                        &mut work_key,
+                                        false,
+                                        cx,
+                                    );
+                                }
                                 let key = if first_thinking {
                                     first_thinking = false;
                                     index
@@ -670,35 +883,95 @@ impl AppView {
                                     usize::MAX - extra_thinking
                                 };
                                 let secs = self.thinking_secs.get(&index).copied();
-                                column =
-                                    column.child(div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
-                                        key,
-                                        text.clone(),
-                                        false,
-                                        secs,
-                                        cx,
-                                    )));
+                                let thought = div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
+                                    key,
+                                    text.clone(),
+                                    false,
+                                    secs,
+                                    cx,
+                                ));
+                                if concise {
+                                    work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
+                                    tool_rows.push(thought.into_any_element());
+                                } else {
+                                    column = column.child(thought);
+                                }
                             }
                             ContentBlock::Text { text } if !text.is_empty() => {
                                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                                column = pack_tool_rows(column, &mut tool_rows);
-                                column = column.child(div().w_full().min_w_0().child(reply_text(
+                                column = self.pack_work_rows(
+                                    column,
+                                    &mut tool_rows,
+                                    &mut work_calls,
+                                    &mut work_key,
+                                    false,
+                                    cx,
+                                );
+                                let reply = div().w_full().min_w_0().child(reply_text(
                                     format!("msg-{index}-{block_index}"),
                                     text.clone(),
                                     &theme,
                                     &kit,
-                                )));
+                                ));
                                 let link_artifacts =
                                     super::artifacts::artifacts_for_message_text(&self.session_artifacts, text);
-                                if !link_artifacts.is_empty() {
-                                    column =
-                                        column.child(self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx));
+                                if last_text == Some(block_index) {
+                                    let group: SharedString = format!("message-hover-{index}").into();
+                                    let mut message_row = v_flex()
+                                        .id(("assistant-reply", index))
+                                        .test_support()
+                                        .w_full()
+                                        .min_w_0()
+                                        .group(group.clone())
+                                        .gap(px(tokens::SPACE_2))
+                                        .child(
+                                            div()
+                                                .id(("assistant-reply-body", index))
+                                                .test_support()
+                                                .w_full()
+                                                .child(reply),
+                                        );
+                                    if !link_artifacts.is_empty() {
+                                        message_row = message_row.child(
+                                            self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx),
+                                        );
+                                    }
+                                    if let Some(result) = results_for_actions.get(&index) {
+                                        let hover_group = hover_only.then_some(group);
+                                        message_row = message_row.child(self.render_turn_metadata(
+                                            result,
+                                            Some((index, message.text())),
+                                            hover_group,
+                                            cx,
+                                        ));
+                                    } else {
+                                        let actions = self.message_actions(index, message.text(), cx);
+                                        message_row = message_row.child(
+                                            div()
+                                                .id(("message-toolbar", index))
+                                                .test_support()
+                                                .when(hover_only, |row| {
+                                                    row.opacity(0.).group_hover(group, |style| style.opacity(1.))
+                                                })
+                                                .child(actions),
+                                        );
+                                    }
+                                    column = column.child(message_row);
+                                } else {
+                                    column = column.child(reply);
+                                    if !link_artifacts.is_empty() {
+                                        column = column.child(
+                                            self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx),
+                                        );
+                                    }
                                 }
                             }
                             ContentBlock::ToolUse { id, .. } => {
                                 if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| &line.id == id)
                                     && shown.insert(tool_ix)
                                 {
+                                    work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
+                                    work_calls.push(tool_ix);
                                     self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
                                 }
                             }
@@ -709,7 +982,14 @@ impl AppView {
                                 && let Some(card) = self.render_prompt_card(card_ix, cx)
                             {
                                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                                column = pack_tool_rows(column, &mut tool_rows);
+                                column = self.pack_work_rows(
+                                    column,
+                                    &mut tool_rows,
+                                    &mut work_calls,
+                                    &mut work_key,
+                                    false,
+                                    cx,
+                                );
                                 column = column.child(div().w_full().child(card));
                             }
                         }
@@ -722,7 +1002,7 @@ impl AppView {
                         && let Some(card) = self.render_prompt_card(card_ix, cx)
                     {
                         self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                        column = pack_tool_rows(column, &mut tool_rows);
+                        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
                         column = column.child(div().w_full().child(card));
                     }
                 }
@@ -731,6 +1011,8 @@ impl AppView {
         // Calls that started live before their assistant message landed.
         for tool_ix in 0..self.transcript.tools.len() {
             if !shown.contains(&tool_ix) {
+                work_key.get_or_insert_with(|| format!("work:tool:{}", self.transcript.tools[tool_ix].id));
+                work_calls.push(tool_ix);
                 self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
             }
         }
@@ -740,24 +1022,31 @@ impl AppView {
                 && let Some(card) = self.render_prompt_card(card_ix, cx)
             {
                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                column = pack_tool_rows(column, &mut tool_rows);
+                column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
                 column = column.child(div().w_full().child(card));
             }
         }
         self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-        column = pack_tool_rows(column, &mut tool_rows);
         if !self.transcript.thinking.trim().is_empty() {
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
             let thought = self.transcript.thinking.clone();
-            column = column.child(div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
+            let thought = div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
                 super::prompt_cards::LIVE_THINKING,
                 thought,
                 live,
                 secs,
                 cx,
-            )));
+            ));
+            if concise {
+                work_key.get_or_insert_with(|| "work:live".to_owned());
+                tool_rows.push(thought.into_any_element());
+            } else {
+                column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                column = column.child(thought);
+            }
         }
+        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, true, cx);
         if show_draft {
             column = column.child(
                 div().w_full().min_w_0().child(reply_with_code_actions(
@@ -768,6 +1057,18 @@ impl AppView {
                         .stream_fade(true),
                 )),
             );
+        }
+        if active_result.is_none() && !self.run_status.is_running() {
+            active_result = self
+                .turn_files
+                .as_ref()
+                .and_then(|turns| turns.as_ref().ok())
+                .and_then(|turns| turns.last())
+                .filter(|turn| turn.prompt_entry.is_none())
+                .cloned();
+        }
+        if let Some(result) = active_result {
+            column = column.children(self.render_turn_result(&result, !action_indices.contains_key(&result.turn), cx));
         }
         if let Some((notice, error)) = notice {
             let color = if error { theme.danger } else { theme.kit().text_muted };
@@ -1844,9 +2145,11 @@ impl AppView {
         index: usize,
         text: &str,
         image_blocks: &[usize],
-        theme: &Theme,
-        kit: &KithTokens,
+        hover_only: bool,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
         let mut content = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_2));
         {
             let message = &self.transcript.messages[index];
@@ -1854,28 +2157,67 @@ impl AppView {
             for block_index in image_blocks {
                 if let Some(ContentBlock::Image { media_type, data, .. }) = message.content.get(*block_index) {
                     let source = super::attachments::cached_source_parts(cache, media_type, data);
-                    content = content.child(image_preview(source, tokens::USER_IMAGE_MAX_WIDTH, None, theme, kit));
+                    content = content.child(image_preview(source, tokens::USER_IMAGE_MAX_WIDTH, None, &theme, &kit));
                 }
             }
         }
         if !text.is_empty() {
             content = content.child(div().child(text.to_string()));
         }
+        let bubble = div()
+            .id(("user-bubble", index))
+            .test_support()
+            .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
+            .px(px(tokens::USER_BUBBLE_PAD_X))
+            .py(px(tokens::USER_BUBBLE_PAD_Y))
+            .rounded(px(tokens::CARD_RADIUS))
+            .text_bubble()
+            .text_color(theme.foreground)
+            .bg(kit.layer_02)
+            .child(content);
+        let group: SharedString = format!("message-hover-{index}").into();
+        let mut row = v_flex()
+            .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
+            .group(group.clone())
+            .gap(px(tokens::SPACE_2))
+            .child(bubble);
+        if !text.is_empty() {
+            row = row.child(
+                h_flex()
+                    .id(("message-toolbar", index))
+                    .test_support()
+                    .w_full()
+                    .justify_end()
+                    .when(hover_only, |row| row.opacity(0.).group_hover(group, |style| style.opacity(1.)))
+                    .child(self.message_actions(index, text.to_owned(), cx)),
+            );
+        }
+        h_flex().w_full().justify_end().child(row).into_any_element()
+    }
+
+    fn message_actions(&mut self, index: usize, text: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let quote = text.clone();
         h_flex()
-            .w_full()
-            .justify_end()
+            .id(("message-actions", index))
+            .test_support()
+            .gap_1()
+            .child(crate::tooltip::clipboard_caption_tooltip(
+                Clipboard::new(SharedString::from(format!("copy-message-{index}"))).small().value(text),
+                SharedString::from(format!("copy-message-tip-{index}")),
+                t("chat-copy-message"),
+            ))
             .child(
-                div()
-                    .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
-                    .px(px(tokens::USER_BUBBLE_PAD_X))
-                    .py(px(tokens::USER_BUBBLE_PAD_Y))
-                    .rounded(px(tokens::CARD_RADIUS))
-                    .text_bubble()
-                    .text_color(theme.foreground)
-                    .bg(kit.layer_02)
-                    .child(content),
+                Button::new(SharedString::from(format!("quote-message-{index}")))
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::TextQuote)
+                    .caption_tooltip(t("chat-quote-message"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let draft = this.composer.read(cx).value().to_string();
+                        let text = super::transcript::quote_message(&draft, &quote);
+                        this.prefill_composer(text, window, cx);
+                    })),
             )
-            .into_any_element()
     }
 }
 
@@ -2285,6 +2627,72 @@ mod tests {
     use kith_protocol::message::{ContentBlock, Message, Role};
 
     #[gpui::test]
+    fn turn_metadata_shares_row_with_actions_and_user_actions_clear_bubble(cx: &mut TestAppContext) {
+        use kith_client::EntrySummary;
+        use kith_protocol::files::TurnFileResult;
+        use kith_protocol::ids::EntryId;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (_update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.current = Some(SessionId::new("s1"));
+                view.transcript.messages = vec![
+                    Message::user_text("question"),
+                    Message::assistant(vec![ContentBlock::Text { text: "answer".into() }]),
+                ];
+                view.transcript.entries = vec![EntrySummary {
+                    id: EntryId::new("prompt"),
+                    kind: "user".into(),
+                    preview: "question".into(),
+                    text: "question".into(),
+                }];
+                view.turn_files = Some(Ok(vec![TurnFileResult {
+                    turn: 1,
+                    complete: true,
+                    duration_ms: 2000,
+                    model_ms: 1000,
+                    output_tokens: Some(10),
+                    prompt_entry: Some(EntryId::new("prompt")),
+                    files: vec![],
+                }]));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.hover("composer", cx);
+            window.render_frame(cx);
+            assert!(!window.find(("message-toolbar", 0usize)).visible());
+            assert!(!window.find(("turn-result-meta", 1usize)).visible());
+            window.hover(("user-bubble", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.find(("message-toolbar", 0usize)).visible());
+            let bubble = window.find(("user-bubble", 0usize)).bounds();
+            let user_actions = window.find(("message-actions", 0usize)).bounds();
+            assert!(bubble.origin.y + bubble.size.height < user_actions.origin.y);
+            window.hover(("assistant-reply", 1usize), cx);
+            window.render_frame(cx);
+            assert!(window.find(("turn-result-meta", 1usize)).visible());
+            let reply = window.find(("assistant-reply-body", 1usize)).bounds();
+            let metadata = window.find(("turn-result-meta", 1usize)).bounds();
+            assert!(reply.origin.y + reply.size.height < metadata.origin.y);
+            let actions = window.find(("message-actions", 1usize)).bounds();
+            let stats = window.find(("turn-stats", 1usize)).bounds();
+            assert_eq!(actions.center().y, stats.center().y);
+            window.click("quote-message-1", cx);
+            assert_eq!(app.read(cx).composer.read(cx).value().as_ref(), "> answer\n\n");
+        });
+    }
+
+    #[gpui::test]
     fn pending_messages_use_row_ids_and_leave_the_composer_draft_alone(cx: &mut TestAppContext) {
         use crate::live::UiCmd;
         use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
@@ -2422,6 +2830,15 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = super::super::ui_prefs::ConversationDetail::Concise;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_none());
+            window.click("work:0:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_some());
         });
     }
 

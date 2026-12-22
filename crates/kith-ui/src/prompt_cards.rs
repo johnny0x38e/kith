@@ -285,7 +285,9 @@ impl AppView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let display = self.ui_prefs.thinking_display;
+        let detailed = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
+        let display =
+            if detailed { kith_protocol::config::ThinkingDisplay::Ticker } else { self.ui_prefs.thinking_display };
         let opened = self.thinking_open.contains(&key);
         let view = thinking_view(display, live, opened);
         let label = if live {
@@ -343,6 +345,8 @@ impl AppView {
             row.into_any_element()
         };
         let body = div()
+            .id(("thinking-body", key))
+            .test_support()
             .w_full()
             .pl(px(tokens::TOOL_DETAIL_INDENT))
             .border_l_1()
@@ -370,6 +374,7 @@ impl AppView {
                 block = block.child(
                     div()
                         .id("thought-ticker")
+                        .test_support()
                         .relative()
                         .h(rems(tokens::THINKING_TICKER_HEIGHT / tokens::BASE_REM))
                         .overflow_hidden()
@@ -989,7 +994,7 @@ mod tests {
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![])))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
-            app.update(cx, |view, _| view.ui_prefs.thinking_display = ThinkingDisplay::Ticker);
+            app.update(cx, |view, _| view.ui_prefs.thinking_display = ThinkingDisplay::Expanded);
             window.activate_window();
             window.render_frame(cx);
             assert!(!app.read(cx).run_status.is_running());
@@ -1014,6 +1019,7 @@ mod tests {
             let view = app.read(cx);
             assert_eq!(view.run_status.phase, Some(Phase::Thinking));
             assert_eq!(view.transcript.thinking, "Read the file");
+            assert!(window.try_find("thought-ticker").is_some());
             // A live ticker cannot fold yet.
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_none());
         });
@@ -1030,9 +1036,11 @@ mod tests {
             assert_eq!(app.read(cx).run_status.phase, Some(Phase::Responding));
             assert!(window.try_find("status-line").is_some());
             assert!(window.try_find(("thinking-row", LIVE_THINKING)).is_some());
+            assert!(window.try_find(("thinking-body", LIVE_THINKING)).is_none());
             window.click(("thinking-row", LIVE_THINKING), cx);
             window.render_frame(cx);
             assert!(app.read(cx).thinking_open.contains(&LIVE_THINKING));
+            assert!(window.try_find(("thinking-body", LIVE_THINKING)).is_some());
         });
 
         update_tx

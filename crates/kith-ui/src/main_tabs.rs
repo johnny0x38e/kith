@@ -112,6 +112,11 @@ impl AppView {
         self.request_git_diff(rel_path, staged);
     }
 
+    pub(super) fn open_turn_diff_tab(&mut self, turn: u32, rel_path: &str, cx: &mut Context<Self>) {
+        self.open_content(TabKind::TurnDiff { turn, rel_path: rel_path.to_owned() }, cx);
+        self.request_turn_diff(turn, rel_path);
+    }
+
     /// Open (or jump to) a read-only preview of `rel_path` under the session's working directory.
     pub(super) fn open_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         self.open_content(TabKind::File { rel_path: rel_path.to_owned() }, cx);
@@ -351,6 +356,20 @@ impl AppView {
                     Some(CachedGitDiff::Unavailable) => unavailable(cx),
                     None => {
                         self.request_git_diff(rel_path, *staged);
+                        diff_status_message("diff-loading", cx)
+                    }
+                }
+            }
+            TabKind::TurnDiff { turn, rel_path } => {
+                let key = (*turn, rel_path.clone());
+                match self.turn_diffs.get(&key).cloned() {
+                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, None, &diff, cx),
+                    Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
+                    Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
+                    Some(CachedGitDiff::Empty) => diff_status_message("diff-empty", cx),
+                    Some(CachedGitDiff::Unavailable) => unavailable(cx),
+                    None => {
+                        self.request_turn_diff(*turn, rel_path);
                         diff_status_message("diff-loading", cx)
                     }
                 }

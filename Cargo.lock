@@ -4469,6 +4469,7 @@ version = "0.1.0-alpha.9"
 dependencies = [
  "async-trait",
  "futures",
+ "ignore",
  "kith-paths",
  "kith-plugin-api",
  "kith-protocol",

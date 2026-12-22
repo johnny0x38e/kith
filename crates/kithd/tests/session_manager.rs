@@ -153,7 +153,19 @@ async fn background_turn_persists_durable_events_and_broadcasts_all_in_order() {
     let disp = mgr.send_message(&meta.id, "greet me".into()).await.unwrap();
     assert_eq!(disp, SendDisposition::Started);
 
-    let events = collect_until_turn_finished(&mut live).await;
+    let mut events = collect_until_turn_finished(&mut live).await;
+    assert!(matches!(events.last().map(|e| &e.event), Some(AgentEvent::TurnFinished { reason: StopReason::EndTurn })));
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), live.recv())
+            .await
+            .expect("timed out waiting for turn file result")
+            .expect("subscription failed");
+        let ready = matches!(event.event, AgentEvent::TurnFilesReady { turn: 1 });
+        events.push(event);
+        if ready {
+            break;
+        }
+    }
     mgr.wait_idle(&meta.id).await;
 
     // Live stream has strictly monotonic sequence numbers starting at 1, including ephemeral deltas.
@@ -164,7 +176,7 @@ async fn background_turn_persists_durable_events_and_broadcasts_all_in_order() {
         &e.event,
         AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } if text == "hel"
     )));
-    assert!(matches!(events.last().map(|e| &e.event), Some(AgentEvent::TurnFinished { reason: StopReason::EndTurn })));
+    assert!(matches!(events.last().map(|e| &e.event), Some(AgentEvent::TurnFilesReady { turn: 1 })));
 
     // Durable event log contains only durable events, with identical sequence numbers.
     let sid = meta.id.clone();

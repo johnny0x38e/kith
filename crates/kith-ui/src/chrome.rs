@@ -122,7 +122,7 @@ fn content_icon(kind: &TabKind) -> IconName {
     match kind {
         TabKind::Terminal => IconName::SquareTerminal,
         TabKind::Task(_) | TabKind::Todo(_) => IconName::CircleCheck,
-        TabKind::Diff { .. } | TabKind::GitDiff { .. } => IconName::FileDiff,
+        TabKind::Diff { .. } | TabKind::GitDiff { .. } | TabKind::TurnDiff { .. } => IconName::FileDiff,
         TabKind::Artifact { .. } => IconName::Inbox,
         TabKind::File { rel_path } => match rel_path.rsplit('.').next() {
             Some("md" | "txt" | "rst") => IconName::BookOpen,

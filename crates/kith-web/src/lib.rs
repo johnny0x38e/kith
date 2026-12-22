@@ -137,6 +137,7 @@ gpui_kit::assets::icon_assets!(
         Star,
         Sun,
         SunMoon,
+        TextQuote,
         TextWrap,
         ThumbsDown,
         ThumbsUp,

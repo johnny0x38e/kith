@@ -180,6 +180,9 @@ pub struct AppView {
     compact_restore: HashMap<SessionId, String>,
     pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
+    pub(super) turn_files: Option<Result<Vec<kith_protocol::files::TurnFileResult>, String>>,
+    pub(super) turn_diffs: HashMap<(u32, String), CachedGitDiff>,
+    pub(super) turn_baseline: bool,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
     pub(super) project_artifacts: Vec<kith_protocol::artifact::Artifact>,
@@ -463,6 +466,9 @@ impl AppView {
             compact_restore: HashMap::new(),
             has_project: false,
             git_status: None,
+            turn_files: None,
+            turn_diffs: HashMap::new(),
+            turn_baseline: false,
             git_diffs: HashMap::new(),
             session_artifacts: Vec::new(),
             project_artifacts: Vec::new(),
@@ -1020,6 +1026,9 @@ impl AppView {
     pub(super) fn reset_transcript(&mut self, cx: &mut Context<Self>) {
         self.has_project = false;
         self.git_status = None;
+        self.turn_files = None;
+        self.turn_diffs.clear();
+        self.turn_baseline = false;
         self.git_diffs.clear();
         self.git_pending = false;
         self.transcript = Transcript::default();
@@ -1181,6 +1190,23 @@ impl AppView {
             && self.file_tree.root().is_some()
         {
             self.git_pending = self.cmd_tx.unbounded_send(UiCmd::GitStatus(id)).is_ok();
+        }
+    }
+
+    pub(super) fn refresh_turn_files(&self) {
+        if let Some(id) = self.current.clone() {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::TurnFiles(id));
+        }
+    }
+
+    pub(super) fn request_turn_diff(&mut self, turn: u32, path: &str) {
+        let key = (turn, path.to_owned());
+        if self.turn_diffs.contains_key(&key) {
+            return;
+        }
+        self.turn_diffs.insert(key, CachedGitDiff::Loading);
+        if let Some(id) = self.current.clone() {
+            let _ = self.cmd_tx.unbounded_send(UiCmd::TurnFileContent { id, turn, path: path.to_owned() });
         }
     }
 
@@ -1516,6 +1542,59 @@ impl AppView {
                         cx.notify();
                     }
                 }
+                return;
+            }
+            UiUpdate::TurnFiles(id, result) => {
+                if self.current.as_ref() == Some(&id) {
+                    let previous = self
+                        .turn_files
+                        .as_ref()
+                        .and_then(|value| value.as_ref().ok())
+                        .and_then(|turns| turns.last())
+                        .map(|turn| turn.turn);
+                    let incoming = result.as_ref().ok().and_then(|turns| turns.last()).map(|turn| turn.turn);
+                    if previous.is_none() || incoming.is_some_and(|turn| Some(turn) >= previous) {
+                        self.turn_files = Some(result);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
+            UiUpdate::TurnFileContent { session, turn, path, content } => {
+                if self.current.as_ref() != Some(&session) {
+                    return;
+                }
+                let entry = match content {
+                    Some(content) if content.binary => CachedGitDiff::Binary,
+                    Some(content) => {
+                        let patch = diff::build_unified_diff(
+                            &path,
+                            content.before.as_deref(),
+                            content.after.as_deref().unwrap_or(""),
+                        );
+                        match DiffFile::parse(&patch.patch) {
+                            Ok(files) if !files.is_empty() => {
+                                let mode = self.diff_mode;
+                                let line_count = diff::rendered_row_count(&patch.patch);
+                                let state = cx.new(|cx| {
+                                    let mut state = DiffState::new(files, cx);
+                                    state.set_mode(mode, cx);
+                                    state
+                                });
+                                CachedGitDiff::Ready(CachedToolDiff {
+                                    state,
+                                    additions: patch.additions,
+                                    deletions: patch.deletions,
+                                    line_count,
+                                })
+                            }
+                            _ => CachedGitDiff::Unavailable,
+                        }
+                    }
+                    None => CachedGitDiff::Unavailable,
+                };
+                self.turn_diffs.insert((turn, path), entry);
+                cx.notify();
                 return;
             }
             UiUpdate::ProjectGitStatus(id, status) => {
@@ -2071,6 +2150,7 @@ impl AppView {
                 {
                     let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(pid.clone()));
                 }
+                self.refresh_turn_files();
                 self.history = Default::default();
                 self.queued.clear();
                 self.queue_editor = None;
@@ -2106,6 +2186,9 @@ impl AppView {
                     self.thinking_ticker = None;
                 }
                 self.transcript.apply_event(&env);
+                if matches!(env.event, kith_protocol::event::AgentEvent::TurnFilesReady { .. }) {
+                    self.refresh_turn_files();
+                }
                 self.run_status.apply(&env.event);
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnFinished { .. }) {
                     self.refresh_git();

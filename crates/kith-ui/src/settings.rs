@@ -952,36 +952,26 @@ impl AppView {
                 cx.listener(|this, _, _, cx| this.set_conversation_width(ConversationWidth::Full, cx)),
             ),
         ];
-        let thinking = self.ui_prefs.thinking_display;
-        let thinking_label = match thinking {
-            kith_protocol::config::ThinkingDisplay::Ticker => t("settings-thinking-ticker"),
-            kith_protocol::config::ThinkingDisplay::Collapse => t("settings-thinking-collapse"),
-            kith_protocol::config::ThinkingDisplay::Expanded => t("settings-thinking-expanded"),
-        };
-        let thinkings = vec![
+        let detail = self.ui_prefs.conversation_detail;
+        let detail_choices = vec![
             choice(
-                t("settings-thinking-ticker"),
-                thinking == kith_protocol::config::ThinkingDisplay::Ticker,
+                t("settings-conversation-concise"),
+                detail == super::ui_prefs::ConversationDetail::Concise,
                 cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Ticker;
+                    this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Concise;
+                    this.stream_groups_open.clear();
+                    this.thinking_open.clear();
                     this.save_ui_prefs();
                     cx.notify();
                 }),
             ),
             choice(
-                t("settings-thinking-collapse"),
-                thinking == kith_protocol::config::ThinkingDisplay::Collapse,
+                t("settings-conversation-detailed"),
+                detail == super::ui_prefs::ConversationDetail::Detailed,
                 cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Collapse;
-                    this.save_ui_prefs();
-                    cx.notify();
-                }),
-            ),
-            choice(
-                t("settings-thinking-expanded"),
-                thinking == kith_protocol::config::ThinkingDisplay::Expanded,
-                cx.listener(|this, _, _, cx| {
-                    this.ui_prefs.thinking_display = kith_protocol::config::ThinkingDisplay::Expanded;
+                    this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Detailed;
+                    this.stream_groups_open.clear();
+                    this.thinking_open.clear();
                     this.save_ui_prefs();
                     cx.notify();
                 }),
@@ -1032,9 +1022,9 @@ impl AppView {
                     ),
                     settings_row(
                         theme,
-                        t("settings-thinking"),
+                        t("settings-conversation-detail"),
                         None,
-                        settings_choice_button("setting-thinking", thinking_label, thinkings, kit),
+                        settings_segmented_control("setting-conversation-detail", kit, detail_choices),
                     ),
                     settings_row(
                         theme,

@@ -163,6 +163,7 @@ gpui_kit::assets::icon_assets!(
         Sparkles,
         SquareSplitHorizontal,
         SunMoon,
+        TextQuote,
         TextWrap,
         Wrench,
         Zap
@@ -365,7 +366,7 @@ mod asset_tests {
     fn title_bar_and_default_icons_are_bundled() {
         let assets = super::KithAssets;
         assert!(assets.load("icons/brain.svg").unwrap().is_some());
-        for path in ["icons/maximize-2.svg", "icons/square-split-horizontal.svg"] {
+        for path in ["icons/maximize-2.svg", "icons/square-split-horizontal.svg", "icons/text-quote.svg"] {
             assert!(assets.load(path).unwrap().is_some(), "missing {path}");
         }
         for path in ["icons/text-wrap.svg", "icons/rows-2.svg", "icons/columns-2.svg"] {

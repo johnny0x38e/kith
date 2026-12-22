@@ -425,6 +425,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
         .route("/v1/sessions/{id}/git-status", get(git_status))
         .route("/v1/sessions/{id}/git-diff", get(git_diff))
+        .route("/v1/sessions/{id}/turn-files", get(turn_files))
+        .route("/v1/sessions/{id}/turn-files/{turn}", get(turn_file_content))
         .route("/v1/sessions/{id}/mode", put(set_session_mode))
         .route("/v1/sessions/{id}/context", get(session_context))
         .route("/v1/plugins", get(list_plugins))
@@ -1569,6 +1571,48 @@ async fn git_status(
         .await?;
     let Some(cwd) = cwd else { return Ok(Json(None)) };
     Ok(Json(crate::git::status(std::path::Path::new(&cwd)).await))
+}
+
+async fn turn_files(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<kith_protocol::files::TurnFileResult>>, ApiError> {
+    let session = SessionId::new(id);
+    let result = state
+        .sessions
+        .store()
+        .call(move |store| {
+            kith_store::session_repo::SessionRepository::new(&store.conn)
+                .get(&session)?
+                .ok_or(kith_store::StoreError::NotFound("session"))?;
+            kith_store::turn_files_repo::TurnFilesRepository::new(&store.conn).list(&session)
+        })
+        .await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+struct TurnFileQuery {
+    path: String,
+}
+
+async fn turn_file_content(
+    State(state): State<AppState>,
+    Path((id, turn)): Path<(String, u32)>,
+    Query(query): Query<TurnFileQuery>,
+) -> Result<Json<Option<kith_protocol::files::TurnFileContent>>, ApiError> {
+    let session = SessionId::new(id);
+    let result = state
+        .sessions
+        .store()
+        .call(move |store| {
+            kith_store::session_repo::SessionRepository::new(&store.conn)
+                .get(&session)?
+                .ok_or(kith_store::StoreError::NotFound("session"))?;
+            kith_store::turn_files_repo::TurnFilesRepository::new(&store.conn).file(&session, turn, &query.path)
+        })
+        .await?;
+    Ok(Json(result))
 }
 
 async fn project_git_status(

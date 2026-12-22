@@ -156,6 +156,8 @@ pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Ve
 #[derive(Debug, Default)]
 pub(super) struct Transcript {
     pub messages: Vec<Message>,
+    pub active_prompt: Option<kith_protocol::ids::EntryId>,
+    await_turn_prompt: bool,
     pub entries: Vec<EntrySummary>,
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
@@ -177,6 +179,8 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn apply_snapshot(&mut self, snap: &SessionSnapshot) {
         self.messages = snap.messages.clone();
+        self.active_prompt = None;
+        self.await_turn_prompt = false;
         self.entries = snap.entries.clone();
         self.pending = snap.pending_permissions.clone();
         self.pending_questions = snap.pending_questions.clone();
@@ -214,6 +218,8 @@ impl Transcript {
             AgentEvent::TurnStarted { .. } => {
                 self.notice.clear();
                 self.stop_reason = None;
+                self.active_prompt = None;
+                self.await_turn_prompt = true;
             }
             AgentEvent::ItemDelta { delta: ItemDelta::Text { text }, .. } => self.draft.push_str(text),
             AgentEvent::ItemDelta { delta: ItemDelta::Thinking { text }, .. } => self.thinking.push_str(text),
@@ -229,6 +235,10 @@ impl Transcript {
                 }
             }
             AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. } => {
+                if self.await_turn_prompt && message.role == Role::User {
+                    self.active_prompt = Some(entry.clone());
+                    self.await_turn_prompt = false;
+                }
                 if !self.entries.iter().any(|existing| &existing.id == entry) {
                     self.push_message(message);
                     let kind = match message.role {
@@ -400,7 +410,55 @@ fn brief_input(input: &serde_json::Value) -> String {
         .or_else(|| input.get("url").and_then(|value| value.as_str()))
         .map(str::to_string)
         .unwrap_or_else(|| input.to_string());
-    raw.chars().take(80).collect()
+    raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
+}
+
+pub(super) fn quote_message(draft: &str, message: &str) -> String {
+    let quote = message.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
+    if draft.is_empty() { format!("{quote}\n\n") } else { format!("{draft}\n\n{quote}\n\n") }
+}
+
+pub(super) fn prompt_indices(
+    messages: &[Message],
+    entries: &[EntrySummary],
+) -> BTreeMap<kith_protocol::ids::EntryId, usize> {
+    let mut indices = BTreeMap::new();
+    let mut end = entries.len();
+    for (index, message) in messages.iter().enumerate().rev() {
+        if message.role != Role::User || (message.text().is_empty() && !message.has_images()) {
+            continue;
+        }
+        let text = message.text();
+        if let Some(found) = entries[..end].iter().rposition(|entry| {
+            entry.kind == "user" && entry.text == text && (!text.is_empty() || entry.preview == "[image]")
+        }) {
+            indices.insert(entries[found].id.clone(), index);
+            end = found;
+        }
+    }
+    indices
+}
+
+pub(super) fn turn_action_indices(
+    messages: &[Message],
+    turns: &[(usize, u32)],
+    live_prompt: Option<usize>,
+) -> BTreeMap<u32, usize> {
+    let mut boundaries: Vec<usize> = turns.iter().map(|(index, _)| *index).collect();
+    boundaries.extend(live_prompt);
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    turns
+        .iter()
+        .filter_map(|&(start, turn)| {
+            let end = boundaries.iter().copied().find(|&index| index > start).unwrap_or(messages.len());
+            let message = messages
+                .get(start.saturating_add(1)..end)?
+                .iter()
+                .rposition(|message| message.role == Role::Assistant && !message.text().is_empty())?;
+            Some((turn, start + 1 + message))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -416,6 +474,55 @@ mod tests {
 
     fn assistant(text: &str) -> Message {
         Message::assistant(vec![ContentBlock::Text { text: text.into() }])
+    }
+
+    #[test]
+    fn tool_input_summary_keeps_multiline_commands_on_one_line() {
+        let input = serde_json::json!({"command": "python3 <<'EOF'\nimport pathlib\r\n\tprint('hello')\nEOF"});
+        assert_eq!(brief_input(&input), "python3 <<'EOF' import pathlib print('hello') EOF");
+        assert_eq!(input["command"], "python3 <<'EOF'\nimport pathlib\r\n\tprint('hello')\nEOF");
+        assert_eq!(brief_input(&serde_json::json!({"command": "界".repeat(81)})).chars().count(), 80);
+    }
+
+    #[test]
+    fn quoting_a_message_preserves_the_existing_draft() {
+        assert_eq!(quote_message("draft", "first\n\nthird"), "draft\n\n> first\n> \n> third\n\n");
+        assert_eq!(quote_message("", "hello"), "> hello\n\n");
+    }
+
+    #[test]
+    fn prompt_indices_distinguish_repeated_user_messages() {
+        let messages = vec![Message::user_text("same"), assistant("reply"), Message::user_text("same")];
+        let entries = vec![
+            EntrySummary { id: EntryId::new("one"), kind: "user".into(), preview: "same".into(), text: "same".into() },
+            EntrySummary {
+                id: EntryId::new("reply"),
+                kind: "assistant".into(),
+                preview: "reply".into(),
+                text: "reply".into(),
+            },
+            EntrySummary { id: EntryId::new("two"), kind: "user".into(), preview: "same".into(), text: "same".into() },
+        ];
+        let indices = prompt_indices(&messages, &entries);
+        assert_eq!(indices.get(&EntryId::new("one")), Some(&0));
+        assert_eq!(indices.get(&EntryId::new("two")), Some(&2));
+    }
+
+    #[test]
+    fn turn_actions_use_last_assistant_message_before_next_prompt() {
+        let messages = vec![
+            Message::user_text("first"),
+            assistant("progress"),
+            assistant("final"),
+            Message::user_text("second"),
+            assistant("second reply"),
+            Message::user_text("still running"),
+            assistant("draft"),
+        ];
+        let indices = turn_action_indices(&messages, &[(3, 2), (0, 1)], Some(5));
+        assert_eq!(indices.get(&1), Some(&2));
+        assert_eq!(indices.get(&2), Some(&4));
+        assert_eq!(turn_action_indices(&messages, &[(0, 1), (1, 2)], Some(3)).get(&1), None);
     }
 
     #[test]

@@ -136,24 +136,110 @@ impl AppView {
     pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tab = self.drawer_tab;
-        let content = if tab == CHANGES
+        let content = if tab == CHANGES && self.turn_baseline {
+            self.turn_changes(cx)
+        } else if tab == CHANGES
             && let Some(status) = self.git_status.as_ref()
         {
             let changes = status.changes.clone();
             self.git_changes(&changes, cx)
+        } else if tab == CHANGES {
+            div()
+                .id("git-unavailable")
+                .test_support()
+                .flex_1()
+                .p_3()
+                .text_ui_small()
+                .text_color(theme.kit().text_muted)
+                .child(t("drawer-git-unavailable"))
+                .into_any_element()
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
             self.session_panel(tab, cx).into_any_element()
         };
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let selector = (tab == CHANGES).then(|| {
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .child(
+                    Button::new("changes-uncommitted")
+                        .ghost()
+                        .small()
+                        .label(t("drawer-baseline-uncommitted"))
+                        .when(!self.turn_baseline, |button| button.primary())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.turn_baseline = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("changes-last-turn")
+                        .ghost()
+                        .small()
+                        .label(t("drawer-baseline-last-turn"))
+                        .when(self.turn_baseline, |button| button.primary())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.turn_baseline = true;
+                            cx.notify();
+                        })),
+                )
+        });
         v_flex()
             .size_full()
             .min_w_0()
             .rounded_br(radii.bottom_right)
             .bg(theme.background)
             .child(self.drawer_bar(window, cx))
+            .children(selector)
             .child(content)
+    }
+
+    fn turn_changes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut panel =
+            v_flex().id("turn-changes-list").flex_1().min_h_0().w_full().overflow_y_scroll().gap_2().px_3().py_3();
+        match &self.turn_files {
+            None => panel = panel.child(div().text_ui_small().child(t("drawer-turn-loading"))),
+            Some(Err(_)) => {
+                panel = panel.child(div().text_ui_small().text_color(theme.danger).child(t("drawer-turn-error")))
+            }
+            Some(Ok(turns)) => match turns.last() {
+                None => panel = panel.child(div().text_ui_small().child(t("drawer-turn-none"))),
+                Some(turn) if !turn.complete => {
+                    panel = panel.child(div().text_ui_small().child(t("drawer-turn-incomplete")))
+                }
+                Some(turn) => {
+                    panel = panel.child(
+                        div()
+                            .text_ui_small()
+                            .text_color(theme.kit().text_muted)
+                            .child(t_args("drawer-turn-summary", &[("turn", turn.turn.into())])),
+                    );
+                    panel = panel.child(
+                        div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-external")),
+                    );
+                    if turn.files.is_empty() {
+                        panel = panel.child(div().text_ui_small().child(t("drawer-turn-empty")));
+                    }
+                    for (index, file) in turn.files.iter().enumerate() {
+                        let path = file.path.clone();
+                        let turn_id = turn.turn;
+                        let label = match (file.additions, file.deletions) {
+                            (Some(additions), Some(deletions)) => format!("{path}  +{additions}  -{deletions}"),
+                            _ => format!("{path}  {}", t("chat-change-stats-incomplete")),
+                        };
+                        panel =
+                            panel.child(Button::new(("turn-file", index)).ghost().small().label(label).on_click(
+                                cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn_id, &path, cx)),
+                            ));
+                    }
+                }
+            },
+        }
+        panel.into_any_element()
     }
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
@@ -1038,7 +1124,7 @@ mod tests {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("s1"), None),window,cx);
             });
             window.render_frame(cx);
-            assert!(window.try_find(("panel-file",1usize)).is_some());
+            assert!(window.try_find("git-unavailable").is_some());
             for tab in [super::TASKS, super::TERMINAL, super::ARTIFACTS] {
                 app.update(cx, |view, cx| {
                     view.drawer_tab = tab;
@@ -1069,7 +1155,7 @@ mod tests {
             assert!(window.try_find(("panel-artifact", 0usize)).is_some());
             assert!(window.try_find("drawer-artifacts-scope-session").is_some());
             assert!(window.try_find("drawer-artifacts-scope-project").is_some());
-            window.click(("panel-file", 1usize), cx);
+            app.update(cx, |view, cx| view.open_file_tab("report.md", cx));
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(), Some(TabKind::File { rel_path }) if rel_path == "report.md"));
             // Open left-side Artifacts page from sidebar entry.
             window.click("sidebar-artifacts", cx);
@@ -1433,7 +1519,6 @@ mod tests {
         cx.update(|window, cx| {
             app.update(cx, |view, _| {
                 for id in [&edit_call_id, &write_call_id] {
-                    view.stream_groups_open.insert(format!("group:{id}"));
                     view.stream_groups_open.insert(format!("file:{id}"));
                 }
             });
@@ -1514,9 +1599,6 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, cx| {
-            app.update(cx, |view, _| {
-                view.stream_groups_open.insert(format!("group:{call}"));
-            });
             window.activate_window();
             window.render_frame(cx);
             assert!(window.try_find(("stream-file", 0usize)).is_some());
@@ -1533,9 +1615,6 @@ mod tests {
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
         cx.run_until_parked();
         cx.update(|window, cx| {
-            app.update(cx, |view, _| {
-                view.stream_groups_open.insert(format!("group:{call}"));
-            });
             window.render_frame(cx);
             assert!(window.try_find(("stream-file", 0usize)).is_some());
             assert!(window.try_find(("stream-file-diff", 0usize)).is_none());
@@ -1605,16 +1684,15 @@ mod tests {
             });
             window.render_frame(cx);
             let files_header = window.find("drawer-files-header").bounds();
-            assert_eq!(files_header, expected_header);
-            assert_eq!(window.find("files-refresh").bounds(), changes_refresh);
+            assert_eq!(files_header.size, expected_header.size);
+            assert_eq!(window.find("files-refresh").bounds().size, changes_refresh.size);
             assert!(files_header.contains(&window.find("drawer-files-path").bounds().center()));
 
-            // Non-git Changes, Tasks, Terminal, and Artifacts all share the same subheader bounds.
+            // Tasks, Terminal, and Artifacts share the Files subheader bounds.
             app.update(cx, |view, cx| {
                 view.apply_update(0, UiUpdate::GitStatus(sid, None), window, cx);
             });
             for (tab, header_id) in [
-                (super::CHANGES, "drawer-changes-header"),
                 (super::TASKS, "drawer-tasks-header"),
                 (super::TERMINAL, "drawer-terminal-header"),
                 (super::ARTIFACTS, "drawer-artifacts-header"),
@@ -1624,7 +1702,7 @@ mod tests {
                     cx.notify();
                 });
                 window.render_frame(cx);
-                assert_eq!(window.find(header_id).bounds(), expected_header, "tab {tab} subheader mismatch");
+                assert_eq!(window.find(header_id).bounds(), files_header, "tab {tab} subheader mismatch");
             }
         });
     }
