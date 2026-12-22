@@ -91,13 +91,22 @@ impl Drop for PidFileGuard {
 /// from process environment variables (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `KITH_MODEL`).
 /// API keys are read from environment variables only and are never persisted to SQLite.
 pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
+    let config = load_config(home)?;
+    load_provider_registry_with_config(home, &config)
+}
+
+pub(crate) fn load_provider_registry_with_config(
+    home: &Path,
+    config: &kith_protocol::config::Config,
+) -> anyhow::Result<ProviderRegistry> {
     let mut cfg = provider_config::load_editable_config(home)?;
     let plan = oauth::configure(home, &mut cfg)?;
     let keys = provider_config::load_api_keys(home)?;
-    match ProviderRegistry::from_config_with_env_and_cache(
+    match ProviderRegistry::from_config_with_env_cache_and_proxy(
         &cfg,
         move |name| std::env::var(name).ok().or_else(|| keys.get(name).cloned()),
         Some(&kith_paths::data(home).join(kith_paths::MODELS)),
+        config.proxy_url.as_deref(),
     ) {
         Ok(registry) => Ok(match plan {
             Some(p) => registry.with_provider("openai", p),
@@ -116,10 +125,35 @@ pub fn load_provider_registry(home: &Path) -> anyhow::Result<ProviderRegistry> {
 pub fn load_config(home: &Path) -> anyhow::Result<kith_protocol::config::Config> {
     let path = home.join("config.toml");
     match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(toml::from_str(&text)?),
+        Ok(text) => {
+            let config: kith_protocol::config::Config =
+                toml::from_str(&text).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
+            validate_proxy_url(config.proxy_url.as_deref())?;
+            Ok(config)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Validate a proxy URL without exposing its contents in errors.
+pub(crate) fn validate_proxy_url(value: Option<&str>) -> anyhow::Result<()> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    let invalid = || anyhow::anyhow!("invalid proxy URL or unsupported credentials");
+    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    // Reject even empty userinfo, which URL parsing may normalize away.
+    if raw.contains('@')
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
+        || url.host_str().is_none()
+    {
+        return Err(invalid());
+    }
+    reqwest::Proxy::all(url.as_str()).map_err(|_| invalid())?;
+    Ok(())
 }
 
 /// Write a 0600 file atomically, replacing an existing target.
@@ -137,10 +171,12 @@ pub fn write_private_file(path: &Path, text: &str) -> anyhow::Result<()> {
 
 /// Write owner settings to `<home>/config.toml`, replacing the file atomically.
 pub fn write_config(home: &Path, config: &kith_protocol::config::Config) -> anyhow::Result<()> {
+    validate_proxy_url(config.proxy_url.as_deref())?;
     let mut values = toml::Table::try_from(config)?;
     let path = home.join("config.toml");
     if path.exists() {
-        let mut old: toml::Table = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let mut old: toml::Table =
+            toml::from_str(&std::fs::read_to_string(path)?).map_err(|_| anyhow::anyhow!("invalid config.toml"))?;
         if let Some(providers) = old.remove("providers") {
             values.insert("providers".into(), providers);
         }
@@ -189,6 +225,30 @@ mod config_tests {
         assert_eq!(load_config(home).unwrap().permissions.mode, PermissionMode::Ask);
         std::fs::write(home.join("config.toml"), "[permissions]\nmode = \"invalid\"\n").unwrap();
         assert!(load_config(home).is_err());
+    }
+
+    #[test]
+    fn proxy_settings_are_validated_on_load_and_write_without_leaking_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for proxy in ["http://user:secret@localhost:8080", "http://@localhost", "ftp://secret@host", "not-a-url-secret"]
+        {
+            std::fs::write(home.join("config.toml"), format!("proxy_url = '{proxy}'\n")).unwrap();
+            let error = load_config(home).unwrap_err().to_string();
+            assert!(!error.contains("secret") && !error.contains(proxy), "{error}");
+            let config = kith_protocol::config::Config { proxy_url: Some(proxy.into()), ..Default::default() };
+            let error = write_config(home, &config).unwrap_err().to_string();
+            assert!(!error.contains("secret") && !error.contains(proxy), "{error}");
+        }
+        std::fs::write(home.join("config.toml"), "proxy_url = 'http://user:secret@localhost'\ninvalid = [\n").unwrap();
+        let error = load_config(home).unwrap_err().to_string();
+        assert!(!error.contains("secret"), "{error}");
+        let error = write_config(home, &Default::default()).unwrap_err().to_string();
+        assert!(!error.contains("secret"), "{error}");
+        for proxy in ["", "http://localhost:8080", "socks5h://localhost:1080"] {
+            std::fs::write(home.join("config.toml"), format!("proxy_url = '{proxy}'\n")).unwrap();
+            assert_eq!(load_config(home).unwrap().proxy_url.as_deref(), Some(proxy));
+        }
     }
 
     #[test]

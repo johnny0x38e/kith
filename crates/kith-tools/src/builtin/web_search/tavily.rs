@@ -1,7 +1,7 @@
 //! Tavily search backend (`POST https://api.tavily.com/search`).
 
 use super::{SearchBackend, SearchResult};
-use crate::builtin::web_fetch::{build_hop_client, parse_and_validate_url};
+use crate::builtin::web_fetch::{ProxySource, build_hop_client, parse_and_validate_url, parse_proxy};
 use crate::tool::ToolError;
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -25,6 +25,8 @@ pub struct TavilyBackend {
     api_key: String,
     max_response_bytes: usize,
     no_proxy: bool,
+    proxy: Option<reqwest::Proxy>,
+    proxy_source: Option<ProxySource>,
 }
 
 impl fmt::Debug for TavilyBackend {
@@ -42,7 +44,21 @@ impl TavilyBackend {
         // The endpoint is fixed provider infrastructure, not model-supplied input: follow the
         // system proxy / TUN Fake-IP stack directly rather than pinning local DNS, while keeping
         // redirects disabled and filtering every returned result URL through `WebFetchPolicy`.
-        Self::with(api_key, DEFAULT_TAVILY_ENDPOINT, MAX_TAVILY_RESPONSE_BYTES, false)
+        Self::with_proxy(api_key, None)
+    }
+
+    /// Use an explicit proxy for the fixed Tavily endpoint, or retain proxy discovery when blank.
+    /// The proxy is trusted infrastructure and may resolve the endpoint independently.
+    pub fn with_proxy(api_key: String, proxy_url: Option<&str>) -> Result<Self, ToolError> {
+        let mut backend = Self::with(api_key, DEFAULT_TAVILY_ENDPOINT, MAX_TAVILY_RESPONSE_BYTES, false)?;
+        backend.proxy = parse_proxy(proxy_url)?;
+        Ok(backend)
+    }
+
+    /// Read the proxy once for each search; existing requests keep their original client.
+    pub fn with_proxy_source(mut self, source: ProxySource) -> Self {
+        self.proxy_source = Some(source);
+        self
     }
 
     #[cfg(test)]
@@ -51,7 +67,14 @@ impl TavilyBackend {
     }
 
     fn with(api_key: String, endpoint: &str, max_response_bytes: usize, no_proxy: bool) -> Result<Self, ToolError> {
-        Ok(Self { endpoint: parse_and_validate_url(endpoint)?, api_key, max_response_bytes, no_proxy })
+        Ok(Self {
+            endpoint: parse_and_validate_url(endpoint)?,
+            api_key,
+            max_response_bytes,
+            no_proxy,
+            proxy: None,
+            proxy_source: None,
+        })
     }
 
     fn scrub_key(&self, text: &str) -> String {
@@ -62,8 +85,15 @@ impl TavilyBackend {
 #[async_trait]
 impl SearchBackend for TavilyBackend {
     async fn search(&self, query: &str, max_results: usize) -> Result<Vec<SearchResult>, String> {
-        let client =
-            build_hop_client(TAVILY_TIMEOUT, None, self.no_proxy).map_err(|e| self.scrub_key(&e.to_string()))?;
+        let dynamic_proxy = self
+            .proxy_source
+            .as_ref()
+            .map(|source| source().and_then(|url| parse_proxy(url.as_deref())))
+            .transpose()
+            .map_err(|e| self.scrub_key(&e.to_string()))?;
+        let proxy = dynamic_proxy.as_ref().unwrap_or(&self.proxy);
+        let client = build_hop_client(TAVILY_TIMEOUT, None, self.no_proxy, proxy.as_ref())
+            .map_err(|e| self.scrub_key(&e.to_string()))?;
         let body = json!({
             "query": query,
             "max_results": max_results,
@@ -191,6 +221,48 @@ mod tests {
         let backend = TavilyBackend::new("tvly-test-key".into()).unwrap();
         assert!(!backend.no_proxy);
         assert_eq!(backend.endpoint.as_str(), DEFAULT_TAVILY_ENDPOINT);
+        assert!(backend.proxy.is_none());
+        assert!(TavilyBackend::with_proxy("key".into(), Some("http://127.0.0.1:8080")).unwrap().proxy.is_some());
+        assert!(TavilyBackend::with_proxy("key".into(), Some(" ")).unwrap().proxy.is_none());
+    }
+
+    #[tokio::test]
+    async fn existing_backend_reads_proxy_for_each_search() {
+        let response = json_response("200 OK", r#"{"results":[]}"#);
+        let (first, first_request) = spawn_http(response.clone()).await;
+        let (second, second_request) = spawn_http(response).await;
+        let proxy = Arc::new(Mutex::new(format!("http://{first}")));
+        let source_proxy = Arc::clone(&proxy);
+        let backend = TavilyBackend::for_test_endpoint(
+            "test-key".into(),
+            "http://search.example/search",
+            MAX_TAVILY_RESPONSE_BYTES,
+        )
+        .unwrap()
+        .with_proxy_source(Arc::new(move || Ok(Some(source_proxy.lock().unwrap().clone()))));
+        backend.search("first", 1).await.unwrap();
+        *proxy.lock().unwrap() = format!("http://{second}");
+        backend.search("second", 1).await.unwrap();
+        assert_eq!(request_body(&first_request.lock().unwrap())["query"], "first");
+        assert_eq!(request_body(&second_request.lock().unwrap())["query"], "second");
+    }
+
+    #[tokio::test]
+    async fn explicit_proxy_is_used_and_redirects_remain_disabled() {
+        let response = b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let (addr, captured) = spawn_http(response).await;
+        let mut backend = TavilyBackend::for_test_endpoint(
+            "test-key".into(),
+            "http://search.example/search",
+            MAX_TAVILY_RESPONSE_BYTES,
+        )
+        .unwrap();
+        backend.proxy = parse_proxy(Some(&format!("http://{addr}"))).unwrap();
+        let err = backend.search("q", 1).await.unwrap_err();
+        assert!(err.contains("302"), "{err}");
+        let raw = captured.lock().unwrap();
+        let request = String::from_utf8_lossy(&raw);
+        assert!(request.starts_with("POST http://search.example/search HTTP/1.1"), "{request}");
     }
 
     #[tokio::test]

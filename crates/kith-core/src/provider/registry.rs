@@ -251,6 +251,23 @@ impl Provider for UnconfiguredProvider {
     }
 }
 
+/// Build the HTTP client used by ordinary model providers and model discovery.
+/// When no proxy is configured, reqwest retains its environment/system proxy discovery.
+pub fn provider_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(raw) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) {
+        let url = reqwest::Url::parse(raw).map_err(|_| ProviderError::Other("invalid proxy URL".into()))?;
+        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") || url.host_str().is_none() {
+            return Err(ProviderError::Other("invalid proxy URL".into()));
+        }
+        let proxy = reqwest::Proxy::all(url.as_str())
+            .map_err(|_| ProviderError::Other("invalid proxy URL".into()))?
+            .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.0/8,::1"));
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|_| ProviderError::Other("failed to build provider HTTP client".into()))
+}
+
 /// Runtime registry mapping provider ids to instantiated [`Provider`] adapters plus the default
 /// `(provider, model)` pair.
 #[derive(Clone)]
@@ -301,6 +318,20 @@ impl ProviderRegistry {
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::from_config_with_env_cache_and_proxy(cfg, env, cache, None)
+    }
+
+    /// Build all ordinary provider adapters with the same explicitly configured proxy.
+    pub fn from_config_with_env_cache_and_proxy<F>(
+        cfg: &ProvidersConfig,
+        env: F,
+        cache: Option<&Path>,
+        proxy_url: Option<&str>,
+    ) -> Result<Self, ProviderError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let client = provider_http_client(proxy_url)?;
         if cfg.providers.is_empty() {
             return Ok(Self::unconfigured());
         }
@@ -321,7 +352,7 @@ impl ProviderRegistry {
                     return Err(ProviderError::Other(format!("invalid model or protocol for {name}/{id}")));
                 }
             }
-            let provider = build_provider(name, entry, &env, cache)?;
+            let provider = build_provider(name, entry, &env, cache, &client)?;
             providers.insert(name.clone(), provider);
         }
 
@@ -409,6 +440,7 @@ fn build_provider<F>(
     entry: &ProviderEntryConfig,
     env: &F,
     cache: Option<&Path>,
+    client: &reqwest::Client,
 ) -> Result<Arc<dyn Provider>, ProviderError>
 where
     F: Fn(&str) -> Option<String>,
@@ -430,18 +462,18 @@ where
             let key = api_key.unwrap_or_default();
             let mut cfg = anthropic::config(key, base_url);
             cfg.id = name.to_string();
-            Ok(Arc::new(AnthropicProvider::new(cfg).with_options(entry.models.clone())))
+            Ok(Arc::new(AnthropicProvider::with_client(cfg, client.clone()).with_options(entry.models.clone())))
         }
         ProviderKind::Deepseek => {
             let mut cfg = deepseek::config(api_key, base_url);
             cfg.id = name.to_string();
-            Ok(Arc::new(OpenAiCompatProvider::new(cfg).with_options(entry.models.clone())))
+            Ok(Arc::new(OpenAiCompatProvider::with_client(cfg, client.clone()).with_options(entry.models.clone())))
         }
         ProviderKind::OpenaiCompat => {
             let base_url = base_url.unwrap_or_else(|| OPENAI_BASE_URL.into());
             let cfg =
                 CompatConfig { id: name.to_string(), base_url, api_key, models: Vec::new(), quirks: Quirks::generic() };
-            Ok(Arc::new(OpenAiCompatProvider::new(cfg).with_options(entry.models.clone())))
+            Ok(Arc::new(OpenAiCompatProvider::with_client(cfg, client.clone()).with_options(entry.models.clone())))
         }
         ProviderKind::Aggregator => {
             let preset = entry
@@ -457,11 +489,18 @@ where
             let cache_path = cache.map(|path| kith_paths::model_cache(path, name));
             let headers = preset.extra_headers.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
             Ok(Arc::new(
-                AggregatorProvider::new(name.into(), base, api_key.unwrap_or_default(), overrides, cache_path)
-                    .with_options(entry.models.clone())
-                    .with_headers(headers)
-                    .with_messages_bearer_auth(preset.messages_bearer_auth)
-                    .with_chat_quirks(preset.chat_quirks),
+                AggregatorProvider::with_client(
+                    name.into(),
+                    base,
+                    api_key.unwrap_or_default(),
+                    overrides,
+                    cache_path,
+                    client.clone(),
+                )
+                .with_options(entry.models.clone())
+                .with_headers(headers)
+                .with_messages_bearer_auth(preset.messages_bearer_auth)
+                .with_chat_quirks(preset.chat_quirks),
             ))
         }
     }
@@ -471,6 +510,77 @@ where
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn provider_proxy_schemes_and_errors_are_safe() {
+        for proxy in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("http://127.0.0.1:1234"),
+            Some("https://127.0.0.1:1234"),
+            Some("socks5://127.0.0.1:1234"),
+            Some("socks5h://127.0.0.1:1234"),
+            Some("http://user:secret@127.0.0.1:1234"),
+        ] {
+            assert!(provider_http_client(proxy).is_ok());
+        }
+        for proxy in ["ftp://user:secret@host", "http://user:secret@", "not-a-url"] {
+            let error = provider_http_client(Some(proxy)).err().unwrap().to_string();
+            assert!(!error.contains("secret"));
+            assert!(!error.contains(proxy));
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_proxy_receives_provider_http_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            let count = socket.read(&mut buffer).await.unwrap();
+            let request = String::from_utf8_lossy(&buffer[..count]).to_string();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            request
+        });
+        let client = provider_http_client(Some(&proxy)).unwrap();
+        client.get("http://example.invalid/models").send().await.unwrap();
+        let request = server.await.unwrap();
+        assert!(request.starts_with("GET http://example.invalid/models "));
+    }
+
+    #[tokio::test]
+    async fn explicit_proxy_bypasses_localhost_and_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::time::{Duration, timeout};
+
+        for host in ["127.0.0.1", "localhost", "[::1]"] {
+            let bind = if host == "[::1]" { "[::1]:0" } else { "127.0.0.1:0" };
+            let listener = match tokio::net::TcpListener::bind(bind).await {
+                Ok(listener) => listener,
+                Err(_) if host == "[::1]" => continue,
+                Err(error) => panic!("cannot bind loopback listener: {error}"),
+            };
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 1024];
+                let count = socket.read(&mut buffer).await.unwrap();
+                assert!(count > 0, "client closed the connection without sending a request");
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            });
+            // An unreachable proxy makes any failure to bypass it immediately visible.
+            let client = provider_http_client(Some("http://127.0.0.1:1")).unwrap();
+            let response = timeout(Duration::from_secs(5), client.get(format!("http://{host}:{port}/")).send())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(response.status().is_success());
+            server.await.unwrap();
+        }
+    }
 
     #[test]
     fn validates_provider_urls() {

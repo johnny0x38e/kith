@@ -46,6 +46,7 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("diff_mode_button(")
             || s.ends_with("service_card(")
             || s.ends_with("dropdown_trigger(")
+            || s.ends_with("drawer_footer(")
             || s.ends_with("mobile_icon_button(")
             || s.ends_with("mobile_settings_button(")
     };
@@ -340,6 +341,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         let split = h_resizable("split-pane").child(panel());
         service_card("server-footer-card", row, theme, border);
         dropdown_trigger("artifacts-project-filter", label, kit);
+        drawer_footer("drawer-changes-footer", trigger, theme);
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
@@ -353,7 +355,8 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "tool-row",
             "split-pane",
             "server-footer-card",
-            "artifacts-project-filter"
+            "artifacts-project-filter",
+            "drawer-changes-footer"
         ]
     );
     assert!(lits[0].in_t_call);
@@ -365,5 +368,6 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             && lits[5].element_id
             && lits[6].element_id
             && lits[7].element_id
+            && lits[8].element_id
     );
 }

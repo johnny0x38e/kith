@@ -49,10 +49,19 @@ pub struct WebSearchTool {
 
 impl WebSearchTool {
     /// Build the tool around the Tavily backend. `policy` carries the `web_fetch` domain allowlist
-    /// and SSRF settings: it filters result URLs, while the search endpoint itself is only checked
-    /// against blocked addresses (it is provider infrastructure, not fetched content).
+    /// and SSRF settings: it filters result URLs. The fixed provider endpoint is not subject to
+    /// that policy or local DNS pinning; redirects are disabled.
     pub fn tavily(api_key: String, policy: WebFetchPolicy) -> Result<Self, ToolError> {
         Ok(Self::with_backend(policy, Arc::new(TavilyBackend::new(api_key)?)))
+    }
+
+    /// Build the Tavily tool with an explicit proxy, retaining discovery when the URL is blank.
+    pub fn tavily_with_proxy(
+        api_key: String,
+        policy: WebFetchPolicy,
+        proxy_url: Option<&str>,
+    ) -> Result<Self, ToolError> {
+        Ok(Self::with_backend(policy, Arc::new(TavilyBackend::with_proxy(api_key, proxy_url)?)))
     }
 
     pub fn with_backend(policy: WebFetchPolicy, backend: Arc<dyn SearchBackend>) -> Self {

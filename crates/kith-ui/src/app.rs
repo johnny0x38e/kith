@@ -602,6 +602,13 @@ impl AppView {
     }
 
     fn apply_config(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.settings {
+            let previous = self.config.proxy_url.as_deref().unwrap_or_default();
+            if page.proxy_url.read(cx).value().as_ref() == previous {
+                let proxy = config.proxy_url.as_deref().unwrap_or_default();
+                page.proxy_url.update(cx, |state, cx| state.set_value(proxy, window, cx));
+            }
+        }
         self.config = config;
         if self.current.is_none() && !self.draft_permission_overridden {
             self.draft_permission_mode = self.config.permissions.mode;
@@ -2098,6 +2105,9 @@ impl AppView {
             UiUpdate::ConfigSaved { result, dismiss } => match result {
                 Ok(config) => {
                     self.apply_config(config, window, cx);
+                    if let Some(page) = &mut self.settings {
+                        page.error = None;
+                    }
                     if dismiss {
                         self.settings = None;
                     }

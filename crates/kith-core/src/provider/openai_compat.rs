@@ -107,6 +107,10 @@ impl OpenAiCompatProvider {
         Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default() }
     }
 
+    pub fn with_client(cfg: CompatConfig, client: reqwest::Client) -> Self {
+        Self { cfg, client, headers: Vec::new(), options: Default::default() }
+    }
+
     pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
         self.options = options;
         self
@@ -168,7 +172,7 @@ impl Provider for OpenAiCompatProvider {
         for (name, value) in &self.headers {
             http = http.header(name, value);
         }
-        let resp = http.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = http.send().await.map_err(|_| ProviderError::Transport("provider request failed".into()))?;
         let status = resp.status();
         if !status.is_success() {
             let retry_after =

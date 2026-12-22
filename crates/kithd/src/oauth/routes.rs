@@ -1,4 +1,4 @@
-use super::{AUTH, Account, Registration, client, flow::Attempt, load, lock, save, sign_out};
+use super::{AUTH, Account, Registration, flow::Attempt, load, lock, proxy, save, sign_out};
 use crate::routes::{ApiError, AppState};
 use axum::{Json, extract::State};
 use kith_protocol::provider::LoginStart;
@@ -63,8 +63,11 @@ pub(crate) async fn begin(State(state): State<AppState>) -> Result<Json<LoginSta
     let port = attempt.port().map_err(error)?;
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
+    let http = proxy::client(&path, false).map_err(error)?;
     let task =
-        tokio::spawn(async move { attempt.complete(&account.registration, &super::flow::OPENAI, task_cancel).await });
+        tokio::spawn(
+            async move { attempt.complete(&account.registration, &super::flow::OPENAI, &http, task_cancel).await },
+        );
     let mut slot = state.login.0.lock().await;
     *slot = Some(Pending { id: id.clone(), cancel, task: Some(task) });
     Ok(Json(LoginStart { id, url, port }))
@@ -101,9 +104,14 @@ pub(crate) async fn logout(State(state): State<AppState>) -> Result<Json<bool>, 
         let mut slot = state.login.0.lock().await;
         slot.take();
     }
-    let confirmed = sign_out(&home(&state)?, &client().map_err(error)?, &format!("{AUTH}/api/accounts/oauth/revoke"))
-        .await
-        .map_err(error)?;
+    let path = home(&state)?;
+    let url = format!("{AUTH}/api/accounts/oauth/revoke");
+    let confirmed = match proxy::client(&path, false) {
+        Ok(http) => sign_out(&path, &http, &url).await,
+        // Do not bypass a broken proxy configuration, but still remove local credentials.
+        Err(_) => super::sign_out_inner(&path, None, &url).await,
+    }
+    .map_err(error)?;
     reload(&state)?;
     Ok(Json(confirmed))
 }

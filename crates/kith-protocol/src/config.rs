@@ -263,6 +263,9 @@ pub struct Config {
     /// OS sandbox for shell commands. Missing files and missing keys enable it.
     #[serde(default)]
     pub sandbox: SandboxPrefs,
+    /// Outbound proxy URL for this service. Missing or empty follows default proxy discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
 }
 
 /// How wide the conversation column draws. `Standard` is the 744 pt centered column.
@@ -570,6 +573,25 @@ mod tests {
         assert!(config.sandbox.effective(None));
         assert!(!config.sandbox.effective(Some(false)));
         assert!(SandboxPrefs { enabled: false, ..SandboxPrefs::default() }.effective(Some(true)));
+    }
+
+    #[test]
+    fn proxy_url_defaults_to_discovery_and_round_trips() {
+        let default: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.proxy_url, None);
+        assert!(serde_json::to_value(&default).unwrap().get("proxy_url").is_none());
+        for url in [
+            "http://localhost:8080",
+            "https://proxy.example:8443",
+            "socks5://localhost:1080",
+            "socks5h://localhost:1080",
+            "",
+        ] {
+            let config = Config { proxy_url: Some(url.into()), ..Config::default() };
+            let value = serde_json::to_value(&config).unwrap();
+            assert_eq!(value["proxy_url"], url);
+            assert_eq!(serde_json::from_value::<Config>(value).unwrap(), config);
+        }
     }
 
     #[test]

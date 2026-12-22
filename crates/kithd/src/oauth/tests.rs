@@ -15,7 +15,7 @@ fn reply() -> TokenReply {
     }
 }
 
-fn account() -> Account {
+pub(super) fn account() -> Account {
     let mut registration = Registration::new();
     registration.client_id = Some("registered".into());
     registration.subject = Some("subject".into());
@@ -64,6 +64,17 @@ pub(super) async fn server(app: Router) -> String {
         axum::serve(listener, app).await.unwrap();
     });
     url
+}
+
+#[tokio::test]
+async fn signout_without_http_clears_local_credentials_without_confirming_revocation() {
+    let dir = tempdir().unwrap();
+    save(dir.path(), &account()).unwrap();
+    assert!(!sign_out_inner(dir.path(), None, "https://unused.invalid/revoke").await.unwrap());
+    let after = load(dir.path()).unwrap().unwrap();
+    assert!(after.tokens.is_none());
+    assert!(after.email.is_none());
+    assert!(after.models.is_empty());
 }
 
 #[tokio::test]

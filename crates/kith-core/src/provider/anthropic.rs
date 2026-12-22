@@ -146,7 +146,7 @@ impl Provider for AnthropicProvider {
         for (name, value) in &self.headers {
             request = request.header(name, value);
         }
-        let resp = request.send().await.map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let resp = request.send().await.map_err(|_| ProviderError::Transport("provider request failed".into()))?;
 
         let status = resp.status();
         if !status.is_success() {

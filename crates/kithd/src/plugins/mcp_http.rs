@@ -71,11 +71,7 @@ impl HttpConnection {
             value.set_sensitive(true);
             values.insert(name, value);
         }
-        let client = reqwest_mcp::Client::builder()
-            .redirect(reqwest_mcp::redirect::Policy::none())
-            .default_headers(values)
-            .build()
-            .map_err(|_| PluginError::Unavailable("cannot build MCP HTTP client".into()))?;
+        let client = http_client(home, &parsed, values)?;
         let service = tokio::time::timeout(timeout, async {
             match *transport {
                 McpHttpTransport::Streamable => {
@@ -136,6 +132,49 @@ impl HttpConnection {
 
     pub(super) fn is_closed(&self) -> bool {
         self.peer.is_transport_closed()
+    }
+}
+
+// The client belongs to one MCP connection; settings are read again on reconnect.
+fn http_client(
+    home: &Path,
+    endpoint: &reqwest_mcp::Url,
+    headers: HeaderMap,
+) -> Result<reqwest_mcp::Client, PluginError> {
+    // Config parsing and proxy errors can contain credentials; never expose their details.
+    let config =
+        crate::load_config(home).map_err(|_| PluginError::Unavailable("cannot read MCP proxy settings".into()))?;
+    let mut builder =
+        reqwest_mcp::Client::builder().redirect(reqwest_mcp::redirect::Policy::none()).default_headers(headers);
+    if let Some(value) = config.proxy_url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        let url =
+            reqwest_mcp::Url::parse(value).map_err(|_| PluginError::Unavailable("invalid MCP proxy URL".into()))?;
+        if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") || url.host_str().is_none() {
+            return Err(PluginError::Unavailable("invalid MCP proxy URL".into()));
+        }
+        let proxy = reqwest_mcp::Proxy::all(value)
+            .map_err(|_| PluginError::Unavailable("invalid MCP proxy URL".into()))?
+            .no_proxy(reqwest_mcp::NoProxy::from_string("localhost,127.0.0.0/8,::1"));
+        builder = builder.proxy(proxy);
+    }
+    // Disable even environment/system proxies for loopback. Redirects are disabled and
+    // legacy SSE accepts only same-origin endpoints, so all requests share this origin.
+    if is_loopback(endpoint) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| PluginError::Unavailable("cannot build MCP HTTP client".into()))
+}
+
+fn is_loopback(url: &reqwest_mcp::Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    let host = host.trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    match host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
+        Err(_) => false,
     }
 }
 
@@ -202,5 +241,70 @@ impl Tool for HttpTool {
             Ok(Err(_)) => Ok(ToolOutput::err("MCP HTTP tool call failed")),
             Err(_) => Ok(ToolOutput::err("MCP HTTP tool call timed out")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn server(router: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    #[test]
+    fn recognizes_loopback_without_matching_remote_hosts() {
+        for host in ["localhost", "localhost.", "foo.localhost", "127.0.0.2", "[::1]", "[::ffff:127.0.0.1]"] {
+            assert!(is_loopback(&reqwest_mcp::Url::parse(&format!("http://{host}/")).unwrap()), "{host}");
+        }
+        for host in ["localhost.example", "example.com", "128.0.0.1", "[::2]"] {
+            assert!(!is_loopback(&reqwest_mcp::Url::parse(&format!("http://{host}/")).unwrap()), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_routes_remote_bypasses_local_and_reloads_on_new_client() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let proxy = server(Router::new().fallback(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                "proxy"
+            }
+        }))
+        .await;
+        let local = server(Router::new().fallback(|| async { "local" })).await;
+        let home = tempfile::tempdir().unwrap();
+        let mut config = kith_protocol::config::Config { proxy_url: Some(proxy), ..Default::default() };
+        crate::write_config(home.path(), &config).unwrap();
+        let remote = reqwest_mcp::Url::parse("http://mcp-proxy-test.invalid/").unwrap();
+        let client = http_client(home.path(), &remote, HeaderMap::new()).unwrap();
+        assert_eq!(client.get(remote.clone()).send().await.unwrap().text().await.unwrap(), "proxy");
+        let local_url = reqwest_mcp::Url::parse(&local).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer local-secret"));
+        let local_client = http_client(home.path(), &local_url, headers).unwrap();
+        assert_eq!(local_client.get(local_url.clone()).send().await.unwrap().text().await.unwrap(), "local");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        std::fs::write(home.path().join("config.toml"), "proxy_url = 'http://user:secret@127.0.0.1:1'\n").unwrap();
+        let error = http_client(home.path(), &remote, HeaderMap::new()).unwrap_err().to_string();
+        assert!(!error.contains("secret") && !error.contains("user"));
+        assert_eq!(client.get(remote).send().await.unwrap().text().await.unwrap(), "proxy");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        std::fs::write(home.path().join("config.toml"), "proxy_url = 'ftp://user:secret@example.com'\n").unwrap();
+        let error = http_client(home.path(), &local_url, HeaderMap::new()).unwrap_err().to_string();
+        assert!(!error.contains("secret") && !error.contains("user"));
+        config.proxy_url = None;
+        crate::write_config(home.path(), &config).unwrap();
+        let direct = http_client(home.path(), &local_url, HeaderMap::new()).unwrap();
+        assert_eq!(direct.get(local_url).send().await.unwrap().text().await.unwrap(), "local");
     }
 }

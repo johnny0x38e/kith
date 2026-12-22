@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Configure an outbound proxy for the connected `kithd` in Settings. A blank value retains default proxy discovery; manual HTTP(S) and SOCKS5 URLs cannot contain credentials. The setting covers model providers, ChatGPT OAuth, web tools and remote HTTP MCP connections; existing MCP connections use it after reconnecting. `web_fetch` still validates URLs and local DNS, but cannot control a proxy's independent DNS resolution or its final destination.
 - Fix multiline tool inputs overlapping adjacent conversation content in tool call summaries.
 - Allow compaction and checkpoint restore immediately after a turn finishes while its file summary is being saved.
 - Copy a conversation message as Markdown or quote it in the composer without losing the current draft.
@@ -62,6 +63,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 可在设置中为当前连接的 `kithd` 配置出站代理。留空保留默认代理发现；手动填写的 HTTP(S) 或 SOCKS5 URL 禁止包含凭据。设置覆盖模型服务商、ChatGPT OAuth、联网工具和远程 HTTP MCP 连接；已有 MCP 连接重连后才使用新设置。`web_fetch` 仍检查 URL 和本地 DNS，但无法控制代理独立解析 DNS 或其最终连接目标。
 - 修复多行工具输入在调用摘要中与对话内容重叠的问题。
 - 修复回合结束后文件汇总尚在保存时，立即压缩或回退检查点会被拒绝的问题。
 - 支持复制对话消息的 Markdown 原文，或将消息引用到输入框并保留已有草稿。

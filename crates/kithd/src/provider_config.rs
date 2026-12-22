@@ -373,12 +373,13 @@ pub fn provider_settings(home: &Path) -> anyhow::Result<ProviderSettings> {
 
 async fn fetch_and_cache_models(home: &Path, id: &str, base_url: &str, api_key: Option<&str>) -> anyhow::Result<()> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let config = crate::load_config(home)?;
+    let client = kith_core::provider::registry::provider_http_client(config.proxy_url.as_deref())?;
     let mut req = client.get(&url).timeout(Duration::from_secs(10));
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
         req = req.bearer_auth(key);
     }
-    let response = req.send().await.map_err(|err| anyhow::anyhow!("model discovery failed: {err}"))?;
+    let response = req.send().await.map_err(|_| anyhow::anyhow!("model discovery failed"))?;
     if !response.status().is_success() {
         anyhow::bail!("model discovery returned HTTP {}", response.status().as_u16());
     }
@@ -703,6 +704,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
         return Err(format!("invalid provider id: {}", request.provider));
     }
     let mut cfg = load_editable_config(home).map_err(|err| err.to_string())?;
+    let owner_config = crate::load_config(home).map_err(|err| err.to_string())?;
     let existing = cfg.providers.get(&request.provider).cloned();
     let catalog = catalog_entry(&request.provider);
     let kind = if let Some(raw) = request.kind.as_deref() {
@@ -767,13 +769,15 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
             && let Some(base) = base_url.as_deref()
         {
             let url = format!("{}/models", base.trim_end_matches('/'));
-            let mut req = reqwest::Client::new().get(&url).timeout(Duration::from_secs(10));
+            let client = kith_core::provider::registry::provider_http_client(owner_config.proxy_url.as_deref())
+                .map_err(|err| err.to_string())?;
+            let mut req = client.get(&url).timeout(Duration::from_secs(10));
             if let Some(key) = effective_key.as_deref().filter(|k| !k.trim().is_empty()) {
                 req = req.bearer_auth(key);
             } else if require_api_key {
                 return Err(format!("missing API key ({api_key_env})"));
             }
-            let response = req.send().await.map_err(|err| err.to_string())?;
+            let response = req.send().await.map_err(|_| "provider request failed".to_string())?;
             if response.status().is_success() {
                 return Ok(());
             }
@@ -798,7 +802,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
         },
     );
     cfg.default = Some(format!("{}/{}", request.provider, model));
-    let registry = ProviderRegistry::from_config_with_env_and_cache(
+    let registry = ProviderRegistry::from_config_with_env_cache_and_proxy(
         &cfg,
         move |name| {
             if name == api_key_env
@@ -809,6 +813,7 @@ async fn test_provider_inner(home: &Path, request: SaveProviderRequest) -> Resul
             std::env::var(name).ok().or_else(|| stored.get(name).cloned())
         },
         Some(&kith_paths::data(home).join(kith_paths::MODELS)),
+        owner_config.proxy_url.as_deref(),
     )
     .map_err(|err| err.to_string())?;
     let (provider, model, _) =
@@ -844,6 +849,22 @@ async fn first_event(provider: std::sync::Arc<dyn Provider>, model: String) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_reload_reads_current_proxy_and_hides_invalid_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(PROVIDERS_CONFIG_FILE), "").unwrap();
+        let mut config =
+            kith_protocol::config::Config { proxy_url: Some("http://127.0.0.1:1234".into()), ..Default::default() };
+        crate::write_config(home.path(), &config).unwrap();
+        assert!(crate::load_provider_registry(home.path()).is_ok());
+        std::fs::write(home.path().join("config.toml"), "proxy_url = 'ftp://user:secret@host'\n").unwrap();
+        let error = crate::load_provider_registry(home.path()).err().unwrap().to_string();
+        assert!(!error.contains("secret"));
+        config.proxy_url = None;
+        crate::write_config(home.path(), &config).unwrap();
+        assert!(crate::load_provider_registry(home.path()).is_ok());
+    }
 
     #[test]
     fn saving_a_provider_keeps_the_key_out_of_providers_toml() {

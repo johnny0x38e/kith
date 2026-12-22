@@ -19,6 +19,7 @@ pub(super) enum SettingsTab {
     Skills,
     Plugins,
     Permissions,
+    Network,
     Devices,
     About,
 }
@@ -43,6 +44,7 @@ impl SettingsTab {
             Self::Skills => IconName::Sparkles,
             Self::Plugins => IconName::Puzzle,
             Self::Permissions => IconName::ShieldCheck,
+            Self::Network => IconName::Plug,
             Self::Devices => IconName::MonitorSmartphone,
             Self::About => IconName::Info,
         }
@@ -77,6 +79,7 @@ pub(super) const SETTINGS_TABS: &[(SettingsTab, &str)] = &[
     (SettingsTab::Skills, "settings-tab-skills"),
     (SettingsTab::Plugins, "settings-tab-plugins"),
     (SettingsTab::Permissions, "settings-tab-permissions"),
+    (SettingsTab::Network, "settings-tab-network"),
     (SettingsTab::Devices, "settings-tab-devices"),
     (SettingsTab::About, "settings-tab-about"),
 ];
@@ -105,6 +108,14 @@ mod tests {
             let model = tabs.iter().position(|tab| *tab == SettingsTab::Model).unwrap();
             assert!(connection < model, "Services belongs in the upper App section");
         }
+        let tabs: Vec<_> = SETTINGS_TABS.iter().map(|(tab, _)| *tab).collect();
+        let permissions = tabs.iter().position(|tab| *tab == SettingsTab::Permissions).unwrap();
+        assert_eq!(
+            &tabs[permissions..permissions + 3],
+            &[SettingsTab::Permissions, SettingsTab::Network, SettingsTab::Devices]
+        );
+        assert!(SettingsTab::Network.group_heading().is_none());
+        assert!(SettingsTab::Devices.group_heading().is_none());
         assert_eq!(SETTINGS_TABS.last().map(|(tab, _)| *tab), Some(SettingsTab::About));
         assert!(SettingsTab::About.group_heading().is_none());
     }

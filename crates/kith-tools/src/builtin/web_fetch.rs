@@ -25,7 +25,14 @@ pub const MAX_WEB_FETCH_TIMEOUT_MS: u64 = 60_000;
 
 const MAX_REDIRECTS: usize = 5;
 
-/// SSRF and domain allowlist policy enforced by [`WebFetchTool`].
+/// Supplies the current proxy URL for each outgoing request.
+pub type ProxySource = Arc<dyn Fn() -> Result<Option<String>, ToolError> + Send + Sync>;
+
+/// URL and local DNS checks applied by [`WebFetchTool`].
+///
+/// These checks do not constrain a proxy's independent DNS resolution or the final destination
+/// behind TUN Fake-IP DNS. DNS answers in the benchmarking range are deliberately accepted for
+/// TUN compatibility, although the same IPs are rejected as literal URL hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebFetchPolicy {
     /// Enforce `allowed_domains` even when the list is empty (blocks all hosts).
@@ -85,6 +92,8 @@ impl HostResolver for SystemResolver {
 pub struct WebFetchTool {
     policy: WebFetchPolicy,
     resolver: Arc<dyn HostResolver>,
+    proxy: Option<reqwest::Proxy>,
+    proxy_source: Option<ProxySource>,
 }
 
 impl Default for WebFetchTool {
@@ -99,12 +108,27 @@ impl WebFetchTool {
     }
 
     pub fn with_policy(policy: WebFetchPolicy) -> Self {
-        Self { policy, resolver: Arc::new(SystemResolver) }
+        Self { policy, resolver: Arc::new(SystemResolver), proxy: None, proxy_source: None }
+    }
+
+    /// Configure an explicit proxy, or preserve reqwest's proxy discovery for a missing or blank URL.
+    ///
+    /// Local DNS validation still runs, but a proxy may resolve the hostname independently; local
+    /// DNS pinning cannot constrain that resolution. Only use a trusted proxy that enforces the
+    /// required destination policy. This limitation also applies to discovered proxies and TUN DNS.
+    pub fn with_policy_and_proxy(policy: WebFetchPolicy, proxy_url: Option<&str>) -> Result<Self, ToolError> {
+        Ok(Self { policy, resolver: Arc::new(SystemResolver), proxy: parse_proxy(proxy_url)?, proxy_source: None })
+    }
+
+    /// Read the proxy once at the start of each call, leaving in-flight calls unchanged.
+    pub fn with_proxy_source(mut self, source: ProxySource) -> Self {
+        self.proxy_source = Some(source);
+        self
     }
 
     #[cfg(test)]
     fn with_policy_and_resolver(policy: WebFetchPolicy, resolver: Arc<dyn HostResolver>) -> Self {
-        Self { policy, resolver }
+        Self { policy, resolver, proxy: None, proxy_source: None }
     }
 }
 
@@ -281,16 +305,34 @@ pub(crate) fn validate_url_policy(url: &Url, policy: &WebFetchPolicy) -> Result<
     Ok(())
 }
 
+pub(crate) fn parse_proxy(proxy_url: Option<&str>) -> Result<Option<reqwest::Proxy>, ToolError> {
+    proxy_url
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|raw| {
+            let invalid = || ToolError::InvalidInput("invalid proxy URL".into());
+            let url = Url::parse(raw).map_err(|_| invalid())?;
+            if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") || url.host_str().is_none() {
+                return Err(invalid());
+            }
+            reqwest::Proxy::all(url.as_str()).map_err(|_| invalid())
+        })
+        .transpose()
+}
+
 pub(crate) fn build_hop_client(
     timeout: Duration,
     pinned_host: Option<(&str, &[SocketAddr])>,
     no_proxy: bool,
+    proxy: Option<&reqwest::Proxy>,
 ) -> Result<Client, ToolError> {
     let mut builder = Client::builder()
         .timeout(timeout)
         .redirect(redirect::Policy::none())
         .user_agent(concat!("kith/", env!("CARGO_PKG_VERSION")));
-    if no_proxy {
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy.clone());
+    } else if no_proxy {
         builder = builder.no_proxy();
     }
     if let Some((host, addrs)) = pinned_host {
@@ -364,7 +406,20 @@ impl Tool for WebFetchTool {
             .map(|n| n.clamp(100, MAX_WEB_FETCH_TIMEOUT_MS))
             .unwrap_or(DEFAULT_WEB_FETCH_TIMEOUT_MS);
 
-        let work = fetch_text(&self.policy, self.resolver.as_ref(), url, max_chars, Duration::from_millis(timeout_ms));
+        let dynamic_proxy = self
+            .proxy_source
+            .as_ref()
+            .map(|source| source().and_then(|url| parse_proxy(url.as_deref())))
+            .transpose()?;
+        let proxy = dynamic_proxy.as_ref().unwrap_or(&self.proxy);
+        let work = fetch_text(
+            &self.policy,
+            self.resolver.as_ref(),
+            proxy.as_ref(),
+            url,
+            max_chars,
+            Duration::from_millis(timeout_ms),
+        );
 
         tokio::select! {
             _ = ctx.cancel.cancelled() => Err(ToolError::Cancelled),
@@ -410,6 +465,7 @@ pub(crate) async fn resolve_and_validate(
 async fn fetch_text(
     policy: &WebFetchPolicy,
     resolver: &dyn HostResolver,
+    proxy: Option<&reqwest::Proxy>,
     initial_url: Url,
     max_chars: usize,
     timeout: Duration,
@@ -429,7 +485,7 @@ async fn fetch_text(
             };
             let no_proxy = bypass_proxy_for_test(policy);
             let client =
-                build_hop_client(remaining, pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())), no_proxy)?;
+                build_hop_client(remaining, pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())), no_proxy, proxy)?;
             let resp = match client
                 .get(current_url.clone())
                 .header(header::ACCEPT, "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
@@ -793,6 +849,68 @@ mod tests {
             }
         });
         format!("http://{addr}/page")
+    }
+
+    #[test]
+    fn proxy_configuration_handles_blank_and_redacts_invalid_values() {
+        assert!(parse_proxy(None).unwrap().is_none());
+        assert!(parse_proxy(Some("  ")).unwrap().is_none());
+        for scheme in ["http", "https", "socks5", "socks5h"] {
+            assert!(parse_proxy(Some(&format!("{scheme}://127.0.0.1:8080"))).unwrap().is_some());
+        }
+        assert!(parse_proxy(Some("ftp://example.com")).is_err());
+        let err = parse_proxy(Some("http://user:secret@[")).err().unwrap().to_string();
+        assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn existing_fetch_tool_reads_proxy_for_each_call() {
+        let response =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
+        let first = spawn_http_once(response.clone()).await;
+        let second = spawn_http_once(response).await;
+        let proxy = Arc::new(std::sync::Mutex::new(first));
+        let source_proxy = Arc::clone(&proxy);
+        let resolver = StaticResolver(HashMap::from([("public.example".into(), vec!["8.8.8.8:80".parse().unwrap()])]));
+        let tool = WebFetchTool::with_policy_and_resolver(WebFetchPolicy::default(), Arc::new(resolver))
+            .with_proxy_source(Arc::new(move || Ok(Some(source_proxy.lock().unwrap().clone()))));
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+        let out = tool.call(json!({"url": "http://public.example/"}), &ctx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        *proxy.lock().unwrap() = second;
+        let out = tool.call(json!({"url": "http://public.example/"}), &ctx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+    }
+
+    #[tokio::test]
+    async fn explicit_proxy_keeps_dns_checks_and_revalidates_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            sock.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            request
+        });
+        let resolver = StaticResolver(HashMap::from([
+            ("public.example".into(), vec!["8.8.8.8:80".parse().unwrap()]),
+            ("private.example".into(), vec!["127.0.0.1:80".parse().unwrap()]),
+        ]));
+        let mut tool = WebFetchTool::with_policy_and_resolver(WebFetchPolicy::default(), Arc::new(resolver));
+        tool.proxy = parse_proxy(Some(&format!("http://{addr}"))).unwrap();
+        let ctx = ToolContext::new(SessionId::new("s"), std::env::temp_dir(), CancellationToken::new());
+        let blocked = tool.call(json!({"url": "http://private.example/"}), &ctx).await.unwrap();
+        assert!(blocked.is_error && blocked.content.contains("blocked"));
+        let out = tool.call(json!({"url": "http://public.example/start"}), &ctx).await.unwrap();
+        assert!(out.is_error && out.content.contains("blocked"), "{}", out.content);
+        let request = server.await.unwrap();
+        assert!(request.starts_with("GET http://public.example/start HTTP/1.1"), "{request}");
     }
 
     #[test]

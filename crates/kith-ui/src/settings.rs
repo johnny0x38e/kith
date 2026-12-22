@@ -64,6 +64,7 @@ pub(super) struct SettingsPage {
     pub(super) search_status: Option<(String, bool)>,
     pub(super) web_fetch_domains: Entity<TextareaState>,
     pub(super) web_fetch_status: Option<String>,
+    pub(super) proxy_url: Entity<InputState>,
     #[cfg(target_os = "macos")]
     pub(super) macos_cli_status: Option<(String, bool)>,
     pub(super) error: Option<String>,
@@ -233,6 +234,14 @@ impl AppView {
             }
             state
         });
+        let initial_proxy = self.config.proxy_url.clone().unwrap_or_default();
+        let proxy_url = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("http://127.0.0.1:7890");
+            if !initial_proxy.is_empty() {
+                state.set_value(&initial_proxy, window, cx);
+            }
+            state
+        });
         let models = super::model_settings::ModelSettingsState::new(window, cx);
         self.settings = Some(SettingsPage {
             connection: super::connection::ConnectionForm::new(window, cx),
@@ -255,6 +264,7 @@ impl AppView {
             search_status: None,
             web_fetch_domains,
             web_fetch_status: None,
+            proxy_url,
             #[cfg(target_os = "macos")]
             macos_cli_status: None,
             rule_editor: None,
@@ -305,6 +315,20 @@ impl AppView {
             && let Some(page) = &mut self.settings
         {
             page.search_status = Some((t("settings-link-closed").to_string(), true));
+        }
+        cx.notify();
+    }
+
+    fn save_proxy_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.settings.as_ref().map(|page| page.proxy_url.clone()) else { return };
+        let value = input.read(cx).value().trim().to_owned();
+        input.update(cx, |state, cx| state.set_value(&value, window, cx));
+        let mut config = self.config.clone();
+        config.proxy_url = (!value.is_empty()).then_some(value);
+        if self.cmd_tx.unbounded_send(UiCmd::SaveConfig { config: Box::new(config), dismiss: false }).is_err()
+            && let Some(page) = &mut self.settings
+        {
+            page.error = Some(t("settings-link-closed").to_string());
         }
         cx.notify();
     }
@@ -798,6 +822,7 @@ impl AppView {
             SettingsTab::Model => self.model_cards(&page.models, theme, kit, cx),
             SettingsTab::Usage => self.usage_cards(theme, kit),
             SettingsTab::Permissions => self.permission_cards(theme, kit, cx),
+            SettingsTab::Network => self.network_cards(page, theme, kit, cx),
             SettingsTab::Projects => self.project_cards(page, theme, kit, cx),
             SettingsTab::Archive => self.archive_cards(page, theme, kit, cx),
             SettingsTab::Memory => self.memory_cards(None, theme, kit, cx),
@@ -1069,6 +1094,40 @@ impl AppView {
             cards
         };
         cards
+    }
+
+    fn network_cards(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        vec![settings_card_with_header(
+            theme,
+            kit,
+            h_flex()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .child(t("settings-proxy"))
+                .child(settings_hint(t("settings-proxy-hint"), theme)),
+            None,
+            vec![
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                    .gap(px(tokens::SPACE_2))
+                    .child(div().flex_1().min_w_0().child(Input::new(&page.proxy_url)))
+                    .child(
+                        action_button(Button::new("save-proxy-url"))
+                            .primary()
+                            .label(t("settings-provider-save"))
+                            .on_click(cx.listener(|this, _, window, cx| this.save_proxy_url(window, cx))),
+                    )
+                    .into_any_element(),
+            ],
+        )]
     }
 
     fn appearance_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -3772,6 +3831,88 @@ mod tests {
             window.click(("settings-nav", SettingsTab::Projects as usize), cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).settings.as_ref().and_then(|p| p.project_id.clone()), None);
+        });
+    }
+
+    #[gpui::test]
+    fn network_tab_saves_and_clears_proxy_url(cx: &mut TestAppContext) {
+        use crate::live::{UiCmd, UiUpdate};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (_tx, rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| view.open_settings_at(SettingsTab::General, None, window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find("save-proxy-url").is_none());
+            window.click(("settings-nav", SettingsTab::Network as usize), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Network));
+            assert!(window.try_find("save-proxy-url").is_some());
+            while cmd_rx.try_recv().is_ok() {}
+
+            // An asynchronously loaded service configuration updates an untouched field.
+            let mut loaded = app.read(cx).config.clone();
+            loaded.proxy_url = Some("http://service:8080".into());
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Config(loaded.clone()), window, cx));
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().proxy_url.read(cx).value().as_ref(), "http://service:8080");
+
+            // A failed save leaves the last accepted configuration available to other settings.
+            app.update(cx, |view, cx| {
+                let field = view.settings.as_ref().unwrap().proxy_url.clone();
+                field.update(cx, |state, cx| state.set_value(" invalid ", window, cx));
+            });
+            window.click("save-proxy-url", cx);
+            assert_eq!(app.read(cx).config.proxy_url.as_deref(), Some("http://service:8080"));
+            assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
+                matches!(cmd, UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == Some("invalid"))
+            }));
+            app.update(cx, |view, cx| {
+                view.apply_update(0, UiUpdate::ConfigSaved { result: Err("invalid proxy".into()), dismiss: false }, window, cx);
+                view.save_config(false, cx);
+            });
+            assert!(app.read(cx).settings.as_ref().unwrap().error.is_some());
+            assert!(std::iter::from_fn(|| cmd_rx.try_recv().ok()).any(|cmd| {
+                matches!(cmd, UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == Some("http://service:8080"))
+            }));
+
+            // An unrelated config update must not erase an in-progress edit.
+            app.update(cx, |view, cx| view.apply_update(0, UiUpdate::Config(loaded.clone()), window, cx));
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().proxy_url.read(cx).value().as_ref(), "invalid");
+
+            for (input, expected) in [(" socks5h://localhost:1080 ", Some("socks5h://localhost:1080")), (" ", None)] {
+                app.update(cx, |view, cx| {
+                    let field = view.settings.as_ref().unwrap().proxy_url.clone();
+                    field.update(cx, |state, cx| state.set_value(input, window, cx));
+                });
+                window.click("save-proxy-url", cx);
+                let saved = std::iter::from_fn(|| cmd_rx.try_recv().ok()).find_map(|cmd| match cmd {
+                    UiCmd::SaveConfig { config, .. } if config.proxy_url.as_deref() == expected => Some(*config),
+                    _ => None,
+                }).unwrap();
+                app.update(cx, |view, cx| view.apply_update(0, UiUpdate::ConfigSaved { result: Ok(saved), dismiss: false }, window, cx));
+                assert_eq!(app.read(cx).config.proxy_url.as_deref(), expected);
+                assert!(app.read(cx).settings.as_ref().unwrap().error.is_none());
+            }
+
+            // A reopened page for a different service also receives its delayed config.
+            app.update(cx, |view, cx| {
+                view.settings = None;
+                view.config = Default::default();
+                view.open_settings_at(SettingsTab::Network, None, window, cx);
+                let mut remote = view.config.clone();
+                remote.proxy_url = Some("http://remote:3128".into());
+                view.apply_update(0, UiUpdate::Config(remote), window, cx);
+            });
+            assert_eq!(app.read(cx).settings.as_ref().unwrap().proxy_url.read(cx).value().as_ref(), "http://remote:3128");
         });
     }
 

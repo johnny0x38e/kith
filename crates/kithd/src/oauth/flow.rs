@@ -1,5 +1,5 @@
 //! Public-client authorization code flow. The callback only accepts the pending attempt.
-use super::{AUTH, Account, Credentials, RESOURCE, Registration, TokenReply, api_models, client, token_request};
+use super::{AUTH, Account, Credentials, RESOURCE, Registration, TokenReply, api_models, token_request};
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Router, extract::Query, routing::get};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -118,6 +118,7 @@ impl Attempt {
         self,
         reg: &Registration,
         endpoints: &Endpoints<'_>,
+        http: &reqwest::Client,
         cancel: CancellationToken,
     ) -> Result<Account> {
         let state = self.state.clone();
@@ -142,9 +143,8 @@ impl Attempt {
         .await
         .context("ChatGPT sign-in timed out")??;
         let (id, code) = Self::accept(&self.state, &self.issued, callback)?;
-        let http = client()?;
         let reply: TokenReply = token_request(
-            &http,
+            http,
             endpoints.token,
             &[
                 ("grant_type", "authorization_code"),
@@ -156,12 +156,15 @@ impl Attempt {
             ],
         )
         .await?;
-        let keys = http.get(endpoints.jwks).send().await?.error_for_status()?.json::<JwkSet>().await?;
+        let response = http.get(endpoints.jwks).send().await.map_err(|e| super::request_error("identity", &e))?;
+        let status = response.status();
+        ensure!(status.is_success(), "ChatGPT identity endpoint returned {status}");
+        let keys = response.json::<JwkSet>().await.map_err(|_| anyhow::anyhow!("invalid ChatGPT identity response"))?;
         let claims = verify(reply.id_token.as_deref().context("missing ID token")?, &keys, &id, &self.nonce)
             .map_err(|_| anyhow::anyhow!("ChatGPT identity verification failed"))?;
         ensure!(reg.subject.as_ref().is_none_or(|s| s == &claims.sub), "ChatGPT account changed");
         let tokens = Credentials::from_reply(reply, None)?;
-        let models = api_models(&http, &tokens.access_token, endpoints.models).await?;
+        let models = api_models(http, &tokens.access_token, endpoints.models).await?;
         Ok(Account {
             use_plan: true,
             registration: Registration { host: reg.host.clone(), client_id: Some(id), subject: Some(claims.sub) },
@@ -174,6 +177,7 @@ impl Attempt {
 
 #[cfg(test)]
 mod tests {
+    use super::super::client;
     use super::*;
 
     #[tokio::test]
@@ -223,6 +227,7 @@ mod tests {
                         jwks: &format!("{server}/keys"),
                         models: &format!("{server}/models"),
                     },
+                    &client().unwrap(),
                     CancellationToken::new(),
                 )
                 .await

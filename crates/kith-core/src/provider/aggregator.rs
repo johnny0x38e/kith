@@ -159,13 +159,27 @@ impl AggregatorProvider {
         overrides: BTreeMap<String, ModelProtocol>,
         cache_path: Option<PathBuf>,
     ) -> Self {
-        let chat = OpenAiCompatProvider::new(CompatConfig {
-            id: id.clone(),
-            base_url: base_url.clone(),
-            api_key: Some(api_key.clone()),
-            models: Vec::new(),
-            quirks: Quirks::generic(),
-        });
+        Self::with_client(id, base_url, api_key, overrides, cache_path, reqwest::Client::new())
+    }
+
+    pub fn with_client(
+        id: String,
+        base_url: String,
+        api_key: String,
+        overrides: BTreeMap<String, ModelProtocol>,
+        cache_path: Option<PathBuf>,
+        client: reqwest::Client,
+    ) -> Self {
+        let chat = OpenAiCompatProvider::with_client(
+            CompatConfig {
+                id: id.clone(),
+                base_url: base_url.clone(),
+                api_key: Some(api_key.clone()),
+                models: Vec::new(),
+                quirks: Quirks::generic(),
+            },
+            client.clone(),
+        );
         let mut messages_config = anthropic::config(api_key, Some(base_url.trim_end_matches("/v1").to_string()));
         messages_config.id = id.clone();
         messages_config.bearer_auth = true;
@@ -173,11 +187,11 @@ impl AggregatorProvider {
         Self {
             id,
             chat,
-            messages: AnthropicProvider::new(messages_config),
+            messages: AnthropicProvider::with_client(messages_config, client.clone()),
             models_url: format!("{}/models", base_url.trim_end_matches('/')),
             cache_path,
             overrides,
-            client: reqwest::Client::new(),
+            client,
             discovered: tokio::sync::Mutex::new(discovered),
         }
     }

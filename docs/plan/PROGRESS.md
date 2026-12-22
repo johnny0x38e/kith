@@ -7,18 +7,28 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，没有 doing 任务。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-258 代理设置已验收；配置并发更新缺口由 K-259 跟踪。
 - 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.10`，alpha.9 没有打标签，`CHANGELOG.md` 尚无 `## [v0.1.0-alpha.9]` 一节；之后的改动都记在 `## [Unreleased]`，等打包时一起发布。
 
 **下一步**
 
-1. 近期执行队列按 K-223 → K-090 → K-181 → K-180 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 近期执行队列按 K-223 → K-090 → K-181 → K-180 推进。K-213、K-179 与 K-259 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-22
+
+### 完成并归档 K-258
+
+- Johnny 已验收出站代理设置，并明确确认完整 `just ci` 通过；K-258 移入[归档](archive/TASKS-done.md)，记为本次提交。新增 K-259 跟踪代理、服务商与 OAuth 配置并发读改写和 registry 覆盖，以及旧客户端快照范围，要求确定性回归测试。
+- 统计：共 267 个，done 208，doing 0，todo 40，blocked 8，canceled 11。近期执行队列不变。
+
+### K-258 出站代理设置实施中
+
+- 当前服务设置增加出站代理 URL，留空保留默认代理发现；手动 URL 禁止凭据。模型服务商、ChatGPT OAuth、联网工具和远程 HTTP MCP 接入代理，已有 MCP 连接须重连后才读取新设置；`web_fetch` 的代理 DNS 安全边界见 [architecture §19](../architecture.md#19-安全边界)。同步更新 `data-model.md`、`architecture.md` 和中英 `CHANGELOG.md`。
+- K-258 标为 doing，保留任务原有顺序。统计：共 266 个，done 207，doing 1，todo 39，blocked 8，canceled 11。实现及测试尚待验证，本次未运行测试。
 
 ### 完成并归档 K-238
 

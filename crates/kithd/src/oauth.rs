@@ -1,5 +1,6 @@
 //! Provider sign-in lives in the daemon. Clients receive only the initial URL and account metadata.
 mod flow;
+mod proxy;
 mod routes;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ const RESOURCE: &str = "https://api.openai.com/v1";
 const FILE: &str = kith_paths::OPENAI;
 const DIRECT: &str = "chatgpt.tokens.use.direct";
 
+#[cfg(test)]
 fn client() -> Result<Client> {
     Ok(Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).build()?)
 }
@@ -86,13 +88,27 @@ impl PlanModel {
     }
 }
 
+fn request_error(operation: &str, error: &reqwest::Error) -> anyhow::Error {
+    let reason = if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "could not connect"
+    } else {
+        "request failed"
+    };
+    anyhow::anyhow!("ChatGPT {operation} {reason}")
+}
+
 async fn api_models(http: &Client, token: &str, endpoint: &str) -> Result<Vec<PlanModel>> {
     #[derive(Deserialize)]
     struct List {
         models: Vec<PlanModel>,
     }
+    let response = http.get(endpoint).bearer_auth(token).send().await.map_err(|e| request_error("model", &e))?;
+    let status = response.status();
+    ensure!(status.is_success(), "ChatGPT model endpoint returned {status}");
     let mut models =
-        http.get(endpoint).bearer_auth(token).send().await?.error_for_status()?.json::<List>().await?.models;
+        response.json::<List>().await.map_err(|_| anyhow::anyhow!("invalid ChatGPT model response"))?.models;
     models.retain(|m| m.visibility == "list" && kith_protocol::provider::is_valid_model_id(&m.slug));
     ensure!(!models.is_empty(), "no available ChatGPT models");
     Ok(models)
@@ -148,7 +164,7 @@ impl Credentials {
 struct Expired;
 
 async fn token_request(http: &Client, url: &str, form: &[(&str, &str)]) -> Result<TokenReply> {
-    let response = http.post(url).form(form).send().await?;
+    let response = http.post(url).form(form).send().await.map_err(|e| request_error("token", &e))?;
     if !response.status().is_success() {
         let status = response.status();
         if status.is_client_error() {
@@ -169,7 +185,7 @@ async fn token_request(http: &Client, url: &str, form: &[(&str, &str)]) -> Resul
         }
         bail!("OAuth token endpoint returned {status}");
     }
-    Ok(response.json().await?)
+    response.json().await.map_err(|_| anyhow::anyhow!("invalid ChatGPT token response"))
 }
 
 #[derive(Deserialize)]
@@ -296,34 +312,40 @@ async fn refresh_models_from(home: &Path, http: &Client, token_url: &str, models
 }
 
 pub(crate) async fn refresh_models(home: &Path) -> Result<bool> {
-    let http = client()?;
+    let http = proxy::client(home, false)?;
     refresh_models_from(home, &http, &format!("{AUTH}/api/accounts/oauth/token"), &format!("{RESOURCE}/models")).await
 }
 
 async fn sign_out(home: &Path, http: &Client, url: &str) -> Result<bool> {
+    sign_out_inner(home, Some(http), url).await
+}
+
+async fn sign_out_inner(home: &Path, http: Option<&Client>, url: &str) -> Result<bool> {
     let _guard = lock(home).await?;
     let Some(mut account) = load(home)? else { return Ok(true) };
     let mut confirmed = true;
     if let Some(tokens) = account.tokens.take() {
         confirmed = false;
-        let id = account.registration.client_id.as_deref().context("missing client ID")?;
-        for delay in [0, 250, 750] {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            let result = http
-                .post(url)
-                .timeout(Duration::from_secs(5))
-                .form(&[
-                    ("token", tokens.refresh_token.as_str()),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", id),
-                ])
-                .send()
-                .await;
-            if let Ok(resp) = result
-                && !resp.status().is_server_error()
-            {
-                confirmed = resp.status() == reqwest::StatusCode::OK;
-                break;
+        if let Some(http) = http {
+            let id = account.registration.client_id.as_deref().context("missing client ID")?;
+            for delay in [0, 250, 750] {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                let result = http
+                    .post(url)
+                    .timeout(Duration::from_secs(5))
+                    .form(&[
+                        ("token", tokens.refresh_token.as_str()),
+                        ("token_type_hint", "refresh_token"),
+                        ("client_id", id),
+                    ])
+                    .send()
+                    .await;
+                if let Ok(resp) = result
+                    && !resp.status().is_server_error()
+                {
+                    confirmed = resp.status() == reqwest::StatusCode::OK;
+                    break;
+                }
             }
         }
     }
@@ -367,7 +389,7 @@ impl ChatGpt {
                 .json(&payload)
                 .send()
                 .await
-                .map_err(|e| ProviderError::Transport(e.to_string()))?;
+                .map_err(|e| ProviderError::Transport(request_error("Responses", &e).to_string()))?;
             let status = result.status();
             match status.as_u16() {
                 200 => return Ok(responses::stream(result.bytes_stream())),
@@ -393,15 +415,7 @@ impl ChatGpt {
                     if data["error"]["code"] == "context_length_exceeded" || data["code"] == "context_length_exceeded" {
                         return Err(ProviderError::ContextOverflow);
                     }
-                    let detail = data["error"]["message"]
-                        .as_str()
-                        .or_else(|| data["message"].as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    return Err(ProviderError::Other(match detail {
-                        Some(msg) => format!("Responses HTTP {status}: {}", msg.chars().take(400).collect::<String>()),
-                        None => format!("Responses HTTP {status}"),
-                    }));
+                    return Err(ProviderError::Other(format!("Responses HTTP {status}")));
                 }
                 500..=599 => return Err(ProviderError::Transport(format!("Responses HTTP {status}"))),
                 _ => return Err(ProviderError::Other(format!("Responses HTTP {status}"))),
@@ -419,7 +433,11 @@ impl Provider for ChatGpt {
         self.models.clone()
     }
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        self.send_responses(&req, &format!("{AUTH}/api/accounts/oauth/token"), &format!("{RESOURCE}/responses")).await
+        let http = proxy::client(&self.home, true).map_err(|e| ProviderError::Transport(e.to_string()))?;
+        let current = Self { home: self.home.clone(), models: self.models.clone(), http };
+        current
+            .send_responses(&req, &format!("{AUTH}/api/accounts/oauth/token"), &format!("{RESOURCE}/responses"))
+            .await
     }
 }
 

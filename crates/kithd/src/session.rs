@@ -946,6 +946,8 @@ struct ManagerInner {
     /// Current provider registry. Replaced after provider settings are saved so new turns and
     /// sessions created before any key existed pick up the new configuration without a restart.
     providers: Arc<RwLock<ProviderRegistry>>,
+    /// Serializes settings writes, including detached blocking work after caller cancellation.
+    config_write_lock: Arc<tokio::sync::Mutex<()>>,
     memory_plugin: Arc<BuiltinMemoryPlugin>,
     plugins: Arc<PluginManager>,
     sessions: Mutex<HashMap<SessionId, Arc<LiveSession>>>,
@@ -1051,7 +1053,9 @@ impl SessionManager {
     pub async fn config(&self) -> Result<Config, SessionError> {
         let home = self.inner.config.data_layout.as_ref().map(|layout| layout.home().to_path_buf());
         tokio::task::spawn_blocking(move || match home {
-            Some(home) => crate::load_config(&home).map_err(|err| SessionError::Invalid(err.to_string())),
+            Some(home) => {
+                crate::load_config(&home).map_err(|_| SessionError::Invalid("could not load owner settings".into()))
+            }
             None => Ok(Config::default()),
         })
         .await
@@ -1067,11 +1071,32 @@ impl SessionManager {
             .as_ref()
             .map(|layout| layout.home().to_path_buf())
             .ok_or_else(|| SessionError::Invalid("owner settings unavailable".into()))?;
+        crate::validate_proxy_url(config.proxy_url.as_deref()).map_err(|err| SessionError::Invalid(err.to_string()))?;
         let saved = config.clone();
-        tokio::task::spawn_blocking(move || crate::write_config(&home, &config))
-            .await
-            .map_err(|err| SessionError::Invalid(err.to_string()))?
-            .map_err(|err| SessionError::Invalid(err.to_string()))?;
+        let manager = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = manager.inner.config_write_lock.blocking_lock();
+            let previous =
+                crate::load_config(&home).map_err(|_| SessionError::Invalid("could not load owner settings".into()))?;
+            let proxy_changed = previous.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                != config.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            // Prepare before touching disk: a failed registry build leaves all settings unchanged.
+            let registry = if proxy_changed {
+                Some(crate::load_provider_registry_with_config(&home, &config).map_err(|_| {
+                    SessionError::Invalid("could not reload provider registry; owner settings not saved".into())
+                })?)
+            } else {
+                None
+            };
+            crate::write_config(&home, &config)
+                .map_err(|_| SessionError::Invalid("could not save owner settings".into()))?;
+            if let Some(registry) = registry {
+                manager.set_providers(registry);
+            }
+            Ok::<(), SessionError>(())
+        })
+        .await
+        .map_err(|err| SessionError::Invalid(err.to_string()))??;
         self.refresh_live_sandboxes().await;
         Ok(saved)
     }
@@ -1105,6 +1130,7 @@ impl SessionManager {
             inner: Arc::new(ManagerInner {
                 store,
                 providers: Arc::new(RwLock::new(config.providers.clone())),
+                config_write_lock: Arc::new(tokio::sync::Mutex::new(())),
                 config,
                 memory_plugin,
                 plugins,
@@ -2538,12 +2564,19 @@ impl SessionManager {
             kith_tools::builtin::WebFetchPolicy::default()
         };
         if tools.get("web_fetch").is_some() {
-            if config.web_fetch.allowlist_enabled {
-                tools.register(Arc::new(kith_tools::builtin::WebFetchTool::with_policy(web_policy.clone())));
-            }
+            let proxy_source = web_proxy_source(self.home());
+            let fetch = kith_tools::builtin::WebFetchTool::with_policy(web_policy.clone())
+                .with_proxy_source(Arc::clone(&proxy_source));
+            tools.register(Arc::new(fetch));
             if let Some(key) = self.tavily_api_key() {
-                match kith_tools::builtin::WebSearchTool::tavily(key, web_policy) {
-                    Ok(tool) => tools.register(Arc::new(tool)),
+                match kith_tools::builtin::TavilyBackend::new(key) {
+                    Ok(backend) => {
+                        let backend = backend.with_proxy_source(proxy_source);
+                        tools.register(Arc::new(kith_tools::builtin::WebSearchTool::with_backend(
+                            web_policy,
+                            Arc::new(backend),
+                        )));
+                    }
                     Err(err) => tracing::warn!(error = %err, "web_search tool unavailable"),
                 }
             }
@@ -2956,6 +2989,15 @@ pub(crate) fn expand_home(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+fn web_proxy_source(home: Option<PathBuf>) -> Arc<dyn Fn() -> Result<Option<String>, ToolError> + Send + Sync> {
+    Arc::new(move || match &home {
+        Some(home) => crate::load_config(home)
+            .map(|config| config.proxy_url)
+            .map_err(|_| ToolError::InvalidInput("could not load owner proxy settings".into())),
+        None => Ok(None),
+    })
+}
+
 fn effective_max_tokens(default_max_tokens: u32, model_max_output: u32, user_max_output: Option<u32>) -> u32 {
     if let Some(limit) = user_max_output.filter(|&n| n > 0) {
         return limit;
@@ -2970,6 +3012,95 @@ fn effective_max_tokens(default_max_tokens: u32, model_max_output: u32, user_max
 mod tests {
     use super::*;
     use kith_core::agent::{DEFAULT_MAX_OUTPUT_CAP, DEFAULT_MAX_TOKENS};
+
+    #[test]
+    fn proxy_validation_rejects_credentials_and_invalid_urls_without_echoing_them() {
+        for value in [None, Some(""), Some("  "), Some("http://127.0.0.1:8080"), Some("socks5h://localhost:1080")] {
+            assert!(crate::validate_proxy_url(value).is_ok());
+        }
+        for value in [
+            "http://user:secret@localhost:8080",
+            "http://@localhost:8080",
+            "http://user%40name:secret@localhost",
+            "ftp://secret@host",
+            "http://user:secret@",
+            "not-a-url-secret",
+        ] {
+            let error = crate::validate_proxy_url(Some(value)).unwrap_err().to_string();
+            assert!(!error.contains(value));
+            assert!(!error.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn web_proxy_source_reads_current_settings_not_session_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let old = Config { proxy_url: Some("http://127.0.0.1:8081".into()), ..Config::default() };
+        crate::write_config(home.path(), &old).unwrap();
+        let source = web_proxy_source(Some(home.path().to_path_buf()));
+        assert_eq!(source().unwrap(), old.proxy_url);
+        let current = Config { proxy_url: Some("http://127.0.0.1:8082".into()), ..Config::default() };
+        crate::write_config(home.path(), &current).unwrap();
+        assert_eq!(source().unwrap(), current.proxy_url);
+        crate::write_config(home.path(), &Config::default()).unwrap();
+        assert_eq!(source().unwrap(), None);
+        std::fs::write(home.path().join("config.toml"), "invalid = [").unwrap();
+        assert!(source().is_err());
+    }
+
+    #[tokio::test]
+    async fn config_rejects_proxy_credentials_on_save_and_read() {
+        let home = tempfile::tempdir().unwrap();
+        let store = crate::open_and_reconcile_store(home.path()).unwrap();
+        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        options.data_layout = Some(DataLayout::new(home.path()));
+        let manager = SessionManager::new(store, options);
+        let config = Config { proxy_url: Some("http://user:secret@localhost:8080".into()), ..Config::default() };
+        let error = manager.save_config(config.clone()).await.unwrap_err().to_string();
+        assert!(!error.contains("secret"));
+        assert!(!home.path().join("config.toml").exists());
+        std::fs::write(home.path().join("config.toml"), "proxy_url = 'http://user:secret@localhost:8080'\n").unwrap();
+        let error = manager.config().await.unwrap_err().to_string();
+        assert!(!error.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn unrelated_config_save_preserves_live_provider_registry() {
+        let home = tempfile::tempdir().unwrap();
+        let store = crate::open_and_reconcile_store(home.path()).unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(kith_core::provider::FakeProvider::new(vec![]));
+        let mut options = SessionManagerConfig::new(Arc::clone(&provider));
+        options.data_layout = Some(DataLayout::new(home.path()));
+        let manager = SessionManager::new(store, options);
+        // A broken provider file must not prevent unrelated settings from being saved.
+        std::fs::write(home.path().join("providers.toml"), "not valid toml = [").unwrap();
+        let mut config = Config::default();
+        config.persona.name = Some("Test".into());
+        manager.save_config(config).await.unwrap();
+        let (current, _, _) = manager.providers().resolve(None).unwrap();
+        assert!(Arc::ptr_eq(&provider, &current));
+    }
+
+    #[tokio::test]
+    async fn failed_proxy_reload_does_not_save_settings_and_can_be_retried() {
+        let home = tempfile::tempdir().unwrap();
+        let store = crate::open_and_reconcile_store(home.path()).unwrap();
+        let mut options = SessionManagerConfig::new(Arc::new(kith_core::provider::FakeProvider::new(vec![])));
+        options.data_layout = Some(DataLayout::new(home.path()));
+        let manager = SessionManager::new(store, options);
+        let providers_file = home.path().join("providers.toml");
+        std::fs::write(&providers_file, "not valid toml = [").unwrap();
+        let old = Config { proxy_url: Some("http://127.0.0.1:8081".into()), ..Config::default() };
+        crate::write_config(home.path(), &old).unwrap();
+        let old_file = std::fs::read(home.path().join("config.toml")).unwrap();
+        let config = Config { proxy_url: Some("http://127.0.0.1:8080".into()), ..Config::default() };
+        assert!(manager.save_config(config.clone()).await.is_err());
+        assert_eq!(manager.config().await.unwrap().proxy_url, old.proxy_url);
+        assert_eq!(std::fs::read(home.path().join("config.toml")).unwrap(), old_file);
+        std::fs::write(&providers_file, "[providers]\n").unwrap();
+        manager.save_config(config).await.unwrap();
+        assert_eq!(manager.default_model_spec(), "unconfigured/unconfigured");
+    }
 
     #[test]
     fn effective_max_tokens_raises_known_models_to_default_cap_and_honors_overrides() {

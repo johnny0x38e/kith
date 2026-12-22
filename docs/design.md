@@ -481,7 +481,7 @@ Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](..
 | 8px    | `CONTROL_RADIUS`                   | 按钮、单行输入框、标签、侧栏导航、文件树、变更列表、工具调用行                                                                                         |
 | 12px   | `CARD_RADIUS`                      | 卡片、代码块、浮层、设置卡片、侧栏服务卡片、对话框、多行输入区、用户消息气泡。窗口外框和主工作区左上角分别用同值的 `WINDOW_RADIUS`、`WORKSPACE_RADIUS` |
 | 20px   | `COMPOSER_RADIUS`                  | 主会话输入框                                                                                                                                           |
-| 24px   | `COMPOSER_SHELL_RADIUS`            | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）；移动端单行胶囊输入栏 `MOBILE_COMPOSER_PILL_RADIUS`                                   |
+| 24px   | `COMPOSER_SHELL_RADIUS`            | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）；移动端单行胶囊输入栏 `MOBILE_COMPOSER_PILL_RADIUS`                                  |
 | 全圆角 | `RADIUS_PILL` 或 `.rounded_full()` | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条、输入框上方的状态与「回到最新」浮层、侧栏服务卡片的操作系统头像框                 |
 
 紧密嵌套时，内层圆角取外层圆角减去内缩距离。分段控件外圆角为 8px，内缩 2px，选中项圆角为 6px。
