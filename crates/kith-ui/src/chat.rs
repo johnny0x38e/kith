@@ -932,9 +932,12 @@ impl AppView {
                                                 .child(reply),
                                         );
                                     if !link_artifacts.is_empty() {
-                                        message_row = message_row.child(
-                                            self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx),
-                                        );
+                                        message_row = message_row.child(self.render_in_chat_artifacts(
+                                            &link_artifacts,
+                                            &theme,
+                                            &kit,
+                                            cx,
+                                        ));
                                     }
                                     if let Some(result) = results_for_actions.get(&index) {
                                         let hover_group = hover_only.then_some(group);
@@ -960,9 +963,12 @@ impl AppView {
                                 } else {
                                     column = column.child(reply);
                                     if !link_artifacts.is_empty() {
-                                        column = column.child(
-                                            self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx),
-                                        );
+                                        column = column.child(self.render_in_chat_artifacts(
+                                            &link_artifacts,
+                                            &theme,
+                                            &kit,
+                                            cx,
+                                        ));
                                     }
                                 }
                             }

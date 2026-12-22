@@ -20,6 +20,12 @@
 
 ## 2026-12-22
 
+### 完成并归档 K-241
+
+- **K-241**（`4ebee94`）：对话消息可复制原文；助手回复按保存的 Markdown 文本复制。引用会把消息按行加上 `>` 后写入输入框，并保留已有草稿。同一提交还合入了回合文件比较、对话详细/简洁展示和回合统计。合并后 `just ci` 通过。同步更新 `architecture.md` §14.3 与 §20。
+- K-241 移入[归档](archive/TASKS-done.md)。统计：共 265 个，done 206，doing 0，todo 40，blocked 8，canceled 11。
+- 下一步：按 K-238 推进。
+
 ### 完成并归档 K-212
 
 - **K-212**（`79079b7`）：新增会话产物记录，覆盖 `edit` / `write`、`shell` 与插件生成的文件，以及对话中的链接。左侧 Artifacts 页汇总全部会话，对话内和右侧面板显示当前会话或本项目产物；本机可外开文件、在文件夹中显示并进入所属会话，Web 与远程连接提供预览和下载。中文界面保持 Artifacts 这一名称。空列表改用 GPUI Kit `Empty`，圆角、tooltip 和 placeholder 按现有界面尺度统一。`just ci` 全部通过。同步更新 `CHANGELOG.md`、`architecture.md` §14.3 与 §20、`design.md`、`data-model.md` 与 `reference.md`。
