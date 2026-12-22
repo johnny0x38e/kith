@@ -1,15 +1,52 @@
-param([string]$Destination)
+param(
+    [string]$Destination,
+    [switch]$Yes,
+    [switch]$Start,
+    [switch]$NoStart
+)
 $ErrorActionPreference = 'Stop'
+
+if ($Start -and $NoStart) {
+    throw "Cannot specify both -Start and -NoStart."
+}
+
 if (!$Destination) { $Destination = Join-Path $env:LOCALAPPDATA "Programs/Kith-Server" }
 
 $serviceWasRunning = $false
 $stoppedStandalone = $false
+$firstInstall = $true
 
 if (Test-Path -LiteralPath $Destination) {
     if (-not (Test-Path -LiteralPath (Join-Path $Destination "kithd.exe"))) {
         throw "Choose a different directory: $Destination already exists and does not look like a Kith installation."
     }
+    $firstInstall = $false
+}
 
+$canPrompt = $false
+if (-not $Yes -and [Environment]::UserInteractive) {
+    try {
+        $canPrompt = -not [Console]::IsInputRedirected
+    } catch {
+        $canPrompt = $false
+    }
+}
+
+if ($canPrompt) {
+    $modeLabel = if ($firstInstall) { "new installation" } else { "upgrade" }
+    Write-Host ""
+    Write-Host "Welcome to Kith Server installer ($modeLabel)"
+    Write-Host "  Source: $PSScriptRoot"
+    Write-Host "  Target: $Destination"
+    Write-Host ""
+    $answer = Read-Host "Proceed with installation? [y/N]"
+    if ($answer -notmatch '^(?i:y|yes)$') {
+        Write-Host "Installation cancelled."
+        exit 0
+    }
+}
+
+if (Test-Path -LiteralPath $Destination) {
     $oldKith = Join-Path $Destination "kith.exe"
     if (Test-Path -LiteralPath $oldKith) {
         try {
@@ -60,9 +97,12 @@ if (!$alreadyInPath) {
 
 Write-Output "Installed Kith Server in $Destination"
 Write-Output "Uninstall: $Destination\uninstall.ps1"
+
+$kithBin = Join-Path $Destination "kith.exe"
+$shouldInstallService = $false
 if ($serviceWasRunning) {
     try {
-        & (Join-Path $Destination "kith.exe") service start *> $null
+        & $kithBin service start *> $null
         if ($LASTEXITCODE -eq 0) {
             Write-Output "Restarted the Kith user service."
         } else {
@@ -71,6 +111,34 @@ if ($serviceWasRunning) {
     } catch {
         Write-Warning "Could not restart the Kith user service automatically; run: kith service restart"
     }
+} elseif ($Start) {
+    $shouldInstallService = $true
+} elseif ($NoStart) {
+    Write-Output "To install and start the Kith user service later, run: kith service install --enable --now"
 } elseif ($stoppedStandalone) {
-    Write-Output "Stopped the previous kithd process before replacing files. Start kithd when ready."
+    Write-Output "Stopped the previous kithd process before replacing files. Start kithd when ready (or run: kith service install --enable --now)."
+} elseif ($firstInstall) {
+    if ($canPrompt) {
+        $startAnswer = Read-Host "Install and start the Kith background service now? [Y/n]"
+        if ([string]::IsNullOrWhiteSpace($startAnswer) -or $startAnswer -match '^(?i:y|yes)$') {
+            $shouldInstallService = $true
+        } else {
+            Write-Output "Start it later with: kith service install --enable --now"
+        }
+    } else {
+        Write-Output "To install and start the Kith user service, run: kith service install --enable --now"
+    }
+}
+
+if ($shouldInstallService) {
+    try {
+        & $kithBin service install --enable --now
+        if ($LASTEXITCODE -eq 0) {
+            Write-Output "Installed and started the Kith user service."
+        } else {
+            Write-Warning "Could not install/start the Kith user service automatically; run: kith service install --enable --now"
+        }
+    } catch {
+        Write-Warning "Could not install/start the Kith user service automatically; run: kith service install --enable --now"
+    }
 }

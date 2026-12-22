@@ -127,6 +127,8 @@
 
 交互对话用 `/mode` 查看当前权限模式，用 `/mode ask`、`/mode auto` 或 `/mode beast` 切换。
 
+Server 安装脚本 `packaging/install.sh`（POSIX `sh`）与 `packaging/install.ps1`（Windows PowerShell）在交互终端下先确认安装，首次安装完成后询问是否执行 `kith service install --enable --now` 注册并启动用户服务（覆盖升级且旧服务正在运行时替换后自动重启）。`install.sh` 从 `/dev/tty` 读取输入以兼容 `curl ... | sh`；无 TTY 或传入 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）时静默安装，不阻塞自动化脚本。
+
 `run` 和 `chat` 共用的选项：`--session <ID>`（继续已有会话）、`--project <项目 ID>`（在该项目根目录建会话）、`--cwd`、`--model`（`provider/model` 或裸模型 ID）、`--mode`（权限模式：`ask` 请求批准、`auto` 自动、`beast` 跳过审批并关闭本会话命令沙箱）。默认使用当前目录。`--no-project` 在服务端的[默认工作目录](data-model.md#目录布局)创建无项目会话，不能与 `--project`、`--cwd` 或 `--session` 同用。`--project` 不能与 `--cwd` 或 `--session` 同用。审批提示里 `a` 仅允许一次，`A` 本项目总是允许（仅关联项目时可用），`s` 仅本会话，`g` 全局，`d` 拒绝。
 
 ## 4. 环境变量

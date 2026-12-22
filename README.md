@@ -20,10 +20,10 @@ shasum -a 256 -c SHA256SUMS --ignore-missing
 
 `--ignore-missing` 允许只下载部分文件；Windows 用 `Get-FileHash <文件> -Algorithm SHA256` 和 `SHA256SUMS` 里的值比对。Apple 芯片选 `macos-arm64`，Intel Mac 选 `macos-x86_64`。
 
-- **macOS 桌面端**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`。
+- **macOS 桌面端**：打开 `.dmg`，把 `Kith.app` 拖入「应用程序」。若系统阻止打开，核对来源后到「系统设置 → 隐私与安全性」选择「仍要打开」。CLI 位于 `Kith.app/Contents/MacOS/`，可在桌面端「设置 → 关于 → 命令行工具」中一键软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
 - **Windows 桌面端**：运行 `Kith-Desktop-<版本>-windows-x86_64-setup.exe`，默认安装到当前用户目录，可选把 `kith` 加入 `PATH`。SmartScreen 提示时核对来源后选择「仍要运行」。
 - **Linux 桌面端**：Debian / Ubuntu 安装 `.deb`（`sudo apt install ./Kith-Desktop-<版本>-linux-x86_64.deb`），Fedora / RHEL 安装 `.rpm`（`sudo dnf install ./Kith-Desktop-<版本>-linux-x86_64.rpm`）；安装后提供 `kith-desktop`、`kithd`、`kith` 和桌面入口。
-- **无图形环境**：下载 `.tar.gz` 或 `.zip`，解压后直接运行 `kithd`，同目录的 `kith` 用来管理服务；也可以执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。Unix 脚本把 `kith`、`kithd` 链接到 `~/.local/bin` 并按需写入 shell 配置的 PATH，Windows 会加入用户 PATH，都需要开新终端生效（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"`）。卸载用 `sh uninstall.sh` 或 `./uninstall.ps1`，用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 一并删除。浏览器访问 `http://127.0.0.1:9495`，跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
+- **无图形环境**：下载 `.tar.gz` 或 `.zip`，解压后直接运行 `kithd`，同目录的 `kith` 用来管理服务；也可以执行 `sh install.sh` 或 `./install.ps1` 安装或原地覆盖升级。交互终端下会先确认安装，首次安装完成后询问是否立即执行 `kith service install --enable --now` 注册并启动后台服务；覆盖升级时若旧服务正在运行会自动重启。无 TTY 或传入 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）时静默安装。`install.sh` 从 `/dev/tty` 读取输入以兼容 `curl ... | sh`。Unix 脚本把 `kith`、`kithd` 链接到 `~/.local/bin` 并按需写入 shell 配置的 PATH，Windows 会加入用户 PATH，都需要开新终端生效（当前终端可先 `export PATH="$HOME/.local/bin:$PATH"`）。卸载用 `sh uninstall.sh` 或 `./uninstall.ps1`，用户目录和应用数据目录默认保留，加 `--purge` / `-Purge` 一并删除。浏览器访问 `http://127.0.0.1:9495`，跨机器使用见[从另一台电脑连接](#从另一台电脑连接)。
 
 **覆盖安装**：表结构未变化时，各平台安装包和 Server 脚本都支持原地覆盖；替换文件前会先停止该目录里正在运行的 `kithd`。桌面端启动时若发现本机 `kithd` 版本与自身不一致且当前没有运行中的会话，会自动重启本机 `kithd`；有运行中会话或连着远程服务时保持原进程不变。
 

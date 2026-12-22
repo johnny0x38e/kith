@@ -43,6 +43,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Skill and plug-in switches are now two-state toggles instead of On / Off / Default: the switch shows the effective state, flipping away from the inherited value writes an override and flipping back clears it. Skills default to on, plug-ins to off, and global skills are now also discovered from `~/.claude/skills` and `~/.agents/skills`.
 - Add PWA support (`manifest.webmanifest`, app icons, static `sw.js`) and a dedicated mobile shell for viewports under `768px` (single top bar, slide-over sidebars, compact expandable composer, and two-pane settings) with iOS Safari standalone PWA fixes.
 - Strip Windows extended-length (`\\?\`) prefixes from drive and UNC working directories before spawning shell and child processes so `cmd.exe` no longer falls back to `C:\Windows` on relative commands.
+- On macOS Desktop, add an Install Command Line Tool card under Settings → About to symlink `Kith.app/Contents/MacOS/kith` into `/usr/local/bin/kith` or `~/.local/bin/kith`.
+- Server `install.sh` and `install.ps1` now show an interactive confirmation prompt and ask whether to install and start the `kithd` user service on first install, while supporting `--yes` / `--start` / `--no-start` (Windows `-Yes` / `-Start` / `-NoStart`) and non-TTY silent installs.
 
 ### 简体中文
 
@@ -76,6 +78,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 技能和插件开关改为二态开关，不再区分开 / 关 / 默认：开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖；技能默认开、插件默认关不变。全局技能额外从 `~/.claude/skills` 和 `~/.agents/skills` 发现。
 - Web 端新增 PWA 支持（`manifest.webmanifest`、应用图标与手写静态 `sw.js`）以及视口 `< 768px` 下的独立移动端外壳（单行顶栏、抽屉式左右侧栏、可展开紧凑输入栏与两段式设置页），并适配 iOS Safari 独立 PWA。
 - Windows 上启动 shell 与子进程前剥离工作目录中的盘符和 UNC `\\?\` 扩展路径前缀，避免 `cmd.exe` 误判为 UNC 并回退到 `C:\Windows` 导致相对路径命令在错误目录执行。
+- macOS 桌面端「设置 → 关于」新增「命令行工具」入口，可一键将 `Kith.app/Contents/MacOS/kith` 软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
+- Server 安装脚本 `install.sh` 与 `install.ps1` 增加交互式欢迎页、安装确认与首次安装后启动后台服务询问，同时支持 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）与无 TTY 静默安装。
 
 ## [v0.1.0-alpha.8] - 2026-12-19
 

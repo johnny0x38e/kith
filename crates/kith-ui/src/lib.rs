@@ -38,6 +38,8 @@ mod live;
 #[cfg(all(feature = "web", not(feature = "gpui")))]
 #[path = "live_web.rs"]
 mod live;
+#[cfg(all(feature = "gpui", any(target_os = "macos", test)))]
+mod macos_cli;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod main_tabs;
 #[cfg(any(feature = "gpui", feature = "web"))]

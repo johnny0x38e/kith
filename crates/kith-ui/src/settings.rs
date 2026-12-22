@@ -63,6 +63,8 @@ pub(super) struct SettingsPage {
     pub(super) search_status: Option<(String, bool)>,
     pub(super) web_fetch_domains: Entity<TextareaState>,
     pub(super) web_fetch_status: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub(super) macos_cli_status: Option<(String, bool)>,
     pub(super) error: Option<String>,
     pub(super) archive_search: Entity<InputState>,
     /// `None` shows every project. `Some(None)` shows sessions with no project.
@@ -251,6 +253,8 @@ impl AppView {
             search_status: None,
             web_fetch_domains,
             web_fetch_status: None,
+            #[cfg(target_os = "macos")]
+            macos_cli_status: None,
             rule_editor: None,
             error: None,
             archive_search,
@@ -800,7 +804,7 @@ impl AppView {
             SettingsTab::Skills => self.global_skills_cards(theme, kit, cx),
             SettingsTab::Plugins => self.plugin_cards(None, theme, kit, cx),
             SettingsTab::Devices => self.device_cards(page, theme, kit, cx),
-            SettingsTab::About => self.about_cards(page, theme, kit),
+            SettingsTab::About => self.about_cards(page, theme, kit, cx),
             SettingsTab::Connection => vec![self.connection_panel(&page.connection, cx)],
         }
     }
@@ -1656,7 +1660,13 @@ impl AppView {
         cx.notify();
     }
 
-    fn about_cards(&self, _page: &SettingsPage, theme: &Theme, kit: &KithTokens) -> Vec<AnyElement> {
+    fn about_cards(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let app_label =
             if cfg!(target_family = "wasm") { t("settings-about-app-web") } else { t("settings-about-app-desktop") };
         let app_version = env!("CARGO_PKG_VERSION");
@@ -1664,7 +1674,7 @@ impl AppView {
             self.daemon_version.clone().unwrap_or_else(|| t("settings-about-version-unknown").to_string());
         let connection =
             if self.link.is_empty() { t("settings-about-connected").to_string() } else { self.link.clone() };
-        vec![settings_card(
+        let about_card = settings_card(
             theme,
             kit,
             t("settings-tab-about"),
@@ -1688,7 +1698,72 @@ impl AppView {
                     div().into_any_element(),
                 ),
             ],
-        )]
+        );
+        #[cfg(target_os = "macos")]
+        return vec![about_card, self.macos_cli_card(page, theme, kit, cx)];
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (page, cx);
+            vec![about_card]
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_cli_card(
+        &self,
+        page: &SettingsPage,
+        theme: &Theme,
+        kit: &KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(source) = super::macos_cli::current_bundled_cli_path() else {
+            return settings_card(
+                theme,
+                kit,
+                t("settings-macos-cli-title"),
+                vec![settings_detail_row(
+                    theme,
+                    t("settings-macos-cli-title"),
+                    Some(t("settings-macos-cli-unavailable")),
+                    div().into_any_element(),
+                )],
+            );
+        };
+        let mut rows = vec![
+            macos_cli_target_row(
+                theme,
+                &source,
+                super::macos_cli::CliTarget::UsrLocal,
+                "install-cli-usr-local",
+                "/usr/local/bin/kith",
+                t("settings-macos-cli-path-hint"),
+                cx,
+            ),
+            macos_cli_target_row(
+                theme,
+                &source,
+                super::macos_cli::CliTarget::HomeLocal,
+                "install-cli-home-local",
+                "~/.local/bin/kith",
+                t("settings-macos-cli-home-hint"),
+                cx,
+            ),
+        ];
+        if let Some((message, is_error)) = &page.macos_cli_status {
+            let color = if *is_error { theme.danger } else { kit.status_healthy };
+            rows.push(settings_detail_row(theme, message.clone(), None, div().text_color(color).into_any_element()));
+        }
+        settings_card_with_header(
+            theme,
+            kit,
+            t("settings-macos-cli-title"),
+            div()
+                .text_caption()
+                .text_color(theme.kit().text_faint)
+                .child(t("settings-macos-cli-hint"))
+                .into_any_element(),
+            rows,
+        )
     }
 
     fn global_skills_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2554,6 +2629,66 @@ pub(super) fn choice(
     handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> SettingsChoice {
     (label.into(), selected, Rc::new(handler))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_cli_target_row(
+    theme: &Theme,
+    source: &std::path::Path,
+    target: super::macos_cli::CliTarget,
+    id: &'static str,
+    label: &'static str,
+    path_hint: SharedString,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let Some(link_path) = target.path() else {
+        return settings_detail_row(theme, label, Some(t("settings-macos-cli-status-none")), div().into_any_element());
+    };
+    let status = super::macos_cli::inspect_link(&link_path, source);
+    let blocked = status == super::macos_cli::CliLinkStatus::BlockedByFile;
+    let status_text = match &status {
+        super::macos_cli::CliLinkStatus::LinkedToSource => t("settings-macos-cli-status-linked"),
+        super::macos_cli::CliLinkStatus::LinkedElsewhere(_) => t("settings-macos-cli-status-other"),
+        super::macos_cli::CliLinkStatus::BlockedByFile => t("settings-macos-cli-status-blocked"),
+        super::macos_cli::CliLinkStatus::NotInstalled => t("settings-macos-cli-status-none"),
+    };
+    let detail = format!("{} · {status_text} · {path_hint}", link_path.display());
+    let btn_label = if status == super::macos_cli::CliLinkStatus::LinkedToSource {
+        t("settings-macos-cli-reinstall")
+    } else {
+        t("settings-macos-cli-install")
+    };
+    let button = action_button(Button::new(id).label(btn_label).disabled(blocked)).on_click(cx.listener(
+        move |this, _, _, cx| {
+            let result = super::macos_cli::install(target);
+            let status = match result {
+                Ok(path) => (
+                    t_args(
+                        "settings-macos-cli-installed",
+                        &[("path", kith_i18n::FluentValue::from(path.display().to_string().as_str()))],
+                    )
+                    .to_string(),
+                    false,
+                ),
+                Err(super::macos_cli::InstallError::Cancelled) => {
+                    (t("settings-macos-cli-cancelled").to_string(), false)
+                }
+                Err(super::macos_cli::InstallError::Failed(err)) => (
+                    t_args(
+                        "settings-macos-cli-install-failed",
+                        &[("error", kith_i18n::FluentValue::from(err.as_str()))],
+                    )
+                    .to_string(),
+                    true,
+                ),
+            };
+            if let Some(page) = &mut this.settings {
+                page.macos_cli_status = Some(status);
+            }
+            cx.notify();
+        },
+    ));
+    settings_detail_row(theme, label, Some(detail.into()), button.into_any_element())
 }
 
 pub(super) fn action_button(button: Button) -> Button {
