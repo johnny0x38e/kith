@@ -112,7 +112,7 @@ impl AppView {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.background)
-                .text_color(theme.muted_foreground)
+                .text_color(theme.kit().text_muted)
                 .cursor_pointer()
                 .occlude()
                 .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
@@ -122,7 +122,7 @@ impl AppView {
                 })
                 .on_double_click(|_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-                .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+                .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
                 .child(div().flex_1().min_w_0().truncate().text_ui_small().child(t("toolbar-search")))
                 .child(div().flex_none().text_caption().text_color(kit.text_faint).child("Ctrl+K"));
             // Center the search trigger against the full window width rather than the TitleBar inner track

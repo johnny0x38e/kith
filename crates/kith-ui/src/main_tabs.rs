@@ -1,11 +1,13 @@
 use super::app::{AppView, CachedGitDiff, CachedToolDiff};
+use super::empty::empty_state;
 use super::i18n::t;
 use super::tabs::{SessionTabs, TabKind, preview_language};
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
 use kith_protocol::ids::ToolCallId;
@@ -22,7 +24,7 @@ fn diff_button(id: impl Into<ElementId>, icon: gpui_kit::assets::IconName, hint:
         .selected(selected)
         .toggled(selected)
         .accessibility_label(label.clone())
-        .tooltip(label)
+        .caption_tooltip(label)
 }
 
 pub(super) fn diff_wrap_button(id: impl Into<ElementId>, enabled: bool) -> Button {
@@ -149,6 +151,54 @@ impl AppView {
         }
     }
 
+    pub(super) fn render_in_chat_artifacts(
+        &self,
+        artifacts: &[&kith_protocol::artifact::Artifact],
+        theme: &gpui_kit::component::Theme,
+        kit: &crate::theme::KithTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap(px(tokens::SPACE_1))
+            .pt(px(tokens::SPACE_2))
+            .children(artifacts.iter().map(|artifact| {
+                let item = (*artifact).clone();
+                let click_item = item.clone();
+                h_flex()
+                    .id(SharedString::from(format!("chat-artifact-{}", item.id.as_str())))
+                    .test_support()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1_5))
+                    .px(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_1))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .bg(kit.layer_02)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent.opacity(0.7)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_artifact(&click_item, window, cx);
+                    }))
+                    .child(
+                        Icon::new(super::artifacts::artifact_kind_icon(item.kind))
+                            .size(px(tokens::ICON_SIZE_SMALL + 2.))
+                            .text_color(theme.kit().text_muted),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(280.))
+                            .truncate()
+                            .text_caption()
+                            .text_color(theme.foreground)
+                            .child(item.title.clone()),
+                    )
+                    .into_any_element()
+            }))
+            .into_any_element()
+    }
+
     /// Body of the active non-conversation tab.
     pub(super) fn render_tab_content(
         &mut self,
@@ -158,40 +208,112 @@ impl AppView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         match kind {
-            TabKind::Terminal => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_empty()
-                .text_color(theme.muted_foreground)
-                .child(IconName::SquareTerminal)
-                .child(t("drawer-terminal-empty"))
-                .into_any_element(),
-            TabKind::Artifact { rel_path } => {
-                let mut body = v_flex()
+            TabKind::Terminal => empty_state(IconName::SquareTerminal, t("drawer-terminal-empty")).into_any_element(),
+            TabKind::Artifact { artifact_id, rel_path } => {
+                let art = artifact_id.as_ref().and_then(|id| {
+                    self.session_artifacts
+                        .iter()
+                        .chain(self.project_artifacts.iter())
+                        .chain(self.all_artifacts.iter())
+                        .find(|a| &a.id == id)
+                        .cloned()
+                });
+                let state = artifact_id.as_ref().and_then(|id| self.artifact_previews.get(id).cloned());
+                let local = self.is_local_desktop();
+                let mut column = v_flex()
                     .size_full()
+                    .min_h_0()
+                    .min_w_0()
                     .items_center()
                     .justify_center()
                     .gap_3()
                     .p_4()
-                    .child(IconName::File)
+                    .child(Icon::new(
+                        art.as_ref()
+                            .map_or(gpui_kit::assets::IconName::File, |a| super::artifacts::artifact_kind_icon(a.kind)),
+                    ))
                     .child(div().text_ui_medium().child(rel_path.clone()));
-                if !cfg!(target_family = "wasm") && !self.file_tree.remote {
+                if let Some(a) = art.as_ref() {
+                    let meta = format!(
+                        "{} · {}",
+                        t(super::artifacts::artifact_kind_key(a.kind)),
+                        super::artifacts::format_artifact_time(a.created_at),
+                    );
+                    column = column.child(div().text_caption().text_color(theme.kit().text_muted).child(meta));
+                }
+                match state {
+                    Some(super::artifacts::ArtifactPreviewState::Image(image)) => {
+                        column = column.child(
+                            img(image)
+                                .max_w_full()
+                                .max_h(px(480.))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .object_fit(ObjectFit::Contain),
+                        );
+                    }
+                    Some(super::artifacts::ArtifactPreviewState::Text(text)) => {
+                        column = column.child(
+                            div()
+                                .id("artifact-text-preview")
+                                .w_full()
+                                .max_h(px(420.))
+                                .overflow_y_scroll()
+                                .p_3()
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.kit().layer_01)
+                                .text_body()
+                                .child(text),
+                        );
+                    }
+                    Some(super::artifacts::ArtifactPreviewState::Binary { file_name, size }) => {
+                        column = column.child(
+                            div()
+                                .text_caption()
+                                .text_color(theme.kit().text_muted)
+                                .child(format!("{file_name} · {}", super::artifacts::format_file_size(size as u64))),
+                        );
+                    }
+                    Some(super::artifacts::ArtifactPreviewState::Error(err)) => {
+                        column = column.child(div().text_caption().text_color(theme.danger).child(err));
+                    }
+                    Some(super::artifacts::ArtifactPreviewState::Loading) => {
+                        column = column
+                            .child(div().text_caption().text_color(theme.kit().text_muted).child(t("diff-loading")));
+                    }
+                    None => {
+                        if !local {
+                            column = column.child(super::empty::empty_state_compact(
+                                IconName::File,
+                                t("files-preview-unavailable"),
+                            ));
+                        }
+                    }
+                }
+                let mut actions = h_flex().items_center().gap_2();
+                if local {
                     let path = rel_path.clone();
-                    body = body.child(
+                    actions = actions.child(
                         Button::new("open-artifact")
                             .label(t("files-open-external"))
                             .on_click(cx.listener(move |this, _, _, cx| this.open_external(&path, cx))),
                     );
-                } else {
-                    body = body.child(
-                        div().text_empty().text_color(theme.muted_foreground).child(t("files-preview-unavailable")),
+                    if let Some(a) = art.clone() {
+                        actions = actions.child(
+                            Button::new("reveal-artifact")
+                                .label(t("artifacts-reveal-folder"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.reveal_artifact_dir(&a, cx))),
+                        );
+                    }
+                } else if let Some(a) = art.clone() {
+                    actions = actions.child(
+                        Button::new("download-artifact")
+                            .label(t("artifacts-download"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.download_artifact(&a, cx))),
                     );
                 }
-                body.into_any_element()
+                column.child(actions).into_any_element()
             }
             TabKind::Task(_) | TabKind::Todo(_) => {
                 let Some((label, state, output)) = self.task_detail(kind) else {
@@ -205,7 +327,7 @@ impl AppView {
                     .child(
                         v_flex()
                             .gap_3()
-                            .child(div().text_ui_medium().text_color(theme.muted_foreground).child(t(state)))
+                            .child(div().text_ui_medium().text_color(theme.kit().text_muted).child(t(state)))
                             .child(div().text_body().child(label.to_owned()))
                             .children(output.map(|text| {
                                 div().border_t_1().border_color(theme.border).pt_3().text_body().child(text.to_owned())
@@ -254,7 +376,7 @@ impl AppView {
                             .min_w_0()
                             .truncate()
                             .text_ui_small()
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.kit().text_muted)
                             .child(rel_path.clone()),
                     )
                     .child(
@@ -325,7 +447,7 @@ impl AppView {
                     .min_w_0()
                     .truncate()
                     .text_ui_small()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(path.to_owned()),
             )
             .child(
@@ -364,7 +486,7 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .rounded(px(tokens::CODE_BLOCK_RADIUS))
+                    .rounded(px(tokens::CARD_RADIUS))
                     .border_1()
                     .border_color(theme.border)
                     .overflow_hidden()
@@ -383,5 +505,13 @@ fn unavailable(cx: &mut Context<AppView>) -> AnyElement {
 }
 
 fn diff_status_message(key: &str, cx: &mut Context<AppView>) -> AnyElement {
-    div().p(px(tokens::SPACE_4)).text_empty().text_color(cx.theme().muted_foreground).child(t(key)).into_any_element()
+    if key == "diff-loading" {
+        return div()
+            .p(px(tokens::SPACE_4))
+            .text_empty()
+            .text_color(cx.theme().kit().text_muted)
+            .child(t(key))
+            .into_any_element();
+    }
+    empty_state(IconName::File, t(key)).into_any_element()
 }

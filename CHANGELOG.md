@@ -45,6 +45,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Strip Windows extended-length (`\\?\`) prefixes from drive and UNC working directories before spawning shell and child processes so `cmd.exe` no longer falls back to `C:\Windows` on relative commands.
 - On macOS Desktop, add an Install Command Line Tool card under Settings → About to symlink `Kith.app/Contents/MacOS/kith` into `/usr/local/bin/kith` or `~/.local/bin/kith`.
 - Server `install.sh` and `install.ps1` now show an interactive confirmation prompt and ask whether to install and start the `kithd` user service on first install, while supporting `--yes` / `--start` / `--no-start` (Windows `-Yes` / `-Start` / `-NoStart`) and non-TTY silent installs.
+- Add first-class artifact tracking across sessions: automatically records files from `edit`/`write`, workspace diffs from `shell` and plug-in commands, and HTTP(S) links from assistant messages; adds a left-side Artifacts page with kind/project/search filters, in-chat artifact chips, right-drawer Session/Project switching with timestamps, and local external open vs. Web/remote preview and download.
+- The Artifacts page keeps the English name in Chinese, opens the owning session from the row action, and can reveal a local artifact in the system file manager. The list layout follows the rest of the client: quieter rows, clearer filters, and distinct icons for opening a file and showing its folder.
+- Empty lists and panels now use the GPUI Kit `Empty` placeholder with an icon and a short title, instead of explanatory sentences.
+- Corner radii now follow one role scale: 4px badges, 8px controls and list rows, 12px cards, popovers, dialogs and bubbles, plus the existing 20px composer and pill shapes.
+- Tooltips now share the caption style used by settings hints: 12px secondary text.
+- Input placeholders now use the fainter text color, so hint text sits behind typed content.
 
 ### 简体中文
 
@@ -80,6 +86,12 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Windows 上启动 shell 与子进程前剥离工作目录中的盘符和 UNC `\\?\` 扩展路径前缀，避免 `cmd.exe` 误判为 UNC 并回退到 `C:\Windows` 导致相对路径命令在错误目录执行。
 - macOS 桌面端「设置 → 关于」新增「命令行工具」入口，可一键将 `Kith.app/Contents/MacOS/kith` 软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
 - Server 安装脚本 `install.sh` 与 `install.ps1` 增加交互式欢迎页、安装确认与首次安装后启动后台服务询问，同时支持 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）与无 TTY 静默安装。
+- 新增会话产物记录：自动收集 `edit` / `write` 写出的文件、`shell` 与插件执行生成的文件（执行前后目录对比）以及对话回复中的链接；左侧新增独立 Artifacts 入口支持按类型、项目与关键词筛选，对话流内显示生成的产物，右侧 `Artifacts` 面板支持会话/项目切换与创建时间显示，本机桌面用外部应用打开，Web 与远程连接提供预览与下载。
+- Artifacts 页在中文界面也使用 Artifacts 这一名称；行内「打开所属会话」会进入对应会话，本机还可在系统文件管理器中打开产物所在目录。列表改为与现有界面一致的筛选和行样式，打开文件与打开所在目录使用不同图标。
+- 列表和面板在没有内容时改为使用 GPUI Kit 的 `Empty` 占位，只保留图标和短标题，不再用手写说明句。
+- 圆角收成一套按用途选用的尺度：标签 4px，控件和列表行 8px，卡片、浮层、对话框和气泡 12px，输入框仍为 20px，胶囊保持全圆角。
+- 所有 tooltip 统一为设置说明所用的样式：12px、次要文字色。
+- 输入框 placeholder 改用更浅的最弱文字色，避免和已输入内容抢对比。
 
 ## [v0.1.0-alpha.8] - 2026-12-19
 

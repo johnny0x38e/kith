@@ -182,7 +182,7 @@ impl Render for QuestionForm {
                                 .when(index < 9, |row| {
                                     row.child(keycap(
                                         (index + 1).to_string(),
-                                        theme.muted_foreground,
+                                        theme.kit().text_muted,
                                         kit.layer_01,
                                         kit.border_muted,
                                     ))
@@ -196,7 +196,7 @@ impl Render for QuestionForm {
         }
 
         if free_text {
-            body = body.child(Textarea::new(&self.answer).rounded(px(tokens::TEXTAREA_RADIUS)));
+            body = body.child(Textarea::new(&self.answer).rounded(px(tokens::CARD_RADIUS)));
         }
 
         let mut actions = h_flex().gap_2().flex_wrap();

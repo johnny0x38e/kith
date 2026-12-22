@@ -2,7 +2,7 @@ use super::i18n::t;
 use super::live::UiCmd;
 use super::settings::action_button;
 use super::shortcuts::{action_label, shortcut_key};
-use crate::theme::{KithTextStyle as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
@@ -168,7 +168,7 @@ impl Render for ApprovalForm {
                             .w_full()
                             .items_center()
                             .gap_2()
-                            .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("diff-preview")))
+                            .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("diff-preview")))
                             .child(
                                 div()
                                     .text_ui_small()
@@ -205,7 +205,7 @@ impl Render for ApprovalForm {
                             .id("approval-diff-view")
                             .w_full()
                             .h(px(tokens::APPROVAL_DIFF_HEIGHT))
-                            .rounded(px(tokens::CODE_BLOCK_RADIUS))
+                            .rounded(px(tokens::CARD_RADIUS))
                             .border_1()
                             .border_color(theme.border)
                             .overflow_hidden()
@@ -223,7 +223,7 @@ impl Render for ApprovalForm {
             let button = if primary { button.primary() } else { button };
             button.child(action_label(label, keys))
         };
-        body = body.child(Textarea::new(&self.reason).rounded(px(tokens::TEXTAREA_RADIUS))).child(
+        body = body.child(Textarea::new(&self.reason).rounded(px(tokens::CARD_RADIUS))).child(
             h_flex()
                 .gap_2()
                 .flex_wrap()

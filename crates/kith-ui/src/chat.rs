@@ -1,6 +1,7 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -81,7 +82,7 @@ impl AppView {
         if self.link.is_empty() {
             return None;
         }
-        let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().muted_foreground };
+        let color = if self.link_is_error() { cx.theme().danger } else { cx.theme().kit().text_muted };
         Some(
             div()
                 .flex_none()
@@ -236,11 +237,11 @@ impl AppView {
                 Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
             );
         let title: AnyElement = if running {
-            ShimmerText::new(line.name.clone()).text_ui().text_color(theme.muted_foreground).into_any_element()
+            ShimmerText::new(line.name.clone()).text_ui().text_color(theme.kit().text_muted).into_any_element()
         } else {
             div()
                 .text_ui()
-                .text_color(if line.error { theme.danger } else { theme.muted_foreground })
+                .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
                 .child(line.name.clone())
                 .into_any_element()
         };
@@ -265,12 +266,12 @@ impl AppView {
             .items_center()
             .gap(px(tokens::SPACE_2))
             .px(px(tokens::SPACE_1))
-            .rounded(px(tokens::TOOL_ROW_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .cursor_pointer()
             .px(px(tokens::SPACE_2))
             .hover(|this| this.bg(kit.overlay_hover))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool_row(tool_ix, cx)))
-            .child(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+            .child(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
             .child(title)
             .child(
                 div()
@@ -293,7 +294,7 @@ impl AppView {
                 .border_l_1()
                 .border_color(theme.border)
                 .child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-input")))
-                .child(div().text_code(&theme).text_color(theme.muted_foreground).child(format!("{:#}", line.input)));
+                .child(div().text_code(&theme).text_color(theme.kit().text_muted).child(format!("{:#}", line.input)));
             if let Some(output) = &line.output {
                 body = body.child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-output"))).child(
                     div()
@@ -301,7 +302,7 @@ impl AppView {
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .text_code(&theme)
-                        .text_color(if line.error { theme.danger } else { theme.muted_foreground })
+                        .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
                         .child(output.clone()),
                 );
             }
@@ -356,10 +357,10 @@ impl AppView {
             }
         } else if line.output.is_none() {
             card =
-                card.child(div().px_3().text_ui_small().text_color(theme.muted_foreground).child(t("stream-running")));
+                card.child(div().px_3().text_ui_small().text_color(theme.kit().text_muted).child(t("stream-running")));
         } else {
             card = card.child(
-                div().px_3().text_ui_small().text_color(theme.muted_foreground).child(t("chat-diff-unavailable")),
+                div().px_3().text_ui_small().text_color(theme.kit().text_muted).child(t("chat-diff-unavailable")),
             );
         }
         card.into_any_element()
@@ -368,6 +369,8 @@ impl AppView {
     fn flush_stream_group(&mut self, rows: &mut Vec<AnyElement>, tools: &mut Vec<usize>, cx: &mut Context<Self>) {
         let indices = std::mem::take(tools);
         let Some(&first) = indices.first() else { return };
+        let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
+            indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
         let file_group = matches!(self.transcript.tools[first].name.as_str(), "edit" | "write");
         let key = format!("group:{}", self.transcript.tools[first].id);
         let open = self.stream_groups_open.contains(&key);
@@ -412,7 +415,7 @@ impl AppView {
             .gap(px(tokens::SPACE_2))
             .cursor_pointer()
             .text_ui()
-            .text_color(theme.muted_foreground)
+            .text_color(theme.kit().text_muted)
             .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
             .child(title)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -488,7 +491,7 @@ impl AppView {
                     .items_center()
                     .px_2()
                     .py_1()
-                    .rounded(px(tokens::LIST_ITEM_RADIUS))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .hover(|style| style.bg(theme.list_hover))
                     .gap(px(tokens::SPACE_2))
                     .cursor_pointer()
@@ -503,7 +506,7 @@ impl AppView {
                             .child(div().min_w_0().truncate().child(filename))
                             .when_some(directory, |row, directory| {
                                 row.child(
-                                    div().min_w_0().truncate().text_color(theme.muted_foreground).child(directory),
+                                    div().min_w_0().truncate().text_color(theme.kit().text_muted).child(directory),
                                 )
                             }),
                     )
@@ -513,7 +516,7 @@ impl AppView {
                         row.child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.kit().text_muted)
                                 .child(t("chat-change-stats-incomplete")),
                         )
                     })
@@ -521,7 +524,7 @@ impl AppView {
                         row.child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.kit().text_muted)
                                 .child(format!("{running} {}", t("stream-running"))),
                         )
                     })
@@ -543,7 +546,7 @@ impl AppView {
                         Button::new(("stream-file-diff", calls[0]))
                             .ghost()
                             .icon(IconName::ExternalLink)
-                            .tooltip(t("stream-open-single-diff"))
+                            .caption_tooltip(t("stream-open-single-diff"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.open_diff_tab(&tab_id, cx);
@@ -566,6 +569,20 @@ impl AppView {
             }
         }
         rows.push(group.into_any_element());
+        if running == 0 && !self.session_artifacts.is_empty() {
+            let call_refs: Vec<&kith_protocol::ids::ToolCallId> = artifact_call_ids.iter().collect();
+            let owned: Vec<kith_protocol::artifact::Artifact> =
+                super::artifacts::artifacts_for_tool_calls(&self.session_artifacts, &call_refs)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            if !owned.is_empty() {
+                let refs: Vec<&kith_protocol::artifact::Artifact> = owned.iter().collect();
+                let theme = cx.theme().clone();
+                let kit = theme.kit();
+                rows.push(self.render_in_chat_artifacts(&refs, &theme, &kit, cx));
+            }
+        }
     }
 
     fn push_stream_tool(
@@ -671,6 +688,12 @@ impl AppView {
                                     &theme,
                                     &kit,
                                 )));
+                                let link_artifacts =
+                                    super::artifacts::artifacts_for_message_text(&self.session_artifacts, text);
+                                if !link_artifacts.is_empty() {
+                                    column =
+                                        column.child(self.render_in_chat_artifacts(&link_artifacts, &theme, &kit, cx));
+                                }
                             }
                             ContentBlock::ToolUse { id, .. } => {
                                 if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| &line.id == id)
@@ -747,7 +770,7 @@ impl AppView {
             );
         }
         if let Some((notice, error)) = notice {
-            let color = if error { theme.danger } else { theme.muted_foreground };
+            let color = if error { theme.danger } else { theme.kit().text_muted };
             column =
                 column.child(div().id("conversation-notice").test_support().text_ui().text_color(color).child(notice));
         }
@@ -869,8 +892,8 @@ impl AppView {
                 .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
-                .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-                .tooltip(t("mode-permission-label"))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .caption_tooltip(t("mode-permission-label"))
                 .child(
                     h_flex()
                         .items_center()
@@ -882,7 +905,7 @@ impl AppView {
                         .child(
                             Icon::new(IconName::ChevronDown)
                                 .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
+                                .text_color(theme.kit().text_muted),
                         ),
                 )
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
@@ -930,7 +953,7 @@ impl AppView {
                 super::provider_icon::provider_icon(provider, tokens::ICON_SIZE_SMALL)
                     .flex_none()
                     .mr(px(tokens::SPACE_0_5))
-                    .text_color(theme.muted_foreground),
+                    .text_color(theme.kit().text_muted),
             )
             .when(!compact, |row| {
                 row.child(div().flex_none().text_color(kit.text_faint).child(provider_name))
@@ -945,7 +968,7 @@ impl AppView {
                     .child(display),
             )
             .child(
-                Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground),
+                Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted),
             );
         let session_id = self.current.clone();
         let groups = self.model_picker_groups(Some(spec), false);
@@ -956,8 +979,8 @@ impl AppView {
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-            .tooltip(full_model_label)
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .caption_tooltip(full_model_label)
             .child(label);
         Some(
             div()
@@ -1005,18 +1028,18 @@ impl AppView {
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
-            .tooltip(t("model-thinking"))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .caption_tooltip(t("model-thinking"))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(tokens::COMPOSER_TRIGGER_GAP))
                     .text_ui_small()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(
                         Icon::new(gpui_kit::assets::IconName::Brain)
                             .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.muted_foreground),
+                            .text_color(theme.kit().text_muted),
                     )
                     .child(effort.label.clone()),
             );
@@ -1044,7 +1067,7 @@ impl AppView {
                 .w(px(tokens::COMPOSER_SEND_SIZE))
                 .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::Square)
-                .tooltip(t("chat-interrupt"))
+                .caption_tooltip(t("chat-interrupt"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(id) = id.clone() else { return };
                     if this.cmd_tx.unbounded_send(super::live::UiCmd::Interrupt { id }).is_err() {
@@ -1061,7 +1084,7 @@ impl AppView {
                 .w(px(tokens::COMPOSER_SEND_SIZE))
                 .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::ArrowUp)
-                .tooltip(t("chat-send"))
+                .caption_tooltip(t("chat-send"))
                 .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
                 .into_any_element()
         }
@@ -1107,7 +1130,7 @@ impl AppView {
                         .ghost()
                         .text_color(kit.text_faint)
                         .label(t(label))
-                        .tooltip(t(hint))
+                        .caption_tooltip(t(hint))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.queue_action(id, QueueAction::SetKind { kind: target }, cx);
                         })),
@@ -1119,14 +1142,14 @@ impl AppView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Textarea::new(editor).rounded(px(tokens::TEXTAREA_RADIUS)).max_h(px(100.))),
+                            .child(Textarea::new(editor).rounded(px(tokens::CARD_RADIUS)).max_h(px(100.))),
                     )
                     .child(
                         Button::new(("queue-save", key))
                             .small()
                             .primary()
                             .icon(IconName::Check)
-                            .tooltip(t("queue-save"))
+                            .caption_tooltip(t("queue-save"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let text = input.read(cx).value().trim().to_string();
                                 let has_images =
@@ -1141,7 +1164,7 @@ impl AppView {
                             .small()
                             .ghost()
                             .icon(IconName::Close)
-                            .tooltip(t("queue-cancel"))
+                            .caption_tooltip(t("queue-cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.queue_editor = None;
                                 cx.notify();
@@ -1163,7 +1186,7 @@ impl AppView {
                                 Icon::new(gpui_kit::assets::IconName::Pencil)
                                     .transform(gpui::Transformation::scale(gpui::size(0.85, 0.85))),
                             )
-                            .tooltip(t("queue-edit"))
+                            .caption_tooltip(t("queue-edit"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(message) = this.queued.iter().find(|m| m.id == id) else { return };
                                 let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
@@ -1178,7 +1201,7 @@ impl AppView {
                             .small()
                             .ghost()
                             .icon(IconName::ArrowUp)
-                            .tooltip(t("queue-now-hint"))
+                            .caption_tooltip(t("queue-now-hint"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::SendNow, cx)),
                             ),
@@ -1188,7 +1211,7 @@ impl AppView {
                             .small()
                             .ghost()
                             .icon(IconName::Close)
-                            .tooltip(t("queue-withdraw"))
+                            .caption_tooltip(t("queue-withdraw"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.queue_action(id, QueueAction::Withdraw, cx)),
                             ),
@@ -1223,7 +1246,7 @@ impl AppView {
                     .size(px(6.))
                     .mx(px(4.))
                     .rounded_full()
-                    .bg(theme.muted_foreground.opacity(0.5))
+                    .bg(theme.kit().text_muted.opacity(0.5))
                     .into_any_element(),
             };
             let label = div()
@@ -1234,7 +1257,7 @@ impl AppView {
                 .text_color(match item.status {
                     TodoStatus::Completed => kit.text_faint,
                     TodoStatus::InProgress => theme.foreground,
-                    TodoStatus::Pending => theme.muted_foreground,
+                    TodoStatus::Pending => theme.kit().text_muted,
                 })
                 .when(item.status == TodoStatus::Completed, |el| el.line_through())
                 .child(item.content.clone());
@@ -1264,7 +1287,7 @@ impl AppView {
                                     .small()
                                     .ghost()
                                     .icon(gpui_kit::assets::IconName::ArrowUpRight)
-                                    .tooltip(t("tab-open-diff"))
+                                    .caption_tooltip(t("tab-open-diff"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_content(super::tabs::TabKind::Todo(todo_id.clone()), cx);
                                     })),
@@ -1331,7 +1354,7 @@ impl AppView {
                                     .small()
                                     .ghost()
                                     .icon(gpui_kit::assets::IconName::ArrowUpRight)
-                                    .tooltip(t("tab-open-diff"))
+                                    .caption_tooltip(t("tab-open-diff"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_content(super::tabs::TabKind::Task(task_id.clone()), cx);
                                     })),
@@ -1418,7 +1441,7 @@ impl AppView {
                             )
                         })
                         .when(!selected, |el| {
-                            el.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
+                            el.text_color(theme.kit().text_muted).hover(|style| style.text_color(theme.foreground))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tray_tab = Some(tab);
@@ -1435,7 +1458,7 @@ impl AppView {
                     .w(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
-                    .tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
+                    .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tray_expanded = Some(!expanded);
                         cx.notify();
@@ -1471,7 +1494,7 @@ impl AppView {
                 .child(
                     Icon::new(IconName::CircleCheck)
                         .size(px(tokens::ICON_SIZE_SMALL))
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.kit().text_muted),
                 )
                 .child(
                     div()
@@ -1488,7 +1511,7 @@ impl AppView {
                             .min_w_0()
                             .truncate()
                             .text_ui_small()
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.kit().text_muted)
                             .child(text),
                     ),
                     _ => row.child(div().flex_1()),
@@ -1497,13 +1520,13 @@ impl AppView {
                     Button::new("composer-tray-toggle-button")
                         .ghost()
                         .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
-                        .tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
+                        .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tray_expanded = Some(!expanded);
                             cx.notify();
                         }))
                         .size(px(tokens::ICON_SIZE_SMALL))
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .size(px(tokens::COMPOSER_TRAY_ROW_HEIGHT)),
                 );
             tray =
@@ -1549,13 +1572,13 @@ impl AppView {
             .h(px(tokens::COMPOSER_FOOTER_HEIGHT))
             .pl(px(tokens::SPACE_2))
             .pr(px(tokens::SPACE_1_5))
-            .rounded(px(tokens::COMPOSER_TRIGGER_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(tokens::SPACE_1_5))
                     .text_ui_small()
-                    .text_color(if self.draft_project.is_some() { theme.foreground } else { theme.muted_foreground })
+                    .text_color(if self.draft_project.is_some() { theme.foreground } else { theme.kit().text_muted })
                     .child(
                         if self.draft_project.is_some() {
                             Icon::new(IconName::Folder)
@@ -1563,7 +1586,7 @@ impl AppView {
                             Icon::new(gpui_kit::assets::IconName::House)
                         }
                         .size(px(tokens::ICON_SIZE_SMALL))
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.kit().text_muted),
                     )
                     .child(div().max_w(px(180.)).truncate().child(project_label))
                     .child(
@@ -1654,7 +1677,7 @@ impl AppView {
                         .items_center()
                         .gap(px(tokens::SPACE_1))
                         .text_ui_small()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(
                             Icon::new(gpui_kit::assets::IconName::GitBranch)
                                 .size(px(tokens::ICON_SIZE_SMALL))
@@ -1697,7 +1720,7 @@ impl AppView {
                     .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                     .rounded(px(tokens::RADIUS_PILL))
                     .icon(IconName::Plus)
-                    .tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
+                    .caption_tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
                     .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
             )
             .children(self.permission_trigger(cx))
@@ -1800,7 +1823,7 @@ impl AppView {
                                 .w(px(18.))
                                 .rounded(px(tokens::RADIUS_PILL))
                                 .icon(IconName::Close)
-                                .tooltip(t("chat-image-remove"))
+                                .caption_tooltip(t("chat-image-remove"))
                                 .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
                                 .absolute()
                                 .top(px(2.))
@@ -1846,7 +1869,7 @@ impl AppView {
                     .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
                     .px(px(tokens::USER_BUBBLE_PAD_X))
                     .py(px(tokens::USER_BUBBLE_PAD_Y))
-                    .rounded(px(tokens::USER_BUBBLE_RADIUS))
+                    .rounded(px(tokens::CARD_RADIUS))
                     .text_bubble()
                     .text_color(theme.foreground)
                     .bg(kit.layer_02)
@@ -1883,7 +1906,7 @@ fn image_preview(
             if let Some(height) = height {
                 image = image.h(px(height)).object_fit(ObjectFit::Cover);
             }
-            image.rounded(px(tokens::RADIUS_LG)).into_any_element()
+            image.rounded(px(tokens::CONTROL_RADIUS)).into_any_element()
         }
         None => div()
             .w(px(width))
@@ -1891,10 +1914,10 @@ fn image_preview(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(tokens::RADIUS_LG))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .bg(kit.layer_02)
             .text_caption()
-            .text_color(theme.muted_foreground)
+            .text_color(theme.kit().text_muted)
             .child(t("chat-image-broken"))
             .into_any_element(),
     }
@@ -1997,7 +2020,7 @@ impl RenderOnce for EffortSliderPopover {
         let popover_width = (choices.len() as f32 * 44.).clamp(220., 308.);
 
         Popover::new("effort-popover")
-            .rounded(px(tokens::POPOVER_RADIUS))
+            .rounded(px(tokens::CARD_RADIUS))
             .anchor(Anchor::BottomRight)
             .w(px(popover_width))
             .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
@@ -2056,11 +2079,11 @@ impl RenderOnce for EffortSliderPopover {
                                     .gap(px(tokens::SPACE_1_5))
                                     .text_caption()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.kit().text_muted)
                                     .child(
                                         Icon::new(gpui_kit::assets::IconName::Brain)
                                             .size(px(tokens::ICON_SIZE_SMALL - 1.))
-                                            .text_color(theme.muted_foreground),
+                                            .text_color(theme.kit().text_muted),
                                     )
                                     .child(t("model-thinking")),
                             )
@@ -2130,7 +2153,7 @@ fn reply_style(kit: &KithTokens) -> TextViewStyle {
     TextViewStyle::default()
         .code_block(
             StyleRefinement::default()
-                .rounded(px(tokens::CODE_BLOCK_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .pt(px(44.))
                 .text_size(kit.code_size)
                 .line_height(kit.code_size * 1.55),
@@ -2150,11 +2173,13 @@ fn reply_with_code_actions(view: TextView) -> TextView {
         h_flex()
             .gap_1()
             .text_ui_small()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.theme().kit().text_muted)
             .when_some(block.lang().filter(|lang| !lang.is_empty()), |this, lang| this.child(lang))
-            .child(
-                Clipboard::new("copy-code").small().tooltip(copy.clone()).accessibility_label(copy).value(block.code()),
-            )
+            .child(crate::tooltip::clipboard_caption_tooltip(
+                Clipboard::new("copy-code").small().value(block.code()),
+                "copy-code-tip",
+                copy,
+            ))
     })
 }
 

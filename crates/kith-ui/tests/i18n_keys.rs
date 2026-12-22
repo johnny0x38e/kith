@@ -45,6 +45,7 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("diff_wrap_button(")
             || s.ends_with("diff_mode_button(")
             || s.ends_with("service_card(")
+            || s.ends_with("dropdown_trigger(")
             || s.ends_with("mobile_icon_button(")
             || s.ends_with("mobile_settings_button(")
     };
@@ -319,7 +320,9 @@ fn scan_finds_literal_and_helper_keys() {
     ] {
         assert!(found.contains(key), "scanner missed {key}");
     }
-    for id in ["composer-tray-tab-messages", "composer-tray-tab-todos", "composer-tray-tab-tasks"] {
+    for id in
+        ["composer-tray-tab-messages", "composer-tray-tab-todos", "composer-tray-tab-tasks", "artifacts-project-filter"]
+    {
         assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
     }
     assert!(found.len() > 50, "scanner found only {} keys", found.len());
@@ -336,6 +339,7 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         Button::new("chat-attach").id(("tool-row", i));
         let split = h_resizable("split-pane").child(panel());
         service_card("server-footer-card", row, theme, border);
+        dropdown_trigger("artifacts-project-filter", label, kit);
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
@@ -348,12 +352,18 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "chat-attach",
             "tool-row",
             "split-pane",
-            "server-footer-card"
+            "server-footer-card",
+            "artifacts-project-filter"
         ]
     );
     assert!(lits[0].in_t_call);
     assert!(!lits[1].in_t_call, "method `.t(` is not the UI lookup");
     assert!(
-        !lits[0].element_id && lits[3].element_id && lits[4].element_id && lits[5].element_id && lits[6].element_id
+        !lits[0].element_id
+            && lits[3].element_id
+            && lits[4].element_id
+            && lits[5].element_id
+            && lits[6].element_id
+            && lits[7].element_id
     );
 }

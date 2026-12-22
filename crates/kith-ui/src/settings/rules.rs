@@ -1,4 +1,6 @@
 use super::*;
+use crate::theme::KithTheme as _;
+use crate::tooltip::CaptionTooltipExt as _;
 use kith_protocol::ids::RuleId;
 use kith_protocol::permission::{Effect, PermissionRule, RuleInput};
 
@@ -170,7 +172,7 @@ impl AppView {
                         .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
                         .rounded(px(tokens::RADIUS_PILL))
                         .icon(IconName::Close)
-                        .tooltip(t("settings-rule-remove-row"))
+                        .caption_tooltip(t("settings-rule-remove-row"))
                         .disabled(editor.saving)
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(index, cx))),
                 );
@@ -258,7 +260,7 @@ impl AppView {
         if let Some(editor) = editing {
             rows.push(self.rule_form(editor, theme, kit, cx));
         } else if self.rules.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-rules-empty")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-rules-empty")));
         }
         for (index, rule) in self.rules.iter().enumerate() {
             let id = rule.id.clone();
@@ -299,7 +301,7 @@ impl AppView {
             h_flex()
                 .id("setting-rules-help")
                 .p(px(tokens::SPACE_1))
-                .text_color(theme.muted_foreground)
+                .text_color(theme.kit().text_muted)
                 .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
                 .tooltip(|window, cx| crate::tooltip::caption_tooltip(t("settings-rule-hint"), window, cx)),
         );

@@ -13,8 +13,19 @@ use kith_protocol::config::{AccentColor, EditorTheme};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 pub use tokens::{KithTextStyle, KithTheme, KithTokens};
+
+/// Opacity applied to muted text to get the placeholder and faint color.
+pub(super) const FAINT_OPACITY: f32 = 0.76;
+
+static TEXT_MUTED: Mutex<Option<Hsla>> = Mutex::new(None);
+
+/// Secondary text color from the active theme, before placeholder softening.
+pub(super) fn text_muted(theme: &Theme) -> Hsla {
+    TEXT_MUTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or(theme.muted_foreground)
+}
 
 const THEME_JSON: &str = include_str!("../assets/theme/kith.json");
 pub const LIGHT_THEME_NAME: &str = "Kith Light";
@@ -474,6 +485,7 @@ pub(super) fn apply_palette(
         });
     }
     Theme::change(mode, window, cx);
+    soften_placeholder_color(cx);
 }
 
 pub(super) fn apply_sizes(prefs: kith_protocol::config::DisplayPrefs, cx: &mut App) {
@@ -522,6 +534,17 @@ fn install_theme(cx: &mut App) {
         theme.dark_theme = dark;
     });
     Theme::change(mode, None, cx);
+    soften_placeholder_color(cx);
+}
+
+/// gpui-kit paints input placeholders with `muted.foreground`. Keep that token for secondary
+/// copy in Kith views, and point the live theme at the fainter placeholder color.
+fn soften_placeholder_color(cx: &mut App) {
+    let muted = Theme::global(cx).muted_foreground;
+    *TEXT_MUTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(muted);
+    Theme::update(cx, |theme| {
+        theme.muted_foreground = muted.opacity(FAINT_OPACITY);
+    });
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

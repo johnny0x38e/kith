@@ -2,7 +2,7 @@
 #![cfg_attr(not(any(feature = "gpui", feature = "web")), allow(dead_code))]
 
 use kith_protocol::config::PreviewLayout;
-use kith_protocol::ids::ToolCallId;
+use kith_protocol::ids::{ArtifactId, ToolCallId};
 
 /// What a closable tab shows. Equal kinds are the same tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub(super) enum TabKind {
         rel_path: String,
     },
     Artifact {
+        artifact_id: Option<ArtifactId>,
         rel_path: String,
     },
     Task(ToolCallId),
@@ -33,7 +34,7 @@ impl TabKind {
     pub(super) fn title(&self) -> String {
         let path = match self {
             Self::Diff { path, .. } => path,
-            Self::GitDiff { rel_path, .. } | Self::File { rel_path } | Self::Artifact { rel_path } => rel_path,
+            Self::GitDiff { rel_path, .. } | Self::File { rel_path } | Self::Artifact { rel_path, .. } => rel_path,
             Self::Task(id) => return id.as_str().to_owned(),
             Self::Todo(id) => return id.clone(),
             Self::Terminal => return String::new(),

@@ -4,6 +4,7 @@ use crate::app::AppView;
 use crate::chat::composer_shadows;
 use crate::i18n::t;
 use crate::theme::{KithTheme as _, tokens};
+use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -38,7 +39,7 @@ impl AppView {
             .w(px(tokens::MOBILE_TOUCH_TARGET))
             .rounded(px(tokens::RADIUS_PILL))
             .icon(IconName::SlidersHorizontal)
-            .tooltip(t("mobile-composer-options"))
+            .caption_tooltip(t("mobile-composer-options"))
             .when(controls_open, |btn| btn.bg(kit.row_active))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.mobile.toggle_composer_controls();
@@ -58,7 +59,7 @@ impl AppView {
                     .w(px(tokens::MOBILE_TOUCH_TARGET))
                     .rounded(px(tokens::RADIUS_PILL))
                     .icon(IconName::Plus)
-                    .tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
+                    .caption_tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
                     .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
             )
             .child(options_button)

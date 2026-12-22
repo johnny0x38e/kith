@@ -99,7 +99,7 @@ impl AppView {
                 _ if emphasized => 14.,
                 _ => 7.,
             };
-            let color = if emphasized { theme.foreground } else { theme.muted_foreground.opacity(0.42) };
+            let color = if emphasized { theme.foreground } else { theme.kit().text_muted.opacity(0.42) };
             let tick = div()
                 .id(("history-tick", index))
                 .test_support()
@@ -169,7 +169,7 @@ impl AppView {
                 .left(px(38.))
                 .top(top)
                 .w(px(346.).min((bounds.size.width - px(46.)).max(px(0.))))
-                .rounded(px(tokens::POPOVER_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)
@@ -196,7 +196,7 @@ impl AppView {
                         .flex_none()
                         .line_clamp(answer_lines)
                         .text_ellipsis()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(answer),
                 );
             }

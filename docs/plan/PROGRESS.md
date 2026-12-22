@@ -7,18 +7,27 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-246、K-247、K-078 与 K-183 均已验收归档，当前无进行中或阻塞任务。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中，K-212 正在按验收反馈改 Artifacts 界面与交互。
 - 最新预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)（Desktop 多服务与按服务侧栏、本机远程入口开关、归档管理、后台压缩、设置说明与侧栏折叠、文件检查点与历史分叉弹窗）。之后的改动记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. 按 K-238 → K-212 推进。K-213 与 K-179 排在「后续 / 排期未定」。
+1. 等 Johnny 验收 K-212 的 Artifacts 修正；随后按 K-238 推进。K-213 与 K-179 排在「后续 / 排期未定」。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-22
+
+### K-212 Artifacts 验收反馈
+
+- 按 Johnny 验收意见改 Artifacts：中文侧栏和页面标题保持 Artifacts；「打开所属会话」不再被整行点击抢走，改为真正进入该会话；本机增加「在文件夹中显示」，用系统文件管理器打开产物所在目录；聚合页、右侧列表和对话内条目按现有列表与设置页样式重排。
+- 空列表和空面板改为 GPUI Kit `Empty` 占位：右侧 Artifacts / 变更 / 任务 / 文件、聚合页、设置卡片、命令面板、模型选择、会话对话框和远程目录选择都换成图标加短标题，不再用手写说明句。
+- 文档更新了 `CHANGELOG.md`、`architecture.md` §14.3 与 `design.md`。验证尚未跑，等 Johnny 选择在 Mac、Fedora 或自行执行。
+- 圆角收成按用途选用的角色常量：标签 4px，控件和列表行 8px，卡片、浮层、对话框和气泡 12px。视图不再为同一数值保留多组别名。同步更新 `design.md`、`AGENTS.md`、`CHANGELOG.md` 与 `architecture.md`。
+- 所有 tooltip 统一为 Kith 说明样式（12px、次要文字色）。按钮和复制控件不再使用 GPUI Kit 默认 tooltip。同步更新 `design.md` 与 `CHANGELOG.md`。
+- 输入框 placeholder 统一改用 `text-faint`。gpui-kit 用 `muted.foreground` 画占位文字，启动和换主题后把它调成最弱文字色；界面里的次要文字改读 `text_muted`，避免一起变浅。同步更新 `design.md` 与 `CHANGELOG.md`。
 
 ### 完成并归档 K-239
 

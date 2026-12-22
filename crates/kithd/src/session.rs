@@ -187,6 +187,8 @@ struct EventHubInner {
 pub struct EventHub {
     preview_root: Option<(String, Option<PathBuf>)>,
     previews: Mutex<VecDeque<(ToolCallId, Option<String>)>>,
+    artifact_ctx: Option<crate::artifacts::ArtifactContext>,
+    self_ref: std::sync::OnceLock<std::sync::Weak<EventHub>>,
     session_id: SessionId,
     store: StoreHandle,
     inner: Mutex<EventHubInner>,
@@ -200,10 +202,22 @@ impl EventHub {
             session_id: session_id.clone(),
             preview_root: None,
             previews: Mutex::default(),
+            artifact_ctx: None,
+            self_ref: std::sync::OnceLock::new(),
             store,
             inner: Mutex::new(EventHubInner { sequencer: EventSequencer::new(session_id, last_seq), tx }),
             summary: None,
         }
+    }
+
+    /// Enable K-212 artifact tracking for this session.
+    pub fn with_artifacts(mut self, ctx: crate::artifacts::ArtifactContext) -> Self {
+        self.artifact_ctx = Some(ctx);
+        self
+    }
+
+    pub fn set_self_ref(&self, weak: std::sync::Weak<EventHub>) {
+        let _ = self.self_ref.set(weak);
     }
 
     /// Report list-visible changes of this session to the service summary streams.
@@ -234,6 +248,54 @@ impl EventHub {
         let replayed_through = replay.last().map(|e| e.seq).unwrap_or(after_seq);
         Ok(EventSubscription { replay: VecDeque::from(replay), replayed_through, rx })
     }
+
+    fn broadcast_only(&self, event: AgentEvent) {
+        let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let envelope = guard.sequencer.wrap(event, now_ms());
+        if envelope.event.is_durable() {
+            let to_store = envelope.clone();
+            if !self.store.send(move |store| {
+                if let Err(err) = store.record_event(&to_store) {
+                    tracing::warn!(session_id = %to_store.session_id, seq = to_store.seq, %err, "failed to persist session event");
+                }
+            }) {
+                tracing::warn!(session_id = %self.session_id, "store worker closed before persisting event");
+            }
+        }
+        // Ignore SendError when no subscriber is attached: background turns must keep running.
+        let _ = guard.tx.send(envelope.clone());
+        drop(guard);
+        if let Some(summary) = &self.summary
+            && let Some(change) = SummaryChange::of(&envelope.event)
+        {
+            let _ = summary.send(SummaryChange { session_id: self.session_id.clone(), ..change });
+        }
+    }
+
+    fn spawn_persist_artifacts(&self, candidates: Vec<crate::artifacts::ArtifactCandidate>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let (Ok(handle), Some(weak)) = (tokio::runtime::Handle::try_current(), self.self_ref.get().cloned()) else {
+            return;
+        };
+        let store = self.store.clone();
+        let sid = self.session_id.clone();
+        let pid = self.artifact_ctx.as_ref().and_then(|ctx| ctx.project_id.clone());
+        handle.spawn(async move {
+            match crate::artifacts::persist_candidates(&store, &sid, pid.as_ref(), candidates).await {
+                Ok(artifacts) if !artifacts.is_empty() => {
+                    if let Some(hub) = weak.upgrade() {
+                        hub.broadcast_only(AgentEvent::ArtifactsRecorded { artifacts });
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(session_id = %sid, %err, "failed to persist session artifacts");
+                }
+            }
+        });
+    }
 }
 
 impl EventSink for EventHub {
@@ -258,26 +320,9 @@ impl EventSink for EventHub {
                 cache.truncate(8);
             }
         }
-        let guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let envelope = guard.sequencer.wrap(event, now_ms());
-        if envelope.event.is_durable() {
-            let to_store = envelope.clone();
-            if !self.store.send(move |store| {
-                if let Err(err) = store.record_event(&to_store) {
-                    tracing::warn!(session_id = %to_store.session_id, seq = to_store.seq, %err, "failed to persist session event");
-                }
-            }) {
-                tracing::warn!(session_id = %self.session_id, "store worker closed before persisting event");
-            }
-        }
-        // Ignore SendError when no subscriber is attached: background turns must keep running.
-        let _ = guard.tx.send(envelope.clone());
-        drop(guard);
-        if let Some(summary) = &self.summary
-            && let Some(change) = SummaryChange::of(&envelope.event)
-        {
-            let _ = summary.send(SummaryChange { session_id: self.session_id.clone(), ..change });
-        }
+        let candidates = self.artifact_ctx.as_ref().map(|ctx| ctx.observe_event(&event)).unwrap_or_default();
+        self.broadcast_only(event);
+        self.spawn_persist_artifacts(candidates);
     }
 }
 
@@ -2410,10 +2455,17 @@ impl SessionManager {
             meta.last_event_seq,
             self.inner.store.clone(),
             self.inner.config.event_channel_capacity,
-        );
+        )
+        .with_artifacts(crate::artifacts::ArtifactContext::new(
+            meta.cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")),
+            Some(project_root.clone()),
+            self.home(),
+            meta.project_id.clone(),
+        ));
         hub.preview_root = meta.cwd.clone().map(|cwd| (cwd, self.home()));
         let hub = hub.with_summary(self.inner.summary.clone());
         let hub = Arc::new(hub);
+        hub.set_self_ref(Arc::downgrade(&hub));
         let control = Arc::new(Mutex::new(RunControl { running: false, status: meta.status, active_cancel: None }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
         let questions = Arc::new(SessionQuestionBroker::new());

@@ -1,7 +1,8 @@
 //! Shared caption tooltip used by settings hints and other hover labels.
 
-use crate::theme::{KithTextStyle as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
@@ -11,7 +12,7 @@ pub(crate) fn caption_tooltip(text: impl Into<SharedString>, window: &mut Window
         {
             let text = text.into();
             move |_, cx| {
-                div().text_caption().text_color(cx.theme().muted_foreground).child(text.clone()).into_any_element()
+                div().text_caption().text_color(cx.theme().kit().text_muted).child(text.clone()).into_any_element()
             }
         },
         window,
@@ -26,4 +27,46 @@ pub(crate) fn caption_tooltip_element(
     cx: &mut App,
 ) -> AnyView {
     Tooltip::element(content).px(px(tokens::SPACE_3)).py(px(tokens::SPACE_2)).build(window, cx)
+}
+
+/// Attach the Kith caption tooltip. Kit controls that only accept plain text use this instead of
+/// [`Button::tooltip`], which paints the default component chrome.
+pub(crate) trait CaptionTooltipExt: InteractiveElement + Sized {
+    fn caption_tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.interactivity().tooltip({
+            let text = text.clone();
+            move |window, cx| caption_tooltip(text.clone(), window, cx)
+        });
+        self
+    }
+}
+
+impl CaptionTooltipExt for Button {
+    fn caption_tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        // Icon-only buttons have no visible name; keep the hover text as the accessible name.
+        self = self.accessibility_label(text.clone());
+        self.interactivity().tooltip({
+            let text = text.clone();
+            move |window, cx| caption_tooltip(text.clone(), window, cx)
+        });
+        self
+    }
+}
+
+/// Clipboard only accepts the kit tooltip string, so wrap it with the caption style.
+pub(crate) fn clipboard_caption_tooltip(
+    clipboard: gpui_kit::component::clipboard::Clipboard,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id(id)
+        .tooltip({
+            let text = text.clone();
+            move |window, cx| caption_tooltip(text.clone(), window, cx)
+        })
+        .child(clipboard.accessibility_label(text))
 }

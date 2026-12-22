@@ -1,13 +1,15 @@
 use super::app::AppView;
+use super::empty::empty_state;
 use super::i18n::{t, t_args};
 use super::tabs::TabKind;
-use crate::theme::{KithTextStyle as _, tokens};
+use super::tooltip::CaptionTooltipExt as _;
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::files::GitChange;
@@ -96,24 +98,6 @@ const TASKS: usize = 2;
 pub(super) const TERMINAL: usize = 3;
 const ARTIFACTS: usize = 4;
 
-fn artifact_path<'a>(raw: &'a str, root: Option<&std::path::Path>) -> Option<&'a str> {
-    use std::path::{Component, Path};
-    let path = Path::new(raw);
-    let relative = if path.is_absolute() { path.strip_prefix(root?).ok()? } else { path };
-    if relative.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
-        return None;
-    }
-    let ext = relative.extension()?.to_str()?.to_ascii_lowercase();
-    const FORMATS: &[&str] = &[
-        "md", "txt", "rtf", "doc", "docx", "odt", "pdf", "csv", "tsv", "xlsx", "xls", "ods", "pptx", "ppt", "odp",
-        "html", "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "mp4", "mov", "wav", "mp3",
-    ];
-    if !FORMATS.contains(&ext.as_str()) {
-        return None;
-    }
-    relative.to_str()
-}
-
 /// Shared single-line subheader bar rendered below the drawer icon strip on every tab.
 fn drawer_subheader(
     container: Stateful<Div>,
@@ -144,7 +128,7 @@ fn drawer_title_left(title: impl Into<SharedString>, count: Option<usize>, theme
         .gap(px(tokens::SPACE_1_5))
         .child(div().min_w_0().truncate().text_ui_small().font_weight(FontWeight::MEDIUM).child(title.into()))
         .when_some(count.filter(|&n| n > 0), |row, n| {
-            row.child(div().flex_none().text_caption().text_color(theme.muted_foreground).child(n.to_string()))
+            row.child(div().flex_none().text_caption().text_color(theme.kit().text_muted).child(n.to_string()))
         })
 }
 
@@ -185,28 +169,28 @@ impl AppView {
                 div()
                     .flex_none()
                     .text_ui_small()
-                    .text_color(if summary.added > 0 { theme.success_foreground } else { theme.muted_foreground })
+                    .text_color(if summary.added > 0 { theme.success_foreground } else { theme.kit().text_muted })
                     .child(t_args("drawer-git-stat-added", &[("count", summary.added.into())])),
             )
             .child(
                 div()
                     .flex_none()
                     .text_ui_small()
-                    .text_color(if summary.modified > 0 { theme.warning_foreground } else { theme.muted_foreground })
+                    .text_color(if summary.modified > 0 { theme.warning_foreground } else { theme.kit().text_muted })
                     .child(t_args("drawer-git-stat-modified", &[("count", summary.modified.into())])),
             )
             .child(
                 div()
                     .flex_none()
                     .text_ui_small()
-                    .text_color(if summary.deleted > 0 { theme.danger } else { theme.muted_foreground })
+                    .text_color(if summary.deleted > 0 { theme.danger } else { theme.kit().text_muted })
                     .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.into())])),
             );
         let refresh = Button::new("git-changes-refresh")
             .ghost()
             .xsmall()
             .icon(IconName::RefreshCw)
-            .tooltip(t("drawer-git-refresh"))
+            .caption_tooltip(t("drawer-git-refresh"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_git();
                 cx.notify();
@@ -214,14 +198,7 @@ impl AppView {
             .into_any_element();
         let summary_bar = drawer_subheader(h_flex().id("git-changes-summary"), stats, Some(refresh), &theme);
         if rows.is_empty() {
-            let empty = div()
-                .flex_1()
-                .min_h_0()
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_3))
-                .text_empty()
-                .text_color(theme.muted_foreground)
-                .child(t("drawer-git-clean"));
+            let empty = div().flex_1().min_h_0().child(empty_state(IconName::Check, t("drawer-git-clean")));
             return v_flex().flex_1().min_h_0().w_full().child(summary_bar).child(empty).into_any_element();
         }
         let row_count = rows.len();
@@ -254,13 +231,13 @@ impl AppView {
                                         div()
                                             .text_ui_small()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(theme.kit().text_muted)
                                             .child(label),
                                     )
                                     .child(
                                         div()
                                             .text_caption()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(theme.kit().text_muted)
                                             .child(count.to_string()),
                                     )
                                     .into_any_element(),
@@ -288,7 +265,7 @@ impl AppView {
                                 .items_center()
                                 .gap(px(tokens::SPACE_1_5))
                                 .px(px(tokens::SPACE_1_5))
-                                .rounded(px(tokens::LIST_ITEM_RADIUS))
+                                .rounded(px(tokens::CONTROL_RADIUS))
                                 .cursor_pointer()
                                 .when(selected, |row| row.bg(theme.sidebar_accent))
                                 .hover(|style| style.bg(theme.sidebar_accent))
@@ -311,7 +288,7 @@ impl AppView {
                                         .min_w_0()
                                         .truncate()
                                         .text_caption()
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(theme.kit().text_muted)
                                         .child(dir),
                                 );
                             }
@@ -401,7 +378,7 @@ impl AppView {
                     "drawer-done" => theme.success_foreground,
                     "drawer-failed" => theme.danger,
                     "drawer-running" => theme.primary,
-                    _ => theme.muted_foreground,
+                    _ => theme.kit().text_muted,
                 };
                 rows.push(
                     h_flex()
@@ -412,7 +389,7 @@ impl AppView {
                         .gap_2()
                         .items_center()
                         .p_2()
-                        .rounded(px(tokens::LIST_ITEM_RADIUS))
+                        .rounded(px(tokens::CONTROL_RADIUS))
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.sidebar_accent))
                         .child(div().size(px(6.)).rounded_full().bg(color))
@@ -423,14 +400,19 @@ impl AppView {
                 );
             }
         }
-        if matches!(tab, CHANGES | ARTIFACTS) {
+        if tab == CHANGES {
             let mut seen = std::collections::HashSet::new();
             for (index, line) in self.transcript.tools.iter().enumerate().rev() {
                 if !matches!(line.name.as_str(), "edit" | "write") || line.error || line.output.is_none() {
                     continue;
                 }
                 let Some(raw) = line.input["path"].as_str().filter(|p| !p.is_empty()) else { continue };
-                let mut row = h_flex()
+                if !seen.insert(raw.to_owned()) {
+                    continue;
+                }
+                let id = line.id.clone();
+                let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+                let row = h_flex()
                     .id(("panel-file", index))
                     .test_support()
                     .w_full()
@@ -438,52 +420,89 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .p_2()
-                    .rounded(px(tokens::LIST_ITEM_RADIUS))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent));
-                let path = if tab == ARTIFACTS {
-                    let Some(path) = artifact_path(raw, self.file_tree.root()) else {
-                        continue;
-                    };
-                    if !seen.insert(path) {
-                        continue;
-                    }
-                    let file = path.to_owned();
-                    let binary = !matches!(
-                        path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str(),
-                        "txt" | "md" | "svg" | "csv" | "tsv" | "html"
+                    .hover(|style| style.bg(theme.sidebar_accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx)))
+                    .child(Icon::new(IconName::File).size(px(16.)).text_color(theme.kit().text_muted))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_ui_medium().child(name.to_owned()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_ui_small()
+                                    .text_color(theme.kit().text_muted)
+                                    .child(raw.to_owned()),
+                            ),
                     );
-                    row = row.on_click(cx.listener(move |this, _, _, cx| {
-                        if binary {
-                            this.open_content(TabKind::Artifact { rel_path: file.clone() }, cx);
-                        } else {
-                            this.open_file_tab(&file, cx);
-                        }
-                    }));
-                    path
-                } else {
-                    let id = line.id.clone();
-                    row = row.on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx)));
-                    raw
-                };
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                rows.push(
-                    row.child(Icon::new(IconName::File).size(px(16.)).text_color(theme.muted_foreground))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().text_ui_medium().child(name.to_owned()))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_ui_small()
-                                        .text_color(theme.muted_foreground)
-                                        .child(path.to_owned()),
-                                ),
-                        )
-                        .into_any_element(),
-                );
+                rows.push(row.into_any_element());
+            }
+        }
+        if tab == ARTIFACTS {
+            let use_project = self.drawer_artifacts_project && self.current_project_id().is_some();
+            let items = if use_project { &self.project_artifacts } else { &self.session_artifacts };
+            for (index, artifact) in items.iter().enumerate() {
+                let item = artifact.clone();
+                let time = super::artifacts::format_artifact_time(artifact.created_at);
+                let row = h_flex()
+                    .id(("panel-artifact", index))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(tokens::SPACE_2))
+                    .items_center()
+                    .px(px(tokens::SPACE_2))
+                    .py(px(tokens::SPACE_2))
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent.opacity(0.7)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_artifact(&item, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(tokens::SPACE_6))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .bg(theme.muted)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(super::artifacts::artifact_kind_icon(artifact.kind))
+                                    .size(px(tokens::ICON_SIZE_SMALL))
+                                    .text_color(theme.kit().text_muted),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().truncate().text_ui_medium().child(artifact.title.clone()))
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_1))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_caption()
+                                            .text_color(theme.kit().text_muted)
+                                            .child(artifact.target.clone()),
+                                    )
+                                    .child(
+                                        div().flex_none().text_caption().text_color(theme.kit().text_muted).child(time),
+                                    ),
+                            ),
+                    );
+                rows.push(row.into_any_element());
             }
         }
         let (header, title_key, count) = match tab {
@@ -492,23 +511,46 @@ impl AppView {
             TERMINAL => (h_flex().id("drawer-terminal-header"), "drawer-tab-terminal", None),
             _ => (h_flex().id("drawer-artifacts-header"), "drawer-tab-artifacts", Some(rows.len())),
         };
-        let header = drawer_subheader(header, drawer_title_left(t(title_key), count, &theme), None, &theme);
+        let header_right = (tab == ARTIFACTS && self.current_project_id().is_some()).then(|| {
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    Button::new("drawer-artifacts-scope-session")
+                        .ghost()
+                        .small()
+                        .selected(!self.drawer_artifacts_project)
+                        .label(t("artifacts-scope-session"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.drawer_artifacts_project = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("drawer-artifacts-scope-project")
+                        .ghost()
+                        .small()
+                        .selected(self.drawer_artifacts_project)
+                        .label(t("artifacts-scope-project"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.drawer_artifacts_project = true;
+                            if let Some(pid) = this.current_project_id() {
+                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::ListProjectArtifacts(pid));
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        });
+        let header = drawer_subheader(header, drawer_title_left(t(title_key), count, &theme), header_right, &theme);
         let body = if rows.is_empty() {
-            let key = match tab {
-                CHANGES => "drawer-changes-empty",
-                TASKS => "drawer-tasks-empty",
-                _ => "drawer-artifacts-empty",
+            let (icon, key) = match tab {
+                CHANGES => (gpui_kit::assets::IconName::Diff, "drawer-changes-empty"),
+                TASKS => (gpui_kit::assets::IconName::CircleCheck, "drawer-tasks-empty"),
+                _ => (gpui_kit::assets::IconName::Inbox, "drawer-artifacts-empty"),
             };
-            div()
-                .id(("drawer-scroll", tab))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_3))
-                .text_empty()
-                .text_color(theme.muted_foreground)
-                .child(t(key))
+            div().id(("drawer-scroll", tab)).flex_1().min_h_0().child(empty_state(icon, t(key)))
         } else {
             div()
                 .id(("drawer-scroll", tab))
@@ -532,14 +574,7 @@ impl AppView {
                 None,
                 &theme,
             );
-            let body = div()
-                .flex_1()
-                .min_h_0()
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_3))
-                .text_empty()
-                .text_color(theme.muted_foreground)
-                .child(t("files-no-cwd"));
+            let body = div().flex_1().min_h_0().child(empty_state(IconName::FolderOpen, t("files-no-cwd")));
             return v_flex().flex_1().min_h_0().w_full().child(header).child(body).into_any_element();
         };
         let root_path = self.file_tree.root().map(|p| p.display().to_string()).unwrap_or_default();
@@ -548,15 +583,7 @@ impl AppView {
         let row_count = self.file_tree.rows().len();
 
         let body = if row_count == 0 && error.is_none() {
-            div()
-                .flex_1()
-                .min_h_0()
-                .px(px(tokens::SPACE_3))
-                .py(px(tokens::SPACE_3))
-                .text_empty()
-                .text_color(theme.muted_foreground)
-                .child(t("files-empty"))
-                .into_any_element()
+            div().flex_1().min_h_0().child(empty_state(IconName::FolderOpen, t("files-empty"))).into_any_element()
         } else {
             div()
                 .relative()
@@ -581,7 +608,7 @@ impl AppView {
                                             IconName::ChevronRight
                                         })
                                         .size(px(tokens::ICON_SIZE_SMALL))
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(theme.kit().text_muted)
                                         .into_any_element()
                                     } else {
                                         div().w(px(tokens::ICON_SIZE_SMALL)).flex_none().into_any_element()
@@ -592,7 +619,7 @@ impl AppView {
                                         IconName::File
                                     })
                                     .size(px(tokens::ICON_SIZE_SMALL))
-                                    .text_color(theme.muted_foreground);
+                                    .text_color(theme.kit().text_muted);
 
                                     let menu_path = row.rel_path.clone();
                                     let remote = this.file_tree.remote;
@@ -600,7 +627,7 @@ impl AppView {
                                     let item = ListItem::new(("file-tree-row", index))
                                         .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
                                         .py_0()
-                                        .rounded(px(tokens::LIST_ITEM_RADIUS))
+                                        .rounded(px(tokens::CONTROL_RADIUS))
                                         .pl(px(
                                             tokens::FILE_TREE_INDENT + row.depth as f32 * tokens::FILE_TREE_INDENT_STEP
                                         ))
@@ -674,7 +701,7 @@ impl AppView {
             .when(!tooltip_path.is_empty(), |el| {
                 el.tooltip(move |window, cx| crate::tooltip::caption_tooltip(tooltip_path.clone(), window, cx))
             })
-            .child(Icon::new(IconName::FolderOpen).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+            .child(Icon::new(IconName::FolderOpen).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
             .child(
                 div()
                     .flex_none()
@@ -691,7 +718,7 @@ impl AppView {
                         .min_w_0()
                         .truncate()
                         .text_caption()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(root_path),
                 )
             });
@@ -699,7 +726,7 @@ impl AppView {
             .ghost()
             .xsmall()
             .icon(IconName::RefreshCw)
-            .tooltip(t("files-refresh"))
+            .caption_tooltip(t("files-refresh"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_file_tree();
                 if this.file_tree.remote {
@@ -731,7 +758,7 @@ impl AppView {
                         .px(px(tokens::SPACE_3))
                         .pt(px(tokens::SPACE_2))
                         .text_ui_small()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(t("files-truncated")),
                 )
             })
@@ -849,17 +876,37 @@ mod tests {
     }
 
     #[test]
-    fn artifacts_are_documents_and_media_under_the_session_root() {
-        let repo = tempfile::tempdir().unwrap();
-        let root = Some(repo.path());
-        let inside = repo.path().join("report.PDF");
-        assert_eq!(super::artifact_path(inside.to_str().unwrap(), root), Some("report.PDF"));
-        assert_eq!(super::artifact_path("out/image.png", root), Some("out/image.png"));
-        for path in ["../report.docx", "src/main.rs", "tool", "out/../../file.jpg"] {
-            assert_eq!(super::artifact_path(path, root), None);
-        }
-        let other = tempfile::tempdir().unwrap();
-        assert_eq!(super::artifact_path(other.path().join("outside.pdf").to_str().unwrap(), root), None);
+    fn artifacts_merge_and_deduplicate_by_session_kind_and_target() {
+        use crate::artifacts::merge_artifact_list;
+        use kith_protocol::artifact::{Artifact, ArtifactKind, ArtifactSource};
+        use kith_protocol::ids::ArtifactId;
+
+        let make = |id: &str, kind: ArtifactKind, target: &str, updated_at| Artifact {
+            id: ArtifactId::new(id),
+            session_id: SessionId::new("s1"),
+            project_id: Some(ProjectId::new("p1")),
+            kind,
+            source: ArtifactSource::Write,
+            target: target.into(),
+            title: target.into(),
+            absolute_path: None,
+            tool_call_id: None,
+            entry_id: None,
+            size_bytes: Some(10),
+            created_at: 100,
+            updated_at,
+        };
+        let mut items = vec![make("a1", ArtifactKind::Document, "report.md", 100)];
+        merge_artifact_list(
+            &mut items,
+            vec![
+                make("a1", ArtifactKind::Document, "report.md", 200),
+                make("a2", ArtifactKind::Image, "chart.png", 300),
+            ],
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id.as_str(), "a2");
+        assert_eq!(items[1].updated_at, 200);
     }
 
     #[test]
@@ -992,15 +1039,46 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find(("panel-file",1usize)).is_some());
-            for tab in [super::TASKS,super::TERMINAL,super::ARTIFACTS] {
-                app.update(cx,|view,cx| {view.drawer_tab=tab;cx.notify();});
+            for tab in [super::TASKS, super::TERMINAL, super::ARTIFACTS] {
+                app.update(cx, |view, cx| {
+                    view.drawer_tab = tab;
+                    if tab == super::ARTIFACTS {
+                        view.session_artifacts = vec![kith_protocol::artifact::Artifact {
+                            id: kith_protocol::ids::ArtifactId::new("art_1"),
+                            session_id: SessionId::new("s1"),
+                            project_id: Some(ProjectId::new("coding")),
+                            kind: kith_protocol::artifact::ArtifactKind::Document,
+                            source: kith_protocol::artifact::ArtifactSource::Write,
+                            target: "report.md".into(),
+                            title: "report.md".into(),
+                            absolute_path: Some(repo.path().join("report.md").display().to_string()),
+                            tool_call_id: Some(ToolCallId::new("call-1")),
+                            entry_id: None,
+                            size_bytes: Some(6),
+                            created_at: 1000,
+                            updated_at: 1000,
+                        }];
+                    }
+                    cx.notify();
+                });
                 window.render_frame(cx);
             }
-            for i in [0usize,2,3,4] {
-                assert!(window.try_find(("panel-file",i)).is_none());
+            for i in [0usize, 2, 3, 4] {
+                assert!(window.try_find(("panel-file", i)).is_none());
             }
-            window.click(("panel-file",1usize),cx);
-            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::File{rel_path}) if rel_path=="report.md"));
+            assert!(window.try_find(("panel-artifact", 0usize)).is_some());
+            assert!(window.try_find("drawer-artifacts-scope-session").is_some());
+            assert!(window.try_find("drawer-artifacts-scope-project").is_some());
+            window.click(("panel-file", 1usize), cx);
+            assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(), Some(TabKind::File { rel_path }) if rel_path == "report.md"));
+            // Open left-side Artifacts page from sidebar entry.
+            window.click("sidebar-artifacts", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).artifacts_page.is_some());
+            assert!(window.try_find("artifacts-close").is_some());
+            window.click("artifacts-close", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).artifacts_page.is_none());
         });
     }
 

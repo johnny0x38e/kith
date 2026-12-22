@@ -468,6 +468,7 @@ where
                     | AgentEvent::PermissionResolved { .. }
                     | AgentEvent::UserQuestionAnswered { .. }
                     | AgentEvent::TodoUpdated { .. }
+                    | AgentEvent::ArtifactsRecorded { .. }
                     | AgentEvent::UsageUpdated { .. }
                     | AgentEvent::SessionTitleUpdated { .. } => {}
                 }

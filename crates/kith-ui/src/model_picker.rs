@@ -21,6 +21,7 @@ use super::i18n::t;
 use super::provider_icon::provider_icon;
 use super::settings::provider_name;
 use super::theme::tokens::{self, KithTextStyle as _};
+use crate::theme::KithTheme as _;
 
 /// Show the search input once the picker has more than this many selectable options.
 pub(super) const MODEL_PICKER_SEARCH_THRESHOLD: usize = 10;
@@ -157,9 +158,9 @@ impl RenderOnce for ModelPickerPopover {
                                     .gap(px(tokens::SPACE_1_5))
                                     .text_caption()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground);
+                                    .text_color(cx.theme().kit().text_muted);
                                 if let Some(pid) = provider_id.as_deref() {
-                                    row = row.child(provider_icon(pid, 13.).text_color(cx.theme().muted_foreground));
+                                    row = row.child(provider_icon(pid, 13.).text_color(cx.theme().kit().text_muted));
                                 }
                                 row.child(group_label.clone())
                             })
@@ -226,7 +227,7 @@ impl RenderOnce for ModelPickerPopover {
         let slot_for_content = slot.clone();
 
         Popover::new(popover_id)
-            .rounded(px(tokens::POPOVER_RADIUS))
+            .rounded(px(tokens::CARD_RADIUS))
             .anchor(self.anchor)
             .p_0()
             .w(px(tokens::MODEL_PICKER_WIDTH))
@@ -277,12 +278,8 @@ impl RenderOnce for ModelPickerPopover {
                     .max_h(px(tokens::MODEL_PICKER_MAX_HEIGHT))
                     .placeholder(t("model-search"))
                     .aria_label(t("settings-model-picker"))
-                    .empty(|_, _, cx| {
-                        div()
-                            .p(px(tokens::SPACE_3))
-                            .text_empty()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t("model-empty"))
+                    .empty(|_, _, _| {
+                        super::empty::empty_state_compact(gpui_kit::component::IconName::Search, t("model-empty"))
                     });
                 for group in command_groups.clone() {
                     command = command.group(group);

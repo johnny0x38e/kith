@@ -7,6 +7,7 @@ use crate::i18n::t;
 use crate::session_actions::session_label;
 use crate::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, tokens};
+use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -20,7 +21,7 @@ fn mobile_icon_button(id: &'static str, icon: IconName, hint: SharedString) -> B
         .w(px(tokens::MOBILE_TOUCH_TARGET))
         .rounded(px(tokens::RADIUS_PILL))
         .icon(icon)
-        .tooltip(hint)
+        .caption_tooltip(hint)
 }
 
 impl AppView {
@@ -28,6 +29,8 @@ impl AppView {
     pub(crate) fn render_mobile_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let content = if let Some(page) = self.settings.as_ref() {
             self.render_mobile_settings(page, window, cx)
+        } else if let Some(page) = self.artifacts_page.as_ref() {
+            self.render_artifacts_page(page, window, cx)
         } else {
             self.render_mobile_workspace(window, cx)
         };

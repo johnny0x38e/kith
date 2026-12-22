@@ -46,9 +46,9 @@ js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen = { version = "0.2.130", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 web-sys = { version = "0.3.107", features = [
-    "AddEventListenerOptions", "Blob", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem",
+    "AddEventListenerOptions", "Blob", "BlobPropertyBag", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem",
     "DataTransferItemList", "Document", "Element", "Event", "EventTarget", "File", "FileList",
-    "HtmlElement", "HtmlInputElement", "Location", "Navigator", "Node", "Storage", "Window",
+    "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "Location", "Navigator", "Node", "Storage", "Url", "Window",
 ], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

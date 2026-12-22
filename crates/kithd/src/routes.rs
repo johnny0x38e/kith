@@ -19,10 +19,11 @@ use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use futures::stream::{self, Stream};
 use kith_plugin_api::{PluginError, PluginHost};
+use kith_protocol::artifact::{ArtifactKind, ArtifactListResponse};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointRequest, RestoreCheckpointResult};
 use kith_protocol::extensions::{SessionExtensions, SkillSummary, SkillToggleState};
 use kith_protocol::ids::{
-    CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
+    ArtifactId, CheckpointId, EntryId, PermissionRequestId, PluginId, ProjectId, QuestionId, RuleId, SessionId,
 };
 use kith_protocol::message::{ImageAttachment, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE};
 use kith_protocol::model::Project;
@@ -396,6 +397,9 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/providers/openai/logout", post(crate::oauth::logout))
         .route("/v1/providers/models/refresh", post(refresh_provider_models))
         .route("/v1/usage", get(usage_report))
+        .route("/v1/artifacts", get(list_artifacts))
+        .route("/v1/artifacts/{id}/content", get(artifact_content))
+        .route("/v1/sessions/{id}/artifacts", get(list_session_artifacts))
         .route("/v1/memory", get(list_memories))
         .route("/v1/memory/{id}", patch(update_memory).delete(delete_memory))
         .route("/v1/projects", get(list_projects).post(add_project))
@@ -1603,6 +1607,117 @@ async fn git_diff(
         .await?;
     let Some(cwd) = cwd else { return Ok(Json(None)) };
     Ok(Json(crate::git::diff(std::path::Path::new(&cwd), &query.path, query.staged).await))
+}
+
+#[derive(Deserialize)]
+struct ArtifactsQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_artifacts(
+    State(state): State<AppState>,
+    Query(query): Query<ArtifactsQuery>,
+) -> Result<Json<ArtifactListResponse>, ApiError> {
+    let session_id = query.session_id.filter(|s| !s.is_empty()).map(SessionId::new);
+    let project_id = query.project_id.filter(|s| !s.is_empty()).map(ProjectId::new);
+    let kind = match query.kind.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => Some(raw.parse::<ArtifactKind>().map_err(ApiError::BadRequest)?),
+        None => None,
+    };
+    let limit = query.limit.unwrap_or(200);
+    let artifacts = state
+        .sessions
+        .store()
+        .call(move |s| {
+            kith_store::artifact_repo::ArtifactRepository::new(&s.conn).list(
+                session_id.as_ref(),
+                project_id.as_ref(),
+                kind,
+                limit,
+            )
+        })
+        .await?;
+    Ok(Json(ArtifactListResponse { artifacts }))
+}
+
+async fn list_session_artifacts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ArtifactListResponse>, ApiError> {
+    let session_id = SessionId::new(id);
+    let artifacts = state
+        .sessions
+        .store()
+        .call(move |s| {
+            kith_store::artifact_repo::ArtifactRepository::new(&s.conn).list(Some(&session_id), None, None, 500)
+        })
+        .await?;
+    Ok(Json(ArtifactListResponse { artifacts }))
+}
+
+#[derive(Deserialize)]
+struct ArtifactContentQuery {
+    #[serde(default)]
+    download: bool,
+}
+
+async fn artifact_content(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ArtifactContentQuery>,
+) -> Result<Response, ApiError> {
+    let artifact_id = ArtifactId::new(id);
+    let artifact = state
+        .sessions
+        .store()
+        .call(move |s| kith_store::artifact_repo::ArtifactRepository::new(&s.conn).get(&artifact_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("artifact not found".into()))?;
+    if artifact.kind == ArtifactKind::Link {
+        return Err(ApiError::BadRequest("link artifacts do not have downloadable content".into()));
+    }
+    let abs =
+        artifact.absolute_path.as_deref().ok_or_else(|| ApiError::NotFound("artifact has no file path".into()))?;
+    let path = std::path::PathBuf::from(abs);
+    if crate::artifacts::is_sensitive_artifact_path(&path, state.sessions.home().as_deref()) {
+        return Err(ApiError::Forbidden("access to sensitive artifact path is forbidden".into()));
+    }
+    let meta =
+        tokio::fs::metadata(&path).await.map_err(|_| ApiError::NotFound("artifact file no longer exists".into()))?;
+    if !meta.is_file() {
+        return Err(ApiError::NotFound("artifact file no longer exists".into()));
+    }
+    if meta.len() > crate::artifacts::MAX_ARTIFACT_CONTENT_BYTES {
+        return Err(ApiError::BadRequest("artifact file exceeds 25 MiB preview/download limit".into()));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|err| ApiError::BadRequest(format!("failed to read artifact file: {err}")))?;
+    let media_type = crate::artifacts::media_type_for_path(&path);
+    let safe_name: String = artifact
+        .title
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let safe_name = if safe_name.is_empty() { "artifact".to_owned() } else { safe_name };
+    let disposition = if query.download {
+        format!("attachment; filename=\"{safe_name}\"")
+    } else {
+        format!("inline; filename=\"{safe_name}\"")
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, media_type)
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .body(axum::body::Body::from(bytes))
+        .map_err(|err| ApiError::BadRequest(err.to_string()))
 }
 
 #[cfg(test)]

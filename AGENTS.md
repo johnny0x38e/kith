@@ -66,7 +66,7 @@ Kith 是一个**以编程为核心**的 agent，办公通过可开关的插件�
 
 #### 界面圆角
 
-- 按[圆角规范](docs/design.md#shapes)选用 `crates/kith-ui/src/theme/tokens.rs` 中对应组件用途的常量。同类控件在主界面和设置页共用样式，避免在视图中直接写圆角数值。
+- 按[圆角规范](docs/design.md#shapes)选用 `crates/kith-ui/src/theme/tokens.rs` 中的角色常量：`BADGE_RADIUS`、`CONTROL_RADIUS`、`CARD_RADIUS`、`COMPOSER_RADIUS`、`COMPOSER_SHELL_RADIUS`、`RADIUS_PILL`。窗口外框和主工作区左上角分别用同为 12px 的 `WINDOW_RADIUS`、`WORKSPACE_RADIUS`。同类控件在主界面和设置页共用样式，避免在视图中直接写圆角数值，也不要为同一数值新增别名。
 - 修改 GPUI Kit 的默认圆角时，同步更新浅色和深色主题及主题测试。
 
 #### 界面图标

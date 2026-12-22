@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::KithTheme as _;
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +47,7 @@ fn field_label(label: SharedString, required: bool, hint: Option<SharedString>, 
         .gap(px(tokens::SPACE_1))
         .child(div().text_ui_small().child(label))
         .when(required, |row| {
-            row.child(div().text_caption().text_color(theme.muted_foreground).child(t("settings-mcp-required")))
+            row.child(div().text_caption().text_color(theme.kit().text_muted).child(t("settings-mcp-required")))
         })
         .when_some(hint, |row, hint| {
             let hint = if required { hint } else { format!("{} · {hint}", t("settings-mcp-optional")).into() };
@@ -278,7 +279,7 @@ impl AppView {
                 .filter(|plugin| plugin.runtime.starts_with("mcp_") && !plugin.project_only)
                 .collect();
             if !global.is_empty() {
-                rows.push(settings_empty_row(theme, t("settings-mcp-global-in-project")));
+                rows.push(settings_note_row(theme, t("settings-mcp-global-in-project")));
                 for (index, plugin) in global.into_iter().enumerate() {
                     total += 1;
                     enabled += usize::from(plugin.effective.unwrap_or(false));
@@ -315,11 +316,11 @@ impl AppView {
                     }
                 }
             }
-            rows.push(settings_empty_row(theme, t("settings-mcp-project-heading")));
+            rows.push(settings_note_row(theme, t("settings-mcp-project-heading")));
         }
         if state.document.is_none() {
             if state.error.is_none() {
-                rows.push(settings_empty_row(theme, t("settings-mcp-loading")));
+                rows.push(settings_note_row(theme, t("settings-mcp-loading")));
             } else {
                 let project = project.clone();
                 rows.push(
@@ -381,9 +382,9 @@ impl AppView {
                         .child(field_label(t("settings-mcp-command"), true, None, theme))
                         .child(Input::new(&state.command))
                         .child(field_label(t("settings-mcp-args"), false, Some(t("settings-mcp-args-hint")), theme))
-                        .child(Textarea::new(&state.args).rounded(px(tokens::TEXTAREA_RADIUS)))
+                        .child(Textarea::new(&state.args).rounded(px(tokens::CARD_RADIUS)))
                         .child(field_label(t("settings-mcp-env"), false, Some(t("settings-mcp-env-hint")), theme))
-                        .child(Textarea::new(&state.env).rounded(px(tokens::TEXTAREA_RADIUS)));
+                        .child(Textarea::new(&state.env).rounded(px(tokens::CARD_RADIUS)));
                 } else {
                     editor = editor
                         .child(field_label(t("settings-mcp-url"), true, None, theme))
@@ -394,14 +395,14 @@ impl AppView {
                             Some(t("settings-mcp-headers-hint")),
                             theme,
                         ))
-                        .child(Textarea::new(&state.headers).rounded(px(tokens::TEXTAREA_RADIUS)))
+                        .child(Textarea::new(&state.headers).rounded(px(tokens::CARD_RADIUS)))
                         .child(field_label(
                             t("settings-mcp-static-headers"),
                             false,
                             Some(t("settings-mcp-static-headers-hint")),
                             theme,
                         ))
-                        .child(Textarea::new(&state.static_headers).rounded(px(tokens::TEXTAREA_RADIUS)));
+                        .child(Textarea::new(&state.static_headers).rounded(px(tokens::CARD_RADIUS)));
                 }
                 editor = editor.child(
                     h_flex()
@@ -429,7 +430,7 @@ impl AppView {
             };
             if let Some(servers) = parsed.as_ref().and_then(|v| v.get("mcpServers")).and_then(Value::as_object) {
                 if servers.is_empty() {
-                    rows.push(settings_empty_row(theme, t("settings-mcp-empty")));
+                    rows.push(settings_empty_row(IconName::Inbox, t("settings-mcp-empty")));
                 }
                 for (index, (name, config)) in servers.iter().enumerate() {
                     total += 1;
@@ -471,7 +472,7 @@ impl AppView {
                         controls = controls.child(
                             div()
                                 .text_caption()
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.kit().text_muted)
                                 .child(t("settings-mcp-unavailable")),
                         );
                     }

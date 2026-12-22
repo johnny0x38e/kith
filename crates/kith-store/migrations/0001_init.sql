@@ -291,6 +291,30 @@ CREATE TABLE checkpoint_files (
   PRIMARY KEY (checkpoint_id, path)
 );
 
+-- Artifacts generated across sessions (files written by edit/write, shell or plugin outputs,
+-- and links produced in assistant messages). Deleting a session removes its artifacts;
+-- clearing a project keeps session rows intact with project_id set to NULL.
+CREATE TABLE artifacts (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  id             TEXT NOT NULL UNIQUE,
+  session_id     TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  project_id     TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  kind           TEXT NOT NULL CHECK (kind IN ('image','document','media','code','link','other')),
+  source         TEXT NOT NULL CHECK (source IN ('write','shell','plugin','message')),
+  target         TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  absolute_path  TEXT,
+  tool_call_id   TEXT,
+  entry_id       TEXT,
+  size_bytes     INTEGER,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  UNIQUE (session_id, kind, target)
+);
+CREATE INDEX artifacts_created ON artifacts(updated_at DESC, seq DESC);
+CREATE INDEX artifacts_session ON artifacts(session_id, updated_at DESC, seq DESC);
+CREATE INDEX artifacts_project ON artifacts(project_id, updated_at DESC, seq DESC);
+
 -- Applied migration names. The initial migration records 0 for applied_at.
 -- Pre-release builds can share a version despite differences in schema.
 CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);

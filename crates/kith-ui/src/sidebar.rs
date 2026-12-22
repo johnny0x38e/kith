@@ -5,6 +5,7 @@ use super::session_actions::{
     DetailRequest, dialog_action_button, dialog_alert_description, dialog_alert_title, dialog_header, session_label,
 };
 use super::settings_config::SettingsTab;
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -102,7 +103,7 @@ pub(super) fn space_badges(sessions: &[SessionSummary], compacting: &HashSet<Ses
 /// Compact status icon matching the run-status line: spinner while running, alert while waiting.
 fn badge_indicator(badge: SessionBadge, count: Option<usize>, theme: &Theme) -> AnyElement {
     let icon: AnyElement = match badge {
-        SessionBadge::Running => Spinner::new().xsmall().color(theme.muted_foreground).into_any_element(),
+        SessionBadge::Running => Spinner::new().xsmall().color(theme.kit().text_muted).into_any_element(),
         SessionBadge::WaitingApproval => Icon::new(gpui_kit::assets::IconName::CircleAlert)
             .size(px(tokens::ICON_SIZE_SMALL))
             .text_color(theme.warning_foreground)
@@ -117,7 +118,7 @@ fn badge_indicator(badge: SessionBadge, count: Option<usize>, theme: &Theme) -> 
                 div()
                     .text_caption()
                     .text_color(match badge {
-                        SessionBadge::Running => theme.muted_foreground,
+                        SessionBadge::Running => theme.kit().text_muted,
                         SessionBadge::WaitingApproval => theme.warning_foreground,
                     })
                     .child(n.to_string()),
@@ -321,7 +322,7 @@ impl AppView {
             .h(px(tokens::SIDEBAR_SERVICE_CARD_HEIGHT))
             .justify_start()
             .px(px(tokens::SPACE_1))
-            .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+            .rounded(px(tokens::CARD_RADIUS))
             .child(service_card(
                 "server-footer-card",
                 &current_row,
@@ -349,15 +350,38 @@ impl AppView {
             .px(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_2))
             .items_center()
-            .rounded(px(tokens::NAV_ITEM_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .cursor_pointer()
             .text_sm()
             .text_color(theme.foreground)
             .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
             .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
-            .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.muted_foreground))
+            .child(Icon::new(IconName::Plus).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
             .child(t("sidebar-new-session"));
-        let header = div().w_full().child(new_session);
+        let artifacts_active = self.artifacts_page.is_some();
+        let artifacts_entry = h_flex()
+            .id("sidebar-artifacts")
+            .test_support()
+            .w_full()
+            .h(px(tokens::SIDEBAR_ROW_HEIGHT))
+            .px(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_2))
+            .items_center()
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .cursor_pointer()
+            .text_sm()
+            .when(artifacts_active, |row| row.bg(theme.sidebar_accent).font_weight(FontWeight::SEMIBOLD))
+            .when(!artifacts_active, |row| {
+                row.text_color(theme.foreground).hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_artifacts(window, cx)))
+            .child(Icon::new(IconName::Inbox).size(px(tokens::ICON_SIZE_SMALL)).text_color(if artifacts_active {
+                theme.foreground
+            } else {
+                theme.kit().text_muted
+            }))
+            .child(t("artifacts-title"));
+        let header = v_flex().w_full().gap(px(2.)).child(new_session).child(artifacts_entry);
         #[cfg(feature = "gpui")]
         let alerts = self.other_service_alerts();
         #[cfg(feature = "gpui")]
@@ -389,7 +413,7 @@ impl AppView {
                                         .h(px(tokens::SIDEBAR_ROW_HEIGHT))
                                         .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                                         .icon(IconName::Settings)
-                                        .tooltip(t("sidebar-settings"))
+                                        .caption_tooltip(t("sidebar-settings"))
                                         .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
                                 ),
                         ),
@@ -508,13 +532,13 @@ impl AppView {
                 let header_theme = theme.clone();
                 let header = SidebarMenuItem::new(project.name.clone())
                     .id(SharedString::from(format!("project-{key}-{}", project.id)))
-                    .rounded(px(tokens::NAV_ITEM_RADIUS))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .px(px(tokens::SPACE_3))
                     .icon(
                         Icon::new(if collapsed { IconName::FolderClosed } else { IconName::FolderOpen })
-                            .text_color(theme.muted_foreground),
+                            .text_color(theme.kit().text_muted),
                     )
-                    .label_style(StyleRefinement::default().text_color(theme.muted_foreground))
+                    .label_style(StyleRefinement::default().text_color(theme.kit().text_muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_project_on_service(toggle_service.clone(), &toggle_id, cx)
                     }))
@@ -545,7 +569,7 @@ impl AppView {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Plus)
-                                        .tooltip(t("sidebar-new-session"))
+                                        .caption_tooltip(t("sidebar-new-session"))
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
                                             let project = new_project.clone();
@@ -605,7 +629,7 @@ impl AppView {
                     .items_center()
                     .cursor_pointer()
                     .text_ui()
-                    .text_color(badge_theme.muted_foreground)
+                    .text_color(badge_theme.kit().text_muted)
                     .on_click(move |_, _, cx| {
                         let _ =
                             toggle_view.update(cx, |this, cx| this.toggle_space_on_service(toggle_service.clone(), cx));
@@ -615,7 +639,7 @@ impl AppView {
                         Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                             .flex_none()
                             .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(badge_theme.muted_foreground),
+                            .text_color(badge_theme.kit().text_muted),
                     )
                     .child(div().flex_1())
                     .when(collapsed && running > 0, |row| {
@@ -670,7 +694,7 @@ impl AppView {
                 .items_center()
                 .cursor_pointer()
                 .text_ui()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.kit().text_muted)
                 .on_click(move |_, _, cx| {
                     let _ = toggle_view
                         .update(cx, |this, cx| this.toggle_project_list_on_service(toggle_service.clone(), cx));
@@ -680,7 +704,7 @@ impl AppView {
                     Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                         .flex_none()
                         .size(px(tokens::ICON_SIZE_SMALL))
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.kit().text_muted),
                 )
                 .child(div().flex_1())
                 .child(
@@ -691,9 +715,9 @@ impl AppView {
                             .icon(
                                 Icon::default()
                                     .data(include_bytes!("../assets/folder-plus-corner.svg"))
-                                    .text_color(theme.muted_foreground),
+                                    .text_color(theme.kit().text_muted),
                             )
-                            .tooltip(t("sidebar-add-project"))
+                            .caption_tooltip(t("sidebar-add-project"))
                             .on_click(move |_, window, cx| {
                                 let service = add_service.clone();
                                 let _ = add_view.update(cx, |this, cx| {
@@ -755,7 +779,7 @@ impl AppView {
             .pr(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_1_5))
             .items_center()
-            .rounded(px(tokens::NAV_ITEM_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .cursor_pointer()
             .text_sm()
             .when(active, |row| row.font_medium().bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
@@ -892,7 +916,7 @@ impl AppView {
             let submit_id = id.clone();
             dialog
                 .w(px(tokens::DIALOG_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .close_button(false)
                 .title(dialog_header(t("session-rename")))
                 .child(Input::new(&input))
@@ -947,7 +971,7 @@ impl AppView {
             let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .title(dialog_alert_title(t("session-delete-title")))
                 .description(dialog_alert_description(format!("{label}\n{}", t("session-delete-hint"))))
                 .confirm()
@@ -987,7 +1011,7 @@ impl AppView {
             let confirm_id = id.clone();
             alert
                 .width(px(tokens::DIALOG_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .title(dialog_alert_title(t("project-delete-title")))
                 .description(dialog_alert_description(format!("{name} ({path})\n{}", t("project-delete-hint"))))
                 .confirm()
@@ -1288,7 +1312,7 @@ impl AppView {
                     .py(px(tokens::SPACE_1))
                     .gap(px(tokens::SPACE_2))
                     .items_center()
-                    .rounded(px(tokens::NAV_ITEM_RADIUS))
+                    .rounded(px(tokens::CONTROL_RADIUS))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.sidebar_accent.opacity(0.8)))
                     .aria_label(alert.text.clone())
@@ -1315,7 +1339,7 @@ impl AppView {
                         Icon::new(IconName::ChevronRight)
                             .flex_none()
                             .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.muted_foreground),
+                            .text_color(theme.kit().text_muted),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_service_alert(service_id.clone(), session.clone(), window, cx);
@@ -1435,12 +1459,12 @@ fn service_card(
                             .gap(px(tokens::SPACE_0_5))
                             .when(!url.is_empty(), |tip| {
                                 tip.child(
-                                    div().text_caption().text_color(cx.theme().muted_foreground).child(url.clone()),
+                                    div().text_caption().text_color(cx.theme().kit().text_muted).child(url.clone()),
                                 )
                             })
                             .when(!os.is_empty(), |tip| {
                                 tip.child(
-                                    div().text_caption().text_color(cx.theme().muted_foreground).child(os.clone()),
+                                    div().text_caption().text_color(cx.theme().kit().text_muted).child(os.clone()),
                                 )
                             })
                             .into_any_element()
@@ -1490,7 +1514,7 @@ fn service_card(
                 )
                 .when(!version.is_empty(), |text| {
                     text.child(
-                        div().min_w_0().truncate().text_caption().text_color(theme.muted_foreground).child(version),
+                        div().min_w_0().truncate().text_caption().text_color(theme.kit().text_muted).child(version),
                     )
                 }),
         )

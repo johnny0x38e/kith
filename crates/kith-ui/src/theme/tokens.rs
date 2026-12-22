@@ -12,8 +12,8 @@ use gpui_kit::{App, FontWeight, Hsla, Styled, rems};
 pub const WINDOW_BAR_HEIGHT: f32 = 36.;
 pub const WINDOW_SEARCH_HEIGHT: f32 = 26.;
 pub const WINDOW_SEARCH_WIDTH: f32 = 280.;
-pub const WINDOW_RADIUS: f32 = RADIUS_XL;
-pub const WORKSPACE_RADIUS: f32 = RADIUS_XL;
+pub const WINDOW_RADIUS: f32 = CARD_RADIUS;
+pub const WORKSPACE_RADIUS: f32 = CARD_RADIUS;
 pub const TAB_HEIGHT: f32 = 30.;
 pub const TITLE_BAR_TOP_PADDING: f32 = 8.;
 pub const TITLE_BAR_HEIGHT: f32 = TAB_HEIGHT + TITLE_BAR_TOP_PADDING * 2.;
@@ -50,7 +50,6 @@ pub const SIDEBAR_SESSION_INDENT: f32 = 32.;
 pub const SIDEBAR_STATUS_DOT: f32 = 6.;
 /// Current-service card in the sidebar footer and service menu.
 pub const SIDEBAR_SERVICE_CARD_HEIGHT: f32 = 60.;
-pub const SIDEBAR_SERVICE_CARD_RADIUS: f32 = CARD_RADIUS;
 pub const SIDEBAR_SERVICE_AVATAR: f32 = 40.;
 pub const SIDEBAR_SERVICE_ICON: f32 = 24.;
 pub const SIDEBAR_SERVICE_STATUS: f32 = 10.;
@@ -68,7 +67,6 @@ pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
 pub const USER_BUBBLE_PAD_X: f32 = 14.;
 pub const USER_BUBBLE_PAD_Y: f32 = 10.;
-pub const USER_BUBBLE_RADIUS: f32 = RADIUS_2XL;
 pub const USER_IMAGE_MAX_WIDTH: f32 = 360.;
 pub const ATTACHMENT_THUMB_SIZE: f32 = 64.;
 pub const RHYTHM_S: f32 = 16.;
@@ -76,7 +74,6 @@ pub const RHYTHM_M: f32 = 20.;
 pub const RHYTHM_L: f32 = 32.;
 
 pub const TOOL_ROW_HEIGHT: f32 = 30.;
-pub const TOOL_ROW_RADIUS: f32 = CARD_RADIUS;
 pub const TOOL_ROW_GAP: f32 = SPACE_1;
 pub const TOOL_DETAIL_INDENT: f32 = 12.;
 pub const TOOL_DETAIL_MAX_HEIGHT: f32 = 320.;
@@ -112,7 +109,6 @@ pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
 pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;
 pub const COMPOSER_SEND_SIZE: f32 = 32.;
-pub const COMPOSER_TRIGGER_RADIUS: f32 = CONTROL_RADIUS;
 pub const COMPOSER_TRIGGER_PAD_START: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 8.;
@@ -130,13 +126,11 @@ pub const MOBILE_HEADER_HEIGHT: f32 = crate::mobile::state::MOBILE_HEADER_HEIGHT
 pub const MOBILE_COMPOSER_MAX_HEIGHT: f32 = 120.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
-pub const DIALOG_RADIUS: f32 = RADIUS_2XL;
 pub const DIALOG_WIDTH: f32 = 480.;
 /// Space between a dialog title and the content under it.
 pub const DIALOG_TITLE_GAP: f32 = 12.;
 pub const PALETTE_WIDTH: f32 = 720.;
 pub const SESSION_DETAIL_WIDTH: f32 = 640.;
-pub const SETTINGS_CARD_RADIUS: f32 = CARD_RADIUS;
 pub const SETTINGS_CARD_PAD_X: f32 = 20.;
 /// Vertical padding shared by standard and two-line settings rows.
 pub const SETTINGS_ROW_PAD_Y: f32 = 12.;
@@ -165,24 +159,21 @@ pub const FILE_TREE_INDENT: f32 = 6.;
 pub const FILE_TREE_INDENT_STEP: f32 = 14.;
 
 // MARK: Shapes
+//
+// Views pick a radius by role. Do not add a new named constant unless the role
+// needs a different pixel value. Nested controls use the outer radius minus inset.
 
-pub const RADIUS_XS: f32 = 2.;
-pub const RADIUS_SM: f32 = 4.;
-pub const RADIUS_MD: f32 = 6.;
-pub const RADIUS_LG: f32 = 8.;
-pub const RADIUS_XL: f32 = 12.;
-pub const RADIUS_2XL: f32 = 16.;
+const RADIUS_BADGE: f32 = 4.;
+const RADIUS_CONTROL: f32 = 8.;
+const RADIUS_CARD: f32 = 12.;
 pub const RADIUS_PILL: f32 = 999.;
 
-pub const BADGE_RADIUS: f32 = RADIUS_SM;
-pub const LIST_ITEM_RADIUS: f32 = RADIUS_MD;
-pub const CONTROL_RADIUS: f32 = RADIUS_LG;
-pub const TAB_RADIUS: f32 = RADIUS_LG;
-pub const NAV_ITEM_RADIUS: f32 = RADIUS_LG;
-pub const CARD_RADIUS: f32 = RADIUS_XL;
-pub const CODE_BLOCK_RADIUS: f32 = RADIUS_XL;
-pub const POPOVER_RADIUS: f32 = RADIUS_XL;
-pub const TEXTAREA_RADIUS: f32 = RADIUS_2XL;
+/// Status labels and keyboard shortcuts.
+pub const BADGE_RADIUS: f32 = RADIUS_BADGE;
+/// Buttons, inputs, tabs, navigation rows, list rows, and tool rows.
+pub const CONTROL_RADIUS: f32 = RADIUS_CONTROL;
+/// Cards, code blocks, popovers, dialogs, textareas, bubbles, and window corners.
+pub const CARD_RADIUS: f32 = RADIUS_CARD;
 
 // MARK: Spacing scale
 
@@ -305,6 +296,8 @@ pub struct KithTokens {
     pub layer_02: Hsla,
     pub layer_03: Hsla,
     pub layer_04: Hsla,
+    /// Secondary text. Kit `muted.foreground` is remapped to the fainter placeholder color.
+    pub text_muted: Hsla,
     pub text_faint: Hsla,
     pub border_muted: Hsla,
     pub border_strong: Hsla,
@@ -327,7 +320,8 @@ pub struct KithTokens {
 impl KithTokens {
     pub fn new(theme: &Theme) -> Self {
         let dark = theme.is_dark();
-        let text_faint = theme.muted_foreground.opacity(0.76);
+        let text_muted = crate::theme::text_muted(theme);
+        let text_faint = theme.muted_foreground;
         let border_muted = theme.border.opacity(0.68);
         let border_strong = theme.foreground.opacity(if dark { 0.22 } else { 0.2 });
         let overlay_pressed = theme.sidebar_accent;
@@ -340,6 +334,7 @@ impl KithTokens {
             layer_02: theme.secondary,
             layer_03: theme.secondary_hover,
             layer_04: theme.secondary_active,
+            text_muted,
             text_faint,
             border_muted,
             border_strong,
@@ -372,5 +367,22 @@ impl KithTheme for Theme {
 impl KithTheme for App {
     fn kit(&self) -> KithTokens {
         self.theme().kit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radius_roles_stay_on_the_shared_scale() {
+        assert_eq!(BADGE_RADIUS, 4.);
+        assert_eq!(CONTROL_RADIUS, 8.);
+        assert_eq!(CARD_RADIUS, 12.);
+        assert_eq!(COMPOSER_RADIUS, 20.);
+        assert_eq!(COMPOSER_SHELL_RADIUS, COMPOSER_RADIUS + COMPOSER_SHELL_INSET);
+        assert_eq!(WINDOW_RADIUS, CARD_RADIUS);
+        assert_eq!(WORKSPACE_RADIUS, CARD_RADIUS);
+        assert_eq!(RADIUS_PILL, 999.);
     }
 }

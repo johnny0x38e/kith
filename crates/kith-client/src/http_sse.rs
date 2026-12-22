@@ -421,6 +421,77 @@ impl HttpSseTransport {
         Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))
     }
 
+    pub async fn list_artifacts(
+        &self,
+        session_id: Option<&SessionId>,
+        project_id: Option<&ProjectId>,
+        kind: Option<kith_protocol::artifact::ArtifactKind>,
+        limit: Option<usize>,
+    ) -> Result<Vec<kith_protocol::artifact::Artifact>, ClientError> {
+        let mut req = self.with_auth(self.client.get(self.url("/v1/artifacts")));
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(session) = session_id {
+            query.push(("session_id", session.as_str().to_string()));
+        }
+        if let Some(project) = project_id {
+            query.push(("project_id", project.as_str().to_string()));
+        }
+        if let Some(kind) = kind {
+            query.push(("kind", kind.as_str().to_string()));
+        }
+        if let Some(limit) = limit {
+            query.push(("limit", limit.to_string()));
+        }
+        if !query.is_empty() {
+            req = req.query(&query);
+        }
+        let resp = req.send().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body: kith_protocol::artifact::ArtifactListResponse =
+            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        Ok(body.artifacts)
+    }
+
+    pub async fn list_session_artifacts(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::artifact::Artifact>, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}/artifacts"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        let body: kith_protocol::artifact::ArtifactListResponse =
+            Self::check_response(resp).await?.json().await.map_err(|err| ClientError::Transport(err.to_string()))?;
+        Ok(body.artifacts)
+    }
+
+    pub async fn artifact_content(
+        &self,
+        id: &kith_protocol::ids::ArtifactId,
+        fallback_name: &str,
+    ) -> Result<kith_protocol::artifact::ArtifactContent, ClientError> {
+        let resp = self
+            .with_auth(self.client.get(self.url(&format!("/v1/artifacts/{id}/content"))))
+            .send()
+            .await
+            .map_err(|err| ClientError::Transport(err.to_string()))?;
+        let resp = Self::check_response(resp).await?;
+        let media_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let file_name = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::parse_disposition_filename)
+            .unwrap_or_else(|| fallback_name.to_owned());
+        let bytes = resp.bytes().await.map_err(|err| ClientError::Transport(err.to_string()))?.to_vec();
+        Ok(kith_protocol::artifact::ArtifactContent { artifact_id: id.clone(), media_type, file_name, bytes })
+    }
+
     async fn plan_action<T: serde::de::DeserializeOwned>(
         &self,
         action: &str,

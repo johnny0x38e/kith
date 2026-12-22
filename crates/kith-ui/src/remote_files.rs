@@ -3,6 +3,7 @@ use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::session_actions::dialog_header;
 use super::tabs::{TabKind, preview_language};
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::assets::IconName;
@@ -121,7 +122,7 @@ impl Render for FolderPickerDialog {
             .child(div().flex_none().text_ui_small().font_weight(FontWeight::MEDIUM).child(self.service_label.clone()))
             .when_some(current_path.clone(), |row, path| {
                 row.child(div().flex_none().text_caption().text_color(kit.text_faint).child("·")).child(
-                    div().flex_1().min_w_0().truncate().text_caption().text_color(theme.muted_foreground).child(path),
+                    div().flex_1().min_w_0().truncate().text_caption().text_color(theme.kit().text_muted).child(path),
                 )
             });
 
@@ -138,7 +139,7 @@ impl Render for FolderPickerDialog {
                     .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .icon(IconName::ArrowUp)
-                    .tooltip(t("server-parent"))
+                    .caption_tooltip(t("server-parent"))
                     .disabled(up_parent.is_none() || self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(parent) = up_parent.clone() {
@@ -185,7 +186,7 @@ impl Render for FolderPickerDialog {
                     .flex_none()
                     .items_center()
                     .gap(px(tokens::SPACE_2))
-                    .child(div().text_caption().text_color(theme.muted_foreground).child(t("files-show-hidden")))
+                    .child(div().text_caption().text_color(theme.kit().text_muted).child(t("files-show-hidden")))
                     .child(Switch::new("folder-show-hidden").checked(self.show_hidden).on_click(cx.listener(
                         |this, checked: &bool, _, cx| {
                             this.show_hidden = *checked;
@@ -203,7 +204,7 @@ impl Render for FolderPickerDialog {
                     .items_center()
                     .justify_center()
                     .text_ui_small()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(t("files-loading-folders")),
             );
         } else if let Some(error) = &self.error {
@@ -212,16 +213,8 @@ impl Render for FolderPickerDialog {
             );
         } else if visible_entries.is_empty() {
             let empty_key = if hidden_count > 0 { "files-only-hidden-subfolders" } else { "files-no-subfolders" };
-            list = list.child(
-                h_flex()
-                    .w_full()
-                    .h(px(120.))
-                    .items_center()
-                    .justify_center()
-                    .text_ui_small()
-                    .text_color(theme.muted_foreground)
-                    .child(t(empty_key)),
-            );
+            list =
+                list.child(super::empty::empty_state_compact(gpui_kit::component::IconName::FolderOpen, t(empty_key)));
         } else if let Some(path) = &current_path {
             let sep = if path.contains('\\') && !path.starts_with('/') { '\\' } else { '/' };
             for (index, entry) in visible_entries.iter().enumerate() {
@@ -243,7 +236,7 @@ impl Render for FolderPickerDialog {
                             Icon::new(IconName::FolderClosed)
                                 .size(px(15.))
                                 .flex_none()
-                                .text_color(theme.muted_foreground),
+                                .text_color(theme.kit().text_muted),
                         )
                         .child(
                             div()
@@ -332,7 +325,7 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(px(tokens::SESSION_DETAIL_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .close_button(false)
                 .title(dialog_header(t("sidebar-add-project")))
                 .child(dialog_view.clone())

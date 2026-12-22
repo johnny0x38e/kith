@@ -1,10 +1,11 @@
 use super::app::AppView;
+use super::empty::empty_state_compact;
 use super::i18n::t;
 use super::session_actions::session_label;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_client::SessionSummary;
@@ -56,6 +57,12 @@ const COMMANDS: &[RegisteredCommand] = &[
         run: |view, _, cx| view.new_session(cx),
     },
     RegisteredCommand {
+        label: "artifacts-title",
+        icon: gpui_kit::assets::IconName::Inbox,
+        shortcut: None,
+        run: AppView::open_artifacts,
+    },
+    RegisteredCommand {
         label: "sidebar-settings",
         icon: gpui_kit::assets::IconName::Settings,
         shortcut: None,
@@ -102,7 +109,7 @@ fn keycap(text: &'static str, cx: &App) -> impl IntoElement {
         .border_1()
         .border_color(kit.border_muted)
         .text_caption()
-        .text_color(theme.muted_foreground)
+        .text_color(theme.kit().text_muted)
         .child(text)
 }
 
@@ -137,10 +144,6 @@ impl Render for PaletteView {
         let placeholder = match active_tab {
             PaletteTab::Sessions => t("palette-search-sessions"),
             PaletteTab::Commands => t("palette-search-commands"),
-        };
-        let empty_hint_key = match active_tab {
-            PaletteTab::Sessions => "palette-empty-switch-commands",
-            PaletteTab::Commands => "palette-empty-switch-sessions",
         };
         let this_header = cx.weak_entity();
         let this_query = cx.weak_entity();
@@ -192,7 +195,7 @@ impl Render for PaletteView {
                                             .font_weight(FontWeight::MEDIUM)
                                     })
                                     .when(!sessions_selected, |el| {
-                                        el.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
+                                        el.text_color(theme.kit().text_muted).hover(|s| s.text_color(theme.foreground))
                                     })
                                     .on_click(move |_, window, cx| {
                                         let _ = weak_s
@@ -217,7 +220,7 @@ impl Render for PaletteView {
                                             .font_weight(FontWeight::MEDIUM)
                                     })
                                     .when(!commands_selected, |el| {
-                                        el.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground))
+                                        el.text_color(theme.kit().text_muted).hover(|s| s.text_color(theme.foreground))
                                     })
                                     .on_click(move |_, window, cx| {
                                         let _ = weak_c
@@ -278,17 +281,7 @@ impl Render for PaletteView {
         }
 
         let command = command
-            .empty(move |_, _, cx| {
-                let theme = cx.theme();
-                let kit = theme.kit();
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(tokens::SPACE_1))
-                    .py(px(tokens::SPACE_6))
-                    .child(div().text_empty().text_color(theme.muted_foreground).child(t("palette-empty")))
-                    .child(div().text_caption().text_color(kit.text_faint).child(t(empty_hint_key)))
-            })
+            .empty(move |_, _, _| empty_state_compact(gpui_kit::component::IconName::Search, t("palette-empty")))
             .on_confirm(move |path, window, cx| {
                 let _ = app.update(cx, |view, cx| {
                     if !view.transcript.pending.is_empty() {
@@ -411,7 +404,7 @@ impl AppView {
                         } else {
                             Icon::new(gpui_kit::assets::IconName::MessageSquare)
                                 .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground)
+                                .text_color(theme.kit().text_muted)
                         };
                         h_flex()
                             .w_full()
@@ -469,7 +462,7 @@ impl AppView {
                                 .child(
                                     Icon::new(icon)
                                         .size(px(tokens::ICON_SIZE_SMALL))
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.kit().text_muted),
                                 )
                                 .child(
                                     div()
@@ -515,7 +508,7 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(px(tokens::PALETTE_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .p_0()
                 .overflow_hidden()
                 .close_button(false)

@@ -12,6 +12,8 @@ mod app_icon;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod approval;
 #[cfg(any(feature = "gpui", feature = "web"))]
+mod artifacts;
+#[cfg(any(feature = "gpui", feature = "web"))]
 mod attachments;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod chat;
@@ -28,6 +30,8 @@ pub use connection::configure_desktop;
 mod diff;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod drawer;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod empty;
 mod file_tree;
 #[cfg(any(feature = "gpui", feature = "web"))]
 mod history;

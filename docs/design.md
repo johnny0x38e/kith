@@ -150,15 +150,11 @@ typography:
         windows: "Microsoft YaHei"
         linux: "Noto Sans CJK SC"
 rounded:
-    xs: 2px
-    sm: 4px
-    md: 6px
-    lg: 8px
-    xl: 12px
+    badge: 4px
+    control: 8px
     card: 12px
-    modal: 16px
-    bubble: 16px
     composer: 20px
+    composer-shell: 24px
     pill: 999px
 spacing:
     unit: 4px
@@ -182,7 +178,7 @@ components:
         row-height: 30px
         row-two-line-height: 45px
         row-gap: 3px
-        row-radius: "{rounded.lg}"
+        row-radius: "{rounded.control}"
     conversation:
         standard-width: 832px
         standard-content-width: 760px
@@ -193,14 +189,14 @@ components:
         user-bubble-max: 570.5px
     tool-row:
         height: 28px
-        radius: "{rounded.md}"
+        radius: "{rounded.control}"
         file-card-radius: "{rounded.card}"
     composer:
         radius: "{rounded.composer}"
         max-height: 180px
         dock-side: 12px
         trigger-height: 28px
-        trigger-radius: "{rounded.lg}"
+        trigger-radius: "{rounded.control}"
     settings:
         rail-width: 240px
         page-max-width: 728px
@@ -300,20 +296,20 @@ Kith 不使用 OpenCode 为运行模式着色的那组 token（键名以模式�
 
 界面和代码各用一套字号。界面层级优先靠字重、前景色、图标和组间留白区分。辅助文字比正文小一档，路径和时间用次要颜色。下表列出默认值。
 
-| token        | OpenCode 名      | 字号 | 字重 | 行高 | 字距      | 用途                                                  |
-| ------------ | ---------------- | ---- | ---- | ---- | --------- | ----------------------------------------------------- |
-| ui           | UI               | 14   | 440  | 20   | -0.04     | 默认界面文字、列表行、按钮                            |
-| ui-medium    | UI_MED           | 14   | 570  | 20   | -0.04     | 小节标题、设置行标题                                  |
-| title        | —                | 14   | 570  | 20   | -0.04     | 设置页标题、会话标题。代码里用 `text_title()`         |
-| dialog-title | —                | 15   | 600  | 24   | 0         | 弹窗标题。代码里用 `text_dialog_title()`              |
-| ui-small     | UI_SMALL         | 13   | 440  | 20   | 0         | 辅助信息、时间                                        |
-| empty        | —                | 13   | 440  | 20   | 0         | 无内容占位。代码里用 `text_empty()`，颜色用次要文字色 |
-| body         | MD               | 14   | 440  | 22.4 | 0         | 回复正文（Markdown）                                  |
-| bubble       | BUBBLE           | 14   | 440  | 21   | 0         | 用户消息                                              |
-| heading-1    | H1               | 17   | 600  | 24   | 0         | 回复内一级标题                                        |
-| heading-2    | H2               | 15   | 600  | 24   | 0         | 回复内二级标题                                        |
-| heading-3    | H3               | 14   | 600  | 20   | 0         | 回复内三级标题                                        |
-| code         | CODE / TOOL_CODE | 13   | 440  | 20   | 0 / -0.04 | 代码块、工具输出                                      |
+| token        | OpenCode 名      | 字号     | 字重 | 行高     | 字距      | 用途                                                  |
+| ------------ | ---------------- | -------- | ---- | -------- | --------- | ----------------------------------------------------- |
+| ui           | UI               | 14       | 440  | 20       | -0.04     | 默认界面文字、列表行、按钮                            |
+| ui-medium    | UI_MED           | 14       | 570  | 20       | -0.04     | 小节标题、设置行标题                                  |
+| title        | —                | 14       | 570  | 20       | -0.04     | 设置页标题、会话标题。代码里用 `text_title()`         |
+| dialog-title | —                | 15       | 600  | 24       | 0         | 弹窗标题。代码里用 `text_dialog_title()`              |
+| ui-small     | UI_SMALL         | 13       | 440  | 20       | 0         | 辅助信息、时间                                        |
+| empty        | —                | 13       | 440  | 20       | 0         | 无内容占位。代码里用 `text_empty()`，颜色用次要文字色 |
+| placeholder  | —                | 随输入框 | 440  | 随输入框 | 0         | 输入框占位文字。颜色用 `text-faint`，比次要文字更浅   |     | body | MD  | 14  | 440 | 22.4 | 0   | 回复正文（Markdown） |
+| bubble       | BUBBLE           | 14       | 440  | 21       | 0         | 用户消息                                              |
+| heading-1    | H1               | 17       | 600  | 24       | 0         | 回复内一级标题                                        |
+| heading-2    | H2               | 15       | 600  | 24       | 0         | 回复内二级标题                                        |
+| heading-3    | H3               | 14       | 600  | 20       | 0         | 回复内三级标题                                        |
+| code         | CODE / TOOL_CODE | 13       | 440  | 20       | 0 / -0.04 | 代码块、工具输出                                      |
 
 字体：
 
@@ -436,7 +432,7 @@ Kith 实现（K-195、K-253）：`crates/kith-ui/src/settings.rs`、`model_setti
 
 目标：
 
-- 改为「左侧导航 + 右侧分组卡片」：左侧列出上述标签，右侧每个小节一张卡片，每行左侧标题、右侧控件。需要补充的说明放在标题旁的信息图标 tooltip 里，样式与「新会话默认权限」的说明相同：12px、次要文字色。一眼能看懂的选项不加说明。状态、路径和错误仍显示在标题下方。
+- 改为「左侧导航 + 右侧分组卡片」：左侧列出上述标签，右侧每个小节一张卡片，每行左侧标题、右侧控件。需要补充的说明放在标题旁的信息图标 tooltip 里。界面上所有 tooltip 都用同一种样式：12px、次要文字色。一眼能看懂的选项不加说明。状态、路径和错误仍显示在标题下方。
 - 设置导航的组名用 12px 半粗体和次要文字色，组间留 16px。菜单项左侧放 14px Lucide 图标，文字用 13px，行高 30px。选中项使用 8px 圆角背景。
 - 同一层级、用途相近的控件统一高度、字号和圆角。设置里的下拉框和分段控件高 28px，默认字号 13px，外圆角 8px，使用主题的 `layer_02` 底色，不加描边。下拉框和每个分段的左右内边距各 10px。下拉框保留向下箭头。分段控件内缩 2px，选中项用 6px 圆角、提亮的底色和轻微阴影。开关保留原尺寸和形状。
 - 应用图标用两张缩略图单选。选中项显示主题色边框，悬停时显示图标名称。
@@ -466,18 +462,16 @@ gpui-kit 的阴影是布尔开关（`shadow`），无法直接表达 0.5px 描�
 
 ## Shapes
 
-Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](../crates/kith-ui/src/theme/tokens.rs) 中的常量，控件在悬停、按下和选中时保持相同轮廓。
+Kith 的圆角按控件用途选择。主界面和设置页共用 [tokens.rs](../crates/kith-ui/src/theme/tokens.rs) 中的常量，控件在悬停、按下和选中时保持相同轮廓。视图只使用下表中的角色常量，不直接写像素，也不再为同一数值另起别名。
 
-| 圆角   | 常量                                                                                                                     | 用途                                                                                                                                   |
-| ------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 4px    | `BADGE_RADIUS`                                                                                                           | 状态标签、快捷键                                                                                                                       |
-| 6px    | `LIST_ITEM_RADIUS`                                                                                                       | 文件树、变更列表、工具调用行                                                                                                           |
-| 8px    | `CONTROL_RADIUS`、`TAB_RADIUS`、`NAV_ITEM_RADIUS`                                                                        | 下拉按钮、文字按钮、单行输入框、内容标签、侧栏导航                                                                                     |
-| 12px   | `CARD_RADIUS`、`CODE_BLOCK_RADIUS`、`POPOVER_RADIUS`、`WINDOW_RADIUS`、`WORKSPACE_RADIUS`、`SIDEBAR_SERVICE_CARD_RADIUS` | 卡片、代码块、模型搜索和推理强度浮层、Linux 客户端窗口外框、主工作区左上角、侧栏底部的服务卡片按钮                                     |
-| 16px   | `TEXTAREA_RADIUS`、`USER_BUBBLE_RADIUS`                                                                                  | 多行输入区、用户消息气泡                                                                                                               |
-| 20px   | `COMPOSER_RADIUS`                                                                                                        | 主会话输入框                                                                                                                           |
-| 24px   | `COMPOSER_SHELL_RADIUS`                                                                                                  | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）                                                                      |
-| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()`                                                                                       | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条、输入框上方的状态与「回到最新」浮层、侧栏服务卡片的操作系统头像框 |
+| 圆角   | 常量                               | 用途                                                                                                                                                   |
+| ------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 4px    | `BADGE_RADIUS`                     | 状态标签、快捷键                                                                                                                                       |
+| 8px    | `CONTROL_RADIUS`                   | 按钮、单行输入框、标签、侧栏导航、文件树、变更列表、工具调用行                                                                                         |
+| 12px   | `CARD_RADIUS`                      | 卡片、代码块、浮层、设置卡片、侧栏服务卡片、对话框、多行输入区、用户消息气泡。窗口外框和主工作区左上角分别用同值的 `WINDOW_RADIUS`、`WORKSPACE_RADIUS` |
+| 20px   | `COMPOSER_RADIUS`                  | 主会话输入框                                                                                                                                           |
+| 24px   | `COMPOSER_SHELL_RADIUS`            | 输入框外托盘（内缩 4px 包裹 20px 输入框与上方托盘或下方上下文栏）                                                                                      |
+| 全圆角 | `RADIUS_PILL` 或 `.rounded_full()` | 开关、状态点、色板、发送和停止按钮、圆形工具栏按钮、窗口栏搜索触发条、输入框上方的状态与「回到最新」浮层、侧栏服务卡片的操作系统头像框                 |
 
 紧密嵌套时，内层圆角取外层圆角减去内缩距离。分段控件外圆角为 8px，内缩 2px，选中项圆角为 6px。
 
@@ -487,7 +481,7 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 
 ### 通用规则
 
-1. 层级靠字重和颜色，不靠字号。界面默认 14，辅助和空状态 13；行标题 text-base，说明 text-muted，最弱信息 text-faint（Paseo §3，与 OpenCode 的用法一致）。设置页和会话标题用 `text_title()`；弹窗标题用 `text_dialog_title()`；无内容占位统一用 `text_empty()`。不要直接用 gpui-kit 的 `text_base()`，它跟主题 16px 基准走，会比界面标题大。
+1. 层级靠字重和颜色，不靠字号。界面默认 14，辅助和空状态 13；行标题 text-base，说明 text-muted，最弱信息 text-faint（Paseo §3，与 OpenCode 的用法一致）。设置页和会话标题用 `text_title()`；弹窗标题用 `text_dialog_title()`；无内容占位统一用 gpui-kit 的 `Empty`（图标加短标题，标题用 `text_empty()`），不要用手写说明句代替。输入框 placeholder 用 text-faint。不要直接用 gpui-kit 的 `text_base()`，它跟主题 16px 基准走，会比界面标题大。
 2. 命名一组内容的标题用 530，组内内容用 440（Paseo §3）。
 3. 边框用来分组：一组相关设置放在一张卡片里，卡片内行之间只用上边线；列表页的行用间距和悬停底色区分，不加边框（Paseo §5，与 OpenCode 设置卡片一致）。
 4. 面板头部与内容之间只用一条底部分隔线（Paseo §5）。
@@ -506,7 +500,7 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 | 侧栏底部状态          | 连接状态 + 设置入口                                   | `Button`（ghost）、自绘圆点                                       | 去掉 `Avatar`                                                          |
 | 服务器指示            | 服务器切换（桌面端）                                  | `menu::PopupMenu` + 自绘 6pt 圆点                                 | 本地和每台已保存的远程服务                                             |     |
 | 会话头部              | 会话名称与预览标签（`chrome.rs`）                     | `Button`、`ScrollHandle`                                          | 选中项使用圆角底色                                                     |
-| 用户气泡              | 用户消息（`chat.rs`）                                 | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 16、最大宽 570.5                                   |
+| 用户气泡              | 用户消息（`chat.rs`）                                 | `message::Message`、`bubble::Bubble`                              | 底色 layer-02、圆角 12、最大宽 570.5                                   |
 | 回复正文              | 回复 Markdown                                         | `text::TextView`                                                  | 正文字号 14、行高 22.4                                                 |
 | 思考折叠行            | 思考过程                                              | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 统一为 28 高触发行                                                     |
 | 工具触发行            | 工具调用（会话流内）                                  | `collapsible::Collapsible`、`shimmer::ShimmerText`                | 右侧悬停箭头、左侧竖线需自绘                                           |
@@ -518,6 +512,7 @@ GPUI Kit 0.13.0 的标准 `PopupMenu` 共用主题的 `radius`。常规菜单和
 | 右侧面板              | 会话面板（`drawer.rs`）                               | `resizable`、`list::ListItem`                                     | 默认关闭，顶栏直接切换标签                                             |
 | 设置外壳              | 设置（`settings.rs`）                                 | `setting::{Settings, SettingPage, SettingGroup, SettingItem}`     | 卡片样式、左侧导航宽度                                                 |
 | 命令面板              | 搜索（`palette.rs`）                                  | `command::Command`                                                | 无                                                                     |
+| 空状态                | 列表、面板、设置卡片和对话框的无内容占位              | `empty::{Empty, EmptyHeader, EmptyMedia, EmptyTitle}`             | 面板用铺满的 `Empty`，卡片和弹层用紧凑样式；标题用短名词短语           |
 
 ## Do's and Don'ts
 

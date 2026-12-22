@@ -257,6 +257,15 @@ pub(crate) fn plugins_path(project: Option<&ProjectId>) -> String {
     if params.is_empty() { "/v1/plugins".to_owned() } else { format!("/v1/plugins?{}", params.join("&")) }
 }
 
+#[cfg(any(feature = "native", target_arch = "wasm32"))]
+pub(crate) fn parse_disposition_filename(header: &str) -> Option<String> {
+    let idx = header.find("filename=\"")?;
+    let rest = &header[idx + "filename=\"".len()..];
+    let end = rest.find('"')?;
+    let name = &rest[..end];
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// Response from `GET /v1/auth/methods`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMethods {

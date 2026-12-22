@@ -7,6 +7,7 @@ use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::session_actions::session_label;
 use super::settings_config::{SETTINGS_TABS, SettingsTab};
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
@@ -101,6 +102,7 @@ pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::Share
 
 impl AppView {
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.artifacts_page = None;
         self.open_settings_at(SettingsTab::General, None, window, cx);
         self.mobile.open_settings_list();
     }
@@ -395,7 +397,7 @@ impl AppView {
             content = content.child(card);
         }
         if !self.link.is_empty() {
-            content = content.child(div().text_ui_small().text_color(theme.muted_foreground).child(self.link.clone()));
+            content = content.child(div().text_ui_small().text_color(theme.kit().text_muted).child(self.link.clone()));
         }
         let body = if narrow {
             let service_label = self.settings_current_service_label();
@@ -422,7 +424,7 @@ impl AppView {
                         .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                         .rounded(px(tokens::RADIUS_PILL))
                         .icon(IconName::ChevronLeft)
-                        .tooltip(t("settings-close"))
+                        .caption_tooltip(t("settings-close"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings = None;
                             cx.notify();
@@ -442,7 +444,7 @@ impl AppView {
                         .w(px(tokens::SIDEBAR_ROW_HEIGHT))
                         .rounded(px(tokens::RADIUS_PILL))
                         .icon(IconName::Close)
-                        .tooltip(t("settings-close"))
+                        .caption_tooltip(t("settings-close"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings = None;
                             cx.notify();
@@ -479,7 +481,7 @@ impl AppView {
                         .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
                         .rounded(px(tokens::RADIUS_PILL))
                         .icon(IconName::ChevronLeft)
-                        .tooltip(t("settings-close"))
+                        .caption_tooltip(t("settings-close"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings = None;
                             cx.notify();
@@ -501,7 +503,7 @@ impl AppView {
                         .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
                         .rounded(px(tokens::RADIUS_PILL))
                         .icon(IconName::Close)
-                        .tooltip(t("settings-close"))
+                        .caption_tooltip(t("settings-close"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings = None;
                             cx.notify();
@@ -657,7 +659,7 @@ impl AppView {
             let current_id = self.web_active_service.clone();
             return div()
                 .w_full()
-                .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .bg(kit.layer_01)
                 .border_1()
                 .border_color(kit.border_muted)
@@ -669,7 +671,7 @@ impl AppView {
                         .h(px(46.))
                         .justify_start()
                         .px(px(10.))
-                        .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+                        .rounded(px(tokens::CARD_RADIUS))
                         .child(
                             body.child(
                                 Icon::new(IconName::ChevronDown)
@@ -703,7 +705,7 @@ impl AppView {
             .test_support()
             .h(px(46.))
             .px(px(10.))
-            .rounded(px(tokens::SIDEBAR_SERVICE_CARD_RADIUS))
+            .rounded(px(tokens::CARD_RADIUS))
             .bg(kit.layer_01)
             .border_1()
             .border_color(kit.border_muted)
@@ -727,7 +729,7 @@ impl AppView {
             .w_full()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .rounded(px(tokens::NAV_ITEM_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .px(px(tokens::SPACE_3))
             .cursor_pointer()
             .text_ui_small()
@@ -737,7 +739,7 @@ impl AppView {
             .child(Icon::new(tab.icon()).size(px(tokens::ICON_SIZE_SMALL)).text_color(if active {
                 theme.foreground
             } else {
-                theme.muted_foreground
+                theme.kit().text_muted
             }))
             .child(t(key))
             .on_click(cx.listener(move |this, _, _, cx| this.switch_settings_tab(tab, cx)));
@@ -775,7 +777,7 @@ impl AppView {
                     .px(px(tokens::SPACE_3))
                     .text_caption()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(t(group)),
             )
             .child(item)
@@ -859,7 +861,7 @@ impl AppView {
                     .border_color(if selected { theme.foreground } else { theme.border })
                     .toggled(selected)
                     .accessibility_label(label.clone())
-                    .tooltip(label)
+                    .caption_tooltip(label)
                     .child(div().size(px(16.)).rounded_full().bg(swatch))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.ui_prefs.accent_color != accent {
@@ -887,7 +889,7 @@ impl AppView {
                     .border_color(if selected { theme.primary } else { theme.border })
                     .toggled(selected)
                     .accessibility_label(label.clone())
-                    .tooltip(label)
+                    .caption_tooltip(label)
                     .child(super::app_icon::preview(icon, 42.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.ui_prefs.app_icon != icon {
@@ -1361,7 +1363,7 @@ impl AppView {
             );
         }
         if self.listed_memories.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-memory-empty")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-memory-empty")));
         }
         for (index, item) in self.listed_memories.iter().enumerate() {
             let id = item.id.clone();
@@ -1534,13 +1536,13 @@ impl AppView {
                                 .child(t("settings-device-created"))
                                 .child(div().truncate().child(issued.token.clone())),
                         )
-                        .child(
+                        .child(crate::tooltip::clipboard_caption_tooltip(
                             Clipboard::new(SharedString::from(format!("copy-token-{}", issued.device.id)))
                                 .small()
-                                .tooltip(copy.clone())
-                                .accessibility_label(copy)
                                 .value(issued.token.clone()),
-                        )
+                            SharedString::from(format!("copy-token-tip-{}", issued.device.id)),
+                            copy,
+                        ))
                         .into_any_element()
                 }
                 Err(message) => div()
@@ -1552,7 +1554,7 @@ impl AppView {
             });
         }
         if self.devices.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-devices-empty")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-devices-empty")));
         }
         for (index, device) in self.devices.iter().enumerate() {
             let id = device.id.clone();
@@ -1623,7 +1625,7 @@ impl AppView {
                     .test_support()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
-                    .text_color(if *is_error { theme.danger } else { theme.muted_foreground })
+                    .text_color(if *is_error { theme.danger } else { theme.kit().text_muted })
                     .child(message.clone())
                     .into_any_element(),
             );
@@ -1757,11 +1759,13 @@ impl AppView {
             theme,
             kit,
             t("settings-macos-cli-title"),
-            div()
-                .text_caption()
-                .text_color(theme.kit().text_faint)
-                .child(t("settings-macos-cli-hint"))
-                .into_any_element(),
+            Some(
+                div()
+                    .text_caption()
+                    .text_color(theme.kit().text_faint)
+                    .child(t("settings-macos-cli-hint"))
+                    .into_any_element(),
+            ),
             rows,
         )
     }
@@ -1783,7 +1787,7 @@ impl AppView {
             ));
         }
         if rows.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-skills-placeholder")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-skills-placeholder")));
         }
         vec![settings_card_with_header(
             theme,
@@ -1831,7 +1835,7 @@ impl AppView {
                 div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
-                    .text_color(if *is_error { theme.danger } else { theme.muted_foreground })
+                    .text_color(if *is_error { theme.danger } else { theme.kit().text_muted })
                     .child(message.clone())
                     .into_any_element(),
             );
@@ -1888,7 +1892,7 @@ impl AppView {
                             .child(div().text_ui().text_color(theme.foreground).child(t("settings-web-fetch-domains")))
                             .child(settings_hint(t("settings-web-fetch-domains-hint"), theme)),
                     )
-                    .child(Textarea::new(&page.web_fetch_domains).rounded(px(tokens::TEXTAREA_RADIUS)).max_h(px(120.)))
+                    .child(Textarea::new(&page.web_fetch_domains).rounded(px(tokens::CARD_RADIUS)).max_h(px(120.)))
                     .child(actions)
                     .into_any_element(),
             );
@@ -1897,7 +1901,7 @@ impl AppView {
                     div()
                         .py(px(tokens::SPACE_2))
                         .text_ui_small()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(status.clone())
                         .into_any_element(),
                 );
@@ -1935,7 +1939,7 @@ impl AppView {
             let mut control = h_flex().gap(px(tokens::SPACE_2)).items_center();
             if !plugin.toggleable {
                 control = control
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("settings-plugin-config")));
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("settings-plugin-config")));
             } else if let Some(project_id) = project.clone() {
                 let id = plugin.id.clone();
                 let inherited = plugin.global.unwrap_or(false);
@@ -2013,7 +2017,7 @@ impl AppView {
             }
         }
         if rows.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-plugins-empty")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-plugins-empty")));
         }
         vec![settings_card_with_header(
             theme,
@@ -2128,7 +2132,7 @@ impl AppView {
                 theme,
                 kit,
                 t("settings-tab-archive"),
-                vec![settings_empty_row(theme, t("settings-archive-empty"))],
+                vec![settings_empty_row(IconName::Inbox, t("settings-archive-empty"))],
             ));
             return cards;
         }
@@ -2203,7 +2207,7 @@ impl AppView {
                         Button::new(("archive-unarchive", index))
                             .outline()
                             .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::RADIUS_MD))
+                            .rounded(px(tokens::CONTROL_RADIUS))
                             .label(t("session-unarchive"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.cmd_tx.unbounded_send(UiCmd::ArchiveSession {
@@ -2217,7 +2221,7 @@ impl AppView {
                         Button::new(("archive-delete", index))
                             .danger()
                             .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::RADIUS_MD))
+                            .rounded(px(tokens::CONTROL_RADIUS))
                             .label(t("session-delete"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_delete_session(delete_session.clone(), window, cx);
@@ -2245,7 +2249,7 @@ impl AppView {
     fn project_overview_cards(&self, theme: &Theme, kit: &KithTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         if self.projects.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-project-empty")));
+            rows.push(settings_empty_row(IconName::FolderOpen, t("settings-project-empty")));
         } else {
             for (index, project) in self.projects.iter().enumerate() {
                 let id = project.id.clone();
@@ -2279,7 +2283,7 @@ impl AppView {
                                     Icon::new(IconName::FolderClosed)
                                         .size(px(tokens::ICON_SIZE_SMALL))
                                         .flex_none()
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.kit().text_muted),
                                 )
                                 .child(
                                     v_flex()
@@ -2310,7 +2314,7 @@ impl AppView {
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .size(px(tokens::ICON_SIZE_SMALL))
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.kit().text_muted),
                                 ),
                         )
                         .into_any_element(),
@@ -2406,7 +2410,7 @@ impl AppView {
                                             cx.notify();
                                         })),
                                 )
-                                .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                                .child(div().text_ui().text_color(theme.kit().text_muted).child("/"))
                                 .child(div().text_ui_medium().truncate().child(project.name.clone())),
                         ),
                     )
@@ -2534,7 +2538,7 @@ impl AppView {
     ) -> AnyElement {
         let mut rows = Vec::new();
         if self.skills.is_empty() {
-            rows.push(settings_empty_row(theme, t("settings-skills-empty")));
+            rows.push(settings_empty_row(IconName::Inbox, t("settings-skills-empty")));
         } else {
             for (index, skill) in self.skills.iter().enumerate() {
                 let name = skill.skill.name.clone();
@@ -2839,7 +2843,7 @@ fn settings_mode_row(
             h_flex()
                 .id("setting-default-mode-help")
                 .p(px(tokens::SPACE_1))
-                .text_color(theme.muted_foreground)
+                .text_color(theme.kit().text_muted)
                 .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))
                 .tooltip(|window, cx| {
                     super::tooltip::caption_tooltip_element(
@@ -2847,7 +2851,7 @@ fn settings_mode_row(
                             v_flex()
                                 .gap(px(tokens::SPACE_1))
                                 .text_caption()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.theme().kit().text_muted)
                                 .children(PERMISSION_MODES.map(|mode| {
                                     div().child(format!("{}  {}", t(mode_key(mode)), t(mode_desc_key(mode))))
                                 }))
@@ -2928,7 +2932,7 @@ pub(super) fn settings_card_with_header(
         .w_full()
         .max_w(px(tokens::SETTINGS_CARD_WIDTH))
         .bg(kit.layer_01)
-        .rounded(px(tokens::SETTINGS_CARD_RADIUS))
+        .rounded(px(tokens::CARD_RADIUS))
         .border_1()
         .border_color(kit.border_muted)
         .overflow_hidden()
@@ -2947,7 +2951,7 @@ pub(super) fn settings_card_with_header(
                     div()
                         .text_ui_small()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(title),
                 )
                 .when_some(header_action, |header, action| header.child(action)),
@@ -2963,14 +2967,18 @@ pub(super) fn settings_card_with_header(
     card.into_any_element()
 }
 
-pub(super) fn settings_empty_row(theme: &Theme, text: SharedString) -> AnyElement {
+pub(super) fn settings_empty_row(icon: IconName, text: SharedString) -> AnyElement {
+    super::empty::empty_state_compact(icon, text).into_any_element()
+}
+
+pub(super) fn settings_note_row(theme: &Theme, text: SharedString) -> AnyElement {
     h_flex()
         .w_full()
         .min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT))
         .items_center()
         .py(px(tokens::SPACE_2))
         .text_empty()
-        .text_color(theme.muted_foreground)
+        .text_color(theme.kit().text_muted)
         .child(text)
         .into_any_element()
 }
@@ -3003,7 +3011,7 @@ pub(super) fn settings_hint(hint: impl Into<SharedString>, theme: &Theme) -> imp
         .flex_none()
         .p(px(tokens::SPACE_1))
         .rounded(px(tokens::CONTROL_RADIUS))
-        .text_color(theme.muted_foreground)
+        .text_color(theme.kit().text_muted)
         .hover(|style| style.bg(theme.accent))
         .aria_label(t("settings-hint"))
         .child(Icon::new(IconName::Info).size(px(tokens::ICON_SIZE_SMALL)))

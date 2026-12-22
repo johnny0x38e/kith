@@ -275,6 +275,62 @@ impl FetchSse {
         self.json("GET", &path, None).await
     }
 
+    pub async fn list_artifacts(
+        &self,
+        session_id: Option<&SessionId>,
+        project_id: Option<&ProjectId>,
+        kind: Option<kith_protocol::artifact::ArtifactKind>,
+        limit: Option<usize>,
+    ) -> Result<Vec<kith_protocol::artifact::Artifact>, ClientError> {
+        let params = web_sys::UrlSearchParams::new().map_err(js_error)?;
+        if let Some(session) = session_id {
+            params.append("session_id", session.as_str());
+        }
+        if let Some(project) = project_id {
+            params.append("project_id", project.as_str());
+        }
+        if let Some(kind) = kind {
+            params.append("kind", kind.as_str());
+        }
+        if let Some(limit) = limit {
+            params.append("limit", &limit.to_string());
+        }
+        let query: String = params.to_string().into();
+        let path = if query.is_empty() { "/v1/artifacts".to_owned() } else { format!("/v1/artifacts?{query}") };
+        let body: kith_protocol::artifact::ArtifactListResponse = self.json("GET", &path, None).await?;
+        Ok(body.artifacts)
+    }
+
+    pub async fn list_session_artifacts(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<kith_protocol::artifact::Artifact>, ClientError> {
+        let path = format!("/v1/sessions/{session}/artifacts");
+        let body: kith_protocol::artifact::ArtifactListResponse = self.json("GET", &path, None).await?;
+        Ok(body.artifacts)
+    }
+
+    pub async fn artifact_content(
+        &self,
+        id: &kith_protocol::ids::ArtifactId,
+        fallback_name: &str,
+    ) -> Result<kith_protocol::artifact::ArtifactContent, ClientError> {
+        let path = format!("/v1/artifacts/{id}/content");
+        let resp = self.request("GET", &path, None, None, None).await?;
+        let headers = resp.headers();
+        let media_type =
+            headers.get("content-type").ok().flatten().unwrap_or_else(|| "application/octet-stream".to_owned());
+        let file_name = headers
+            .get("content-disposition")
+            .ok()
+            .flatten()
+            .and_then(|v| crate::parse_disposition_filename(&v))
+            .unwrap_or_else(|| fallback_name.to_owned());
+        let buffer = JsFuture::from(resp.array_buffer().map_err(js_error)?).await.map_err(js_error)?;
+        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+        Ok(kith_protocol::artifact::ArtifactContent { artifact_id: id.clone(), media_type, file_name, bytes })
+    }
+
     pub async fn provider_settings(&self) -> Result<ProviderSettings, ClientError> {
         self.json("GET", "/v1/providers", None).await
     }

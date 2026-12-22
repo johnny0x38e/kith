@@ -9,6 +9,7 @@ use super::drawer::{DRAWER_TAB_FILES, TERMINAL};
 use super::i18n::t;
 use super::session_actions::session_label;
 use super::tabs::TabKind;
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
@@ -92,11 +93,11 @@ fn tab(container: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div>
         .h(px(tokens::TAB_HEIGHT))
         .items_center()
         .gap_1()
-        .rounded(px(tokens::TAB_RADIUS))
+        .rounded(px(tokens::CONTROL_RADIUS))
         .px(px(tokens::SPACE_3))
         .cursor_pointer()
         .text_ui()
-        .text_color(if selected { theme.foreground } else { theme.muted_foreground })
+        .text_color(if selected { theme.foreground } else { theme.kit().text_muted })
         .when(selected, |el| el.bg(kit.row_active).text_title())
         .when(!selected, |el| el.hover(|style| style.bg(kit.overlay_hover).text_color(theme.foreground)))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -111,7 +112,7 @@ fn tool(button: Button, icon: impl Into<Icon>, hint: &'static str) -> Button {
         .ghost()
         .small()
         .icon(icon)
-        .tooltip(t(hint))
+        .caption_tooltip(t(hint))
         .h(px(tokens::TAB_HEIGHT))
         .w(px(tokens::TAB_HEIGHT))
         .rounded(px(tokens::RADIUS_PILL))
@@ -186,7 +187,7 @@ impl AppView {
                 .min_w_0()
                 .gap_1()
                 .text_ui_small()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.kit().text_muted)
                 .child(Icon::new(icon).size(px(13.)))
                 .child(div().min_w_0().max_w(px(112.)).truncate().child(name.to_owned()))
         };
@@ -195,7 +196,7 @@ impl AppView {
             .when_some(project, |row, project| row.child(context(IconName::Folder, &project.name)))
             .children(branch.map(|name| context(IconName::GitBranch, name)))
             .when_some(session, |row, session| {
-                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.muted_foreground)).child(
+                row.child(div().flex_none().size(px(3.)).rounded_full().bg(theme.kit().text_muted)).child(
                     div()
                         .min_w_0()
                         .when(compact, |title| title.max_w(px(154.)))
@@ -330,7 +331,7 @@ impl AppView {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip(t("tab-close"))
+                    .caption_tooltip(t("tab-close"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_tab(index, cx);

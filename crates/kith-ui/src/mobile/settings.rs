@@ -6,6 +6,7 @@ use crate::i18n::t;
 use crate::settings::{SettingsPage, tab_label};
 use crate::settings_config::{SETTINGS_TABS, SettingsTab};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
+use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -19,7 +20,7 @@ fn mobile_settings_button(id: &'static str, icon: IconName, hint: SharedString) 
         .w(px(tokens::MOBILE_TOUCH_TARGET))
         .rounded(px(tokens::RADIUS_PILL))
         .icon(icon)
-        .tooltip(hint)
+        .caption_tooltip(hint)
 }
 
 impl AppView {
@@ -58,7 +59,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().text_title().text_color(theme.foreground).child(t("sidebar-settings")))
-                    .child(div().truncate().text_ui_small().text_color(theme.muted_foreground).child(service_label)),
+                    .child(div().truncate().text_ui_small().text_color(theme.kit().text_muted).child(service_label)),
             )
             .child(
                 mobile_settings_button("mobile-settings-close-list", IconName::Close, t("settings-close")).on_click(
@@ -87,7 +88,7 @@ impl AppView {
                         .pb(px(tokens::SPACE_1))
                         .px(px(tokens::SPACE_2))
                         .text_ui_small()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(t(heading)),
                 );
             }
@@ -99,12 +100,12 @@ impl AppView {
                 .px(px(tokens::SPACE_3))
                 .gap(px(tokens::SPACE_3))
                 .items_center()
-                .rounded(px(tokens::RADIUS_LG))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .cursor_pointer()
                 .hover(|style| style.bg(kit.overlay_hover))
-                .child(Icon::new(tab.icon()).size(px(18.)).text_color(theme.muted_foreground))
+                .child(Icon::new(tab.icon()).size(px(18.)).text_color(theme.kit().text_muted))
                 .child(div().flex_1().min_w_0().truncate().text_ui().text_color(theme.foreground).child(t(key)))
-                .child(Icon::new(IconName::ChevronRight).size(px(16.)).text_color(theme.muted_foreground))
+                .child(Icon::new(IconName::ChevronRight).size(px(16.)).text_color(theme.kit().text_muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.switch_settings_tab(tab, cx);
                     this.mobile.open_settings_detail();
@@ -169,7 +170,7 @@ impl AppView {
             content = content.child(card);
         }
         if !self.link.is_empty() {
-            content = content.child(div().text_ui_small().text_color(theme.muted_foreground).child(self.link.clone()));
+            content = content.child(div().text_ui_small().text_color(theme.kit().text_muted).child(self.link.clone()));
         }
 
         v_flex()

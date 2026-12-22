@@ -3,6 +3,7 @@
 use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::run_status::{Phase, ThinkingView, thinking_view};
+use super::tooltip::CaptionTooltipExt as _;
 use super::transcript::{PromptCard, outcome_key, pending_hint_visible};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
@@ -125,7 +126,7 @@ impl AppView {
         let card = self.transcript.prompts.get(ix)?.clone();
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let muted = |text: String| div().text_ui().text_color(theme.muted_foreground).child(text);
+        let muted = |text: String| div().text_ui().text_color(theme.kit().text_muted).child(text);
         if let PromptCard::Resolved(PromptRecord::Permission { request, allowed, by, reply }) = &card {
             let record =
                 PromptRecord::Permission { request: request.clone(), allowed: *allowed, by: *by, reply: reply.clone() };
@@ -134,7 +135,7 @@ impl AppView {
                 Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
                 None => t(key),
             };
-            let color = if *allowed { theme.success_foreground } else { theme.muted_foreground };
+            let color = if *allowed { theme.success_foreground } else { theme.kit().text_muted };
             let summary = format!("{} · {}", request.tool, request.summary);
             let card_key = card.key();
             let expanded = self.resolved_prompts_open.contains(&card_key);
@@ -238,7 +239,7 @@ impl AppView {
                     Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
                     None => t(key),
                 };
-                let color = if positive { theme.success_foreground } else { theme.muted_foreground };
+                let color = if positive { theme.success_foreground } else { theme.kit().text_muted };
                 let body = v_flex()
                     .gap_1()
                     .child(muted(asked))
@@ -267,7 +268,7 @@ impl AppView {
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)
-                .child(div().text_ui_medium().text_color(theme.muted_foreground).child(title))
+                .child(div().text_ui_medium().text_color(theme.kit().text_muted).child(title))
                 .child(body)
                 .into_any_element(),
         )
@@ -298,9 +299,9 @@ impl AppView {
         let foldable = !live && display != kith_protocol::config::ThinkingDisplay::Expanded;
         let group: SharedString = format!("thinking-{key}").into();
         let title: AnyElement = if live && view != ThinkingView::Collapsed {
-            ShimmerText::new(label.clone()).text_ui().text_color(theme.muted_foreground).into_any_element()
+            ShimmerText::new(label.clone()).text_ui().text_color(theme.kit().text_muted).into_any_element()
         } else {
-            div().text_ui().text_color(theme.muted_foreground).child(label).into_any_element()
+            div().text_ui().text_color(theme.kit().text_muted).child(label).into_any_element()
         };
         let row = h_flex()
             .h(px(tokens::TOOL_ROW_HEIGHT))
@@ -308,7 +309,7 @@ impl AppView {
             .items_center()
             .gap(px(tokens::SPACE_2))
             .px(px(tokens::SPACE_1))
-            .rounded(px(tokens::TOOL_ROW_RADIUS))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .child(title)
             .child(div().flex_1())
             .children(foldable.then(|| {
@@ -322,7 +323,7 @@ impl AppView {
                             IconName::ChevronDown
                         })
                         .size(px(tokens::SPACE_4))
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.kit().text_muted),
                     )
             }));
         let header = if foldable {
@@ -347,7 +348,7 @@ impl AppView {
             .border_l_1()
             .border_color(theme.border)
             .text_body()
-            .text_color(theme.muted_foreground)
+            .text_color(theme.kit().text_muted)
             .whitespace_normal()
             .child(text.clone());
         let mut block = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
@@ -422,7 +423,7 @@ impl AppView {
                 .items_center()
                 .text_ui_small()
                 .font_features(TABULAR_NUMERALS.clone())
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().kit().text_muted)
                 .child(Spinner::new().xsmall())
                 .child(div().min_w_0().truncate().child(label))
                 .child(div().flex_none().child(secs))
@@ -498,7 +499,7 @@ impl AppView {
                 .shadow_sm()
                 .block_mouse_except_scroll()
                 .accessibility_label(t("chat-jump-latest"))
-                .when(!show_label, |button| button.tooltip(t("chat-jump-latest")))
+                .when(!show_label, |button| button.caption_tooltip(t("chat-jump-latest")))
                 .child(content)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.stick_bottom = true;

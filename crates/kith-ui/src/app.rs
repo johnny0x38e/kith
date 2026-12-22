@@ -5,7 +5,7 @@ use super::i18n::{t, t_args};
 use super::live::{self, UiCmd, UiUpdate};
 use super::question::QuestionForm;
 use super::transcript::Transcript;
-use crate::theme::tokens;
+use crate::theme::{KithTheme as _, tokens};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState, Transition, transition};
@@ -181,6 +181,12 @@ pub struct AppView {
     pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
+    pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
+    pub(super) project_artifacts: Vec<kith_protocol::artifact::Artifact>,
+    pub(super) all_artifacts: Vec<kith_protocol::artifact::Artifact>,
+    pub(super) drawer_artifacts_project: bool,
+    pub(super) artifact_previews: HashMap<kith_protocol::ids::ArtifactId, super::artifacts::ArtifactPreviewState>,
+    pub(super) artifacts_page: Option<super::artifacts::ArtifactsPage>,
     pub(super) diff_mode: DiffMode,
     pub(super) diff_soft_wrap: bool,
     git_pending: bool,
@@ -458,6 +464,12 @@ impl AppView {
             has_project: false,
             git_status: None,
             git_diffs: HashMap::new(),
+            session_artifacts: Vec::new(),
+            project_artifacts: Vec::new(),
+            all_artifacts: Vec::new(),
+            drawer_artifacts_project: false,
+            artifact_previews: HashMap::new(),
+            artifacts_page: None,
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: false,
             git_pending: false,
@@ -491,6 +503,10 @@ impl AppView {
 
     pub(super) fn current_session(&self) -> Option<&SessionSummary> {
         self.sessions.iter().find(|session| self.current.as_ref() == Some(&session.id))
+    }
+
+    pub(super) fn current_project_id(&self) -> Option<kith_protocol::ids::ProjectId> {
+        self.current_session().and_then(|session| session.project_id.clone())
     }
 
     pub(super) fn active_model_spec(&self) -> Option<String> {
@@ -740,6 +756,7 @@ impl AppView {
         let attachments = view.attachments;
         self.composer.update(cx, |state, cx| state.set_value(&view.draft, window, cx));
         self.settings = None;
+        self.artifacts_page = None;
         self.approval = None;
         self.question = None;
         self.plugins.clear();
@@ -825,6 +842,7 @@ impl AppView {
 
     pub(super) fn show_files(&mut self, cx: &mut Context<Self>) {
         self.settings = None;
+        self.artifacts_page = None;
         self.drawer_open = true;
         self.persist_panel_state();
         self.drawer_tab = super::drawer::DRAWER_TAB_FILES;
@@ -948,6 +966,7 @@ impl AppView {
 
     pub(super) fn open_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.settings = None;
+        self.artifacts_page = None;
         self.mobile.dismiss_overlay();
         cx.notify();
         if self.current.as_ref() == Some(&id) {
@@ -974,6 +993,7 @@ impl AppView {
 
     pub(super) fn new_session_for_project(&mut self, project: Option<Project>, cx: &mut Context<Self>) {
         self.settings = None;
+        self.artifacts_page = None;
         self.mobile.dismiss_overlay();
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
@@ -1508,6 +1528,69 @@ impl AppView {
                 }
                 return;
             }
+            UiUpdate::AllArtifacts(items) => {
+                self.all_artifacts = items;
+                cx.notify();
+                return;
+            }
+            UiUpdate::SessionArtifacts(id, items) => {
+                if self.current.as_ref() == Some(&id) {
+                    self.session_artifacts = items;
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::ProjectArtifacts(project_id, items) => {
+                if self.drawer_artifacts_project && self.current_project_id().as_ref() == Some(&project_id) {
+                    self.project_artifacts = items;
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::ArtifactContent { id, result, download } => {
+                match result {
+                    Ok(content) => {
+                        if download {
+                            #[cfg(target_family = "wasm")]
+                            super::artifacts::trigger_browser_download(
+                                &content.file_name,
+                                &content.media_type,
+                                &content.bytes,
+                            );
+                            #[cfg(not(target_family = "wasm"))]
+                            {
+                                let path = std::env::temp_dir().join(&content.file_name);
+                                if std::fs::write(&path, &content.bytes).is_ok() {
+                                    cx.open_with_system(&path);
+                                }
+                            }
+                        }
+                        let state =
+                            if let Some(format) = super::artifacts::image_format_for_media_type(&content.media_type) {
+                                super::artifacts::ArtifactPreviewState::Image(std::sync::Arc::new(
+                                    gpui_kit::Image::from_bytes(format, content.bytes),
+                                ))
+                            } else if content.media_type.starts_with("text/")
+                                || content.media_type.starts_with("application/json")
+                            {
+                                super::artifacts::ArtifactPreviewState::Text(
+                                    String::from_utf8_lossy(&content.bytes).into_owned(),
+                                )
+                            } else {
+                                super::artifacts::ArtifactPreviewState::Binary {
+                                    file_name: content.file_name,
+                                    size: content.bytes.len(),
+                                }
+                            };
+                        self.artifact_previews.insert(id, state);
+                    }
+                    Err(err) => {
+                        self.artifact_previews.insert(id, super::artifacts::ArtifactPreviewState::Error(err));
+                    }
+                }
+                cx.notify();
+                return;
+            }
             UiUpdate::GitDiff { session, path, staged, diff } => {
                 if self.current.as_ref() != Some(&session) {
                     return;
@@ -1981,6 +2064,13 @@ impl AppView {
                 self.current_project_usage = snap.project_usage.clone();
                 self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.refresh_git();
+                self.session_artifacts.clear();
+                let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(snap.id.clone()));
+                if self.drawer_artifacts_project
+                    && let Some(pid) = snap.project_id.as_ref()
+                {
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(pid.clone()));
+                }
                 self.history = Default::default();
                 self.queued.clear();
                 self.queue_editor = None;
@@ -2020,6 +2110,26 @@ impl AppView {
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnFinished { .. }) {
                     self.refresh_git();
                     self.refresh_file_tree_after_activity();
+                    let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(env.session_id.clone()));
+                    if self.drawer_artifacts_project
+                        && let Some(pid) = self.current_project_id()
+                    {
+                        let _ = self.cmd_tx.unbounded_send(UiCmd::ListProjectArtifacts(pid));
+                    }
+                    if self.artifacts_page.is_some() {
+                        let _ = self.cmd_tx.unbounded_send(UiCmd::ListAllArtifacts);
+                    }
+                }
+                if let kith_protocol::event::AgentEvent::ArtifactsRecorded { artifacts } = &env.event {
+                    if self.current.as_ref() == Some(&env.session_id) {
+                        super::artifacts::merge_artifact_list(&mut self.session_artifacts, artifacts.clone());
+                    }
+                    if self.drawer_artifacts_project && self.current_project_id().is_some() {
+                        super::artifacts::merge_artifact_list(&mut self.project_artifacts, artifacts.clone());
+                    }
+                    if self.artifacts_page.is_some() {
+                        super::artifacts::merge_artifact_list(&mut self.all_artifacts, artifacts.clone());
+                    }
                 }
                 if let kith_protocol::event::AgentEvent::ItemCompleted {
                     item: kith_protocol::event::ItemDone::ToolCall { tool_call_id, is_error: false, .. },
@@ -2204,9 +2314,10 @@ impl Render for AppView {
         }
         let drawer_open = self.drawer_open;
         let split_preview = self.split_preview();
+        let artifacts_main = self.artifacts_page.as_ref().map(|page| self.render_artifacts_page(page, window, cx));
         let navigation = self.navigation_bar(window, cx);
-        let toolbar = (!split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
-        let center = self.render_main(window, cx).into_any_element();
+        let toolbar = (artifacts_main.is_none() && !split_preview).then(|| self.workspace_bar(window, drawer_open, cx));
+        let center = artifacts_main.unwrap_or_else(|| self.render_main(window, cx).into_any_element());
         let workspace_min_width =
             tokens::CONVERSATION_SPLIT_MIN_WIDTH + if split_preview { tokens::PREVIEW_MIN_WIDTH } else { 0. };
         let content_min_width = workspace_min_width + if drawer_open { tokens::DRAWER_MIN_WIDTH } else { 0. };
@@ -2357,7 +2468,7 @@ fn borderless_resize_handle_appearance() -> ResizeHandleRenderer {
                     let pill = div()
                         .flex_none()
                         .rounded(cx.theme().radius_full())
-                        .bg(cx.theme().muted_foreground)
+                        .bg(cx.theme().kit().text_muted)
                         .opacity(opacity)
                         .map(|pill| match axis {
                             Axis::Horizontal => pill

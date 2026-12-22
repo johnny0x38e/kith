@@ -148,7 +148,7 @@ impl AppView {
                         .gap(px(tokens::SPACE_2))
                         .py(px(tokens::SETTINGS_ROW_PAD_Y))
                         .cursor_pointer()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(page) = &mut this.settings {
                                 page.show_other_remote_urls = !page.show_other_remote_urls;
@@ -191,13 +191,12 @@ impl AppView {
         if let Some(status) = &self.local_remote
             && !status.loopback_url.is_empty()
         {
-            let controls = h_flex().items_center().gap(px(tokens::SPACE_2)).child(
-                Clipboard::new("copy-loopback-url")
-                    .small()
-                    .tooltip(t("server-remote-copy-address"))
-                    .accessibility_label(t("server-remote-copy-address"))
-                    .value(status.loopback_url.clone()),
-            );
+            let controls =
+                h_flex().items_center().gap(px(tokens::SPACE_2)).child(crate::tooltip::clipboard_caption_tooltip(
+                    Clipboard::new("copy-loopback-url").small().value(status.loopback_url.clone()),
+                    "copy-loopback-url-tip",
+                    t("server-remote-copy-address"),
+                ));
             #[cfg(feature = "gpui")]
             let controls = controls.child(
                 action_button(Button::new("open-local-web")).primary().label(t("remote-open-web")).on_click(
@@ -234,13 +233,11 @@ impl AppView {
             h_flex()
                 .items_center()
                 .gap(px(tokens::SPACE_2))
-                .child(
-                    Clipboard::new(SharedString::from(format!("copy-{id}")))
-                        .small()
-                        .tooltip(t("server-remote-copy-address"))
-                        .accessibility_label(t("server-remote-copy-address"))
-                        .value(url.to_owned()),
-                )
+                .child(crate::tooltip::clipboard_caption_tooltip(
+                    Clipboard::new(SharedString::from(format!("copy-{id}"))).small().value(url.to_owned()),
+                    SharedString::from(format!("copy-{id}-tip")),
+                    t("server-remote-copy-address"),
+                ))
                 .child(
                     action_button(Button::new(SharedString::from(format!("share-{id}"))))
                         .label(t("remote-quick-login"))
@@ -272,18 +269,16 @@ impl AppView {
                     .gap(px(tokens::SPACE_3))
                     .items_center()
                     .child(code)
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("remote-login-expiry")))
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("remote-login-expiry")))
                     .child(
                         h_flex()
                             .items_center()
                             .gap(px(tokens::SPACE_2))
-                            .child(
-                                Clipboard::new("copy-login-link")
-                                    .small()
-                                    .value(link.url.clone())
-                                    .tooltip(t("remote-copy-login"))
-                                    .accessibility_label(t("remote-copy-login")),
-                            )
+                            .child(crate::tooltip::clipboard_caption_tooltip(
+                                Clipboard::new("copy-login-link").small().value(link.url.clone()),
+                                "copy-login-link-tip",
+                                t("remote-copy-login"),
+                            ))
                             .child(
                                 action_button(Button::new("close-login-link"))
                                     .ghost()
@@ -297,7 +292,7 @@ impl AppView {
                     .into_any_element()
             }
             Some(Err(err)) => div().text_color(theme.danger).child(err.clone()).into_any_element(),
-            None => div().text_color(theme.muted_foreground).child(t("remote-login-generating")).into_any_element(),
+            None => div().text_color(theme.kit().text_muted).child(t("remote-login-generating")).into_any_element(),
         };
         v_flex().w_full().child(row).child(div().py(px(tokens::SPACE_3)).child(body)).into_any_element()
     }
@@ -358,7 +353,7 @@ impl AppView {
                 rows.push(
                     div()
                         .text_ui_small()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(t("remote-tailscale-updating"))
                         .into_any_element(),
                 );
@@ -473,7 +468,7 @@ fn address_group_label(theme: &Theme, label: SharedString, hint: Option<SharedSt
         .w_full()
         .pt(px(tokens::SPACE_3))
         .gap(px(tokens::SPACE_0_5))
-        .child(div().text_ui_small().text_color(theme.muted_foreground).child(label))
+        .child(div().text_ui_small().text_color(theme.kit().text_muted).child(label))
         .when_some(hint, |column, hint| {
             column.child(div().text_caption().text_color(theme.kit().text_faint).child(hint))
         })

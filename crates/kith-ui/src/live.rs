@@ -37,6 +37,14 @@ pub(super) enum UiCmd {
     },
     GitStatus(SessionId),
     ProjectGitStatus(ProjectId),
+    ListAllArtifacts,
+    ListSessionArtifacts(SessionId),
+    ListProjectArtifacts(ProjectId),
+    FetchArtifactContent {
+        id: kith_protocol::ids::ArtifactId,
+        name: String,
+        download: bool,
+    },
     GitDiff {
         id: SessionId,
         path: String,
@@ -205,6 +213,14 @@ pub(super) enum UiUpdate {
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
+    AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
+    SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
+    ProjectArtifacts(ProjectId, Vec<kith_protocol::artifact::Artifact>),
+    ArtifactContent {
+        id: kith_protocol::ids::ArtifactId,
+        result: Result<kith_protocol::artifact::ArtifactContent, String>,
+        download: bool,
+    },
     GitDiff {
         session: SessionId,
         path: String,
@@ -436,6 +452,45 @@ async fn apply_cmd(
             tokio::spawn(async move {
                 let status = client.project_git_status(&id).await.unwrap_or_default();
                 reply.send(UiUpdate::ProjectGitStatus(id, status));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListAllArtifacts => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(items) = client.list_artifacts(None, None, None, Some(500)).await {
+                    reply.send(UiUpdate::AllArtifacts(items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListSessionArtifacts(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(items) = client.list_session_artifacts(&id).await {
+                    reply.send(UiUpdate::SessionArtifacts(id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListProjectArtifacts(project_id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(items) = client.list_artifacts(None, Some(&project_id), None, Some(500)).await {
+                    reply.send(UiUpdate::ProjectArtifacts(project_id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::FetchArtifactContent { id, name, download } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                let result = client.artifact_content(&id, &name).await.map_err(|err| err.to_string());
+                reply.send(UiUpdate::ArtifactContent { id, result, download });
             });
             CmdEffect::Stay
         }

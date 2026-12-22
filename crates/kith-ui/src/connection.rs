@@ -1,7 +1,9 @@
 use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
-use super::settings::{action_button, settings_card, settings_detail_row, settings_row};
+use super::settings::{
+    action_button, settings_card, settings_detail_row, settings_empty_row, settings_note_row, settings_row,
+};
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -591,12 +593,8 @@ impl AppView {
         );
         let mut remote_rows: Vec<AnyElement> = Vec::new();
         if self.services.is_empty() {
-            remote_rows.push(settings_row(
-                &theme,
-                t("server-other-empty"),
-                Some(t("server-other-computers-hint")),
-                div().into_any_element(),
-            ));
+            remote_rows.push(settings_empty_row(gpui_kit::component::IconName::Inbox, t("server-other-empty")));
+            remote_rows.push(settings_note_row(&theme, t("server-other-computers-hint")));
         }
         for service in &self.services {
             let id = service.id.clone();
@@ -675,7 +673,7 @@ impl AppView {
                 div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(t("server-env"))
                     .into_any_element(),
             );
@@ -714,7 +712,7 @@ impl AppView {
                 div()
                     .py(px(tokens::SPACE_2))
                     .text_ui_small()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(form.message.clone())
                     .into_any_element(),
             );

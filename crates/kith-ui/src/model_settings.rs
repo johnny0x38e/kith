@@ -8,6 +8,7 @@ use super::settings::{
     settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_row,
     settings_status_dot, settings_switch,
 };
+use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -227,7 +228,7 @@ fn readonly_cap_value(label: impl Into<SharedString>, theme: &Theme) -> AnyEleme
         .flex()
         .items_center()
         .text_ui_small()
-        .text_color(theme.muted_foreground)
+        .text_color(theme.kit().text_muted)
         .child(label.into())
         .into_any_element()
 }
@@ -402,7 +403,7 @@ impl AppView {
                     .rounded(px(tokens::BADGE_RADIUS))
                     .bg(kit.layer_02)
                     .text_caption()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(t("settings-provider-custom-badge"))
             });
             provider_rows.push(
@@ -442,7 +443,7 @@ impl AppView {
                                     .size(px(30.))
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(tokens::RADIUS_LG))
+                                    .rounded(px(tokens::CONTROL_RADIUS))
                                     .bg(kit.layer_02)
                                     .child(provider_icon(&option.id, 16.).text_color(theme.foreground)),
                             )
@@ -476,7 +477,7 @@ impl AppView {
                     .child(
                         Icon::new(IconName::ChevronRight)
                             .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.muted_foreground),
+                            .text_color(theme.kit().text_muted),
                     )
                     .into_any_element(),
             );
@@ -523,7 +524,7 @@ impl AppView {
                         cx.notify();
                     })),
             )
-            .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+            .child(div().text_ui().text_color(theme.kit().text_muted).child("/"))
             .child(div().text_ui_medium().child(t("settings-provider-add")))
             .into_any_element();
 
@@ -583,7 +584,7 @@ impl AppView {
             ));
         }
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger } else { theme.muted_foreground };
+            let color = if state.message_is_error { theme.danger } else { theme.kit().text_muted };
             rows.push(
                 div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
             );
@@ -703,7 +704,7 @@ impl AppView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().text_ui().text_color(theme.muted_foreground).child("/"))
+                    .child(div().text_ui().text_color(theme.kit().text_muted).child("/"))
                     .child(provider_icon(&option.id, 15.).text_color(theme.foreground))
                     .child(div().text_ui_medium().child(provider_name(&option.id))),
             )
@@ -712,7 +713,7 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_1 + tokens::SPACE_0_5))
                     .child(div().size(px(tokens::SIDEBAR_STATUS_DOT)).rounded_full().bg(dot_color))
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(if ready {
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(if ready {
                         t("settings-provider-ready")
                     } else {
                         t("settings-provider-no-key")
@@ -811,7 +812,7 @@ impl AppView {
                     div()
                         .py(px(tokens::SETTINGS_ROW_PAD_Y))
                         .text_ui()
-                        .text_color(theme.muted_foreground)
+                        .text_color(theme.kit().text_muted)
                         .child(t("settings-openai-signout-first"))
                         .into_any_element(),
                 );
@@ -871,7 +872,7 @@ impl AppView {
                         ))),
                         div()
                             .text_code(theme)
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.kit().text_muted)
                             .child(option.base_url.clone())
                             .into_any_element(),
                     ));
@@ -991,7 +992,7 @@ impl AppView {
         }
 
         if let Some(msg) = state.message.as_ref() {
-            let color = if state.message_is_error { theme.danger } else { theme.muted_foreground };
+            let color = if state.message_is_error { theme.danger } else { theme.kit().text_muted };
             rows.push(
                 div().py(px(tokens::SPACE_2)).text_ui_small().text_color(color).child(msg.clone()).into_any_element(),
             );
@@ -1250,7 +1251,7 @@ impl AppView {
                     .rounded(px(tokens::BADGE_RADIUS))
                     .bg(kit.layer_02)
                     .text_caption()
-                    .text_color(theme.muted_foreground)
+                    .text_color(theme.kit().text_muted)
                     .child(t("settings-provider-custom-badge"))
             });
 
@@ -1296,7 +1297,7 @@ impl AppView {
                         .child(
                             Icon::new(gpui_kit::assets::IconName::Brain)
                                 .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.muted_foreground),
+                                .text_color(theme.kit().text_muted),
                         ),
                 );
             }
@@ -1332,7 +1333,7 @@ impl AppView {
                                     .rounded(px(tokens::RADIUS_PILL))
                                     .toggled(is_editing)
                                     .icon(IconName::Settings)
-                                    .tooltip(t("model-configure"))
+                                    .caption_tooltip(t("model-configure"))
                                     .on_click(cx.listener({
                                         let provider = provider.clone();
                                         let item = item_clone.clone();
@@ -1361,7 +1362,7 @@ impl AppView {
 
         if shown == 0 {
             let empty_key = if option.models.is_empty() { "settings-models-empty" } else { "model-empty" };
-            rows.push(settings_empty_row(theme, t(empty_key)));
+            rows.push(settings_empty_row(IconName::Inbox, t(empty_key)));
         }
 
         settings_card_with_header(theme, kit, title, Some(header_actions.into_any_element()), rows)
@@ -1485,7 +1486,7 @@ impl AppView {
                         .flex_1()
                         .min_w_0()
                         .gap(px(tokens::SPACE_1))
-                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-context")))
+                        .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-context")))
                         .child(Input::new(&editor.context_window)),
                 )
                 .child(
@@ -1493,7 +1494,7 @@ impl AppView {
                         .flex_1()
                         .min_w_0()
                         .gap(px(tokens::SPACE_1))
-                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-output")))
+                        .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-output")))
                         .child(Input::new(&editor.max_output)),
                 ),
         );
@@ -1543,7 +1544,7 @@ impl AppView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-protocol")))
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-protocol")))
                     .child(settings_choice_button("editor-model-protocol", proto_label, proto_choices, kit)),
             );
         }
@@ -1554,7 +1555,7 @@ impl AppView {
             h_flex()
                 .items_center()
                 .gap(px(tokens::SPACE_2))
-                .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-reasoning-custom")))
+                .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-reasoning-custom")))
                 .child(settings_switch("editor-reasoning-custom", editor.custom_reasoning, cx, |this, value, _, cx| {
                     if let Some(ed) = this.settings.as_mut().and_then(|p| p.models.editing_model.as_mut()) {
                         ed.custom_reasoning = value;
@@ -1572,7 +1573,7 @@ impl AppView {
                 .items_center()
                 .justify_between()
                 .gap(px(tokens::SPACE_3))
-                .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-thinking")))
+                .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-thinking")))
                 .child(reasoning_control),
         );
 
@@ -1631,7 +1632,7 @@ impl AppView {
                     v_flex()
                         .w_full()
                         .gap(px(tokens::SPACE_1 + tokens::SPACE_0_5))
-                        .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-levels")))
+                        .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-effort-levels")))
                         .child(checks),
                 )
                 .child(
@@ -1640,7 +1641,7 @@ impl AppView {
                         .items_center()
                         .justify_between()
                         .child(
-                            div().text_ui_small().text_color(theme.muted_foreground).child(t("model-effort-default")),
+                            div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-effort-default")),
                         )
                         .child(if default_choices.len() == 2 {
                             super::settings::settings_segmented_control("editor-effort-default", kit, default_choices)
@@ -1693,7 +1694,7 @@ impl AppView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-tools")))
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-cap-tools")))
                     .child(tools_control),
             )
             .child(
@@ -1701,7 +1702,7 @@ impl AppView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-images")))
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-cap-images")))
                     .child(images_control),
             )
             .child(
@@ -1709,7 +1710,7 @@ impl AppView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(div().text_ui_small().text_color(theme.muted_foreground).child(t("model-cap-fast")))
+                    .child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("model-cap-fast")))
                     .child(fast_control),
             );
 

@@ -203,6 +203,10 @@ pub enum AgentEvent {
     TodoUpdated {
         items: Vec<TodoItem>,
     },
+    /// One or more artifacts were recorded for this session (K-212).
+    ArtifactsRecorded {
+        artifacts: Vec<crate::artifact::Artifact>,
+    },
     /// A retryable model-request failure; the loop will wait `delay_ms` then retry.
     /// Clients can show "retrying in Ns (attempt k/max)".
     RetryScheduled {
@@ -239,6 +243,7 @@ impl AgentEvent {
             | AgentEvent::UsageUpdated { .. }
             | AgentEvent::SessionTitleUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
+            | AgentEvent::ArtifactsRecorded { .. }
             | AgentEvent::RetryScheduled { .. }
             | AgentEvent::PluginUnavailable { .. }
             | AgentEvent::TurnFinished { .. }

@@ -36,4 +36,6 @@ id_type!(
     PluginId,
     /// One per-turn file modification checkpoint (K-140).
     CheckpointId,
+    /// A generated artifact recorded by a session (K-212).
+    ArtifactId,
 );

@@ -5,6 +5,7 @@
 //! dedicated worker handle in [`handle`] (implementing [`kith_core::session::SessionStore`]), and
 //! the on-disk layout in [`layout`] (docs/data-model.md).
 
+pub mod artifact_repo;
 pub mod audit;
 pub mod audit_repo;
 pub mod checkpoint_repo;

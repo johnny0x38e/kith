@@ -62,9 +62,9 @@ pub(super) fn dialog_alert_title(title: SharedString) -> impl IntoElement {
     div().text_dialog_title().child(title)
 }
 
-/// Shared empty-state copy for dialogs and panels.
-pub(super) fn empty_placeholder(text: SharedString, color: Hsla) -> impl IntoElement {
-    div().text_empty().text_color(color).child(text)
+/// Shared empty-state placeholder for dialogs and panels.
+pub(super) fn empty_placeholder(icon: IconName, text: SharedString) -> impl IntoElement {
+    super::empty::empty_state_compact(icon, text)
 }
 
 /// Session name shown under a detail-dialog title, set off from the list below.
@@ -78,7 +78,7 @@ fn dialog_session_banner(name: String, theme: &Theme, kit: KithTokens) -> impl I
         .py(px(tokens::SPACE_1_5))
         .rounded(px(tokens::CONTROL_RADIUS))
         .bg(kit.layer_01)
-        .child(div().flex_none().text_caption().text_color(theme.muted_foreground).child(t("session-dialog-session")))
+        .child(div().flex_none().text_caption().text_color(theme.kit().text_muted).child(t("session-dialog-session")))
         .child(div().min_w_0().truncate().text_ui_small().text_color(theme.foreground).child(name))
 }
 
@@ -206,7 +206,7 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .w(px(tokens::SESSION_DETAIL_WIDTH))
-                .rounded(px(tokens::DIALOG_RADIUS))
+                .rounded(px(tokens::CARD_RADIUS))
                 .close_button(false)
                 .title(dialog_header(title.clone()))
                 .child(div().pb(px(tokens::SPACE_3)).child(dialog_session_banner(name.clone(), cx.theme(), cx.kit())))
@@ -270,7 +270,8 @@ impl Render for DetailDialog {
             .when_some(self.status.clone(), |body, text| body.child(div().text_ui_small().child(text)))
             .when_some(self.error.clone(), |body, error| body.child(div().text_color(cx.theme().danger).child(error)));
         if self.loading {
-            return body.child(empty_placeholder(t("session-details-loading"), cx.theme().muted_foreground));
+            return body
+                .child(div().text_empty().text_color(cx.theme().kit().text_muted).child(t("session-details-loading")));
         }
         match self.data.as_ref() {
             None => body,
@@ -278,7 +279,7 @@ impl Render for DetailDialog {
                 let visible: Vec<_> = entries.iter().filter(|entry| fork_entry_visible(entry)).collect();
                 body.gap(px(tokens::SPACE_2))
                     .when(visible.is_empty(), |body| {
-                        body.child(empty_placeholder(t("session-entries-empty"), cx.theme().muted_foreground))
+                        body.child(empty_placeholder(IconName::Inbox, t("session-entries-empty")))
                     })
                     .children(visible.into_iter().enumerate().map(|(idx, entry)| {
                         let entry_id = entry.id.clone();
@@ -315,10 +316,10 @@ impl Render for DetailDialog {
             }
             Some(SessionDetails::Checkpoints(checkpoints)) => {
                 let cwd = self.cwd.clone();
-                let muted = cx.theme().muted_foreground;
+                let muted = cx.theme().kit().text_muted;
                 body.gap(px(tokens::SPACE_1))
                     .when(checkpoints.is_empty(), |body| {
-                        body.child(empty_placeholder(t("session-checkpoints-empty"), cx.theme().muted_foreground))
+                        body.child(empty_placeholder(IconName::Inbox, t("session-checkpoints-empty")))
                     })
                     .children(checkpoints.iter().enumerate().map(|(idx, cp)| {
                         let toggle_id = cp.id.clone();
@@ -392,7 +393,7 @@ impl Render for DetailDialog {
                 let cp_id = preview.checkpoint_id.clone();
                 let has_conflicts = !preview.conflicts.is_empty();
                 let cwd = self.cwd.clone();
-                let muted = cx.theme().muted_foreground;
+                let muted = cx.theme().kit().text_muted;
                 let danger = cx.theme().danger;
                 let heading =
                     if has_conflicts { t("session-checkpoint-conflict") } else { t("session-checkpoint-preview") };

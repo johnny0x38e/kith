@@ -30,6 +30,14 @@ pub(super) enum UiCmd {
     Logout,
     GitStatus(SessionId),
     ProjectGitStatus(ProjectId),
+    ListAllArtifacts,
+    ListSessionArtifacts(SessionId),
+    ListProjectArtifacts(ProjectId),
+    FetchArtifactContent {
+        id: kith_protocol::ids::ArtifactId,
+        name: String,
+        download: bool,
+    },
     GitDiff {
         id: SessionId,
         path: String,
@@ -201,31 +209,67 @@ pub(super) enum UiCmd {
 #[derive(Debug)]
 pub(super) enum UiUpdate {
     Browsed(Browse, Option<ToolCallId>, Result<Contents, String>),
-    ApprovalResult { id: PermissionRequestId, result: Result<(), String> },
-    QuestionResult { id: QuestionId, result: Result<(), String> },
+    ApprovalResult {
+        id: PermissionRequestId,
+        result: Result<(), String>,
+    },
+    QuestionResult {
+        id: QuestionId,
+        result: Result<(), String>,
+    },
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     ProjectGitStatus(ProjectId, Option<kith_protocol::files::GitStatus>),
-    GitDiff { session: SessionId, path: String, staged: bool, diff: Option<kith_protocol::files::GitDiff> },
+    AllArtifacts(Vec<kith_protocol::artifact::Artifact>),
+    SessionArtifacts(SessionId, Vec<kith_protocol::artifact::Artifact>),
+    ProjectArtifacts(ProjectId, Vec<kith_protocol::artifact::Artifact>),
+    ArtifactContent {
+        id: kith_protocol::ids::ArtifactId,
+        result: Result<kith_protocol::artifact::ArtifactContent, String>,
+        download: bool,
+    },
+    GitDiff {
+        session: SessionId,
+        path: String,
+        staged: bool,
+        diff: Option<kith_protocol::files::GitDiff>,
+    },
     Mode(kith_client::SetModeResult),
     Created(SessionId),
     ComposerPrefill(String),
-    StartFailed { text: String, images: Vec<kith_protocol::message::ImageAttachment>, error: String },
+    StartFailed {
+        text: String,
+        images: Vec<kith_protocol::message::ImageAttachment>,
+        error: String,
+    },
     Project(Project),
     ProjectAdded(Project),
     Plugins(Vec<kith_client::PluginSummary>),
     Skills(Vec<kith_client::SkillToggleState>),
-    McpDocument { project: Option<kith_protocol::ids::ProjectId>, result: Result<String, String> },
+    McpDocument {
+        project: Option<kith_protocol::ids::ProjectId>,
+        result: Result<String, String>,
+    },
     Link(String),
     Sessions(Vec<SessionSummary>),
     Projects(Vec<Project>),
     Config(Config),
     WebSearchSettings(WebSearchSettings),
-    WebSearchSaved { result: Result<WebSearchSettings, String>, cleared: bool },
-    ConfigSaved { result: Result<Config, String>, dismiss: bool },
+    WebSearchSaved {
+        result: Result<WebSearchSettings, String>,
+        cleared: bool,
+    },
+    ConfigSaved {
+        result: Result<Config, String>,
+        dismiss: bool,
+    },
     ScopedMemories(Vec<kith_protocol::memory::MemoryRecord>),
     Version(Result<String, String>),
-    HostInfo { version: String, os_id: String, os: String },
+    HostInfo {
+        version: String,
+        os_id: String,
+        os: String,
+    },
     Rules(Vec<PermissionRule>),
     RuleSaved(Result<(), String>),
     Devices(Vec<DeviceTokenSummary>),
@@ -249,13 +293,19 @@ pub(super) enum UiUpdate {
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
     CompactStarted(SessionId),
-    CompactFinished { session: SessionId, result: Result<CompactResult, String> },
+    CompactFinished {
+        session: SessionId,
+        result: Result<CompactResult, String>,
+    },
     ArchivedSessions(Vec<SessionSummary>),
     Services(Vec<kith_protocol::services::SavedServiceSummary>),
     ServicesForbidden,
     ServiceSaved(Result<kith_protocol::services::SavedServiceSummary, String>),
     ServiceDeleted(Result<String, String>),
-    ServiceTested { key: String, result: Result<(), String> },
+    ServiceTested {
+        key: String,
+        result: Result<(), String>,
+    },
 }
 
 struct LinkOut {
@@ -544,6 +594,45 @@ async fn apply_cmd(
             wasm_bindgen_futures::spawn_local(async move {
                 let status = client.project_git_status(&id).await.unwrap_or_default();
                 reply.send(UiUpdate::ProjectGitStatus(id, status));
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListAllArtifacts => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(items) = client.list_artifacts(None, None, None, Some(500)).await {
+                    reply.send(UiUpdate::AllArtifacts(items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListSessionArtifacts(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(items) = client.list_session_artifacts(&id).await {
+                    reply.send(UiUpdate::SessionArtifacts(id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::ListProjectArtifacts(project_id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(items) = client.list_artifacts(None, Some(&project_id), None, Some(500)).await {
+                    reply.send(UiUpdate::ProjectArtifacts(project_id, items));
+                }
+            });
+            CmdEffect::Stay
+        }
+        UiCmd::FetchArtifactContent { id, name, download } => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = client.artifact_content(&id, &name).await.map_err(|err| err.to_string());
+                reply.send(UiUpdate::ArtifactContent { id, result, download });
             });
             CmdEffect::Stay
         }
