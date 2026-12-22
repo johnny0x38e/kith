@@ -18,9 +18,11 @@ fn mobile_settings_button(id: &'static str, icon: IconName, hint: SharedString) 
         .ghost()
         .h(px(tokens::MOBILE_TOUCH_TARGET))
         .w(px(tokens::MOBILE_TOUCH_TARGET))
+        .p_0()
         .rounded(px(tokens::RADIUS_PILL))
-        .icon(icon)
+        .accessibility_label(hint.clone())
         .caption_tooltip(hint)
+        .child(Icon::new(icon).size(px(tokens::MOBILE_ICON_SIZE)))
 }
 
 impl AppView {

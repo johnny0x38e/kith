@@ -1,19 +1,19 @@
-//! Compact single-row mobile composer with expandable secondary controls.
+//! Compact single-row pill mobile composer with a merged `+` options panel.
 
 use crate::app::AppView;
 use crate::chat::composer_shadows;
 use crate::i18n::t;
-use crate::theme::{KithTheme as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 impl AppView {
-    /// Render the compact mobile composer without multi-row toolbar wrapping.
+    /// Render the compact single-row pill mobile composer with a merged `+` actions/options panel.
     pub(super) fn render_mobile_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
@@ -23,63 +23,99 @@ impl AppView {
         let controls_open = self.mobile.composer_controls_open;
         let paste_view = cx.weak_entity();
 
-        let editor = div().w_full().min_w_0().px(px(tokens::SPACE_1)).child(
-            Textarea::new(&self.composer)
-                .bordered(false)
-                .appearance(false)
-                .max_h(px(tokens::MOBILE_COMPOSER_MAX_HEIGHT))
-                .on_paste(move |item, _, cx| {
-                    paste_view.update(cx, |this, cx| this.paste_images(item, cx)).unwrap_or(false)
-                }),
-        );
+        let editor = div()
+            .flex_1()
+            .min_w_0()
+            .min_h(px(tokens::MOBILE_COMPOSER_SEND_SIZE))
+            .flex()
+            .items_center()
+            .px(px(tokens::SPACE_1))
+            .child(
+                div().w_full().min_w_0().child(
+                    Textarea::new(&self.composer)
+                        .bordered(false)
+                        .appearance(false)
+                        .max_h(px(tokens::MOBILE_COMPOSER_MAX_HEIGHT))
+                        .on_paste(move |item, _, cx| {
+                            paste_view.update(cx, |this, cx| this.paste_images(item, cx)).unwrap_or(false)
+                        }),
+                ),
+            );
 
-        let options_button = Button::new("mobile-composer-options")
+        let plus_hint = t("mobile-composer-options");
+        let plus_button = Button::new("mobile-composer-options")
             .ghost()
-            .h(px(tokens::MOBILE_TOUCH_TARGET))
-            .w(px(tokens::MOBILE_TOUCH_TARGET))
+            .h(px(tokens::MOBILE_COMPOSER_SEND_SIZE))
+            .w(px(tokens::MOBILE_COMPOSER_SEND_SIZE))
+            .p_0()
             .rounded(px(tokens::RADIUS_PILL))
-            .icon(IconName::SlidersHorizontal)
-            .caption_tooltip(t("mobile-composer-options"))
+            .accessibility_label(plus_hint.clone())
+            .caption_tooltip(plus_hint)
             .when(controls_open, |btn| btn.bg(kit.row_active))
+            .child(Icon::new(IconName::Plus).size(px(tokens::MOBILE_ICON_SIZE)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.mobile.toggle_composer_controls();
                 cx.notify();
             }));
 
-        let primary_bar = h_flex()
+        let pill_row = h_flex()
             .w_full()
             .min_w_0()
-            .items_center()
+            .items_end()
             .gap(px(tokens::SPACE_1))
-            .pt(px(tokens::SPACE_0_5))
-            .child(
-                Button::new("mobile-attach")
-                    .ghost()
-                    .h(px(tokens::MOBILE_TOUCH_TARGET))
-                    .w(px(tokens::MOBILE_TOUCH_TARGET))
-                    .rounded(px(tokens::RADIUS_PILL))
-                    .icon(IconName::Plus)
-                    .caption_tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
-            )
-            .child(options_button)
-            .child(div().flex_1().min_w(px(tokens::SPACE_1)))
+            .child(plus_button)
+            .child(editor)
             .child(self.send_or_stop(window, cx));
 
-        let secondary_controls = controls_open.then(|| {
-            h_flex()
+        let options_panel = controls_open.then(|| {
+            let attach_tip = if images_supported { t("chat-attach") } else { t("chat-images-unsupported") };
+            let attach_button = Button::new("mobile-attach")
+                .ghost()
+                .h(px(tokens::MOBILE_COMPOSER_TRIGGER_HEIGHT))
+                .px(px(tokens::COMPOSER_TRIGGER_PAD_START))
+                .rounded(px(tokens::CONTROL_RADIUS))
+                .caption_tooltip(attach_tip)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .text_ui_small()
+                        .text_color(theme.foreground.opacity(0.86))
+                        .child(Icon::new(IconName::Image).size(px(tokens::ICON_SIZE_SMALL)))
+                        .child(t("chat-attach")),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.mobile.close_composer_controls();
+                    this.pick_images(window, cx);
+                }));
+
+            let draft_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
+
+            v_flex()
                 .id("mobile-composer-secondary")
                 .w_full()
                 .min_w_0()
-                .flex_wrap()
-                .items_center()
                 .gap(px(tokens::SPACE_1_5))
-                .pt(px(tokens::SPACE_1))
-                .border_t_1()
+                .p(px(tokens::SPACE_2))
+                .mb(px(tokens::SPACE_1_5))
+                .rounded(px(tokens::COMPOSER_RADIUS))
+                .border_1()
                 .border_color(kit.border_muted)
-                .children(self.permission_trigger(window, cx))
-                .children(self.model_trigger(&model, window, cx))
-                .children(self.effort_trigger(&model, window, cx))
+                .bg(kit.composer_fill)
+                .shadow(composer_shadows(theme.is_dark(), false))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(attach_button)
+                        .children(self.permission_trigger(window, cx))
+                        .children(self.model_trigger(&model, window, cx))
+                        .children(self.effort_trigger(&model, window, cx)),
+                )
+                .children(draft_bar)
         });
 
         let dark = theme.is_dark();
@@ -91,37 +127,41 @@ impl AppView {
             kit.border_muted
         };
 
+        let attachment_strip = self.render_attachment_strip(&theme, &kit, cx).map(|strip| {
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(tokens::SPACE_2))
+                .pt(px(tokens::SPACE_1_5))
+                .pb(px(tokens::SPACE_1))
+                .child(strip)
+        });
+
         let input = v_flex()
             .id("mobile-composer-frame")
             .w_full()
-            .gap(px(tokens::SPACE_1))
-            .children(self.render_attachment_strip(&theme, &kit, cx))
-            .child(editor)
-            .child(primary_bar)
-            .children(secondary_controls)
-            .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
-            .pt(px(tokens::SPACE_2))
-            .pb(px(tokens::SPACE_1_5))
-            .rounded(px(tokens::COMPOSER_RADIUS))
+            .min_w_0()
+            .children(attachment_strip)
+            .child(pill_row)
+            .p(px(tokens::SPACE_1))
+            .rounded(px(tokens::MOBILE_COMPOSER_PILL_RADIUS))
             .border_1()
             .border_color(composer_border)
             .bg(kit.composer_fill)
             .shadow(composer_shadows(dark, focused));
 
         let top_tray = self.render_composer_tray(window, cx);
-        let bottom_bar = (self.current.is_none() && controls_open).then(|| self.render_draft_context_bar(cx));
-        let content: AnyElement = if top_tray.is_some() || bottom_bar.is_some() {
+        let content: AnyElement = if top_tray.is_some() {
             v_flex()
                 .id("mobile-composer-shell")
                 .w_full()
                 .p(px(tokens::COMPOSER_SHELL_INSET))
-                .rounded(px(tokens::COMPOSER_SHELL_RADIUS))
+                .rounded(px(tokens::MOBILE_COMPOSER_PILL_RADIUS + tokens::COMPOSER_SHELL_INSET))
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)
                 .children(top_tray)
                 .child(input)
-                .children(bottom_bar)
                 .into_any_element()
         } else {
             input.into_any_element()
@@ -140,7 +180,7 @@ impl AppView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     // Only presses on the text editor itself focus it. The queued messages, todos
-                    // and subtasks tray and the permission/model/effort controls live inside this
+                    // and subtasks tray and the merged `+` options panel live inside this
                     // container too; tapping them must not focus the editor or open the keyboard.
                     let on_editor = this.composer.read(cx).input_bounds().contains(&event.position);
                     this.composer_press_on_editor = on_editor;
@@ -172,6 +212,7 @@ impl AppView {
             .pr(px(tokens::SPACE_2) + safe.right)
             .pt(px(tokens::SPACE_1_5))
             .pb(px(tokens::SPACE_2) + bottom_inset)
+            .children(options_panel)
             .child(content)
             .into_any_element()
     }

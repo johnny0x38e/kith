@@ -17,6 +17,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Allow compaction and checkpoint restore immediately after a turn finishes while its file summary is being saved.
 - Copy a conversation message as Markdown or quote it in the composer without losing the current draft.
 - Choose detailed or concise conversation activity; completed turns show duration, available output speed, and workspace file changes. The Changes panel switches between uncommitted files and the last completed turn.
+- The Changes and Artifacts panels put their filters in a bottom bar instead of buttons above the list.
 - In detailed conversation mode, show the scrolling thinking window while the model thinks and fold it when finished. Show message actions and turn statistics on hover in the desktop layout; keep them visible in the mobile layout, with spacing below both user and assistant messages.
 - Open the current service in the default browser from Desktop or `kith web`; create one-time, two-minute sign-in links and QR codes for other devices.
 - Web and Desktop share the same service card, including the connected server’s OS icon, version and status; the sign-in page loads the current Web bundle after authentication. Web shows WASM download progress and reports stalled downloads or graphics initialization failures.
@@ -47,6 +48,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Internal naming cleanup: `permission_rules.owner_id` is now `scope_id` (null for global rules), `sessions.owner_config` is now `config`, and the single-owner store repositories drop the `owner_` prefix. No behavior change.
 - Skill and plug-in switches are now two-state toggles instead of On / Off / Default: the switch shows the effective state, flipping away from the inherited value writes an override and flipping back clears it. Skills default to on, plug-ins to off, and global skills are now also discovered from `~/.claude/skills` and `~/.agents/skills`.
 - Add PWA support (`manifest.webmanifest`, app icons, static `sw.js`) and a dedicated mobile shell for viewports under `768px` (single top bar, slide-over sidebars, compact expandable composer, and two-pane settings) with iOS Safari standalone PWA fixes.
+- Improve the iPhone PWA and mobile layout: the canvas runs edge to edge under the status bar and home indicator (with a fix for iOS standalone viewport shortfall), the composer is a single-row pill whose `+` button opens attachments, permission, model, effort, and draft context in one panel, previews get a scrollable tab strip, and mobile controls use larger touch targets. On the Web, the login page is redesigned, event streams reconnect after returning to the foreground or network recovery and after idle timeouts, and the page background and theme color follow the in-app theme.
 - Strip Windows extended-length (`\\?\`) prefixes from drive and UNC working directories before spawning shell and child processes so `cmd.exe` no longer falls back to `C:\Windows` on relative commands.
 - On macOS Desktop, add an Install Command Line Tool card under Settings → About to symlink `Kith.app/Contents/MacOS/kith` into `/usr/local/bin/kith` or `~/.local/bin/kith`.
 - Server `install.sh` and `install.ps1` now show an interactive confirmation prompt and ask whether to install and start the `kithd` user service on first install, while supporting `--yes` / `--start` / `--no-start` (Windows `-Yes` / `-Start` / `-NoStart`) and non-TTY silent installs.
@@ -55,7 +57,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - Empty lists and panels now use the GPUI Kit `Empty` placeholder with an icon and a short title, instead of explanatory sentences.
 - Corner radii now follow one role scale: 4px badges, 8px controls and list rows, 12px cards, popovers, dialogs and bubbles, plus the existing 20px composer and pill shapes.
 - Tooltips now share the caption style used by settings hints: 12px secondary text.
-- Input placeholders now use the fainter text color, so hint text sits behind typed content.
+- Add Amber, Iris, and Snow appearance themes (琥珀、鸢尾、雪白), bringing the coordinated light/dark palettes to eight. Every palette now sets body text, list surfaces, caret, scrollbar, and readable diff-addition colors, with contrast checks for each theme.
+- Input placeholders now use the fainter text color, so hint text sits behind typed content. The sidebar footer no longer adds extra padding below the service card.
 
 ### 简体中文
 
@@ -63,6 +66,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 修复回合结束后文件汇总尚在保存时，立即压缩或回退检查点会被拒绝的问题。
 - 支持复制对话消息的 Markdown 原文，或将消息引用到输入框并保留已有草稿。
 - 对话过程可选择详细或简洁展示；回合结束后显示耗时、可用的输出速度和工作目录文件变化。右侧「变更」可切换未提交文件与上一回合的变化。
+- 右侧「变更」与 Artifacts 面板的筛选改到底栏，不再用列表上方的按钮切换。
 - 详细模式恢复思考时的滚动窗口，完成后折叠；桌面布局将鼠标移到消息上显示操作和回合统计，移动布局直接显示。操作栏与用户和助手消息均保持间距。
 - 桌面端可在默认浏览器中打开当前服务，CLI 新增 `kith web`；支持为其他设备生成两分钟内有效的一次性登录链接和二维码。
 - Web 与桌面端共用服务卡片，显示所连服务的系统图标、版本和状态；登录成功后加载当前版本的 Web 界面。 显示 WASM 下载进度，下载停滞或图形界面初始化失败时提供重试。
@@ -93,6 +97,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 内部命名清理：`permission_rules.owner_id` 改为 `scope_id`（全局规则为空），`sessions.owner_config` 改为 `config`，单用户化遗留的存储仓库去掉 `owner_` 前缀。行为不变。
 - 技能和插件开关改为二态开关，不再区分开 / 关 / 默认：开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖；技能默认开、插件默认关不变。全局技能额外从 `~/.claude/skills` 和 `~/.agents/skills` 发现。
 - Web 端新增 PWA 支持（`manifest.webmanifest`、应用图标与手写静态 `sw.js`）以及视口 `< 768px` 下的独立移动端外壳（单行顶栏、抽屉式左右侧栏、可展开紧凑输入栏与两段式设置页），并适配 iOS Safari 独立 PWA。
+- 改进 iPhone PWA 与移动布局：画布铺满状态栏与底部安全区（并修正 iOS 独立模式视口高度不足导致的重复留白），输入栏改为单行胶囊，`+` 按钮把添加图片、权限、模型、思考强度与草稿项目合并到同一个面板，预览增加可横向滚动的标签条，移动端控件点击区域更大。Web 端重做登录页；页面回到前台、网络恢复或事件流空闲超时后自动重连，页面背景与浏览器主题色跟随应用内主题切换。
 - Windows 上启动 shell 与子进程前剥离工作目录中的盘符和 UNC `\\?\` 扩展路径前缀，避免 `cmd.exe` 误判为 UNC 并回退到 `C:\Windows` 导致相对路径命令在错误目录执行。
 - macOS 桌面端「设置 → 关于」新增「命令行工具」入口，可一键将 `Kith.app/Contents/MacOS/kith` 软链到 `/usr/local/bin/kith` 或 `~/.local/bin/kith`。
 - Server 安装脚本 `install.sh` 与 `install.ps1` 增加交互式欢迎页、安装确认与首次安装后启动后台服务询问，同时支持 `--yes` / `--start` / `--no-start`（Windows `-Yes` / `-Start` / `-NoStart`）与无 TTY 静默安装。
@@ -101,7 +106,8 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 - 列表和面板在没有内容时改为使用 GPUI Kit 的 `Empty` 占位，只保留图标和短标题，不再用手写说明句。
 - 圆角收成一套按用途选用的尺度：标签 4px，控件和列表行 8px，卡片、浮层、对话框和气泡 12px，输入框仍为 20px，胶囊保持全圆角。
 - 所有 tooltip 统一为设置说明所用的样式：12px、次要文字色。
-- 输入框 placeholder 改用更浅的最弱文字色，避免和已输入内容抢对比。
+- 输入框 placeholder 改用更浅的最弱文字色，避免和已输入内容抢对比。侧栏底部服务卡片下方不再多留内边距。
+- 外观主题新增琥珀、鸢尾和雪白三套，明暗协同配色增至八套。每套配色统一设置正文文字、列表底色、光标、滚动条和可读的差异新增颜色，并有各主题的对比度测试。
 
 ## [v0.1.0-alpha.8] - 2026-12-19
 

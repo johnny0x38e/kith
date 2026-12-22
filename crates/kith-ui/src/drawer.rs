@@ -7,9 +7,9 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::files::GitChange;
@@ -132,7 +132,89 @@ fn drawer_title_left(title: impl Into<SharedString>, count: Option<usize>, theme
         })
 }
 
+/// Bottom filter bar of a drawer tab. Sits below the scrollable content; the free space on the
+/// right is left for a future search box.
+fn drawer_footer(id: &'static str, filter: impl IntoElement, theme: &Theme) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .test_support()
+        .flex_none()
+        .w_full()
+        .h(px(tokens::DRAWER_FOOTER_HEIGHT))
+        .min_w_0()
+        .items_center()
+        .gap(px(tokens::SPACE_2))
+        .px(px(tokens::SPACE_3))
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().flex_none().min_w_0().child(filter))
+        .child(div().flex_1().min_w_0())
+}
+
 impl AppView {
+    /// Changes tab bottom filter: switch between uncommitted changes and the last turn.
+    fn changes_filter_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let last_turn = self.turn_baseline;
+        let label = t(if last_turn { "drawer-baseline-last-turn" } else { "drawer-baseline-uncommitted" });
+        let view = cx.entity().downgrade();
+        let trigger = super::settings::dropdown_trigger("drawer-baseline-filter", label, &theme.kit())
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let uncommitted_view = view.clone();
+                let last_turn_view = view.clone();
+                menu.item(PopupMenuItem::new(t("drawer-baseline-uncommitted")).checked(!last_turn).on_click(
+                    move |_, _, cx| {
+                        let _ = uncommitted_view.update(cx, |this, cx| {
+                            this.turn_baseline = false;
+                            cx.notify();
+                        });
+                    },
+                ))
+                .item(PopupMenuItem::new(t("drawer-baseline-last-turn")).checked(last_turn).on_click(
+                    move |_, _, cx| {
+                        let _ = last_turn_view.update(cx, |this, cx| {
+                            this.turn_baseline = true;
+                            cx.notify();
+                        });
+                    },
+                ))
+            });
+        drawer_footer("drawer-changes-footer", trigger, &theme)
+    }
+
+    /// Artifacts tab bottom filter: switch between the current session and the whole project.
+    fn artifacts_filter_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let project = self.drawer_artifacts_project;
+        let label = t(if project { "artifacts-scope-project" } else { "artifacts-scope-session" });
+        let view = cx.entity().downgrade();
+        let trigger = super::settings::dropdown_trigger("drawer-artifacts-scope", label, &theme.kit())
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let session_view = view.clone();
+                let project_view = view.clone();
+                menu.item(PopupMenuItem::new(t("artifacts-scope-session")).checked(!project).on_click(
+                    move |_, _, cx| {
+                        let _ = session_view.update(cx, |this, cx| {
+                            this.drawer_artifacts_project = false;
+                            cx.notify();
+                        });
+                    },
+                ))
+                .item(PopupMenuItem::new(t("artifacts-scope-project")).checked(project).on_click(
+                    move |_, _, cx| {
+                        let _ = project_view.update(cx, |this, cx| {
+                            this.drawer_artifacts_project = true;
+                            if let Some(pid) = this.current_project_id() {
+                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::ListProjectArtifacts(pid));
+                            }
+                            cx.notify();
+                        });
+                    },
+                ))
+            });
+        drawer_footer("drawer-artifacts-footer", trigger, &theme)
+    }
+
     pub(super) fn render_drawer(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tab = self.drawer_tab;
@@ -144,61 +226,52 @@ impl AppView {
             let changes = status.changes.clone();
             self.git_changes(&changes, cx)
         } else if tab == CHANGES {
-            div()
+            let header = drawer_subheader(
+                h_flex().id("drawer-changes-header"),
+                drawer_title_left(t("drawer-tab-changes"), None, &theme),
+                None,
+                &theme,
+            );
+            let message = div()
                 .id("git-unavailable")
                 .test_support()
                 .flex_1()
                 .p_3()
                 .text_ui_small()
                 .text_color(theme.kit().text_muted)
-                .child(t("drawer-git-unavailable"))
-                .into_any_element()
+                .child(t("drawer-git-unavailable"));
+            v_flex().flex_1().min_h_0().w_full().child(header).child(message).into_any_element()
         } else if tab == DRAWER_TAB_FILES {
             self.drawer_files(cx).into_any_element()
         } else {
             self.session_panel(tab, cx).into_any_element()
         };
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let selector = (tab == CHANGES).then(|| {
-            h_flex()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .child(
-                    Button::new("changes-uncommitted")
-                        .ghost()
-                        .small()
-                        .label(t("drawer-baseline-uncommitted"))
-                        .when(!self.turn_baseline, |button| button.primary())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.turn_baseline = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("changes-last-turn")
-                        .ghost()
-                        .small()
-                        .label(t("drawer-baseline-last-turn"))
-                        .when(self.turn_baseline, |button| button.primary())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.turn_baseline = true;
-                            cx.notify();
-                        })),
-                )
-        });
+        let footer = if tab == CHANGES {
+            Some(self.changes_filter_footer(cx).into_any_element())
+        } else if tab == ARTIFACTS && self.current_project_id().is_some() {
+            Some(self.artifacts_filter_footer(cx).into_any_element())
+        } else {
+            None
+        };
         v_flex()
             .size_full()
             .min_w_0()
             .rounded_br(radii.bottom_right)
             .bg(theme.background)
             .child(self.drawer_bar(window, cx))
-            .children(selector)
             .child(content)
+            .children(footer)
     }
 
     fn turn_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let header = drawer_subheader(
+            h_flex().id("turn-changes-summary"),
+            drawer_title_left(t("drawer-baseline-last-turn"), None, &theme),
+            None,
+            &theme,
+        );
         let mut panel =
             v_flex().id("turn-changes-list").flex_1().min_h_0().w_full().overflow_y_scroll().gap_2().px_3().py_3();
         match &self.turn_files {
@@ -239,7 +312,7 @@ impl AppView {
                 }
             },
         }
-        panel.into_any_element()
+        v_flex().flex_1().min_h_0().w_full().child(header).child(panel).into_any_element()
     }
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
@@ -597,39 +670,7 @@ impl AppView {
             TERMINAL => (h_flex().id("drawer-terminal-header"), "drawer-tab-terminal", None),
             _ => (h_flex().id("drawer-artifacts-header"), "drawer-tab-artifacts", Some(rows.len())),
         };
-        let header_right = (tab == ARTIFACTS && self.current_project_id().is_some()).then(|| {
-            h_flex()
-                .flex_none()
-                .items_center()
-                .gap(px(2.))
-                .child(
-                    Button::new("drawer-artifacts-scope-session")
-                        .ghost()
-                        .small()
-                        .selected(!self.drawer_artifacts_project)
-                        .label(t("artifacts-scope-session"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer_artifacts_project = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("drawer-artifacts-scope-project")
-                        .ghost()
-                        .small()
-                        .selected(self.drawer_artifacts_project)
-                        .label(t("artifacts-scope-project"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.drawer_artifacts_project = true;
-                            if let Some(pid) = this.current_project_id() {
-                                let _ = this.cmd_tx.unbounded_send(super::live::UiCmd::ListProjectArtifacts(pid));
-                            }
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        });
-        let header = drawer_subheader(header, drawer_title_left(t(title_key), count, &theme), header_right, &theme);
+        let header = drawer_subheader(header, drawer_title_left(t(title_key), count, &theme), None, &theme);
         let body = if rows.is_empty() {
             let (icon, key) = match tab {
                 CHANGES => (gpui_kit::assets::IconName::Diff, "drawer-changes-empty"),
@@ -1153,8 +1194,10 @@ mod tests {
                 assert!(window.try_find(("panel-file", i)).is_none());
             }
             assert!(window.try_find(("panel-artifact", 0usize)).is_some());
-            assert!(window.try_find("drawer-artifacts-scope-session").is_some());
-            assert!(window.try_find("drawer-artifacts-scope-project").is_some());
+            assert!(window.try_find("drawer-artifacts-scope-session").is_none());
+            assert!(window.try_find("drawer-artifacts-scope-project").is_none());
+            assert!(window.try_find("drawer-artifacts-scope").is_some());
+            assert!(window.try_find("drawer-artifacts-footer").is_some());
             app.update(cx, |view, cx| view.open_file_tab("report.md", cx));
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(), Some(TabKind::File { rel_path }) if rel_path == "report.md"));
             // Open left-side Artifacts page from sidebar entry.
@@ -1666,6 +1709,12 @@ mod tests {
             let expected_header = window.find("git-changes-summary").bounds();
             let changes_refresh = window.find("git-changes-refresh").bounds();
             assert_eq!(expected_header.size.height, gpui::px(crate::theme::tokens::DRAWER_SUBHEADER_HEIGHT));
+            assert!(window.try_find("changes-uncommitted").is_none());
+            assert!(window.try_find("changes-last-turn").is_none());
+            assert!(window.try_find("drawer-baseline-filter").is_some());
+            let changes_footer = window.find("drawer-changes-footer").bounds();
+            assert_eq!(changes_footer.size.height, gpui::px(crate::theme::tokens::DRAWER_FOOTER_HEIGHT));
+            assert!(changes_footer.top() > expected_header.bottom());
 
             // Clean git state keeps the exact same subheader geometry and refresh button position.
             let clean = GitStatus { branch: "main".into(), changes: vec![] };
@@ -1675,6 +1724,21 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find("git-changes-summary").bounds(), expected_header);
             assert_eq!(window.find("git-changes-refresh").bounds(), changes_refresh);
+
+            // Last-turn baseline uses the same subheader geometry and keeps the bottom filter bar.
+            app.update(cx, |view, cx| {
+                view.turn_baseline = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("turn-changes-summary").bounds(), expected_header);
+            assert!(window.try_find("turn-changes-list").is_some());
+            assert_eq!(window.find("drawer-changes-footer").bounds(), changes_footer);
+            app.update(cx, |view, cx| {
+                view.turn_baseline = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
 
             // Files tab matches both the subheader geometry and the refresh button placement.
             app.update(cx, |view, cx| {
@@ -1692,6 +1756,16 @@ mod tests {
             app.update(cx, |view, cx| {
                 view.apply_update(0, UiUpdate::GitStatus(sid, None), window, cx);
             });
+            // Changes tab without Git status keeps the same subheader and the bottom filter bar.
+            app.update(cx, |view, cx| {
+                view.drawer_tab = super::CHANGES;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("git-unavailable").is_some());
+            assert_eq!(window.find("drawer-changes-header").bounds(), files_header);
+            assert_eq!(window.find("drawer-changes-footer").bounds().bottom(), changes_footer.bottom());
+
             for (tab, header_id) in [
                 (super::TASKS, "drawer-tasks-header"),
                 (super::TERMINAL, "drawer-terminal-header"),
@@ -1704,6 +1778,7 @@ mod tests {
                 window.render_frame(cx);
                 assert_eq!(window.find(header_id).bounds(), files_header, "tab {tab} subheader mismatch");
             }
+            assert!(window.try_find("drawer-changes-footer").is_none());
         });
     }
 

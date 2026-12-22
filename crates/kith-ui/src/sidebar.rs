@@ -395,7 +395,7 @@ impl AppView {
             .header(header)
             .children(groups)
             .footer(
-                div().w_full().p_2().child(
+                div().w_full().px_2().pt_2().child(
                     v_flex()
                         .w_full()
                         .gap(px(tokens::SPACE_2))

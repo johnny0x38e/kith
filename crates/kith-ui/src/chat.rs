@@ -1374,21 +1374,25 @@ impl AppView {
 
     pub(super) fn send_or_stop(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let running = self.run_status.is_running() && !self.run_status.is_compacting();
-        let send_size = if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
-            tokens::MOBILE_COMPOSER_SEND_SIZE
-        } else {
-            tokens::COMPOSER_SEND_SIZE
-        };
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
+        let send_size = if compact { tokens::MOBILE_COMPOSER_SEND_SIZE } else { tokens::COMPOSER_SEND_SIZE };
         if running && self.composer.read(cx).value().trim().is_empty() {
             let id = self.current.clone();
-            Button::new("stop")
+            let button = Button::new("stop")
                 .danger()
-                .small()
                 .h(px(send_size))
                 .w(px(send_size))
                 .rounded(px(tokens::RADIUS_PILL))
-                .icon(IconName::Square)
-                .caption_tooltip(t("chat-interrupt"))
+                .caption_tooltip(t("chat-interrupt"));
+            let button = if compact {
+                button
+                    .p_0()
+                    .accessibility_label(t("chat-interrupt"))
+                    .child(Icon::new(IconName::Square).size(px(tokens::MOBILE_SEND_ICON_SIZE - 2.)))
+            } else {
+                button.small().icon(IconName::Square)
+            };
+            button
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(id) = id.clone() else { return };
                     if this.cmd_tx.unbounded_send(super::live::UiCmd::Interrupt { id }).is_err() {
@@ -1398,16 +1402,21 @@ impl AppView {
                 }))
                 .into_any_element()
         } else {
-            Button::new("send")
+            let button = Button::new("send")
                 .primary()
-                .small()
                 .h(px(send_size))
                 .w(px(send_size))
                 .rounded(px(tokens::RADIUS_PILL))
-                .icon(IconName::ArrowUp)
-                .caption_tooltip(t("chat-send"))
-                .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
-                .into_any_element()
+                .caption_tooltip(t("chat-send"));
+            let button = if compact {
+                button
+                    .p_0()
+                    .accessibility_label(t("chat-send"))
+                    .child(Icon::new(IconName::ArrowUp).size(px(tokens::MOBILE_SEND_ICON_SIZE)))
+            } else {
+                button.small().icon(IconName::ArrowUp)
+            };
+            button.on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx))).into_any_element()
         }
     }
 

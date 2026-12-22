@@ -57,7 +57,89 @@ struct AccentPalette {
     drop_target: &'static str,
     switch: &'static str,
     switch_thumb: &'static str,
+    /// Text ink for body copy, sidebar rows, popovers, and tabs.
+    foreground: &'static str,
+    /// Light-mode list, table, and composer surface. Dark mode keeps the canvas color.
+    list: &'static str,
+    caret: &'static str,
+    scrollbar_thumb: &'static str,
+    scrollbar_thumb_hover: &'static str,
+    /// Diff addition tint and gutter bar.
+    success: &'static str,
+    /// Added-line counts, A badges, and the healthy status dot.
+    success_foreground: &'static str,
 }
+
+/// Ink: warm paper and charcoal. The base Kith surfaces, with a deeper diff-addition green in
+/// light mode so added-line counts stay readable.
+const INK_LIGHT: AccentPalette = AccentPalette {
+    background: "#f8f7f5",
+    sidebar: "#eeece8",
+    muted: "#fcfbfa",
+    muted_foreground: "#63615e",
+    border: "#17161517",
+    input_border: "#1716151c",
+    sidebar_border: "#17161514",
+    accent: "#1716150a",
+    sidebar_accent: "#17161510",
+    secondary: "#f1efec",
+    secondary_hover: "#e8e5e0",
+    secondary_active: "#dcd8d2",
+    primary: "#1c1b1a",
+    primary_foreground: "#faf9f7",
+    primary_hover: "#32302e",
+    primary_active: "#0e0e0d",
+    ring: "#8a8680",
+    link: "#2b2927",
+    link_hover: "#141312",
+    link_active: "#474440",
+    selection: "#1c1b1a24",
+    drop_target: "#1c1b1a26",
+    switch: "#d6d3ce",
+    switch_thumb: "#ffffff",
+    foreground: "#171615",
+    list: "#ffffff",
+    caret: "#171615",
+    scrollbar_thumb: "#17161529",
+    scrollbar_thumb_hover: "#17161542",
+    success: "#137538",
+    success_foreground: "#12652f",
+};
+
+/// Ink: neutral charcoal surfaces in dark mode.
+const INK_DARK: AccentPalette = AccentPalette {
+    background: "#161617",
+    sidebar: "#101011",
+    muted: "#1f1f21",
+    muted_foreground: "#9e9b96",
+    border: "#ffffff17",
+    input_border: "#ffffff1c",
+    sidebar_border: "#ffffff14",
+    accent: "#ffffff0f",
+    sidebar_accent: "#ffffff17",
+    secondary: "#29292c",
+    secondary_hover: "#333337",
+    secondary_active: "#45454a",
+    primary: "#e8e6e1",
+    primary_foreground: "#161617",
+    primary_hover: "#f5f4f0",
+    primary_active: "#d4d1ca",
+    ring: "#9e9b96",
+    link: "#d6d3cd",
+    link_hover: "#f4f3ef",
+    link_active: "#bab6ae",
+    selection: "#e8e6e133",
+    drop_target: "#e8e6e12e",
+    switch: "#56565b",
+    switch_thumb: "#161617",
+    foreground: "#f4f3ef",
+    list: "#161617",
+    caret: "#f4f3ef",
+    scrollbar_thumb: "#ffffff2e",
+    scrollbar_thumb_hover: "#ffffff4a",
+    success: "#6bd586",
+    success_foreground: "#6bd586",
+};
 
 const VERMILION_LIGHT: AccentPalette = AccentPalette {
     background: "#fbf7f3",
@@ -84,6 +166,13 @@ const VERMILION_LIGHT: AccentPalette = AccentPalette {
     drop_target: "#c451342e",
     switch: "#dacbc0",
     switch_thumb: "#ffffff",
+    foreground: "#231a16",
+    list: "#fffdfc",
+    caret: "#c45134",
+    scrollbar_thumb: "#231a1629",
+    scrollbar_thumb_hover: "#231a1642",
+    success: "#2f6b34",
+    success_foreground: "#2a6330",
 };
 
 const VERMILION_DARK: AccentPalette = AccentPalette {
@@ -111,6 +200,13 @@ const VERMILION_DARK: AccentPalette = AccentPalette {
     drop_target: "#e06b4b36",
     switch: "#57433c",
     switch_thumb: "#ffffff",
+    foreground: "#f6eee9",
+    list: "#1f1715",
+    caret: "#e06b4b",
+    scrollbar_thumb: "#f6eee92e",
+    scrollbar_thumb_hover: "#f6eee94a",
+    success: "#8ccf7e",
+    success_foreground: "#93d486",
 };
 
 const SLATE_LIGHT: AccentPalette = AccentPalette {
@@ -138,6 +234,13 @@ const SLATE_LIGHT: AccentPalette = AccentPalette {
     drop_target: "#3d5a802e",
     switch: "#c8d2e0",
     switch_thumb: "#ffffff",
+    foreground: "#171c25",
+    list: "#fcfdff",
+    caret: "#3d5a80",
+    scrollbar_thumb: "#171c2529",
+    scrollbar_thumb_hover: "#171c2542",
+    success: "#1d6b45",
+    success_foreground: "#1a6641",
 };
 
 const SLATE_DARK: AccentPalette = AccentPalette {
@@ -165,6 +268,13 @@ const SLATE_DARK: AccentPalette = AccentPalette {
     drop_target: "#6792cc38",
     switch: "#3d4d66",
     switch_thumb: "#ffffff",
+    foreground: "#e9eef7",
+    list: "#131924",
+    caret: "#6792cc",
+    scrollbar_thumb: "#e9eef72e",
+    scrollbar_thumb_hover: "#e9eef74a",
+    success: "#6fd39a",
+    success_foreground: "#74d6a0",
 };
 
 const SAGE_LIGHT: AccentPalette = AccentPalette {
@@ -192,6 +302,13 @@ const SAGE_LIGHT: AccentPalette = AccentPalette {
     drop_target: "#3866542e",
     switch: "#c5d6cc",
     switch_thumb: "#ffffff",
+    foreground: "#16201b",
+    list: "#fcfefc",
+    caret: "#386654",
+    scrollbar_thumb: "#16201b29",
+    scrollbar_thumb_hover: "#16201b42",
+    success: "#1f6a3c",
+    success_foreground: "#1c6538",
 };
 
 const SAGE_DARK: AccentPalette = AccentPalette {
@@ -219,6 +336,13 @@ const SAGE_DARK: AccentPalette = AccentPalette {
     drop_target: "#569c8138",
     switch: "#3b5449",
     switch_thumb: "#ffffff",
+    foreground: "#eaf2ee",
+    list: "#121c18",
+    caret: "#569c81",
+    scrollbar_thumb: "#eaf2ee2e",
+    scrollbar_thumb_hover: "#eaf2ee4a",
+    success: "#7fd6a0",
+    success_foreground: "#86dba7",
 };
 
 /// Quartz: ultra-pure clean white in light mode, with a saturated blue primary.
@@ -247,6 +371,13 @@ const QUARTZ_LIGHT: AccentPalette = AccentPalette {
     drop_target: "#2f54eb24",
     switch: "#d1d5df",
     switch_thumb: "#ffffff",
+    foreground: "#171615",
+    list: "#ffffff",
+    caret: "#2f54eb",
+    scrollbar_thumb: "#17161529",
+    scrollbar_thumb_hover: "#17161542",
+    success: "#137538",
+    success_foreground: "#12652f",
 };
 
 /// Quartz: deep layered carbon in dark mode, with a bright blue primary.
@@ -275,11 +406,229 @@ const QUARTZ_DARK: AccentPalette = AccentPalette {
     drop_target: "#5b82ff2e",
     switch: "#2c313f",
     switch_thumb: "#ffffff",
+    foreground: "#f4f3ef",
+    list: "#111216",
+    caret: "#5b82ff",
+    scrollbar_thumb: "#ffffff2e",
+    scrollbar_thumb_hover: "#ffffff4a",
+    success: "#6bd586",
+    success_foreground: "#6bd586",
+};
+
+/// Amber: warm parchment and aged paper in light mode, with an antique bronze accent.
+const AMBER_LIGHT: AccentPalette = AccentPalette {
+    background: "#f7f2e7",
+    sidebar: "#ece3d1",
+    muted: "#fdfbf6",
+    muted_foreground: "#6b5d49",
+    border: "#4a38181a",
+    input_border: "#4a381824",
+    sidebar_border: "#4a381814",
+    accent: "#8a5a1210",
+    sidebar_accent: "#8a5a121c",
+    secondary: "#f0e7d6",
+    secondary_hover: "#e7dcc6",
+    secondary_active: "#dbcdb2",
+    primary: "#8a5a12",
+    primary_foreground: "#fffaf2",
+    primary_hover: "#744b0e",
+    primary_active: "#5e3c0a",
+    ring: "#c49a55",
+    link: "#7a4f10",
+    link_hover: "#5e3c0a",
+    link_active: "#4a2f07",
+    selection: "#8a5a1230",
+    drop_target: "#8a5a122b",
+    switch: "#ddd0b6",
+    switch_thumb: "#fffdf8",
+    foreground: "#1f1a13",
+    list: "#fffdf8",
+    caret: "#8a5a12",
+    scrollbar_thumb: "#1f1a1329",
+    scrollbar_thumb_hover: "#1f1a1342",
+    success: "#3d6b32",
+    success_foreground: "#35612c",
+};
+
+/// Amber: roasted espresso surfaces in dark mode, with a muted honey-gold accent.
+const AMBER_DARK: AccentPalette = AccentPalette {
+    background: "#1b1713",
+    sidebar: "#13100c",
+    muted: "#26211b",
+    muted_foreground: "#bba98f",
+    border: "#f0d7ae24",
+    input_border: "#f0d7ae2c",
+    sidebar_border: "#f0d7ae1c",
+    accent: "#d9a44f1c",
+    sidebar_accent: "#d9a44f2b",
+    secondary: "#332c23",
+    secondary_hover: "#40372b",
+    secondary_active: "#4f4435",
+    primary: "#d9a44f",
+    primary_foreground: "#1b1713",
+    primary_hover: "#e4b566",
+    primary_active: "#c4923d",
+    ring: "#e0b56a",
+    link: "#e3b96f",
+    link_hover: "#f0d09a",
+    link_active: "#d9a44f",
+    selection: "#d9a44f40",
+    drop_target: "#d9a44f36",
+    switch: "#4a4033",
+    switch_thumb: "#f2ebdf",
+    foreground: "#f2ebdf",
+    list: "#1b1713",
+    caret: "#d9a44f",
+    scrollbar_thumb: "#f2ebdf2e",
+    scrollbar_thumb_hover: "#f2ebdf4a",
+    success: "#9cbe72",
+    success_foreground: "#a8c87e",
+};
+
+/// Iris: cool porcelain with a faint lilac cast in light mode, with a muted iris-violet accent.
+const IRIS_LIGHT: AccentPalette = AccentPalette {
+    background: "#f6f4f8",
+    sidebar: "#eae6f1",
+    muted: "#fcfbfe",
+    muted_foreground: "#615a70",
+    border: "#2a21401a",
+    input_border: "#2a214024",
+    sidebar_border: "#2a214014",
+    accent: "#5e4b8b10",
+    sidebar_accent: "#5e4b8b1c",
+    secondary: "#ece8f3",
+    secondary_hover: "#e1dcea",
+    secondary_active: "#d3cce0",
+    primary: "#5e4b8b",
+    primary_foreground: "#ffffff",
+    primary_hover: "#4e3d76",
+    primary_active: "#403162",
+    ring: "#9a8bc0",
+    link: "#554380",
+    link_hover: "#403162",
+    link_active: "#31264c",
+    selection: "#5e4b8b30",
+    drop_target: "#5e4b8b2b",
+    switch: "#d2ccde",
+    switch_thumb: "#ffffff",
+    foreground: "#1b1822",
+    list: "#ffffff",
+    caret: "#5e4b8b",
+    scrollbar_thumb: "#1b182229",
+    scrollbar_thumb_hover: "#1b182242",
+    success: "#2c6b56",
+    success_foreground: "#276250",
+};
+
+/// Iris: deep aubergine-charcoal surfaces in dark mode, with a soft wisteria accent.
+const IRIS_DARK: AccentPalette = AccentPalette {
+    background: "#17151d",
+    sidebar: "#100e16",
+    muted: "#211e2a",
+    muted_foreground: "#a9a2bc",
+    border: "#cfc4ee24",
+    input_border: "#cfc4ee2c",
+    sidebar_border: "#cfc4ee1c",
+    accent: "#a995dc1c",
+    sidebar_accent: "#a995dc2b",
+    secondary: "#2b2738",
+    secondary_hover: "#363147",
+    secondary_active: "#433d57",
+    primary: "#a995dc",
+    primary_foreground: "#17151d",
+    primary_hover: "#b9a7e6",
+    primary_active: "#9480c9",
+    ring: "#bbaaea",
+    link: "#bfb0ea",
+    link_hover: "#d4c9f2",
+    link_active: "#a995dc",
+    selection: "#a995dc42",
+    drop_target: "#a995dc38",
+    switch: "#433d57",
+    switch_thumb: "#eeebf4",
+    foreground: "#eeebf4",
+    list: "#17151d",
+    caret: "#a995dc",
+    scrollbar_thumb: "#eeebf42e",
+    scrollbar_thumb_hover: "#eeebf44a",
+    success: "#7dcaa8",
+    success_foreground: "#86d1b0",
+};
+
+/// Snow: pure neutral white canvas and light gray sidebar in light mode, with a charcoal primary.
+const SNOW_LIGHT: AccentPalette = AccentPalette {
+    background: "#ffffff",
+    sidebar: "#f7f7f7",
+    muted: "#fafafa",
+    muted_foreground: "#5c5c5c",
+    border: "#00000014",
+    input_border: "#0000001f",
+    sidebar_border: "#00000012",
+    accent: "#0000000a",
+    sidebar_accent: "#00000012",
+    secondary: "#f5f5f5",
+    secondary_hover: "#eeeeee",
+    secondary_active: "#e5e5e5",
+    primary: "#171717",
+    primary_foreground: "#ffffff",
+    primary_hover: "#2e2e2e",
+    primary_active: "#0a0a0a",
+    ring: "#a3a3a3",
+    link: "#404040",
+    link_hover: "#171717",
+    link_active: "#000000",
+    selection: "#0000001f",
+    drop_target: "#0000001a",
+    switch: "#d4d4d4",
+    switch_thumb: "#ffffff",
+    foreground: "#171717",
+    list: "#ffffff",
+    caret: "#171717",
+    scrollbar_thumb: "#17171729",
+    scrollbar_thumb_hover: "#17171742",
+    success: "#137538",
+    success_foreground: "#12652f",
+};
+
+/// Snow: pure neutral near-black canvas in dark mode, with a near-white primary.
+const SNOW_DARK: AccentPalette = AccentPalette {
+    background: "#111111",
+    sidebar: "#0a0a0a",
+    muted: "#1a1a1a",
+    muted_foreground: "#a1a1a1",
+    border: "#ffffff1a",
+    input_border: "#ffffff24",
+    sidebar_border: "#ffffff14",
+    accent: "#ffffff12",
+    sidebar_accent: "#ffffff1a",
+    secondary: "#242424",
+    secondary_hover: "#2e2e2e",
+    secondary_active: "#3a3a3a",
+    primary: "#f5f5f5",
+    primary_foreground: "#111111",
+    primary_hover: "#ffffff",
+    primary_active: "#e5e5e5",
+    ring: "#737373",
+    link: "#d4d4d4",
+    link_hover: "#f5f5f5",
+    link_active: "#a1a1a1",
+    selection: "#ffffff2e",
+    drop_target: "#ffffff26",
+    switch: "#3a3a3a",
+    switch_thumb: "#f5f5f5",
+    foreground: "#f5f5f5",
+    list: "#111111",
+    caret: "#f5f5f5",
+    scrollbar_thumb: "#ffffff2e",
+    scrollbar_thumb_hover: "#ffffff4a",
+    success: "#6bd586",
+    success_foreground: "#6bd586",
 };
 
 fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette> {
     match (accent, dark) {
-        (AccentColor::Ink, _) => None,
+        (AccentColor::Ink, false) => Some(&INK_LIGHT),
+        (AccentColor::Ink, true) => Some(&INK_DARK),
         (AccentColor::Vermilion, false) => Some(&VERMILION_LIGHT),
         (AccentColor::Vermilion, true) => Some(&VERMILION_DARK),
         (AccentColor::Slate, false) => Some(&SLATE_LIGHT),
@@ -288,6 +637,12 @@ fn palette_for(accent: AccentColor, dark: bool) -> Option<&'static AccentPalette
         (AccentColor::Sage, true) => Some(&SAGE_DARK),
         (AccentColor::Quartz, false) => Some(&QUARTZ_LIGHT),
         (AccentColor::Quartz, true) => Some(&QUARTZ_DARK),
+        (AccentColor::Amber, false) => Some(&AMBER_LIGHT),
+        (AccentColor::Amber, true) => Some(&AMBER_DARK),
+        (AccentColor::Iris, false) => Some(&IRIS_LIGHT),
+        (AccentColor::Iris, true) => Some(&IRIS_DARK),
+        (AccentColor::Snow, false) => Some(&SNOW_LIGHT),
+        (AccentColor::Snow, true) => Some(&SNOW_DARK),
     }
 }
 
@@ -304,6 +659,12 @@ pub fn accent_swatch(accent: AccentColor, dark: bool) -> Hsla {
         (AccentColor::Sage, true) => 0x569c81ff,
         (AccentColor::Quartz, false) => 0x2f54ebff,
         (AccentColor::Quartz, true) => 0x5b82ffff,
+        (AccentColor::Amber, false) => 0x8a5a12ff,
+        (AccentColor::Amber, true) => 0xd9a44fff,
+        (AccentColor::Iris, false) => 0x5e4b8bff,
+        (AccentColor::Iris, true) => 0xa995dcff,
+        (AccentColor::Snow, false) => 0xe5e5e5ff,
+        (AccentColor::Snow, true) => 0xffffffff,
     };
     Hsla::from(rgba(packed))
 }
@@ -392,6 +753,25 @@ fn with_palette(base: &Rc<ThemeConfig>, palette: Option<&AccentPalette>, dark: b
     c.table_head_foreground = s(p.muted_foreground);
     c.tab_foreground = s(p.muted_foreground);
     c.description_list_label_foreground = s(p.muted_foreground);
+    c.foreground = s(p.foreground);
+    c.sidebar_foreground = s(p.foreground);
+    c.popover_foreground = s(p.foreground);
+    c.secondary_foreground = s(p.foreground);
+    c.accent_foreground = s(p.foreground);
+    c.sidebar_accent_foreground = s(p.foreground);
+    c.tab_active_foreground = s(p.foreground);
+    c.group_box_foreground = s(p.foreground);
+    if !dark {
+        c.list = s(p.list);
+        c.table = s(p.list);
+    }
+    c.caret = s(p.caret);
+    c.scrollbar_thumb = s(p.scrollbar_thumb);
+    c.scrollbar_thumb_hover = s(p.scrollbar_thumb_hover);
+    c.success = s(p.success);
+    c.success_foreground = s(p.success_foreground);
+    c.chart_4 = s(p.success);
+    c.chart_bullish = s(p.success);
     Rc::new(config)
 }
 
@@ -765,6 +1145,12 @@ mod tests {
                 (AccentColor::Sage, ThemeMode::Dark, "#121c18", "#0c1411", "#569c81"),
                 (AccentColor::Quartz, ThemeMode::Light, "#ffffff", "#f7f7f9", "#2f54eb"),
                 (AccentColor::Quartz, ThemeMode::Dark, "#111216", "#0c0d10", "#5b82ff"),
+                (AccentColor::Amber, ThemeMode::Light, "#f7f2e7", "#ece3d1", "#8a5a12"),
+                (AccentColor::Amber, ThemeMode::Dark, "#1b1713", "#13100c", "#d9a44f"),
+                (AccentColor::Iris, ThemeMode::Light, "#f6f4f8", "#eae6f1", "#5e4b8b"),
+                (AccentColor::Iris, ThemeMode::Dark, "#17151d", "#100e16", "#a995dc"),
+                (AccentColor::Snow, ThemeMode::Light, "#ffffff", "#f7f7f7", "#171717"),
+                (AccentColor::Snow, ThemeMode::Dark, "#111111", "#0a0a0a", "#f5f5f5"),
             ];
             for (accent, mode, bg, sidebar, primary) in cases {
                 apply_palette(accent, EditorTheme::Kith, mode, None, cx);
@@ -772,6 +1158,66 @@ mod tests {
                 assert_eq!(theme.background, try_parse_color(bg).unwrap(), "{accent:?} {mode:?} bg");
                 assert_eq!(theme.sidebar, try_parse_color(sidebar).unwrap(), "{accent:?} {mode:?} sidebar");
                 assert_eq!(theme.primary, try_parse_color(primary).unwrap(), "{accent:?} {mode:?} primary");
+            }
+        });
+    }
+
+    /// Composites a translucent color over an opaque background.
+    fn composite(tint: Hsla, background: Hsla, opacity: f32) -> Hsla {
+        let (tint, background) = (tint.to_rgb(), background.to_rgb());
+        let mix = |a: f32, b: f32| a * opacity + b * (1. - opacity);
+        gpui_kit::Rgba {
+            r: mix(tint.r, background.r),
+            g: mix(tint.g, background.g),
+            b: mix(tint.b, background.b),
+            a: 1.,
+        }
+        .into()
+    }
+
+    #[gpui::test]
+    fn every_palette_keeps_text_and_diff_additions_readable_in_light_and_dark(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            let expected = [
+                (AccentColor::Ink, ThemeMode::Light, "#171615", "#12652f"),
+                (AccentColor::Ink, ThemeMode::Dark, "#f4f3ef", "#6bd586"),
+                (AccentColor::Vermilion, ThemeMode::Light, "#231a16", "#2a6330"),
+                (AccentColor::Vermilion, ThemeMode::Dark, "#f6eee9", "#93d486"),
+                (AccentColor::Slate, ThemeMode::Light, "#171c25", "#1a6641"),
+                (AccentColor::Slate, ThemeMode::Dark, "#e9eef7", "#74d6a0"),
+                (AccentColor::Sage, ThemeMode::Light, "#16201b", "#1c6538"),
+                (AccentColor::Sage, ThemeMode::Dark, "#eaf2ee", "#86dba7"),
+                (AccentColor::Quartz, ThemeMode::Light, "#171615", "#12652f"),
+                (AccentColor::Quartz, ThemeMode::Dark, "#f4f3ef", "#6bd586"),
+                (AccentColor::Amber, ThemeMode::Light, "#1f1a13", "#35612c"),
+                (AccentColor::Amber, ThemeMode::Dark, "#f2ebdf", "#a8c87e"),
+                (AccentColor::Iris, ThemeMode::Light, "#1b1822", "#276250"),
+                (AccentColor::Iris, ThemeMode::Dark, "#eeebf4", "#86d1b0"),
+                (AccentColor::Snow, ThemeMode::Light, "#171717", "#12652f"),
+                (AccentColor::Snow, ThemeMode::Dark, "#f5f5f5", "#6bd586"),
+            ];
+            assert_eq!(expected.len(), AccentColor::ALL.len() * 2);
+            for (accent, mode, fg, add) in expected {
+                apply_palette(accent, EditorTheme::Kith, mode, None, cx);
+                let theme = Theme::global(cx);
+                let label = format!("{accent:?} {mode:?}");
+                assert_eq!(theme.foreground, try_parse_color(fg).unwrap(), "{label} foreground");
+                assert_eq!(theme.success_foreground, try_parse_color(add).unwrap(), "{label} diff addition");
+                assert_eq!(theme.kit().diff_add, theme.success_foreground, "{label} diff token");
+
+                let body = contrast_ratio(theme.foreground, theme.background);
+                assert!(body >= 13., "{label} body text contrast {body:.2}");
+                let secondary = contrast_ratio(theme.muted_foreground, theme.sidebar);
+                assert!(secondary >= 4.5, "{label} secondary text on sidebar {secondary:.2}");
+
+                // Diff lines paint the addition color at 12% opacity over the canvas.
+                let add_background = composite(theme.success, theme.background, 0.12);
+                for (surface, name) in [(theme.background, "canvas"), (add_background, "diff addition")] {
+                    let ratio = contrast_ratio(theme.success_foreground, surface);
+                    assert!(ratio >= 4.5, "{label} diff addition text on {name} {ratio:.2}");
+                }
             }
         });
     }

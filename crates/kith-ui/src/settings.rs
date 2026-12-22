@@ -3073,6 +3073,9 @@ fn accent_key(accent: AccentColor) -> &'static str {
         AccentColor::Slate => "settings-accent-slate",
         AccentColor::Sage => "settings-accent-sage",
         AccentColor::Quartz => "settings-accent-quartz",
+        AccentColor::Amber => "settings-accent-amber",
+        AccentColor::Iris => "settings-accent-iris",
+        AccentColor::Snow => "settings-accent-snow",
     }
 }
 
@@ -3411,6 +3414,9 @@ mod tests {
                 (AccentColor::Slate, "#3d5a80"),
                 (AccentColor::Sage, "#386654"),
                 (AccentColor::Quartz, "#2f54eb"),
+                (AccentColor::Amber, "#8a5a12"),
+                (AccentColor::Iris, "#5e4b8b"),
+                (AccentColor::Snow, "#e5e5e5"),
                 (AccentColor::Ink, "#1c1b1a"),
             ] {
                 window.click(("accent-choice", accent as usize), cx);

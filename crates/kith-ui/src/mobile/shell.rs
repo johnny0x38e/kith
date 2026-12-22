@@ -10,7 +10,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -19,9 +19,11 @@ fn mobile_icon_button(id: &'static str, icon: IconName, hint: SharedString) -> B
         .ghost()
         .h(px(tokens::MOBILE_TOUCH_TARGET))
         .w(px(tokens::MOBILE_TOUCH_TARGET))
+        .p_0()
         .rounded(px(tokens::RADIUS_PILL))
-        .icon(icon)
+        .accessibility_label(hint.clone())
         .caption_tooltip(hint)
+        .child(Icon::new(icon).size(px(tokens::MOBILE_ICON_SIZE)))
 }
 
 impl AppView {

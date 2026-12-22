@@ -97,10 +97,18 @@ pub enum AccentColor {
     /// Pure white surfaces in light mode and layered carbon surfaces in dark mode, with a
     /// saturated blue accent.
     Quartz,
+    /// Warm parchment and espresso surfaces with an antique bronze or honey-gold accent.
+    Amber,
+    /// Cool porcelain and aubergine-charcoal surfaces with an iris or wisteria accent.
+    Iris,
+    /// Pure neutral white and light gray surfaces in light mode, with a charcoal primary, and
+    /// matching neutral near-black surfaces in dark mode.
+    Snow,
 }
 
 impl AccentColor {
-    pub const ALL: [Self; 5] = [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage, Self::Quartz];
+    pub const ALL: [Self; 8] =
+        [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage, Self::Quartz, Self::Amber, Self::Iris, Self::Snow];
 }
 
 /// Syntax palette for file previews, diffs, and code blocks. `Kith` is the default and omitted.
@@ -528,13 +536,16 @@ mod tests {
     #[test]
     fn accent_color_names_round_trip_and_default_to_ink() {
         assert_eq!(AccentColor::default(), AccentColor::Ink);
-        assert_eq!(AccentColor::ALL.len(), 5);
+        assert_eq!(AccentColor::ALL.len(), 8);
         for (accent, name) in [
             (AccentColor::Ink, "ink"),
             (AccentColor::Vermilion, "vermilion"),
             (AccentColor::Slate, "slate"),
             (AccentColor::Sage, "sage"),
             (AccentColor::Quartz, "quartz"),
+            (AccentColor::Amber, "amber"),
+            (AccentColor::Iris, "iris"),
+            (AccentColor::Snow, "snow"),
         ] {
             assert!(AccentColor::ALL.contains(&accent));
             assert_eq!(serde_json::to_value(accent).unwrap(), serde_json::json!(name));

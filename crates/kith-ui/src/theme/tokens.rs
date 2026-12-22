@@ -93,6 +93,7 @@ pub const DRAWER_WIDTH: f32 = 340.;
 pub const DRAWER_MIN_WIDTH: f32 = 280.;
 pub const DRAWER_MAX_WIDTH: f32 = 560.;
 pub const DRAWER_SUBHEADER_HEIGHT: f32 = 34.;
+pub const DRAWER_FOOTER_HEIGHT: f32 = 48.;
 pub const DRAWER_ROOT_LABEL_MAX_WIDTH: f32 = 120.;
 pub const DRAWER_FILE_ROW_HEIGHT: f32 = 26.;
 pub const GIT_STATUS_WIDTH: f32 = 16.;
@@ -125,8 +126,17 @@ pub const MOBILE_HEADER_HEIGHT: f32 = crate::mobile::state::MOBILE_HEADER_HEIGHT
 /// Maximum height of the mobile composer textarea so it never crowds out the transcript.
 pub const MOBILE_COMPOSER_MAX_HEIGHT: f32 = 120.;
 
+/// Icon glyph size inside compact (mobile) icon buttons.
+pub const MOBILE_ICON_SIZE: f32 = 20.;
+
 /// Send / stop button size on compact (mobile) viewports.
 pub const MOBILE_COMPOSER_SEND_SIZE: f32 = 40.;
+
+/// Send / stop icon glyph size on compact (mobile) viewports.
+pub const MOBILE_SEND_ICON_SIZE: f32 = 20.;
+
+/// Capsule corner radius for the single-row mobile composer pill.
+pub const MOBILE_COMPOSER_PILL_RADIUS: f32 = 24.;
 
 /// Permission / model / effort trigger height on compact (mobile) viewports.
 pub const MOBILE_COMPOSER_TRIGGER_HEIGHT: f32 = 38.;
