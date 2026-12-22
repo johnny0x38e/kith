@@ -1334,6 +1334,7 @@ async fn follow(
     out: &mut LinkOut,
     cmds: &mut UnboundedReceiver<UiCmd>,
     mut current: Option<SessionId>,
+    wake_rx: &mut UnboundedReceiver<()>,
 ) -> FollowOutcome {
     let mut after = 0;
     let mut reopen = true;
@@ -1361,6 +1362,11 @@ async fn follow(
                             out.send(UiUpdate::Sessions(sessions));
                         }
                         status_tick = TimeoutFuture::new(STATUS_POLL_MS).fuse();
+                    }
+                    () = wake::next(wake_rx).fuse() => {
+                        if let Ok(sessions) = client.list_sessions(None, Some(50)).await {
+                            out.send(UiUpdate::Sessions(sessions));
+                        }
                     }
                 }
             }
@@ -1409,6 +1415,7 @@ async fn follow(
                             after = seq;
                         }
                     }
+                    () = wake::next(wake_rx).fuse() => {}
                 }
                 continue;
             }
@@ -1449,6 +1456,12 @@ async fn follow(
                         CmdEffect::Stay => {}
                     }
                 }
+                () = wake::next(wake_rx).fuse() => {
+                    // The page came back to the foreground or online: the stream may be dead
+                    // without having reported an error, so drop it and resync from the snapshot.
+                    let _ = publish_sessions(client, out).await;
+                    break;
+                }
                 ev = ev_rx.next().fuse() => {
                     match ev {
                         Some(Ok(env)) => {
@@ -1482,6 +1495,7 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
     let local_client = FetchSse::new(Endpoint { base_url: String::new(), token: None });
     let mut out = LinkOut { tx, epoch: 0 };
     publish_services(&local_client, &out).await;
+    let mut wake_rx = wake::install();
     let mut active_service: Option<String> = None;
     loop {
         let client = match &active_service {
@@ -1489,7 +1503,7 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
             Some(id) => FetchSse::new(Endpoint { base_url: format!("/v1/services/{id}"), token: None }),
         };
         match connect(&client, &out).await {
-            Ok(current) => match follow(&client, &local_client, &mut out, &mut cmds, current).await {
+            Ok(current) => match follow(&client, &local_client, &mut out, &mut cmds, current, &mut wake_rx).await {
                 FollowOutcome::Exit => return,
                 FollowOutcome::SwitchService(next) => active_service = next,
             },
@@ -1511,5 +1525,56 @@ async fn daemon_loop(mut cmds: UnboundedReceiver<UiCmd>, tx: UnboundedSender<(u6
                 }
             }
         }
+    }
+}
+/// Browser events that mean the page may have missed data while frozen or offline: returning to
+/// the foreground (visibilitychange to visible, pageshow) or regaining the network (online).
+mod wake {
+    use std::cell::RefCell;
+
+    use futures::StreamExt as _;
+    use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+    use wasm_bindgen::JsCast as _;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::VisibilityState;
+
+    thread_local! {
+        static LISTENERS: RefCell<Vec<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn page_visible() -> bool {
+        web_sys::window()
+            .and_then(|window| window.document())
+            .is_none_or(|document| document.visibility_state() == VisibilityState::Visible)
+    }
+
+    /// Installs the listeners once and returns the receiving end of the wake signals.
+    pub(super) fn install() -> UnboundedReceiver<()> {
+        let (tx, rx) = unbounded();
+        let Some(window) = web_sys::window() else { return rx };
+        let Some(document) = window.document() else { return rx };
+        let listen = |target: &web_sys::EventTarget, name: &str, tx: UnboundedSender<()>, only_visible: bool| {
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+                if !only_visible || page_visible() {
+                    let _ = tx.unbounded_send(());
+                }
+            });
+            if target.add_event_listener_with_callback(name, closure.as_ref().unchecked_ref()).is_ok() {
+                LISTENERS.with(|listeners| listeners.borrow_mut().push(closure));
+            }
+        };
+        listen(document.as_ref(), "visibilitychange", tx.clone(), true);
+        listen(window.as_ref(), "pageshow", tx.clone(), false);
+        listen(window.as_ref(), "online", tx, false);
+        rx
+    }
+
+    /// Waits for the next wake signal. Never resolves when the sender is gone.
+    pub(super) async fn next(rx: &mut UnboundedReceiver<()>) {
+        if rx.next().await.is_none() {
+            futures::future::pending::<()>().await;
+        }
+        // Collapse bursts (for example pageshow right after visibilitychange).
+        while rx.try_recv().is_ok() {}
     }
 }

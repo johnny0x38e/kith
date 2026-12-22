@@ -7,7 +7,7 @@
 pub const MOBILE_BREAKPOINT: f32 = 768.0;
 
 /// Minimum comfortable touch target size (in logical pixels) for mobile controls.
-pub const MOBILE_TOUCH_TARGET: f32 = 40.0;
+pub const MOBILE_TOUCH_TARGET: f32 = 44.0;
 
 /// Height of the compact single-row mobile top bar.
 pub const MOBILE_HEADER_HEIGHT: f32 = 48.0;

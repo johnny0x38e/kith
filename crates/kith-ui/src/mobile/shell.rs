@@ -6,7 +6,7 @@ use crate::app::AppView;
 use crate::i18n::t;
 use crate::session_actions::session_label;
 use crate::settings_config::SettingsTab;
-use crate::theme::{KithTextStyle as _, tokens};
+use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -30,7 +30,16 @@ impl AppView {
         let content = if let Some(page) = self.settings.as_ref() {
             self.render_mobile_settings(page, window, cx)
         } else if let Some(page) = self.artifacts_page.as_ref() {
-            self.render_artifacts_page(page, window, cx)
+            let safe = super::safe_area(window);
+            div()
+                .size_full()
+                .pt(safe.top)
+                .pb(safe.bottom)
+                .pl(safe.left)
+                .pr(safe.right)
+                .bg(cx.theme().background)
+                .child(self.render_artifacts_page(page, window, cx))
+                .into_any_element()
         } else {
             self.render_mobile_workspace(window, cx)
         };
@@ -44,7 +53,9 @@ impl AppView {
     /// gpui-pre-web reports the visible rectangle in canvas coordinates and redraws on visual
     /// viewport changes, so laying the shell out on that rectangle keeps it above the keyboard.
     fn fit_mobile_to_visible_viewport(content: AnyElement, window: &Window) -> AnyElement {
-        let visible = window.fully_visible_bounds();
+        // Follow the visual viewport (keyboard, browser chrome) but not the safe areas: the shell
+        // paints under the status bar and home indicator and pads its own bars instead.
+        let visible = window.visual_viewport_bounds();
         let viewport = window.viewport_size();
         if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
             return content;
@@ -67,7 +78,11 @@ impl AppView {
 
     fn render_mobile_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let viewport_width = window.viewport_size().width.as_f32();
-        let header = self.render_mobile_header(cx);
+        let header = self.render_mobile_header(window, cx);
+        let showing_preview_strip =
+            self.current_tabs().is_some_and(|tabs| tabs.visible && tabs.active_tab().is_some() && tabs.tabs.len() > 1);
+        let safe = super::safe_area(window);
+        let showing_preview = self.current_tabs().is_some_and(|tabs| tabs.visible && tabs.active_tab().is_some());
         let main = self.render_mobile_main(window, cx);
         let overlay = self.render_mobile_overlay(viewport_width, window, cx);
 
@@ -80,7 +95,19 @@ impl AppView {
             .min_w_0()
             .overflow_hidden()
             .child(header)
-            .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(main))
+            .children(showing_preview_strip.then(|| self.render_mobile_preview_tabs(cx)).flatten())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .pl(safe.left)
+                    .pr(safe.right)
+                    // Previews have no composer, so keep their content above the home indicator.
+                    .when(showing_preview && !super::keyboard_covers_bottom(window), |el| el.pb(safe.bottom))
+                    .overflow_hidden()
+                    .child(main),
+            )
             .children(overlay)
             .into_any_element()
     }
@@ -101,24 +128,19 @@ impl AppView {
         "Kith".into()
     }
 
-    fn render_mobile_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_mobile_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let safe = super::safe_area(window);
         let showing_preview = self.current_tabs().is_some_and(|tabs| tabs.visible && tabs.active_tab().is_some());
-        let sidebar_hint = if self.mobile.overlay == MobileOverlay::Sidebar {
-            t("toolbar-sidebar-hide")
-        } else {
-            t("toolbar-sidebar-show")
-        };
-        let drawer_hint = if self.mobile.overlay == MobileOverlay::Drawer {
-            t("toolbar-drawer-hide")
-        } else {
-            t("toolbar-drawer-show")
-        };
-
         let left_button = if showing_preview {
             mobile_icon_button("mobile-preview-back", IconName::ChevronLeft, t("mobile-back"))
                 .on_click(cx.listener(|this, _, _, cx| this.show_conversation(cx)))
         } else {
+            let sidebar_hint = if self.mobile.overlay == MobileOverlay::Sidebar {
+                t("toolbar-sidebar-hide")
+            } else {
+                t("toolbar-sidebar-show")
+            };
             mobile_icon_button("mobile-menu-toggle", IconName::Menu, sidebar_hint).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.mobile.toggle_sidebar();
@@ -127,12 +149,40 @@ impl AppView {
             ))
         };
 
+        let right_buttons: Vec<AnyElement> = if showing_preview {
+            let active = self.current_tabs().map_or(0, |tabs| tabs.active);
+            vec![
+                mobile_icon_button("mobile-preview-close", IconName::Close, t("tab-close"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.close_tab(active, cx)))
+                    .into_any_element(),
+            ]
+        } else {
+            let drawer_hint = if self.mobile.overlay == MobileOverlay::Drawer {
+                t("toolbar-drawer-hide")
+            } else {
+                t("toolbar-drawer-show")
+            };
+            vec![
+                mobile_icon_button("mobile-new-session", IconName::Plus, t("sidebar-new-session"))
+                    .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))
+                    .into_any_element(),
+                mobile_icon_button("mobile-drawer-toggle", IconName::PanelRight, drawer_hint)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.mobile.toggle_drawer();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ]
+        };
+
         h_flex()
             .id("mobile-top-bar")
             .flex_none()
             .w_full()
-            .h(px(tokens::MOBILE_HEADER_HEIGHT))
-            .px(px(tokens::SPACE_1_5))
+            .h(px(tokens::MOBILE_HEADER_HEIGHT) + safe.top)
+            .pt(safe.top)
+            .pl(px(tokens::SPACE_1_5) + safe.left)
+            .pr(px(tokens::SPACE_1_5) + safe.right)
             .gap(px(tokens::SPACE_1))
             .items_center()
             .bg(theme.background)
@@ -149,17 +199,68 @@ impl AppView {
                     .text_color(theme.foreground)
                     .child(self.mobile_header_title()),
             )
-            .child(
-                mobile_icon_button("mobile-new-session", IconName::Plus, t("sidebar-new-session"))
-                    .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
-            )
-            .child(mobile_icon_button("mobile-drawer-toggle", IconName::PanelRight, drawer_hint).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.mobile.toggle_drawer();
-                    cx.notify();
-                },
-            )))
+            .children(right_buttons)
             .into_any_element()
+    }
+
+    /// Horizontally scrollable strip of open preview tabs, shown on compact viewports when more
+    /// than one tab is open.
+    fn render_mobile_preview_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tabs = self.current_tabs()?;
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let mut strip = h_flex()
+            .id("mobile-preview-tabs")
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_1))
+            .px(px(tokens::SPACE_2))
+            .py(px(tokens::SPACE_1))
+            .items_center()
+            .overflow_x_scroll()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border);
+        for (index, kind) in tabs.tabs.iter().enumerate() {
+            let selected = tabs.visible && tabs.active == index;
+            let label = match kind {
+                crate::tabs::TabKind::Terminal => t("drawer-tab-terminal").to_string(),
+                _ => kind.title(),
+            };
+            strip = strip.child(
+                h_flex()
+                    .id(("mobile-preview-tab", index))
+                    .flex_none()
+                    .max_w(px(tokens::TAB_MAX_WIDTH))
+                    .h(px(36.))
+                    .pl(px(tokens::SPACE_2))
+                    .pr(px(tokens::SPACE_0_5))
+                    .gap(px(tokens::SPACE_1))
+                    .items_center()
+                    .rounded(px(tokens::CONTROL_RADIUS))
+                    .cursor_pointer()
+                    .text_ui_small()
+                    .when(selected, |tab| tab.bg(kit.row_active).text_color(theme.foreground))
+                    .when(!selected, |tab| tab.text_color(kit.text_muted))
+                    .child(div().min_w_0().truncate().child(label))
+                    .child(
+                        Button::new(("mobile-preview-tab-close", index))
+                            .ghost()
+                            .h(px(32.))
+                            .w(px(32.))
+                            .rounded(px(tokens::RADIUS_PILL))
+                            .icon(IconName::Close)
+                            .caption_tooltip(t("tab-close"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(index, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx))),
+            );
+        }
+        Some(strip.into_any_element())
     }
 
     fn render_mobile_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -236,10 +337,12 @@ impl AppView {
             MobileOverlay::None => return None,
         };
 
+        let safe = super::safe_area(window);
         let sheet_header = h_flex()
             .flex_none()
             .w_full()
-            .h(px(tokens::MOBILE_HEADER_HEIGHT))
+            .h(px(tokens::MOBILE_HEADER_HEIGHT) + safe.top)
+            .pt(safe.top)
             .px(px(tokens::SPACE_2))
             .items_center()
             .border_b_1()
@@ -257,8 +360,8 @@ impl AppView {
             .absolute()
             .top_0()
             .bottom_0()
-            .when(overlay == MobileOverlay::Sidebar, |el| el.left_0().border_r_1())
-            .when(overlay == MobileOverlay::Drawer, |el| el.right_0().border_l_1())
+            .when(overlay == MobileOverlay::Sidebar, |el| el.left_0().pl(safe.left).border_r_1())
+            .when(overlay == MobileOverlay::Drawer, |el| el.right_0().pr(safe.right).border_l_1())
             .w(px(sheet_width))
             .bg(sheet_bg)
             .border_color(theme.border)
@@ -266,7 +369,7 @@ impl AppView {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(sheet_header)
-            .child(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(body));
+            .child(div().flex_1().min_h_0().min_w_0().pb(safe.bottom).overflow_hidden().child(body));
 
         let backdrop = div()
             .id("mobile-overlay-backdrop")

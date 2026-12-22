@@ -75,6 +75,8 @@ pub struct AppView {
     pub(super) drawer_width: f32,
     pub(super) drawer_tab: usize,
     pub(super) mobile: super::mobile::state::MobileState,
+    /// Whether the last pointer press inside the mobile composer landed on the text editor.
+    pub(super) composer_press_on_editor: bool,
     /// Conversation column width; K-190 wires this to the owner setting.
     pub(super) conversation_width: ConversationWidth,
     pub(super) file_tree: FileTree,
@@ -380,6 +382,7 @@ impl AppView {
             drawer_width,
             drawer_tab: 0,
             mobile: super::mobile::state::MobileState::default(),
+            composer_press_on_editor: false,
             conversation_width: ConversationWidth::default(),
             file_tree: FileTree::default(),
             file_tree_scroll: UniformListScrollHandle::default(),
@@ -2352,6 +2355,8 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        #[cfg(target_family = "wasm")]
+        sync_web_page_background(theme.background);
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let mut root = v_flex()
             .id("app-root")
@@ -2681,5 +2686,56 @@ fn client_os_id() -> &'static str {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         ""
+    }
+}
+
+/// Keep the page chrome outside the canvas (status bar strip, overscroll background, browser
+/// theme color) on the same color as the app background, including after theme switches.
+#[cfg(target_family = "wasm")]
+fn sync_web_page_background(background: Hsla) {
+    use std::cell::RefCell;
+    use wasm_bindgen::JsCast as _;
+
+    thread_local! {
+        static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+    let rgba = Rgba::from(background);
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+    let hex = format!("#{:02x}{:02x}{:02x}", channel(rgba.r), channel(rgba.g), channel(rgba.b));
+    let unchanged = LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if last.as_deref() == Some(hex.as_str()) {
+            true
+        } else {
+            *last = Some(hex.clone());
+            false
+        }
+    });
+    if unchanged {
+        return;
+    }
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    if let Some(root) = document.document_element().and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = root.style().set_property("background", &hex);
+    }
+    if let Some(body) = document.body() {
+        let _ = body.style().set_property("background", &hex);
+    }
+    if let Some(cap) =
+        document.get_element_by_id("status-bar-cap").and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = cap.style().set_property("background", &hex);
+    }
+    if let Ok(metas) = document.query_selector_all("meta[name=\"theme-color\"]") {
+        for index in 0..metas.length() {
+            let Some(meta) = metas.item(index).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else {
+                continue;
+            };
+            // Drop the media query so the in-app theme wins over the system color scheme.
+            let _ = meta.remove_attribute("media");
+            let _ = meta.set_attribute("content", &hex);
+        }
     }
 }

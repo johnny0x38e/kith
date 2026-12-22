@@ -12,14 +12,21 @@ use gpui_kit::*;
 use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
 use kith_protocol::ids::ToolCallId;
 
-fn diff_button(id: impl Into<ElementId>, icon: gpui_kit::assets::IconName, hint: &str, selected: bool) -> Button {
+fn diff_button(
+    id: impl Into<ElementId>,
+    icon: gpui_kit::assets::IconName,
+    hint: &str,
+    selected: bool,
+    compact: bool,
+) -> Button {
     let label = t(hint);
+    let size = if compact { tokens::MOBILE_SMALL_BUTTON } else { tokens::SPACE_6 };
     Button::new(id)
         .ghost()
         .small()
         .icon(icon)
-        .w(px(tokens::SPACE_6))
-        .h(px(tokens::SPACE_6))
+        .w(px(size))
+        .h(px(size))
         .rounded(px(tokens::RADIUS_PILL))
         .selected(selected)
         .toggled(selected)
@@ -27,17 +34,17 @@ fn diff_button(id: impl Into<ElementId>, icon: gpui_kit::assets::IconName, hint:
         .caption_tooltip(label)
 }
 
-pub(super) fn diff_wrap_button(id: impl Into<ElementId>, enabled: bool) -> Button {
-    diff_button(id, gpui_kit::assets::IconName::TextWrap, "diff-soft-wrap", enabled)
+pub(super) fn diff_wrap_button(id: impl Into<ElementId>, enabled: bool, compact: bool) -> Button {
+    diff_button(id, gpui_kit::assets::IconName::TextWrap, "diff-soft-wrap", enabled, compact)
 }
 
-pub(super) fn diff_mode_button(id: impl Into<ElementId>, target: DiffMode, mode: DiffMode) -> Button {
+pub(super) fn diff_mode_button(id: impl Into<ElementId>, target: DiffMode, mode: DiffMode, compact: bool) -> Button {
     let (icon, hint) = if target == DiffMode::Unified {
         (gpui_kit::assets::IconName::Rows2, "diff-mode-unified")
     } else {
         (gpui_kit::assets::IconName::Columns2, "diff-mode-split")
     };
-    diff_button(id, icon, hint, target == mode)
+    diff_button(id, icon, hint, target == mode, compact)
 }
 
 /// Build a diff view with the user's selected change-marker style.
@@ -344,12 +351,14 @@ impl AppView {
                 let Some(diff) = self.tool_diff(tool, cx) else {
                     return unavailable(cx);
                 };
-                self.render_diff_pane(path, None, &diff, cx)
+                self.render_diff_pane(path, None, &diff, window, cx)
             }
             TabKind::GitDiff { rel_path, staged } => {
                 let key = (rel_path.clone(), *staged);
                 match self.git_diffs.get(&key).cloned() {
-                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, Some(*staged), &diff, cx),
+                    Some(CachedGitDiff::Ready(diff)) => {
+                        self.render_diff_pane(rel_path, Some(*staged), &diff, window, cx)
+                    }
                     Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
                     Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
                     Some(CachedGitDiff::Empty) => diff_status_message("diff-empty", cx),
@@ -363,7 +372,7 @@ impl AppView {
             TabKind::TurnDiff { turn, rel_path } => {
                 let key = (*turn, rel_path.clone());
                 match self.turn_diffs.get(&key).cloned() {
-                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, None, &diff, cx),
+                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, None, &diff, window, cx),
                     Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
                     Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
                     Some(CachedGitDiff::Empty) => diff_status_message("diff-empty", cx),
@@ -436,8 +445,10 @@ impl AppView {
         path: &str,
         staged: Option<bool>,
         diff: &CachedToolDiff,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mode = diff.state.read(cx).mode();
@@ -477,18 +488,20 @@ impl AppView {
                     .child(format!("+{}", diff.additions)),
             )
             .child(div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)))
-            .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap).on_click(cx.listener(|this, _, _, cx| {
-                this.diff_soft_wrap = !this.diff_soft_wrap;
-                cx.notify();
-            })))
-            .child(diff_mode_button("tab-diff-unified", DiffMode::Unified, mode).on_click(cx.listener(
+            .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap, compact).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.diff_soft_wrap = !this.diff_soft_wrap;
+                    cx.notify();
+                },
+            )))
+            .child(diff_mode_button("tab-diff-unified", DiffMode::Unified, mode, compact).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.diff_mode = DiffMode::Unified;
                     unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
                     cx.notify();
                 },
             )))
-            .child(diff_mode_button("tab-diff-split", DiffMode::Split, mode).on_click(cx.listener(
+            .child(diff_mode_button("tab-diff-split", DiffMode::Split, mode, compact).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.diff_mode = DiffMode::Split;
                     split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));

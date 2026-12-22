@@ -124,6 +124,15 @@ pub const MOBILE_TOUCH_TARGET: f32 = crate::mobile::state::MOBILE_TOUCH_TARGET;
 pub const MOBILE_HEADER_HEIGHT: f32 = crate::mobile::state::MOBILE_HEADER_HEIGHT;
 /// Maximum height of the mobile composer textarea so it never crowds out the transcript.
 pub const MOBILE_COMPOSER_MAX_HEIGHT: f32 = 120.;
+
+/// Send / stop button size on compact (mobile) viewports.
+pub const MOBILE_COMPOSER_SEND_SIZE: f32 = 40.;
+
+/// Permission / model / effort trigger height on compact (mobile) viewports.
+pub const MOBILE_COMPOSER_TRIGGER_HEIGHT: f32 = 38.;
+
+/// Comfortable size for small tray, queue and diff buttons on compact (mobile) viewports.
+pub const MOBILE_SMALL_BUTTON: f32 = 36.;
 pub const SETTINGS_PAGE_MAX_WIDTH: f32 = 728.;
 pub const SETTINGS_CARD_WIDTH: f32 = 720.;
 pub const DIALOG_WIDTH: f32 = 480.;

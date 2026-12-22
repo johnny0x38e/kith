@@ -261,7 +261,11 @@ impl RenderOnce for ModelPickerPopover {
                                         state.set_selected_index(Some(path), window, cx);
                                     });
                                 }
-                                state.focus_handle(cx).focus(window, cx);
+                                // On compact (mobile) viewports, focusing the search field would pop
+                                // up the software keyboard as soon as the picker opens.
+                                if !crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
+                                    state.focus_handle(cx).focus(window, cx);
+                                }
                             }
                         });
                         state

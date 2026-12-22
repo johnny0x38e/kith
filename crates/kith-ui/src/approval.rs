@@ -129,8 +129,9 @@ impl ApprovalForm {
 }
 
 impl Render for ApprovalForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
 
         let req = &self.request;
         let risk = match req.risk {
@@ -178,26 +179,35 @@ impl Render for ApprovalForm {
                             .child(div().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)))
                             .child(div().flex_1())
                             .child(
-                                super::main_tabs::diff_wrap_button("approval-diff-wrap", self.diff_soft_wrap).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                super::main_tabs::diff_wrap_button("approval-diff-wrap", self.diff_soft_wrap, compact)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_soft_wrap = !this.diff_soft_wrap;
                                         cx.notify();
-                                    }),
-                                ),
-                            )
-                            .child(
-                                super::main_tabs::diff_mode_button("approval-diff-unified", DiffMode::Unified, mode)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                                        cx.notify();
                                     })),
                             )
                             .child(
-                                super::main_tabs::diff_mode_button("approval-diff-split", DiffMode::Split, mode)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                                        cx.notify();
-                                    })),
+                                super::main_tabs::diff_mode_button(
+                                    "approval-diff-unified",
+                                    DiffMode::Unified,
+                                    mode,
+                                    compact,
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    unified_state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                super::main_tabs::diff_mode_button(
+                                    "approval-diff-split",
+                                    DiffMode::Split,
+                                    mode,
+                                    compact,
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    split_state.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                                    cx.notify();
+                                })),
                             ),
                     )
                     .child(

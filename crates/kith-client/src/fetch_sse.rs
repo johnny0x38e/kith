@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
+use futures::FutureExt as _;
 use futures::stream::{self, LocalBoxStream};
 use js_sys::{Reflect, Uint8Array};
 use kith_protocol::auth::{DeviceTokenSummary, IssueDeviceTokenRequest, IssuedDeviceToken};
@@ -17,7 +18,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortController, ReadableStreamDefaultReader, Request, RequestCredentials, RequestInit, Response};
+use web_sys::{
+    AbortController, ReadableStreamDefaultReader, Request, RequestCredentials, RequestInit, Response, VisibilityState,
+};
 
 use crate::http_command::command_request;
 use crate::sse::{SseDecoder, decode_envelope};
@@ -768,12 +771,38 @@ impl FetchSse {
     }
 }
 
+/// Foreground idle limit for an SSE stream. The server sends a keep-alive comment every 15 s, so a
+/// visible page that receives no bytes for this long holds a dead (half-open) connection.
+const STREAM_IDLE_TIMEOUT_MS: f64 = 45_000.;
+
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+fn page_visible() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_none_or(|document| document.visibility_state() == VisibilityState::Visible)
+}
+
+/// Resolves after `ms` milliseconds using the browser timer.
+async fn sleep_ms(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
 struct Subscription {
     reader: ReadableStreamDefaultReader,
     controller: AbortController,
     decoder: SseDecoder,
     pending: VecDeque<Result<EventEnvelope, ClientError>>,
     finished: bool,
+    /// Browser time (`Date.now()`) of the last received bytes, including keep-alive comments.
+    last_activity_ms: f64,
 }
 
 impl Drop for Subscription {
@@ -802,8 +831,14 @@ impl Transport for FetchSse {
         let body = response.body().ok_or_else(|| ClientError::Transport("response body is unavailable".into()))?;
         let reader =
             body.get_reader().dyn_into::<ReadableStreamDefaultReader>().map_err(|error| js_error(error.into()))?;
-        let state =
-            Subscription { reader, controller, decoder: SseDecoder::new(), pending: VecDeque::new(), finished: false };
+        let state = Subscription {
+            reader,
+            controller,
+            decoder: SseDecoder::new(),
+            pending: VecDeque::new(),
+            finished: false,
+            last_activity_ms: now_ms(),
+        };
         Ok(Box::pin(stream::unfold(state, |mut state| async move {
             loop {
                 if let Some(event) = state.pending.pop_front() {
@@ -812,8 +847,30 @@ impl Transport for FetchSse {
                 if state.finished {
                     return None;
                 }
-                match JsFuture::from(state.reader.read()).await {
+                let read = JsFuture::from(state.reader.read()).fuse();
+                futures::pin_mut!(read);
+                let chunk = loop {
+                    let idle_ms = now_ms() - state.last_activity_ms;
+                    let wait_ms = (STREAM_IDLE_TIMEOUT_MS - idle_ms).max(1_000.) as i32;
+                    let timer = sleep_ms(wait_ms).fuse();
+                    futures::pin_mut!(timer);
+                    let timed_out = futures::select! {
+                        result = read => break Some(result),
+                        () = timer => true,
+                    };
+                    if timed_out && page_visible() && now_ms() - state.last_activity_ms >= STREAM_IDLE_TIMEOUT_MS {
+                        break None;
+                    }
+                };
+                let Some(read_result) = chunk else {
+                    state.controller.abort();
+                    state.finished = true;
+                    state.pending.push_back(Err(ClientError::Transport("event stream idle; reconnecting".into())));
+                    continue;
+                };
+                match read_result {
                     Ok(result) => {
+                        state.last_activity_ms = now_ms();
                         let done = Reflect::get(&result, &JsValue::from_str("done"))
                             .ok()
                             .and_then(|v| v.as_bool())

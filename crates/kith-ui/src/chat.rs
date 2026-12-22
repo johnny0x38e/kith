@@ -77,6 +77,15 @@ fn resolve_tray(
     Some(TrayView { tabs, tab_count, active, expanded: expanded.unwrap_or(default_expanded) })
 }
 
+/// Height of the permission / model / effort trigger buttons: taller on compact viewports.
+fn composer_trigger_height(window: &Window) -> f32 {
+    if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
+        tokens::MOBILE_COMPOSER_TRIGGER_HEIGHT
+    } else {
+        tokens::COMPOSER_TRIGGER_HEIGHT
+    }
+}
+
 impl AppView {
     pub(super) fn link_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.link.is_empty() {
@@ -1188,7 +1197,7 @@ impl AppView {
         Some(EffortChoices { selected, label: reasoning_label(selected), choices })
     }
 
-    pub(super) fn permission_trigger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn permission_trigger(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session_id = self.current.clone();
         let current = self.active_permission_mode();
         let theme = cx.theme().clone();
@@ -1196,7 +1205,7 @@ impl AppView {
         Some(
             Button::new("composer-mode")
                 .ghost()
-                .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+                .h(px(composer_trigger_height(window)))
                 .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
                 .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
                 .rounded(px(tokens::CONTROL_RADIUS))
@@ -1236,7 +1245,7 @@ impl AppView {
         )
     }
 
-    pub(super) fn model_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn model_trigger(&self, spec: &str, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (provider, model) = spec.split_once('/')?;
         let theme = cx.theme().clone();
         let kit = theme.kit();
@@ -1282,7 +1291,7 @@ impl AppView {
         let view = cx.weak_entity();
         let trigger = Button::new("choose-model")
             .ghost()
-            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+            .h(px(composer_trigger_height(window)))
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_END_CHEVRON))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
@@ -1325,13 +1334,13 @@ impl AppView {
         )
     }
 
-    pub(super) fn effort_trigger(&self, spec: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn effort_trigger(&self, spec: &str, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let effort = self.effort_choices(spec)?;
         let theme = cx.theme().clone();
         let view = cx.entity().downgrade();
         let trigger = Button::new("effort")
             .ghost()
-            .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
+            .h(px(composer_trigger_height(window)))
             .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
             .gap(px(tokens::COMPOSER_TRIGGER_GAP))
@@ -1363,15 +1372,20 @@ impl AppView {
         )
     }
 
-    pub(super) fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn send_or_stop(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let running = self.run_status.is_running() && !self.run_status.is_compacting();
+        let send_size = if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
+            tokens::MOBILE_COMPOSER_SEND_SIZE
+        } else {
+            tokens::COMPOSER_SEND_SIZE
+        };
         if running && self.composer.read(cx).value().trim().is_empty() {
             let id = self.current.clone();
             Button::new("stop")
                 .danger()
                 .small()
-                .h(px(tokens::COMPOSER_SEND_SIZE))
-                .w(px(tokens::COMPOSER_SEND_SIZE))
+                .h(px(send_size))
+                .w(px(send_size))
                 .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::Square)
                 .caption_tooltip(t("chat-interrupt"))
@@ -1387,8 +1401,8 @@ impl AppView {
             Button::new("send")
                 .primary()
                 .small()
-                .h(px(tokens::COMPOSER_SEND_SIZE))
-                .w(px(tokens::COMPOSER_SEND_SIZE))
+                .h(px(send_size))
+                .w(px(send_size))
                 .rounded(px(tokens::RADIUS_PILL))
                 .icon(IconName::ArrowUp)
                 .caption_tooltip(t("chat-send"))
@@ -1407,7 +1421,8 @@ impl AppView {
         cx.notify();
     }
 
-    fn render_queue_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_queue_rows(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut rows = v_flex().w_full().min_w_0();
@@ -1434,6 +1449,9 @@ impl AppView {
                 .child(
                     Button::new(("queue-kind", key))
                         .small()
+                        .when(compact, |button| {
+                            button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                        })
                         .ghost()
                         .text_color(kit.text_faint)
                         .label(t(label))
@@ -1454,6 +1472,9 @@ impl AppView {
                     .child(
                         Button::new(("queue-save", key))
                             .small()
+                            .when(compact, |button| {
+                                button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                            })
                             .primary()
                             .icon(IconName::Check)
                             .caption_tooltip(t("queue-save"))
@@ -1469,6 +1490,9 @@ impl AppView {
                     .child(
                         Button::new(("queue-cancel", key))
                             .small()
+                            .when(compact, |button| {
+                                button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                            })
                             .ghost()
                             .icon(IconName::Close)
                             .caption_tooltip(t("queue-cancel"))
@@ -1488,6 +1512,9 @@ impl AppView {
                     .child(
                         Button::new(("queue-edit", key))
                             .small()
+                            .when(compact, |button| {
+                                button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                            })
                             .ghost()
                             .icon(
                                 Icon::new(gpui_kit::assets::IconName::Pencil)
@@ -1506,6 +1533,9 @@ impl AppView {
                     .child(
                         Button::new(("queue-now", key))
                             .small()
+                            .when(compact, |button| {
+                                button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                            })
                             .ghost()
                             .icon(IconName::ArrowUp)
                             .caption_tooltip(t("queue-now-hint"))
@@ -1516,6 +1546,9 @@ impl AppView {
                     .child(
                         Button::new(("queue-withdraw", key))
                             .small()
+                            .when(compact, |button| {
+                                button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                            })
                             .ghost()
                             .icon(IconName::Close)
                             .caption_tooltip(t("queue-withdraw"))
@@ -1536,7 +1569,8 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_todo_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_todo_rows(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut rows = v_flex().w_full().min_w_0();
@@ -1592,6 +1626,9 @@ impl AppView {
                             .child(
                                 Button::new(("composer-todo-open", ix))
                                     .small()
+                                    .when(compact, |button| {
+                                        button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                                    })
                                     .ghost()
                                     .icon(gpui_kit::assets::IconName::ArrowUpRight)
                                     .caption_tooltip(t("tab-open-diff"))
@@ -1612,7 +1649,8 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_task_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_task_rows(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut rows = v_flex().w_full().min_w_0();
@@ -1659,6 +1697,9 @@ impl AppView {
                             .child(
                                 Button::new(("composer-task-open", ix))
                                     .small()
+                                    .when(compact, |button| {
+                                        button.h(px(tokens::MOBILE_SMALL_BUTTON)).min_w(px(tokens::MOBILE_SMALL_BUTTON))
+                                    })
                                     .ghost()
                                     .icon(gpui_kit::assets::IconName::ArrowUpRight)
                                     .caption_tooltip(t("tab-open-diff"))
@@ -1679,7 +1720,7 @@ impl AppView {
             .into_any_element()
     }
 
-    pub(super) fn render_composer_tray(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_composer_tray(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.current.as_ref()?;
         let running_tasks =
             self.transcript.tools.iter().filter(|line| line.name == "task" && line.output.is_none()).count();
@@ -1700,6 +1741,8 @@ impl AppView {
         let todo_total = self.transcript.todos.len();
         let todo_progress = format!("{todo_done}/{todo_total}");
         let expanded = view.expanded;
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
+        let tray_tab_height = if compact { tokens::MOBILE_SMALL_BUTTON } else { tokens::COMPOSER_TRAY_TAB_HEIGHT };
         let mut tray = v_flex().id("composer-tray").test_support().w_full().min_w_0();
 
         if view.tab_count > 1 {
@@ -1727,7 +1770,7 @@ impl AppView {
                         .id(tab_id)
                         .test_support()
                         .flex_none()
-                        .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                        .h(px(tray_tab_height))
                         .px(px(tokens::SPACE_2 + tokens::SPACE_0_5))
                         .items_center()
                         .relative()
@@ -1761,8 +1804,8 @@ impl AppView {
             bar = bar.child(div().flex_1()).child(
                 Button::new("composer-tray-collapse")
                     .ghost()
-                    .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
-                    .w(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                    .h(px(tray_tab_height))
+                    .w(px(tray_tab_height))
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
                     .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
@@ -1774,9 +1817,9 @@ impl AppView {
             tray = tray.child(bar);
             if expanded {
                 let body = match view.active {
-                    TrayTab::Messages => self.render_queue_rows(cx),
-                    TrayTab::Todos => self.render_todo_rows(cx),
-                    TrayTab::Tasks => self.render_task_rows(cx),
+                    TrayTab::Messages => self.render_queue_rows(window, cx),
+                    TrayTab::Todos => self.render_todo_rows(window, cx),
+                    TrayTab::Tasks => self.render_task_rows(window, cx),
                 };
                 tray = tray.child(div().w_full().border_t_1().border_color(kit.border_muted).child(body));
             }
@@ -1826,6 +1869,9 @@ impl AppView {
                 .child(
                     Button::new("composer-tray-toggle-button")
                         .ghost()
+                        .when(compact, |button| {
+                            button.h(px(tokens::MOBILE_SMALL_BUTTON)).w(px(tokens::MOBILE_SMALL_BUTTON))
+                        })
                         .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
                         .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1839,14 +1885,15 @@ impl AppView {
             tray =
                 tray.child(div().w_full().flex_none().px(px(tokens::SPACE_1)).pt(px(tokens::SPACE_1)).child(summary));
             if expanded {
-                tray = tray
-                    .child(div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(cx)));
+                tray = tray.child(
+                    div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(window, cx)),
+                );
             }
         } else {
             let body = match view.active {
-                TrayTab::Messages => self.render_queue_rows(cx),
-                TrayTab::Tasks => self.render_task_rows(cx),
-                TrayTab::Todos => self.render_todo_rows(cx),
+                TrayTab::Messages => self.render_queue_rows(window, cx),
+                TrayTab::Tasks => self.render_task_rows(window, cx),
+                TrayTab::Todos => self.render_todo_rows(window, cx),
             };
             tray = tray.child(body);
         }
@@ -2030,11 +2077,11 @@ impl AppView {
                     .caption_tooltip(if images_supported { t("chat-attach") } else { t("chat-images-unsupported") })
                     .on_click(cx.listener(|this, _, window, cx| this.pick_images(window, cx))),
             )
-            .children(self.permission_trigger(cx))
+            .children(self.permission_trigger(window, cx))
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
-            .children(self.model_trigger(&model, cx))
-            .children(self.effort_trigger(&model, cx))
-            .child(self.send_or_stop(cx));
+            .children(self.model_trigger(&model, window, cx))
+            .children(self.effort_trigger(&model, window, cx))
+            .child(self.send_or_stop(window, cx));
         let dark = theme.is_dark();
         let composer_shadows = composer_shadows(dark, focused);
         let composer_border = if focused {
@@ -2060,7 +2107,7 @@ impl AppView {
             .border_color(composer_border)
             .bg(kit.composer_fill)
             .shadow(composer_shadows);
-        let top_tray = self.render_composer_tray(cx);
+        let top_tray = self.render_composer_tray(window, cx);
         let bottom_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
         let content: AnyElement = if top_tray.is_some() || bottom_bar.is_some() {
             v_flex()

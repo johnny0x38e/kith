@@ -7,13 +7,54 @@
         <meta name="theme-color" content="#14171e" media="(prefers-color-scheme: dark)" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="Kith" />
         <title>Kith</title>
         <link rel="manifest" href="/manifest.webmanifest" />
         <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
         <link id="kith-icon" rel="icon" type="image/svg+xml" href="assets/flying.svg" />
         <style>
+            :root {
+                color-scheme: light dark;
+                --bg: #ffffff;
+                --surface: #f7f7f9;
+                --surface-strong: #ececf0;
+                --border: #e5e7eb;
+                --border-strong: #d1d5db;
+                --text: #111216;
+                --muted: #6b7280;
+                --faint: #9ca3af;
+                --primary: #111216;
+                --primary-hover: #2a2c33;
+                --primary-text: #ffffff;
+                --ring: rgba(17, 18, 22, 0.16);
+                --danger-bg: #fef2f2;
+                --danger-border: #fecaca;
+                --danger-text: #b42318;
+                --shadow: 0 1px 2px rgba(17, 18, 22, 0.04), 0 12px 32px rgba(17, 18, 22, 0.08);
+                --track: rgba(17, 18, 22, 0.08);
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #111216;
+                    --surface: #191b22;
+                    --surface-strong: #23262f;
+                    --border: rgba(255, 255, 255, 0.09);
+                    --border-strong: rgba(255, 255, 255, 0.16);
+                    --text: #f3f4f6;
+                    --muted: #9aa0ab;
+                    --faint: #6f7580;
+                    --primary: #f3f4f6;
+                    --primary-hover: #ffffff;
+                    --primary-text: #111216;
+                    --ring: rgba(243, 244, 246, 0.2);
+                    --danger-bg: rgba(180, 35, 24, 0.16);
+                    --danger-border: rgba(248, 113, 113, 0.32);
+                    --danger-text: #fca5a5;
+                    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 40px rgba(0, 0, 0, 0.35);
+                    --track: rgba(255, 255, 255, 0.1);
+                }
+            }
             html,
             body {
                 margin: 0;
@@ -21,13 +62,8 @@
                 height: 100%;
                 height: 100dvh;
                 overflow: hidden;
-                background: #ffffff;
-            }
-            @media (prefers-color-scheme: dark) {
-                html,
-                body {
-                    background: #161617;
-                }
+                background: var(--bg);
+                color: var(--text);
             }
             #status-bar-cap {
                 display: none;
@@ -39,75 +75,315 @@
                     top: 0;
                     left: 0;
                     right: 0;
-                    height: max(env(safe-area-inset-top, 0px), 6px);
-                    background: #ffffff;
+                    height: 6px;
+                    background: var(--bg);
                     pointer-events: none;
                     z-index: 1;
                 }
             }
-            @media (display-mode: standalone) and (prefers-color-scheme: dark) {
-                #status-bar-cap {
-                    background: #161617;
-                }
-            }
             body > canvas {
                 position: fixed;
-                top: env(safe-area-inset-top, 0px);
-                right: env(safe-area-inset-right, 0px);
-                bottom: env(safe-area-inset-bottom, 0px);
-                left: env(safe-area-inset-left, 0px);
-                width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-                height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+                inset: 0;
+                width: 100%;
+                height: 100dvh;
             }
             body > textarea {
                 pointer-events: none;
             }
             #login {
-                display: grid;
-                place-content: center;
-                height: 100%;
-                height: 100dvh;
+                position: fixed;
+                inset: 0;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
                 box-sizing: border-box;
-                padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
-                    env(safe-area-inset-left, 0px);
-                font: 16px sans-serif;
+                overflow-y: auto;
+                padding: calc(env(safe-area-inset-top, 0px) + 24px) calc(env(safe-area-inset-right, 0px) + 24px)
+                    calc(env(safe-area-inset-bottom, 0px) + 24px) calc(env(safe-area-inset-left, 0px) + 24px);
+                background: var(--bg);
+                color: var(--text);
+                font-family:
+                    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+                    "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+                font-size: 16px;
+                line-height: 1.5;
+                -webkit-font-smoothing: antialiased;
             }
-            #login-content {
-                width: min(360px, 85vw);
-            }
-            #login form {
-                display: grid;
-                gap: 12px;
+            #login *,
+            #login *::before,
+            #login *::after {
+                box-sizing: border-box;
             }
             #login [hidden] {
                 display: none !important;
             }
-            #login input,
-            #login button {
+            #login-content {
+                width: min(380px, 100%);
+                margin: auto 0;
+                padding: 32px 28px 24px;
+                border: 1px solid var(--border);
+                border-radius: 16px;
+                background: var(--surface);
+                box-shadow: var(--shadow);
+            }
+            #login-brand {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 6px;
+                margin-bottom: 24px;
+                text-align: center;
+            }
+            #login-badge {
+                display: grid;
+                place-items: center;
+                width: 56px;
+                height: 56px;
+                margin-bottom: 6px;
+                border: 1px solid var(--border);
+                border-radius: 16px;
+                background: var(--bg);
+            }
+            #login-badge img {
+                width: 40px;
+                height: 40px;
+            }
+            #login h1 {
+                margin: 0;
+                font-size: 22px;
+                font-weight: 650;
+                letter-spacing: -0.01em;
+            }
+            #login-host {
+                margin: 0;
+                max-width: 100%;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+                font-size: 12px;
+            }
+            #login-status {
+                margin: 0;
+                color: var(--muted);
+                font-size: 14px;
+                text-align: center;
+            }
+            #login-progress {
+                position: relative;
+                height: 3px;
+                margin: 16px 0 4px;
+                overflow: hidden;
+                border-radius: 999px;
+                background: var(--track);
+            }
+            #login-progress::after {
+                content: "";
+                position: absolute;
+                top: 0;
+                bottom: 0;
+                left: 0;
+                width: 40%;
+                border-radius: inherit;
+                background: var(--primary);
+                animation: login-progress 1.4s ease-in-out infinite;
+            }
+            @keyframes login-progress {
+                0% {
+                    transform: translateX(-100%);
+                }
+                100% {
+                    transform: translateX(250%);
+                }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #login-progress::after {
+                    width: 100%;
+                    animation: none;
+                    opacity: 0.5;
+                }
+            }
+            #login-status[hidden] + #login-progress {
+                display: none;
+            }
+            #retry-load {
+                display: block;
+                width: 100%;
+                height: 44px;
+                margin-top: 16px;
+                border: 1px solid var(--border-strong);
+                border-radius: 10px;
+                background: var(--bg);
+                color: var(--text);
                 font: inherit;
-                padding: 10px;
+                font-size: 15px;
+                font-weight: 550;
+                cursor: pointer;
+            }
+            #login form {
+                display: grid;
+                gap: 10px;
             }
             #mode-tabs {
                 display: none;
                 grid-template-columns: 1fr 1fr;
-                gap: 8px;
+                gap: 4px;
+                margin-bottom: 8px;
+                padding: 4px;
+                border-radius: 12px;
+                background: var(--surface-strong);
             }
             #mode-tabs.visible {
                 display: grid;
             }
             #mode-tabs button {
-                background: #f2f4f7;
-                border: 1px solid #d0d5dd;
+                height: 40px;
+                border: 0;
+                border-radius: 9px;
+                background: transparent;
+                color: var(--muted);
+                font: inherit;
+                font-size: 14px;
+                font-weight: 550;
                 cursor: pointer;
+                transition:
+                    background 0.15s ease,
+                    color 0.15s ease;
             }
             #mode-tabs button[aria-pressed="true"] {
-                background: #101828;
-                border-color: #101828;
-                color: #ffffff;
+                background: var(--bg);
+                color: var(--text);
+                box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+            }
+            #mode-tabs button:disabled {
+                cursor: default;
+                opacity: 0.6;
+            }
+            #credential-label {
+                color: var(--text);
+                font-size: 13px;
+                font-weight: 550;
+            }
+            #credential-field {
+                position: relative;
+            }
+            #token {
+                display: block;
+                width: 100%;
+                height: 44px;
+                padding: 0 46px 0 14px;
+                border: 1px solid var(--border-strong);
+                border-radius: 10px;
+                outline: none;
+                background: var(--bg);
+                color: var(--text);
+                font: inherit;
+                font-size: 16px;
+                transition:
+                    border-color 0.15s ease,
+                    box-shadow 0.15s ease;
+            }
+            #token:focus {
+                border-color: var(--text);
+                box-shadow: 0 0 0 3px var(--ring);
+            }
+            #token:disabled {
+                opacity: 0.6;
+            }
+            #toggle-visibility {
+                position: absolute;
+                top: 50%;
+                right: 4px;
+                display: grid;
+                place-items: center;
+                width: 36px;
+                height: 36px;
+                padding: 0;
+                border: 0;
+                border-radius: 8px;
+                background: transparent;
+                color: var(--muted);
+                cursor: pointer;
+                transform: translateY(-50%);
+            }
+            #toggle-visibility:hover {
+                color: var(--text);
+            }
+            #toggle-visibility svg {
+                width: 18px;
+                height: 18px;
+            }
+            #toggle-visibility .eye-off,
+            #toggle-visibility[aria-pressed="true"] .eye-on {
+                display: none;
+            }
+            #toggle-visibility[aria-pressed="true"] .eye-off {
+                display: block;
+            }
+            #submit {
+                width: 100%;
+                height: 44px;
+                margin-top: 6px;
+                border: 0;
+                border-radius: 10px;
+                background: var(--primary);
+                color: var(--primary-text);
+                font: inherit;
+                font-size: 15px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: background 0.15s ease;
+            }
+            #submit:hover:not(:disabled) {
+                background: var(--primary-hover);
+            }
+            #submit:disabled {
+                cursor: default;
+                opacity: 0.7;
+            }
+            #login button:focus-visible,
+            #login input:focus-visible {
+                outline: 2px solid var(--text);
+                outline-offset: 2px;
             }
             #error {
-                color: #b42318;
-                min-height: 1.5em;
+                margin: 2px 0 0;
+                color: var(--danger-text);
+                font-size: 13px;
+            }
+            #error:not(:empty) {
+                padding: 10px 12px;
+                border: 1px solid var(--danger-border);
+                border-radius: 10px;
+                background: var(--danger-bg);
+            }
+            #login-hint {
+                margin: 20px 0 0;
+                color: var(--faint);
+                font-size: 12px;
+                text-align: center;
+            }
+            @media (max-width: 639px) {
+                #login {
+                    justify-content: flex-start;
+                    padding: calc(env(safe-area-inset-top, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 24px)
+                        calc(env(safe-area-inset-bottom, 0px) + 16px) calc(env(safe-area-inset-left, 0px) + 24px);
+                }
+                #login-content {
+                    width: min(380px, 100%);
+                    /* Sit slightly above center so the iOS keyboard does not cover the submit button. */
+                    margin: 10dvh 0 auto;
+                    padding: 24px 0 8px;
+                    border: 0;
+                    border-radius: 0;
+                    background: transparent;
+                    box-shadow: none;
+                }
+                #mode-tabs button[aria-pressed="true"] {
+                    background: var(--surface);
+                }
             }
         </style>
     </head>
@@ -115,8 +391,15 @@
         <div id="status-bar-cap" aria-hidden="true"></div>
         <main id="login">
             <div id="login-content">
-                <h1>Kith</h1>
+                <div id="login-brand">
+                    <div id="login-badge" aria-hidden="true">
+                        <img src="assets/flying.svg" alt="" width="40" height="40" />
+                    </div>
+                    <h1>Kith</h1>
+                    <p id="login-host"></p>
+                </div>
                 <p id="login-status" role="status" aria-live="polite">正在检查登录状态…</p>
+                <div id="login-progress" aria-hidden="true"></div>
                 <button id="retry-load" type="button" hidden>重新加载</button>
                 <form hidden>
                     <div id="mode-tabs" role="group" aria-label="登录方式">
@@ -124,10 +407,51 @@
                         <button type="button" id="tab-token" aria-pressed="false">访问令牌</button>
                     </div>
                     <label id="credential-label" for="token">访问令牌</label>
-                    <input id="token" type="password" autocomplete="off" required />
+                    <div id="credential-field">
+                        <input
+                            id="token"
+                            type="password"
+                            autocomplete="off"
+                            autocapitalize="off"
+                            autocorrect="off"
+                            spellcheck="false"
+                            required
+                        />
+                        <button id="toggle-visibility" type="button" aria-pressed="false" aria-label="显示">
+                            <svg
+                                class="eye-on"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                                <circle cx="12" cy="12" r="3" />
+                            </svg>
+                            <svg
+                                class="eye-off"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.8"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M3 3l18 18" />
+                                <path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1" />
+                                <path d="M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6" />
+                                <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+                            </svg>
+                        </button>
+                    </div>
                     <button id="submit" type="submit">连接</button>
                     <p id="error" role="alert"></p>
                 </form>
+                <p id="login-hint"></p>
             </div>
         </main>
         <script type="module">
@@ -171,6 +495,28 @@
             tabPassword.addEventListener("click", () => setMode("password"));
             tabToken.addEventListener("click", () => setMode("token"));
             setMode("token");
+
+            const host = document.querySelector("#login-host");
+            host.textContent = location.host;
+            const hint = document.querySelector("#login-hint");
+            hint.textContent = chinese
+                ? "访问令牌和快速登录链接可在桌面端「设置 → 远程访问」中获取。"
+                : "Get an access token or a quick sign-in link from Settings → Remote access on the desktop app.";
+            const toggleVisibility = document.querySelector("#toggle-visibility");
+            function syncVisibilityLabel() {
+                const visible = input.type === "text";
+                toggleVisibility.setAttribute("aria-pressed", String(visible));
+                toggleVisibility.setAttribute(
+                    "aria-label",
+                    visible ? (chinese ? "隐藏" : "Hide") : chinese ? "显示" : "Show",
+                );
+            }
+            toggleVisibility.addEventListener("click", () => {
+                input.type = input.type === "password" ? "text" : "password";
+                syncVisibilityLabel();
+                input.focus({ preventScroll: true });
+            });
+            syncVisibilityLabel();
 
             const params = new URLSearchParams(location.search);
             const spike = params.has("spike");
@@ -461,6 +807,8 @@
                         );
                     }
                     input.value = "";
+                    input.type = "password";
+                    syncVisibilityLabel();
                     await start();
                 } catch (cause) {
                     error.textContent =

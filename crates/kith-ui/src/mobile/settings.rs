@@ -28,17 +28,18 @@ impl AppView {
     pub(super) fn render_mobile_settings(
         &self,
         page: &SettingsPage,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.mobile.settings_pane {
-            MobileSettingsPane::List => self.render_mobile_settings_list(cx),
-            MobileSettingsPane::Detail => self.render_mobile_settings_detail(page, cx),
+            MobileSettingsPane::List => self.render_mobile_settings_list(window, cx),
+            MobileSettingsPane::Detail => self.render_mobile_settings_detail(page, window, cx),
         }
     }
 
-    fn render_mobile_settings_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_mobile_settings_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let safe = super::safe_area(window);
         let kit = theme.kit();
         let can_manage_services = self.can_manage_services();
         let service_label = self.settings_current_service_label();
@@ -47,8 +48,10 @@ impl AppView {
             .id("mobile-settings-list-header")
             .flex_none()
             .w_full()
-            .h(px(tokens::MOBILE_HEADER_HEIGHT))
-            .px(px(tokens::SPACE_2))
+            .h(px(tokens::MOBILE_HEADER_HEIGHT) + safe.top)
+            .pt(safe.top)
+            .pl(px(tokens::SPACE_2) + safe.left)
+            .pr(px(tokens::SPACE_2) + safe.right)
             .gap(px(tokens::SPACE_2))
             .items_center()
             .bg(theme.background)
@@ -72,9 +75,10 @@ impl AppView {
 
         let mut list = v_flex()
             .w_full()
-            .px(px(tokens::SPACE_3))
+            .pl(px(tokens::SPACE_3) + safe.left)
+            .pr(px(tokens::SPACE_3) + safe.right)
             .pt(px(tokens::SPACE_2))
-            .pb(px(tokens::SPACE_6))
+            .pb(px(tokens::SPACE_6) + safe.bottom)
             .gap(px(tokens::SPACE_1));
 
         for &(tab, key) in SETTINGS_TABS {
@@ -123,8 +127,14 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_mobile_settings_detail(&self, page: &SettingsPage, cx: &mut Context<Self>) -> AnyElement {
+    fn render_mobile_settings_detail(
+        &self,
+        page: &SettingsPage,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
+        let safe = super::safe_area(window);
         let kit = theme.kit();
         let title = tab_label(page.tab);
         let cards = self.settings_cards(page, &theme, &kit, cx);
@@ -133,8 +143,10 @@ impl AppView {
             .id("mobile-settings-detail-header")
             .flex_none()
             .w_full()
-            .h(px(tokens::MOBILE_HEADER_HEIGHT))
-            .px(px(tokens::SPACE_1_5))
+            .h(px(tokens::MOBILE_HEADER_HEIGHT) + safe.top)
+            .pt(safe.top)
+            .pl(px(tokens::SPACE_1_5) + safe.left)
+            .pr(px(tokens::SPACE_1_5) + safe.right)
             .gap(px(tokens::SPACE_1))
             .items_center()
             .bg(theme.background)
@@ -159,9 +171,10 @@ impl AppView {
         let mut content = v_flex()
             .id("mobile-settings-content")
             .w_full()
-            .px(px(tokens::SPACE_3))
+            .pl(px(tokens::SPACE_3) + safe.left)
+            .pr(px(tokens::SPACE_3) + safe.right)
             .pt(px(tokens::SPACE_3))
-            .pb(px(tokens::SPACE_6))
+            .pb(px(tokens::SPACE_6) + safe.bottom)
             .gap(px(tokens::SPACE_3));
         if let Some(error) = page.error.as_ref() {
             content = content.child(div().text_ui().text_color(theme.danger).child(error.clone()));

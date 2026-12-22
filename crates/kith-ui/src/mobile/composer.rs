@@ -64,7 +64,7 @@ impl AppView {
             )
             .child(options_button)
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
-            .child(self.send_or_stop(cx));
+            .child(self.send_or_stop(window, cx));
 
         let secondary_controls = controls_open.then(|| {
             h_flex()
@@ -77,9 +77,9 @@ impl AppView {
                 .pt(px(tokens::SPACE_1))
                 .border_t_1()
                 .border_color(kit.border_muted)
-                .children(self.permission_trigger(cx))
-                .children(self.model_trigger(&model, cx))
-                .children(self.effort_trigger(&model, cx))
+                .children(self.permission_trigger(window, cx))
+                .children(self.model_trigger(&model, window, cx))
+                .children(self.effort_trigger(&model, window, cx))
         });
 
         let dark = theme.is_dark();
@@ -108,7 +108,7 @@ impl AppView {
             .bg(kit.composer_fill)
             .shadow(composer_shadows(dark, focused));
 
-        let top_tray = self.render_composer_tray(cx);
+        let top_tray = self.render_composer_tray(window, cx);
         let bottom_bar = (self.current.is_none() && controls_open).then(|| self.render_draft_context_bar(cx));
         let content: AnyElement = if top_tray.is_some() || bottom_bar.is_some() {
             v_flex()
@@ -127,6 +127,8 @@ impl AppView {
             input.into_any_element()
         };
 
+        let safe = super::safe_area(window);
+        let bottom_inset = if super::keyboard_covers_bottom(window) { px(0.) } else { safe.bottom };
         v_flex()
             .id("mobile-composer")
             .flex_none()
@@ -135,12 +137,21 @@ impl AppView {
             // taps inside the mobile composer from reaching it, as the desktop composer does.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    // Tapping the composer padding focuses the input as well.
+                    // Only presses on the text editor itself focus it. The queued messages, todos
+                    // and subtasks tray and the permission/model/effort controls live inside this
+                    // container too; tapping them must not focus the editor or open the keyboard.
+                    let on_editor = this.composer.read(cx).input_bounds().contains(&event.position);
+                    this.composer_press_on_editor = on_editor;
                     let focus = this.composer.focus_handle(cx);
-                    if !focus.is_focused(window) {
+                    if on_editor && !focus.is_focused(window) {
+                        // Tapping the editor padding focuses the input as well.
                         focus.focus(window, cx);
+                    }
+                    if !on_editor && focus.is_focused(window) {
+                        window.blur(cx);
+                        window.dismiss_virtual_keyboard();
                     }
                 }),
             )
@@ -151,14 +162,16 @@ impl AppView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if this.composer.focus_handle(cx).is_focused(window) {
+                    if this.composer_press_on_editor && this.composer.focus_handle(cx).is_focused(window) {
                         window.request_virtual_keyboard();
                     }
+                    this.composer_press_on_editor = false;
                 }),
             )
-            .px(px(tokens::SPACE_2))
+            .pl(px(tokens::SPACE_2) + safe.left)
+            .pr(px(tokens::SPACE_2) + safe.right)
             .pt(px(tokens::SPACE_1_5))
-            .pb(px(tokens::SPACE_2))
+            .pb(px(tokens::SPACE_2) + bottom_inset)
             .child(content)
             .into_any_element()
     }
