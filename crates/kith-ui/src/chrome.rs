@@ -14,6 +14,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{InteractiveElementExt as _, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableMask;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -116,6 +117,35 @@ fn tool(button: Button, icon: impl Into<Icon>, hint: &'static str) -> Button {
         .h(px(tokens::TAB_HEIGHT))
         .w(px(tokens::TAB_HEIGHT))
         .rounded(px(tokens::RADIUS_PILL))
+}
+
+pub(super) fn preview_tab_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<AppView>,
+    index: usize,
+    tab_count: usize,
+) -> PopupMenu {
+    let close_view = view.clone();
+    let others_view = view.clone();
+    let left_view = view.clone();
+    let right_view = view.clone();
+    let all_view = view.clone();
+    menu.item(PopupMenuItem::new(t("tab-close-this")).on_click(move |_, _, cx| {
+        let _ = close_view.update(cx, |this, cx| this.close_tab(index, cx));
+    }))
+    .item(PopupMenuItem::new(t("tab-close-others")).disabled(tab_count < 2).on_click(move |_, _, cx| {
+        let _ = others_view.update(cx, |this, cx| this.close_other_tabs(index, cx));
+    }))
+    .item(PopupMenuItem::new(t("tab-close-left")).disabled(index == 0).on_click(move |_, _, cx| {
+        let _ = left_view.update(cx, |this, cx| this.close_tabs_to_left(index, cx));
+    }))
+    .item(PopupMenuItem::new(t("tab-close-right")).disabled(index + 1 >= tab_count).on_click(move |_, _, cx| {
+        let _ = right_view.update(cx, |this, cx| this.close_tabs_to_right(index, cx));
+    }))
+    .separator()
+    .item(PopupMenuItem::new(t("tab-close-all")).on_click(move |_, _, cx| {
+        let _ = all_view.update(cx, |this, cx| this.close_all_tabs(cx));
+    }))
 }
 
 fn content_icon(kind: &TabKind) -> IconName {
@@ -314,8 +344,10 @@ impl AppView {
 
     fn preview_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let menu_view = cx.entity().downgrade();
         let mut items = vec![];
         if let Some(tabs) = self.current_tabs() {
+            let tab_count = tabs.tabs.len();
             for (index, kind) in tabs.tabs.iter().enumerate() {
                 let label = match kind {
                     TabKind::Terminal => t("drawer-tab-terminal").to_string(),
@@ -346,6 +378,10 @@ impl AppView {
                         .child(div().min_w_0().truncate().child(label))
                         .child(div().flex_none().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(close))
                         .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx)))
+                        .context_menu({
+                            let menu_view = menu_view.clone();
+                            move |menu, _, _| preview_tab_menu(menu, &menu_view, index, tab_count)
+                        })
                         .into_any_element(),
                 );
             }

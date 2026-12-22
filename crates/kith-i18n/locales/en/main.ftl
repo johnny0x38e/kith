@@ -12,13 +12,6 @@ chat-quote-message = Quote
 settings-conversation-detail = Conversation detail
 settings-conversation-concise = Concise
 settings-conversation-detailed = Detailed
-work-process = Work process
-work-busy = Getting things done
-work-thinking = Thinking it through
-work-progress = Making progress
-work-processing = Working on it
-work-exploring = Exploring
-work-tinkering = Tinkering
 turn-duration = Duration
 drawer-baseline-uncommitted = Uncommitted
 drawer-baseline-last-turn = Last turn
@@ -27,9 +20,18 @@ drawer-turn-loading = Loading turn changes…
 drawer-turn-error = Could not load turn changes.
 drawer-turn-none = No completed turns.
 drawer-turn-incomplete = File capture was incomplete.
-drawer-turn-summary = Turn { $turn }
-drawer-turn-external = May include changes made outside this session.
 drawer-turn-empty = No files changed in this turn.
+drawer-turn-file-count = { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+turn-files-changed = { $count ->
+    [one] { $count } file changed
+   *[other] { $count } files changed
+}
+turn-files-review = Review
+turn-files-show-more = Show { $count } more
+turn-files-show-less = Show less
 chat-change-stats-incomplete = Change totals incomplete
 chat-diff-unavailable = Diff unavailable
 chat-jump-latest = Jump to latest
@@ -241,7 +243,26 @@ settings-provider-saved = Provider settings saved.
 settings-default-mode = Permission mode for new sessions
 mode-permission-label = Permission mode
 settings-usage = Token usage
-settings-usage-line = { $scope }: { $input } input / { $output } output tokens, ${ $cost }
+settings-usage-line = { $scope }: { $input } input / { $output } output tokens, ${ $cost }, { $cache } cache hit
+context-usage = Context usage
+context-usage-loading = Loading context usage…
+context-usage-percent = { $percent }% used
+context-usage-tokens = { $used } / { $window }
+context-usage-cache = Cache hit
+context-usage-cache-percent = { $percent }%
+context-usage-last-turn = Last turn
+context-usage-session = This session
+context-usage-none = —
+context-prompt = System prompt
+context-rules = Rules
+context-skills = Skills
+context-memory = Memory
+context-plugins = Plugins
+context-tools = Tool definitions
+context-mcp = MCP and plugin tools
+context-tool-calls = Tool calls
+context-summarized = Summarized conversation
+context-conversation = Conversation
 settings-rules = Saved permission rules
 settings-rules-empty = No saved rules
 settings-rule-add = Add rule
@@ -303,22 +324,50 @@ chat-image-read-failed = Could not read the image.
 chat-image-remove = Remove image
 chat-image-broken = Image unavailable
 stream-open-single-diff = Open the latest change diff in a tab
-stream-files = File changes
-stream-tools = Tool calls
 stream-running = running
 stream-failed = failed
-stream-file-count = { $count ->
+stream-done = done
+tool-verb-read = Read
+tool-verb-explore = Explore
+tool-verb-list = List
+tool-verb-run = Run
+tool-verb-open = Open
+tool-verb-hand-off = Hand off
+tool-verb-note = Note
+tool-verb-load = Load
+tool-verb-ask = Ask
+tool-verb-call = Call
+tool-verb-consult = Consult
+tool-running-read = Reading { $object }
+tool-running-explore = Exploring { $object }
+tool-running-list = Listing { $object }
+tool-running-run = Running { $object }
+tool-running-open = Opening { $object }
+tool-running-hand-off = Handing off { $object }
+tool-running-note = Updating { $object }
+tool-running-load = Loading { $object }
+tool-running-ask = Asking { $object }
+tool-running-call = Calling { $object }
+tool-name-join = ,
+tool-consult-more = { $names }, { $count } files
+tool-consult-count = Consulted { $count ->
     [one] { $count } file
    *[other] { $count } files
 }
-stream-call-count = { $count ->
-    [one] { $count } call
-   *[other] { $count } calls
+tool-run-count = Ran { $count ->
+    [one] { $count } command
+   *[other] { $count } commands
 }
-stream-change-count = { $count ->
-    [one] { $count } change
-   *[other] { $count } changes
+tool-changed = Changed { $name }
+tool-changed-more = { $name } and { $count } files
+tool-exit = exit { $code }
+tool-match-count = { $count }
+tool-item-count = { $count ->
+    [one] { $count } item
+   *[other] { $count } items
 }
+tool-open-file = Open file
+tool-raw = Raw data
 queue-image = [image]
 approval-reason = Reason for denial (optional)
 approval-subagent = Subagent
@@ -348,9 +397,6 @@ drawer-tab-artifacts = Artifacts
 drawer-git-clean = No uncommitted changes
 drawer-git-staged = Staged
 drawer-git-unstaged = Unstaged
-drawer-git-stat-added = Added { $count }
-drawer-git-stat-modified = Modified { $count }
-drawer-git-stat-deleted = Deleted { $count }
 drawer-git-refresh = Refresh Git changes
 drawer-changes-empty = No changes
 drawer-tasks-empty = No tasks
@@ -370,12 +416,12 @@ files-loading-folders = Loading folders…
 files-no-subfolders = No subfolders
 files-only-hidden-subfolders = Only hidden folders
 files-subfolders-count = {$count} folders
-tool-input = Input
-tool-output = Result
 diff-preview = Changes
 diff-mode-unified = Unified
 diff-mode-split = Split
 diff-soft-wrap = Wrap
+diff-prev-file = Previous file
+diff-next-file = Next file
 diff-loading = Loading diff…
 diff-binary = Binary diff unavailable
 diff-empty = No text differences
@@ -397,6 +443,11 @@ preview-split = Side by side
 preview-use-full = Show content on its own
 preview-use-split = Show beside conversation
 tab-close = Close tab
+tab-close-this = Close
+tab-close-others = Close others
+tab-close-left = Close to the left
+tab-close-right = Close to the right
+tab-close-all = Close all
 tab-open-diff = Open in tab
 files-preview-unavailable = Preview unavailable
 files-reference = Reference in input
@@ -491,7 +542,7 @@ cli-chat-bye = Bye.
 cli-usage-session = Session
 cli-usage-project = Project
 cli-usage-overall = All
-cli-usage-line = { $scope }: { $input } input / { $output } output tokens, ${ $cost }
+cli-usage-line = { $scope }: { $input } input / { $output } output tokens, ${ $cost }, { $cache } cache hit
 cli-session-archived = [archived]
 cli-session-renamed = Renamed.
 cli-session-archived-done = Archived.
@@ -683,6 +734,19 @@ settings-color-system = Follow system
 settings-color-light = Light
 settings-color-dark = Dark
 settings-memory-global = Global memory
+settings-memory-write-mode = Memory writes
+settings-memory-write-mode-hint = Ask lists the changes before writing. Auto writes immediately. Off stops extraction and memory tools from writing.
+settings-memory-write-ask = Ask
+settings-memory-write-auto = Auto
+settings-memory-write-off = Off
+memory-proposal-title = Confirm memory changes
+memory-proposal-add = Add
+memory-proposal-update = Update
+memory-proposal-delete = Delete
+memory-proposal-accept = Save
+memory-proposal-decline = Ignore
+memory-proposal-accepted = Memory changes saved
+memory-proposal-declined = Memory changes ignored
 settings-memory-project = Project memory
 settings-memory-use-global = Use global memory
 settings-memory-empty = No memories
@@ -744,6 +808,7 @@ model-enabled = Enabled
 model-filter-all = All
 model-configure = Configure model
 model-thinking = Reasoning
+model-thinking-effort = Thinking effort
 model-reasoning-custom = Custom
 model-effort-levels = Supported levels
 model-effort-default = Default level

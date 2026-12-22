@@ -27,7 +27,10 @@ pub mod usage_repo;
 
 pub use audit::StoreToolAudit;
 pub use handle::StoreHandle;
-pub use memory_plugin::{BuiltinMemoryPlugin, PreCompactMemoryHook, StoreMemoryProvider, memory_tools};
+pub use memory_plugin::{
+    BuiltinMemoryPlugin, MemoryProposalBroker, MemoryWriteControl, PreCompactMemoryHook, StoreMemoryProvider,
+    memory_tools, prepare_memory_changes, settle_memory_changes,
+};
 pub use session::{EventSequencer, SessionStatus};
 
 use rusqlite::Connection;

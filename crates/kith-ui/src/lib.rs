@@ -24,6 +24,8 @@ mod connection;
 #[cfg(all(feature = "web", not(feature = "gpui")))]
 #[path = "connection_web.rs"]
 mod connection;
+#[cfg(any(feature = "gpui", feature = "web"))]
+mod context_usage;
 mod copy_cache;
 #[cfg(feature = "gpui")]
 pub use connection::configure_desktop;

@@ -68,7 +68,9 @@ pub(crate) async fn status(cwd: &Path) -> Option<GitStatus> {
             ],
         )
         .await?;
-        parse(&raw, &prefix)
+        let mut status = parse(&raw, &prefix)?;
+        fill_line_counts(cwd, &prefix, &mut status).await;
+        Some(status)
     })
     .await
     .ok()
@@ -110,9 +112,88 @@ fn parse(raw: &[u8], prefix: &[u8]) -> Option<GitStatus> {
         .map(|(path, xy)| GitChange {
             path: String::from_utf8_lossy(path).into_owned(),
             status: String::from_utf8_lossy(xy).into_owned(),
+            ..GitChange::default()
         })
         .collect();
     Some(GitStatus { branch, changes })
+}
+
+async fn fill_line_counts(cwd: &Path, prefix: &[u8], status: &mut GitStatus) {
+    let staged = numstat(cwd, prefix, true).await.unwrap_or_default();
+    let unstaged = numstat(cwd, prefix, false).await.unwrap_or_default();
+    for change in &mut status.changes {
+        if let Some((additions, deletions)) = staged.get(&change.path) {
+            change.staged_additions = Some(*additions);
+            change.staged_deletions = Some(*deletions);
+        }
+        if change.status == "??" {
+            if let Some(additions) = untracked_additions(cwd, &change.path).await {
+                change.additions = Some(additions);
+                change.deletions = Some(0);
+            }
+        } else if let Some((additions, deletions)) = unstaged.get(&change.path) {
+            change.additions = Some(*additions);
+            change.deletions = Some(*deletions);
+        }
+    }
+}
+
+async fn numstat(cwd: &Path, prefix: &[u8], staged: bool) -> Option<std::collections::HashMap<String, (u64, u64)>> {
+    let args: &[&str] = if staged {
+        &["diff", "--cached", "--numstat", "-z", "-M", "--", "."]
+    } else {
+        &["diff", "--numstat", "-z", "-M", "--", "."]
+    };
+    parse_numstat(&git(cwd, args).await?, prefix)
+}
+
+fn parse_numstat(raw: &[u8], prefix: &[u8]) -> Option<std::collections::HashMap<String, (u64, u64)>> {
+    let mut counts = std::collections::HashMap::new();
+    let mut records = raw.split(|&b| b == 0);
+    while let Some(record) = records.next() {
+        if record.is_empty() {
+            continue;
+        }
+        let mut fields = record.splitn(3, |&b| b == b'\t');
+        let additions = parse_numstat_count(fields.next()?)?;
+        let deletions = parse_numstat_count(fields.next()?)?;
+        let path = fields.next()?;
+        let path = if path.is_empty() {
+            records.next()?;
+            records.next()?
+        } else {
+            path
+        };
+        let Some(path) = path.strip_prefix(prefix) else { continue };
+        if let (Some(additions), Some(deletions)) = (additions, deletions) {
+            counts.insert(String::from_utf8_lossy(path).into_owned(), (additions, deletions));
+        }
+    }
+    Some(counts)
+}
+
+fn parse_numstat_count(raw: &[u8]) -> Option<Option<u64>> {
+    if raw == b"-" {
+        return Some(None);
+    }
+    std::str::from_utf8(raw).ok()?.parse().ok().map(Some)
+}
+
+async fn untracked_additions(cwd: &Path, rel_path: &str) -> Option<u64> {
+    if !is_safe_rel_path(rel_path) {
+        return None;
+    }
+    let full = cwd.join(rel_path);
+    let meta = tokio::fs::metadata(&full).await.ok()?;
+    if !meta.is_file() || meta.len() > MAX_UNTRACKED_DIFF_BYTES {
+        return None;
+    }
+    let bytes = tokio::fs::read(&full).await.ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(if text.is_empty() { 0 } else { text.lines().count() as u64 })
 }
 
 fn is_safe_rel_path(rel_path: &str) -> bool {
@@ -278,9 +359,9 @@ mod tests {
         assert_eq!(
             status.changes,
             [
-                GitChange { path: "conflict".into(), status: "UU".into() },
-                GitChange { path: "removed".into(), status: ".D".into() },
-                GitChange { path: "space and\nnewline".into(), status: "??".into() },
+                GitChange { path: "conflict".into(), status: "UU".into(), ..GitChange::default() },
+                GitChange { path: "removed".into(), status: ".D".into(), ..GitChange::default() },
+                GitChange { path: "space and\nnewline".into(), status: "??".into(), ..GitChange::default() },
             ]
         );
     }
@@ -323,13 +404,15 @@ mod tests {
         std::fs::write(root.join("outside"), "excluded").unwrap();
         let result = status(&sub).await.unwrap();
         assert!(result.branch.starts_with("HEAD@"));
-        assert_eq!(
-            result.changes,
-            [
-                GitChange { path: "new name".into(), status: "RM".into() },
-                GitChange { path: "third".into(), status: "??".into() },
-            ]
-        );
+        assert_eq!(result.changes.len(), 2);
+        assert_eq!(result.changes[0].path, "new name");
+        assert_eq!(result.changes[0].status, "RM");
+        assert!(result.changes[0].staged_additions.is_some());
+        assert!(result.changes[0].additions.is_some());
+        assert_eq!(result.changes[1].path, "third");
+        assert_eq!(result.changes[1].status, "??");
+        assert_eq!(result.changes[1].additions, Some(1));
+        assert_eq!(result.changes[1].deletions, Some(0));
     }
 
     #[tokio::test]

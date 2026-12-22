@@ -126,7 +126,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 
 - 检索顺序：**项目 > 全局**（窄层覆盖宽层）。按需检索（`search_memories`），不整体塞进提示词。FTS5 `trigram` 使中文可检索，查询需 ≥3 个字符，更短的退化为 `LIKE`。
 - 来源 `MemoryProvenance`：`source`（user / agent / import）、来源会话和条目、备注、时间；确认只记时间。
-- **生效策略（Q10 的修订，2026-12-18 确认）**：移除 `pending_review` 审核流程与 `memory.auto_adopt`；开启记忆层后写入直接 `active` 生效，用户在「设置 → 记忆 / 项目」中随时查看、编辑或删除。
+- **生效策略（K-240，2026-12-22 确认，取代 2026-12-18 的直接生效）**：`[memory] write_mode` 为 `ask`（默认）、`auto` 或 `off`。自动提取在回合结束和压缩前进行，可新增、按旧条目 ID 更新或删除。`ask` 时先在对话里列出变更，确认后才写入；`auto` 直接写入；`off` 时自动提取和 `memory.remember` / `update` / `forget` 都不写入。设置页里的手动编辑和删除不受这三档影响。
 - 两份 `MEMORY.md`（全局、每个项目一份）是数据库的写穿镜像，手改文件后自动同步（K-067）。
 - `memory.*` 工具的 `scope` 参数只有 `global`、`project`。`MemoryContext` 由宿主按当前会话的项目填充，插件无法自选。
 - 与项目指令文件区分：`AGENTS.md` / `CLAUDE.md` 随代码仓库走（K-072，Q12 已决定不引入 `KITH.md`）；记忆是随你和项目走、存在 `KITH_HOME` 里的事实。
@@ -162,7 +162,7 @@ Owner（唯一的用户，不建 users 表，不分角色）
 | `persona`     | 附加到系统提示词的自定义说明（原样，不翻译）                                                                                                                                                                                                                      |
 | `model`       | 默认模型 `default`、按模型保存的 `thinking`、能力和启用状态 `overrides`、压缩摘要模型 `compaction_model`、标题模型 `title_model`、Auto 越界复核分类器模型 `classifier_model`（留空使用会话主模型）                                                                |
 | `limits`      | 步数、token、费用、墙钟上限（`RunLimits`）                                                                                                                                                                                                                        |
-| `memory`      | `global`（全局记忆开关，默认开，K-176）、`recall_limit`（每次注入的记忆条数上限，默认 8）                                                                                                                                                                         |
+| `memory`      | `global`（全局记忆开关，默认开，K-176）、`recall_limit`（每次注入的记忆条数上限，默认 8）、`write_mode`（`ask` 默认 / `auto` / `off`，K-240）                                                                                                                     |
 | `permissions` | 默认权限模式：`ask`（请求批准）、`auto`（自动，缺省）或 `beast`（Beast）；含义见 [architecture §7.2](architecture.md#72-权限模式与审批)                                                                                                                           |
 | `sandbox`     | `enabled`（缺省 true）、`network`（`restricted` 或 `enabled`，缺省 enabled）。项目覆盖见 `projects.sandbox_override`。Beast 不改写沙箱设置                                                                                                                        |
 | `web_fetch`   | `allowlist_enabled`（默认关，关闭时允许任何公网主机）、`allowed_domains`（开启白名单时允许抓取的域名列表，精确主机如 `docs.rs` 或通配 `*.rust-lang.org`）；回环、内网、链路本地和云元数据地址始终拒绝（K-142）。同一白名单也过滤 `web_search` 的结果 URL（K-178） |

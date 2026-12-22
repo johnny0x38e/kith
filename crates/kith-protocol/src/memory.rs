@@ -22,6 +22,62 @@ pub enum MemorySource {
     Import,
 }
 
+/// How automatic extraction and `memory.*` writes take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryWriteMode {
+    /// Show the proposed changes and wait for the owner.
+    #[default]
+    Ask,
+    /// Apply the changes immediately.
+    Auto,
+    /// Do not extract or write memories from the agent.
+    Off,
+}
+
+/// One proposed memory edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryChangeOp {
+    Add,
+    Update,
+    Delete,
+}
+
+/// A proposed add, update, or delete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryChange {
+    pub op: MemoryChangeOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub scope: MemoryScope,
+    #[serde(default)]
+    pub content: String,
+    /// Previous text for an update or delete, filled in when the proposal is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// Why a memory proposal was raised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryProposalReason {
+    Turn,
+    Compact,
+    Tool,
+}
+
+/// Changes waiting for the owner when write mode is `ask`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryProposal {
+    pub id: String,
+    pub session_id: SessionId,
+    pub reason: MemoryProposalReason,
+    pub changes: Vec<MemoryChange>,
+}
+
 /// Memory layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

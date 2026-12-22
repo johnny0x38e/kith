@@ -35,6 +35,7 @@ pub(super) struct ToolLine {
 pub(super) enum PromptCard {
     Permission(PermissionRequest),
     Question(UserQuestion),
+    Memory(kith_protocol::memory::MemoryProposal),
     Resolved(PromptRecord),
 }
 
@@ -46,6 +47,9 @@ impl PromptCard {
             }
             PromptCard::Question(question) | PromptCard::Resolved(PromptRecord::Question { question, .. }) => {
                 format!("q:{}", question.id)
+            }
+            PromptCard::Memory(proposal) | PromptCard::Resolved(PromptRecord::Memory { proposal, .. }) => {
+                format!("m:{}", proposal.id)
             }
         }
     }
@@ -96,6 +100,8 @@ pub(super) fn outcome_key(record: &PromptRecord) -> (&'static str, Option<String
         },
         PromptRecord::Question { answer: Some(answer), .. } => ("prompt-answered", Some(answer.clone())),
         PromptRecord::Question { answer: None, .. } => ("prompt-cancelled", None),
+        PromptRecord::Memory { accepted: true, .. } => ("memory-proposal-accepted", None),
+        PromptRecord::Memory { accepted: false, .. } => ("memory-proposal-declined", None),
     }
 }
 
@@ -162,6 +168,7 @@ pub(super) struct Transcript {
     pub draft: String,
     pub pending: Vec<PermissionRequest>,
     pub pending_questions: Vec<UserQuestion>,
+    pub pending_memory_proposals: Vec<kith_protocol::memory::MemoryProposal>,
     pub tools: Vec<ToolLine>,
     pub todos: Vec<TodoItem>,
     /// Auto-classifier verdicts keyed by tool call id, kept across out-of-order events and snapshots.
@@ -184,10 +191,12 @@ impl Transcript {
         self.entries = snap.entries.clone();
         self.pending = snap.pending_permissions.clone();
         self.pending_questions = snap.pending_questions.clone();
+        self.pending_memory_proposals = snap.pending_memory_proposals.clone();
         self.last_seq = snap.last_event_seq;
         self.prompts = snap.resolved_prompts.iter().cloned().map(PromptCard::Resolved).collect();
         self.prompts.extend(snap.pending_permissions.iter().cloned().map(PromptCard::Permission));
         self.prompts.extend(snap.pending_questions.iter().cloned().map(PromptCard::Question));
+        self.prompts.extend(snap.pending_memory_proposals.iter().cloned().map(PromptCard::Memory));
         self.draft.clear();
         self.thinking.clear();
         self.tools.clear();
@@ -304,6 +313,25 @@ impl Transcript {
                     self.prompts.push(card);
                 }
             }
+            AgentEvent::MemoryProposalAsked { proposal } => {
+                if !self.pending_memory_proposals.iter().any(|item| item.id == proposal.id) {
+                    self.pending_memory_proposals.push(proposal.clone());
+                }
+                let card = PromptCard::Memory(proposal.clone());
+                if !self.prompts.iter().any(|item| item.key() == card.key()) {
+                    self.prompts.push(card);
+                }
+            }
+            AgentEvent::MemoryProposalResolved { proposal_id, accepted } => {
+                self.pending_memory_proposals.retain(|item| &item.id != proposal_id);
+                let key = format!("m:{proposal_id}");
+                if let Some(card) = self.prompts.iter_mut().find(|item| item.key() == key)
+                    && let PromptCard::Memory(proposal) = card
+                {
+                    *card =
+                        PromptCard::Resolved(PromptRecord::Memory { proposal: proposal.clone(), accepted: *accepted });
+                }
+            }
             AgentEvent::UserQuestionAnswered { question_id, answer } => {
                 self.pending_questions.retain(|q| &q.id != question_id);
                 let key = format!("q:{question_id}");
@@ -406,11 +434,118 @@ fn brief_input(input: &serde_json::Value) -> String {
         .get("command")
         .and_then(|value| value.as_str())
         .or_else(|| input.get("path").and_then(|value| value.as_str()))
+        .or_else(|| input.get("pattern").and_then(|value| value.as_str()))
         .or_else(|| input.get("query").and_then(|value| value.as_str()))
         .or_else(|| input.get("url").and_then(|value| value.as_str()))
+        .or_else(|| input.get("prompt").and_then(|value| value.as_str()))
         .map(str::to_string)
         .unwrap_or_else(|| input.to_string());
     raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
+}
+
+pub(super) fn is_consult_tool(name: &str) -> bool {
+    matches!(name, "read" | "glob" | "grep")
+}
+
+pub(super) fn is_file_tool(name: &str) -> bool {
+    matches!(name, "edit" | "write")
+}
+
+pub(super) fn tool_verb_key(name: &str) -> &'static str {
+    match name {
+        "read" => "tool-verb-read",
+        "grep" => "tool-verb-explore",
+        "glob" => "tool-verb-list",
+        "shell" => "tool-verb-run",
+        "web_fetch" | "web_search" => "tool-verb-open",
+        "task" => "tool-verb-hand-off",
+        "todo" => "tool-verb-note",
+        "plugin_load" => "tool-verb-load",
+        "ask_user" => "tool-verb-ask",
+        _ => "tool-verb-call",
+    }
+}
+
+pub(super) fn tool_running_key(name: &str) -> &'static str {
+    match name {
+        "read" => "tool-running-read",
+        "grep" => "tool-running-explore",
+        "glob" => "tool-running-list",
+        "shell" => "tool-running-run",
+        "web_fetch" | "web_search" => "tool-running-open",
+        "task" => "tool-running-hand-off",
+        "todo" => "tool-running-note",
+        "plugin_load" => "tool-running-load",
+        "ask_user" => "tool-running-ask",
+        _ => "tool-running-call",
+    }
+}
+
+pub(super) fn tool_object(name: &str, input: &serde_json::Value, fallback: &str) -> String {
+    let raw = match name {
+        "shell" => input.get("command").and_then(serde_json::Value::as_str),
+        "read" | "edit" | "write" => input.get("path").and_then(serde_json::Value::as_str),
+        "grep" | "glob" => input.get("pattern").and_then(serde_json::Value::as_str),
+        "web_fetch" => input.get("url").and_then(serde_json::Value::as_str),
+        "web_search" => input.get("query").and_then(serde_json::Value::as_str),
+        "task" => input.get("prompt").and_then(serde_json::Value::as_str),
+        "plugin_load" => input.get("name").and_then(serde_json::Value::as_str),
+        _ => None,
+    }
+    .unwrap_or(fallback);
+    display_object(name, raw)
+}
+
+fn display_object(name: &str, raw: &str) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = if matches!(name, "web_fetch") {
+        compact.strip_prefix("https://").or_else(|| compact.strip_prefix("http://")).unwrap_or(&compact).to_owned()
+    } else if matches!(name, "read" | "edit" | "write") {
+        compact.rsplit(['/', '\\']).next().unwrap_or(&compact).to_owned()
+    } else {
+        compact
+    };
+    shown.chars().take(80).collect()
+}
+
+pub(super) fn consult_names(lines: &[&ToolLine]) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in lines {
+        let object = tool_object(&line.name, &line.input, &line.detail);
+        if !object.is_empty() && !names.iter().any(|seen| seen == &object) {
+            names.push(object);
+        }
+        if names.len() == 2 {
+            break;
+        }
+    }
+    names
+}
+
+pub(super) fn shell_exit_code(output: &str) -> Option<i32> {
+    output.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        trimmed.strip_prefix("[exit ")?.strip_suffix(']')?.parse().ok()
+    })
+}
+
+pub(super) fn grep_match_count(output: &str) -> usize {
+    if output.trim() == "(no matches)" {
+        return 0;
+    }
+    output.lines().filter(|line| !line.starts_with("...") && line.contains(':')).count()
+}
+
+pub(super) fn glob_item_count(output: &str) -> usize {
+    output.lines().filter(|line| !line.is_empty() && !line.starts_with("...")).count()
+}
+
+pub(super) fn shell_output_body(output: &str) -> String {
+    let mut lines: Vec<&str> = output.lines().collect();
+    if lines.last().is_some_and(|line| line.trim().starts_with("[exit ")) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 pub(super) fn quote_message(draft: &str, message: &str) -> String {
@@ -668,6 +803,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -771,6 +907,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -819,6 +956,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -872,13 +1010,14 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![q1.clone()],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
         transcript.apply_snapshot(&snap);
         assert_eq!(transcript.pending_questions, [q1]);
 
-        let cleared = SessionSnapshot { pending_questions: vec![], ..snap };
+        let cleared = SessionSnapshot { pending_questions: vec![], pending_memory_proposals: vec![], ..snap };
         transcript.apply_snapshot(&cleared);
         assert!(transcript.pending_questions.is_empty());
     }
@@ -907,6 +1046,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -1017,6 +1157,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![permission("p2", "c2")],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![PromptRecord::Question { question: ask("q1"), answer: None }],
             classifier_decisions: Default::default(),
         };
@@ -1181,6 +1322,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -1263,6 +1405,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: BTreeMap::from([(c1.clone(), true)]),
         };
@@ -1280,5 +1423,21 @@ mod tests {
         transcript.apply_event(&env(3, AgentEvent::TurnStarted { turn: 2 }));
         assert!(transcript.notice.is_empty());
         assert_eq!(transcript.stop_reason, None);
+    }
+
+    #[test]
+    fn tool_labels_prefer_action_objects_and_parse_result_counts() {
+        assert_eq!(tool_verb_key("read"), "tool-verb-read");
+        assert_eq!(tool_verb_key("grep"), "tool-verb-explore");
+        assert_eq!(tool_object("read", &serde_json::json!({"path": "crates/kith-ui/src/chat.rs"}), ""), "chat.rs");
+        assert_eq!(tool_object("grep", &serde_json::json!({"pattern": "brief_input"}), ""), "brief_input");
+        assert_eq!(tool_object("web_fetch", &serde_json::json!({"url": "https://docs.rs/tokio"}), ""), "docs.rs/tokio");
+        assert_eq!(shell_exit_code("ok\n[exit 0]"), Some(0));
+        assert_eq!(shell_exit_code("failed\n[exit 9]"), Some(9));
+        assert_eq!(grep_match_count("src/a.rs:1:hit\nsrc/b.rs:2:hit\n... (truncated at 2 matches)"), 2);
+        assert_eq!(grep_match_count("(no matches)"), 0);
+        assert_eq!(glob_item_count("a.rs\nb.rs\n... (showing 2 of 9 matching files)"), 2);
+        assert_eq!(shell_output_body("hello\n[exit 0]"), "hello");
+        assert!(is_consult_tool("read") && is_consult_tool("grep") && !is_consult_tool("shell"));
     }
 }

@@ -650,6 +650,23 @@ impl FetchSse {
         Ok(())
     }
 
+    pub async fn resolve_memory_proposal(
+        &self,
+        session: &SessionId,
+        proposal_id: &str,
+        accepted: bool,
+    ) -> Result<(), ClientError> {
+        self.request(
+            "POST",
+            &format!("/v1/sessions/{session}/memory-proposals/{proposal_id}"),
+            Some(json!({ "accepted": accepted })),
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn answer_question(
         &self,
         session: &SessionId,

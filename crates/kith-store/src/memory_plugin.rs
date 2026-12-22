@@ -17,7 +17,10 @@ use kith_plugin_api::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, 
 use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Contributions, Plugin, PluginContext, PluginError};
 use kith_protocol::ids::{PluginId, SessionId};
-use kith_protocol::memory::{MemoryItem, MemoryRecord, MemoryScope, MemorySource, MemoryStatus};
+use kith_protocol::memory::{
+    MemoryChange, MemoryChangeOp, MemoryItem, MemoryProposal, MemoryProposalReason, MemoryRecord, MemoryScope,
+    MemorySource, MemoryStatus, MemoryWriteMode,
+};
 use kith_protocol::permission::Risk;
 use kith_protocol::plugins;
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
@@ -26,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
 
 static MEMORY_ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -298,13 +302,59 @@ impl BuiltinMemoryPlugin {
 
     /// Build session-scoped `memory.*` tools bound to the session's [`MemoryContext`].
     pub fn tools_for(&self, ctx: MemoryContext) -> Vec<Arc<dyn Tool>> {
-        memory_tools(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>, ctx)
+        memory_tools(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>, ctx, None)
+    }
+
+    /// Build session-scoped `memory.*` tools that follow the owner's write mode.
+    pub fn tools_for_session(&self, ctx: MemoryContext, control: MemoryWriteControl) -> Vec<Arc<dyn Tool>> {
+        memory_tools(Arc::clone(&self.provider) as Arc<dyn MemoryProvider>, ctx, Some(control))
     }
 
     /// Build a session-scoped `PreCompact` hook bound to the authenticated principal's
     /// [`MemoryContext`] that extracts durable candidate memories before compaction.
     pub fn pre_compact_hook(&self, ctx: MemoryContext, extractor: Arc<dyn MemoryExtractor>) -> Arc<dyn Hook> {
-        Arc::new(PreCompactMemoryHook::new(Arc::clone(&self.provider), ctx, extractor))
+        self.pre_compact_hook_with(ctx, extractor, MemoryWriteControl::auto())
+    }
+
+    pub fn pre_compact_hook_with(
+        &self,
+        ctx: MemoryContext,
+        extractor: Arc<dyn MemoryExtractor>,
+        control: MemoryWriteControl,
+    ) -> Arc<dyn Hook> {
+        Arc::new(PreCompactMemoryHook::new(Arc::clone(&self.provider), ctx, extractor, control))
+    }
+}
+
+/// Asks the owner to accept or decline a memory proposal.
+#[async_trait]
+pub trait MemoryProposalBroker: Send + Sync {
+    async fn confirm(&self, proposal: MemoryProposal, cancel: &CancellationToken) -> Result<bool, String>;
+}
+
+/// Write mode and confirmation for one session.
+#[derive(Clone)]
+pub struct MemoryWriteControl {
+    pub session: SessionId,
+    mode: Arc<dyn Fn() -> MemoryWriteMode + Send + Sync>,
+    broker: Option<Arc<dyn MemoryProposalBroker>>,
+}
+
+impl MemoryWriteControl {
+    pub fn auto() -> Self {
+        Self { session: SessionId::new("memory"), mode: Arc::new(|| MemoryWriteMode::Auto), broker: None }
+    }
+
+    pub fn new(
+        session: SessionId,
+        mode: Arc<dyn Fn() -> MemoryWriteMode + Send + Sync>,
+        broker: Arc<dyn MemoryProposalBroker>,
+    ) -> Self {
+        Self { session, mode, broker: Some(broker) }
+    }
+
+    pub fn mode(&self) -> MemoryWriteMode {
+        (self.mode)()
     }
 }
 
@@ -314,11 +364,17 @@ pub struct PreCompactMemoryHook {
     provider: Arc<StoreMemoryProvider>,
     ctx: MemoryContext,
     extractor: Arc<dyn MemoryExtractor>,
+    control: MemoryWriteControl,
 }
 
 impl PreCompactMemoryHook {
-    pub fn new(provider: Arc<StoreMemoryProvider>, ctx: MemoryContext, extractor: Arc<dyn MemoryExtractor>) -> Self {
-        Self { provider, ctx, extractor }
+    pub fn new(
+        provider: Arc<StoreMemoryProvider>,
+        ctx: MemoryContext,
+        extractor: Arc<dyn MemoryExtractor>,
+        control: MemoryWriteControl,
+    ) -> Self {
+        Self { provider, ctx, extractor, control }
     }
 }
 
@@ -332,7 +388,7 @@ impl Hook for PreCompactMemoryHook {
         let HookEvent::PreCompact { session, messages } = event else {
             return HookDecision::Continue;
         };
-        if messages.is_empty() {
+        if messages.is_empty() || self.control.mode() == MemoryWriteMode::Off {
             return HookDecision::Continue;
         }
         let existing = match self.provider.list(&self.ctx, None, 100).await {
@@ -349,29 +405,119 @@ impl Hook for PreCompactMemoryHook {
                 return HookDecision::Continue;
             }
         };
-        let mut seen: HashSet<String> = existing.iter().map(|m| normalize_memory_key(&m.content)).collect();
-        for candidate in candidates.into_iter().take(MAX_PRECOMPACT_CANDIDATES) {
-            let key = normalize_memory_key(&candidate.content);
-            if key.is_empty() || !seen.insert(key) {
-                continue;
-            }
-            if let Err(err) = self
-                .provider
-                .remember_with_provenance(
-                    &self.ctx,
-                    candidate.scope,
-                    candidate.content,
-                    candidate.tags,
-                    Some(session),
-                    Some("pre_compact"),
-                )
-                .await
-            {
-                tracing::warn!(error = %err, "pre-compact candidate memory write failed");
-            }
+        let changes = prepare_memory_changes(candidates, &existing);
+        let mut control = self.control.clone();
+        control.session = session.clone();
+        if let Err(err) = settle_memory_changes(
+            &self.provider,
+            &self.ctx,
+            &control,
+            MemoryProposalReason::Compact,
+            changes,
+            Some("pre_compact"),
+            &CancellationToken::new(),
+        )
+        .await
+        {
+            tracing::warn!(error = %err, "pre-compact memory changes failed");
         }
         HookDecision::Continue
     }
+}
+
+pub fn prepare_memory_changes(candidates: Vec<MemoryChange>, existing: &[MemoryItem]) -> Vec<MemoryChange> {
+    let mut seen: HashSet<String> = existing.iter().map(|m| normalize_memory_key(&m.content)).collect();
+    let mut out = Vec::new();
+    for mut change in candidates.into_iter().take(MAX_PRECOMPACT_CANDIDATES) {
+        match change.op {
+            MemoryChangeOp::Add => {
+                let key = normalize_memory_key(&change.content);
+                if key.is_empty() || !seen.insert(key) {
+                    continue;
+                }
+            }
+            MemoryChangeOp::Update | MemoryChangeOp::Delete => {
+                let Some(id) = change.id.as_deref() else { continue };
+                let Some(item) = existing.iter().find(|item| item.id == id) else { continue };
+                change.scope = item.scope;
+                change.previous = Some(item.content.clone());
+                if change.op == MemoryChangeOp::Update {
+                    let key = normalize_memory_key(&change.content);
+                    if key.is_empty() || key == normalize_memory_key(&item.content) {
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(change);
+    }
+    out
+}
+
+pub async fn settle_memory_changes(
+    provider: &StoreMemoryProvider,
+    ctx: &MemoryContext,
+    control: &MemoryWriteControl,
+    reason: MemoryProposalReason,
+    changes: Vec<MemoryChange>,
+    note: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<bool, String> {
+    if changes.is_empty() || control.mode() == MemoryWriteMode::Off {
+        return Ok(false);
+    }
+    if control.mode() == MemoryWriteMode::Ask {
+        let Some(broker) = &control.broker else {
+            return Err("memory confirmation is unavailable".into());
+        };
+        let proposal = MemoryProposal {
+            id: format!("memprop-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
+            session_id: control.session.clone(),
+            reason,
+            changes: changes.clone(),
+        };
+        if !broker.confirm(proposal, cancel).await? {
+            return Ok(false);
+        }
+    }
+    apply_memory_changes(provider, ctx, &control.session, &changes, note).await?;
+    Ok(true)
+}
+
+async fn apply_memory_changes(
+    provider: &StoreMemoryProvider,
+    ctx: &MemoryContext,
+    session: &SessionId,
+    changes: &[MemoryChange],
+    note: Option<&str>,
+) -> Result<(), String> {
+    for change in changes {
+        let result = match change.op {
+            MemoryChangeOp::Add => provider
+                .remember_with_provenance(
+                    ctx,
+                    change.scope,
+                    change.content.clone(),
+                    change.tags.clone(),
+                    Some(session),
+                    note,
+                )
+                .await
+                .map(|_| ()),
+            MemoryChangeOp::Update => {
+                let Some(id) = change.id.as_deref() else { continue };
+                provider.update(ctx, id, change.content.clone(), Some(change.tags.clone())).await.map(|_| ())
+            }
+            MemoryChangeOp::Delete => {
+                let Some(id) = change.id.as_deref() else { continue };
+                provider.forget(ctx, id).await
+            }
+        };
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "memory change failed");
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -395,14 +541,54 @@ impl Plugin for BuiltinMemoryPlugin {
 }
 
 /// Construct the five `memory.*` tools bound to one session's [`MemoryContext`].
-pub fn memory_tools(provider: Arc<dyn MemoryProvider>, ctx: MemoryContext) -> Vec<Arc<dyn Tool>> {
+pub fn memory_tools(
+    provider: Arc<dyn MemoryProvider>,
+    ctx: MemoryContext,
+    control: Option<MemoryWriteControl>,
+) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(MemorySearchTool { provider: Arc::clone(&provider), ctx: ctx.clone() }),
         Arc::new(MemoryListTool { provider: Arc::clone(&provider), ctx: ctx.clone() }),
-        Arc::new(MemoryRememberTool { provider: Arc::clone(&provider), ctx: ctx.clone() }),
-        Arc::new(MemoryUpdateTool { provider: Arc::clone(&provider), ctx: ctx.clone() }),
-        Arc::new(MemoryForgetTool { provider, ctx }),
+        Arc::new(MemoryRememberTool { provider: Arc::clone(&provider), ctx: ctx.clone(), control: control.clone() }),
+        Arc::new(MemoryUpdateTool { provider: Arc::clone(&provider), ctx: ctx.clone(), control: control.clone() }),
+        Arc::new(MemoryForgetTool { provider, ctx, control }),
     ]
+}
+
+async fn confirm_tool_change(
+    control: &Option<MemoryWriteControl>,
+    provider: &dyn MemoryProvider,
+    ctx: &MemoryContext,
+    change: MemoryChange,
+    cancel: &CancellationToken,
+) -> Result<bool, String> {
+    let Some(control) = control else {
+        return Ok(true);
+    };
+    match control.mode() {
+        MemoryWriteMode::Off => Err("memory writes are turned off".into()),
+        MemoryWriteMode::Auto => Ok(true),
+        MemoryWriteMode::Ask => {
+            let Some(broker) = &control.broker else {
+                return Err("memory confirmation is unavailable".into());
+            };
+            let mut change = change;
+            if let Some(id) = change.id.as_deref()
+                && let Ok(items) = provider.list(ctx, None, 100).await
+                && let Some(item) = items.into_iter().find(|item| item.id == id)
+            {
+                change.previous = Some(item.content);
+                change.scope = item.scope;
+            }
+            let proposal = MemoryProposal {
+                id: format!("memprop-{}", MEMORY_ID_SEQ.fetch_add(1, Ordering::Relaxed)),
+                session_id: control.session.clone(),
+                reason: MemoryProposalReason::Tool,
+                changes: vec![change],
+            };
+            broker.confirm(proposal, cancel).await
+        }
+    }
 }
 
 fn parse_scope(raw: Option<&str>) -> Result<MemoryScope, ToolError> {
@@ -538,6 +724,7 @@ impl Tool for MemoryListTool {
 struct MemoryRememberTool {
     provider: Arc<dyn MemoryProvider>,
     ctx: MemoryContext,
+    control: Option<MemoryWriteControl>,
 }
 
 #[async_trait]
@@ -545,7 +732,7 @@ impl Tool for MemoryRememberTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory.remember".into(),
-            description: "Save a durable memory immediately as active.".into(),
+            description: "Save a durable memory. In ask mode the owner confirms before it is stored.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -575,7 +762,7 @@ impl Tool for MemoryRememberTool {
         })
     }
 
-    async fn call(&self, input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn call(&self, input: Value, tool_ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let content = input
             .get("content")
             .and_then(Value::as_str)
@@ -584,6 +771,19 @@ impl Tool for MemoryRememberTool {
         let scope =
             parse_scope(input.get("scope").and_then(Value::as_str).or(self.ctx.project.is_none().then_some("global")))?;
         let tags = parse_tags(&input);
+        let change = MemoryChange {
+            op: MemoryChangeOp::Add,
+            id: None,
+            scope,
+            content: content.clone(),
+            previous: None,
+            tags: tags.clone(),
+        };
+        match confirm_tool_change(&self.control, self.provider.as_ref(), &self.ctx, change, &tool_ctx.cancel).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(ToolOutput::ok("memory change declined")),
+            Err(err) => return Ok(ToolOutput::err(err)),
+        }
         match self.provider.remember(&self.ctx, scope, content, tags).await {
             Ok(item) => Ok(ToolOutput::ok(format!("saved memory {}", item.id))),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
@@ -594,6 +794,7 @@ impl Tool for MemoryRememberTool {
 struct MemoryUpdateTool {
     provider: Arc<dyn MemoryProvider>,
     ctx: MemoryContext,
+    control: Option<MemoryWriteControl>,
 }
 
 #[async_trait]
@@ -628,18 +829,32 @@ impl Tool for MemoryUpdateTool {
         })
     }
 
-    async fn call(&self, input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn call(&self, input: Value, tool_ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let id = input
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::InvalidInput("missing string field `id`".into()))?;
+            .ok_or_else(|| ToolError::InvalidInput("missing string field `id`".into()))?
+            .to_owned();
         let content = input
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::InvalidInput("missing string field `content`".into()))?
             .to_owned();
         let tags = input.get("tags").is_some().then(|| parse_tags(&input));
-        match self.provider.update(&self.ctx, id, content, tags).await {
+        let change = MemoryChange {
+            op: MemoryChangeOp::Update,
+            id: Some(id.clone()),
+            scope: MemoryScope::Project,
+            content: content.clone(),
+            previous: None,
+            tags: tags.clone().unwrap_or_default(),
+        };
+        match confirm_tool_change(&self.control, self.provider.as_ref(), &self.ctx, change, &tool_ctx.cancel).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(ToolOutput::ok("memory change declined")),
+            Err(err) => return Ok(ToolOutput::err(err)),
+        }
+        match self.provider.update(&self.ctx, &id, content, tags).await {
             Ok(item) => Ok(ToolOutput::ok(format!("updated memory {}", item.id))),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
         }
@@ -649,6 +864,7 @@ impl Tool for MemoryUpdateTool {
 struct MemoryForgetTool {
     provider: Arc<dyn MemoryProvider>,
     ctx: MemoryContext,
+    control: Option<MemoryWriteControl>,
 }
 
 #[async_trait]
@@ -681,12 +897,26 @@ impl Tool for MemoryForgetTool {
         })
     }
 
-    async fn call(&self, input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn call(&self, input: Value, tool_ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let id = input
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::InvalidInput("missing string field `id`".into()))?;
-        match self.provider.forget(&self.ctx, id).await {
+            .ok_or_else(|| ToolError::InvalidInput("missing string field `id`".into()))?
+            .to_owned();
+        let change = MemoryChange {
+            op: MemoryChangeOp::Delete,
+            id: Some(id.clone()),
+            scope: MemoryScope::Project,
+            content: String::new(),
+            previous: None,
+            tags: Vec::new(),
+        };
+        match confirm_tool_change(&self.control, self.provider.as_ref(), &self.ctx, change, &tool_ctx.cancel).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(ToolOutput::ok("memory change declined")),
+            Err(err) => return Ok(ToolOutput::err(err)),
+        }
+        match self.provider.forget(&self.ctx, &id).await {
             Ok(()) => Ok(ToolOutput::ok(format!("archived memory {id}"))),
             Err(e) => Ok(ToolOutput::err(e.to_string())),
         }

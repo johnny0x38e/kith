@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use kith_core::agent::{Agent, AgentConfig, AgentError, EventSink};
 use kith_core::audit::now_ms;
 use kith_core::checkpoint::{apply_restore, plan_restore, staged_git_files};
-use kith_core::compaction::{CompactionPolicy, ProviderMemoryExtractor, ProviderSummarizer};
+use kith_core::compaction::{CompactionPolicy, MemoryExtractor, ProviderMemoryExtractor, ProviderSummarizer};
 use kith_core::extensions::ExtensionRegistry;
 use kith_core::permission::{Approver, AutoApprover, PermissionEngine, ProviderAutoApprover, Rule};
 use kith_core::plugin_catalog::{PluginCatalogEntry, loaded_plugins};
@@ -20,19 +20,21 @@ use kith_core::provider::{
 use kith_core::session::{Entry, EntryKind, MessageQueue, SessionState, SessionStore};
 use kith_core::subagent::tighten;
 use kith_plugin_api::manifest::PluginLoad;
-use kith_plugin_api::memory::MemoryContext;
+use kith_plugin_api::memory::{MemoryContext, MemoryProvider};
 use kith_plugin_api::{Hook, Plugin};
 use kith_protocol::checkpoint::{CheckpointSummary, RestoreCheckpointResult};
 use kith_protocol::command::{BusyMode, QueueAction, QueuedKind, QueuedMessage};
 use kith_protocol::config::Config;
 use kith_protocol::context::{
-    ContextPlugin, ContextSegment, ContextTokens, ContextTool, SessionContext, approx_tokens,
+    ContextPlugin, ContextSegment, ContextTokenParts, ContextTokens, ContextTool, SessionContext, approx_tokens,
+    segment_tokens, split_message_tokens,
 };
 use kith_protocol::event::{AgentEvent, EventEnvelope, StopReason, UserQuestion};
 use kith_protocol::extensions::SessionExtensions;
 use kith_protocol::ids::{
     CheckpointId, EntryId, PermissionRequestId, ProjectId, QuestionId, RuleId, SessionId, ToolCallId,
 };
+use kith_protocol::memory::{MemoryProposal, MemoryWriteMode};
 use kith_protocol::message::{ImageAttachment, Message};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, RuleScope};
 use kith_protocol::usage::{UsageReport, UsageSummary};
@@ -40,7 +42,10 @@ use kith_store::layout::DataLayout;
 use kith_store::permission_repo::{NewPermissionRule, PermissionRuleRepository};
 use kith_store::project_repo::ProjectRepository;
 use kith_store::session_repo::{NewSessionRecord, SessionRecord, SessionRepository};
-use kith_store::{BuiltinMemoryPlugin, EventSequencer, SessionStatus, StoreError, StoreHandle, StoreToolAudit};
+use kith_store::{
+    BuiltinMemoryPlugin, EventSequencer, MemoryProposalBroker, MemoryWriteControl, SessionStatus, StoreError,
+    StoreHandle, StoreToolAudit,
+};
 use kith_tools::{ToolError, ToolRegistry, UserQuestionBroker};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -126,6 +131,8 @@ pub struct SessionSnapshot {
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub pending_questions: Vec<UserQuestion>,
+    #[serde(default)]
+    pub pending_memory_proposals: Vec<MemoryProposal>,
     /// Approvals and questions already answered, oldest first (K-173).
     #[serde(default)]
     pub resolved_prompts: Vec<kith_protocol::event::PromptRecord>,
@@ -352,12 +359,12 @@ impl SummaryChange {
     fn of(event: &AgentEvent) -> Option<Self> {
         let kind = match event {
             AgentEvent::TurnStarted { .. } => SummaryChangeKind::Status,
-            AgentEvent::PermissionRequested { .. } | AgentEvent::UserQuestionAsked { .. } => {
-                SummaryChangeKind::Approval
-            }
-            AgentEvent::PermissionResolved { .. } | AgentEvent::UserQuestionAnswered { .. } => {
-                SummaryChangeKind::ApprovalResolved
-            }
+            AgentEvent::PermissionRequested { .. }
+            | AgentEvent::UserQuestionAsked { .. }
+            | AgentEvent::MemoryProposalAsked { .. } => SummaryChangeKind::Approval,
+            AgentEvent::PermissionResolved { .. }
+            | AgentEvent::UserQuestionAnswered { .. }
+            | AgentEvent::MemoryProposalResolved { .. } => SummaryChangeKind::ApprovalResolved,
             AgentEvent::TurnFinished { .. } | AgentEvent::Error { .. } => SummaryChangeKind::TurnFinished,
             AgentEvent::SessionTitleUpdated { .. } => SummaryChangeKind::Title,
             _ => return None,
@@ -536,6 +543,64 @@ impl SessionQuestionBroker {
     }
 }
 
+struct PendingMemoryProposal {
+    proposal: MemoryProposal,
+    tx: oneshot::Sender<bool>,
+}
+
+struct SessionMemoryBroker {
+    hub: Arc<EventHub>,
+    pending: Mutex<HashMap<String, PendingMemoryProposal>>,
+}
+
+impl SessionMemoryBroker {
+    fn new(hub: Arc<EventHub>) -> Self {
+        Self { hub, pending: Mutex::new(HashMap::new()) }
+    }
+
+    fn answer(&self, proposal_id: &str, accepted: bool) -> Result<(), SessionError> {
+        let entry = {
+            let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.remove(proposal_id)
+        };
+        let Some(entry) = entry else {
+            return Err(SessionError::NotFound("memory proposal"));
+        };
+        self.hub.emit(AgentEvent::MemoryProposalResolved { proposal_id: proposal_id.to_owned(), accepted });
+        entry.tx.send(accepted).map_err(|_| SessionError::NotFound("memory proposal"))
+    }
+
+    fn list_pending(&self) -> Vec<MemoryProposal> {
+        let pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.values().map(|item| item.proposal.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl MemoryProposalBroker for SessionMemoryBroker {
+    async fn confirm(&self, proposal: MemoryProposal, cancel: &CancellationToken) -> Result<bool, String> {
+        let proposal_id = proposal.id.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.insert(proposal_id.clone(), PendingMemoryProposal { proposal: proposal.clone(), tx });
+        }
+        self.hub.emit(AgentEvent::MemoryProposalAsked { proposal });
+        let accepted = tokio::select! {
+            _ = cancel.cancelled() => false,
+            res = rx => res.unwrap_or(false),
+        };
+        let still_pending = {
+            let mut pending = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.remove(&proposal_id).is_some()
+        };
+        if still_pending {
+            self.hub.emit(AgentEvent::MemoryProposalResolved { proposal_id, accepted });
+        }
+        Ok(accepted)
+    }
+}
+
 #[async_trait]
 impl UserQuestionBroker for SessionQuestionBroker {
     async fn ask_user(&self, question: UserQuestion, cancel: &CancellationToken) -> Result<String, ToolError> {
@@ -579,6 +644,10 @@ struct LiveSession {
     hub: Arc<EventHub>,
     approvals: Arc<SessionApprover>,
     questions: Arc<SessionQuestionBroker>,
+    memory_proposals: Arc<SessionMemoryBroker>,
+    memory_extractor: Option<Arc<ProviderMemoryExtractor>>,
+    memory_provider: Option<Arc<kith_store::StoreMemoryProvider>>,
+    memory_ctx: Option<MemoryContext>,
     /// Base agent with built-in/memory tools and config hooks; dynamic plugin tools and hooks are
     /// attached from a fresh turn-start [`ActivePluginSnapshot`] via [`Self::turn_agent`].
     base_agent: Agent,
@@ -729,7 +798,13 @@ impl LiveSession {
         let provider = agent.provider.id();
         let model = &agent.config.model;
         let mut resolved = kith_core::provider::catalog::lookup(provider, model);
-        if let Some(info) = agent.provider.models().into_iter().find(|m| m.id == *model) {
+        if let Some(mut info) = agent.provider.models().into_iter().find(|m| m.id == *model) {
+            if info.context_window == 0 {
+                info.context_window = resolved.info.context_window;
+            }
+            if info.max_output == 0 {
+                info.max_output = resolved.info.max_output;
+            }
             resolved.info = info;
         }
         let user_max_output =
@@ -1405,13 +1480,19 @@ impl SessionManager {
         let sid = meta.id.clone();
         self.rewrite_unconfigured_model(&sid, &mut meta.model).await?;
 
-        let (status, pending_permissions, pending_questions, live_mode) = {
+        let (status, pending_permissions, pending_questions, pending_memory_proposals, live_mode) = {
             let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(live) = map.get(session_id) {
                 let st = live.control.lock().unwrap_or_else(std::sync::PoisonError::into_inner).status;
-                (st, live.approvals.list_pending(), live.questions.list_pending(), Some(current_mode(live)))
+                (
+                    st,
+                    live.approvals.list_pending(),
+                    live.questions.list_pending(),
+                    live.memory_proposals.list_pending(),
+                    Some(current_mode(live)),
+                )
             } else {
-                (meta.status, Vec::new(), Vec::new(), None)
+                (meta.status, Vec::new(), Vec::new(), Vec::new(), None)
             }
         };
 
@@ -1431,6 +1512,7 @@ impl SessionManager {
             project_usage,
             pending_permissions,
             pending_questions,
+            pending_memory_proposals,
             resolved_prompts,
             classifier_decisions,
         })
@@ -1896,6 +1978,28 @@ impl SessionManager {
         live.questions.answer(question_id, answer)
     }
 
+    /// Accept or decline a pending memory proposal.
+    pub async fn resolve_memory_proposal(
+        &self,
+        session_id: &SessionId,
+        proposal_id: &str,
+        accepted: bool,
+    ) -> Result<(), SessionError> {
+        let sid = session_id.clone();
+        self.inner
+            .store
+            .call(move |s| SessionRepository::new(&s.conn).get(&sid)?.ok_or(StoreError::NotFound("session")))
+            .await?;
+        let live = {
+            let map = self.inner.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(session_id).cloned()
+        };
+        let Some(live) = live else {
+            return Err(SessionError::NotFound("memory proposal"));
+        };
+        live.memory_proposals.answer(proposal_id, accepted)
+    }
+
     /// Manually compact `session_id`'s active history into a summary entry (K-139).
     ///
     /// Rejects compaction while a turn is actively running on the session.
@@ -2151,7 +2255,7 @@ impl SessionManager {
     /// What the next turn would send to the model: tool schemas, system prompt sections, skills,
     /// effective plugins, and rough token counts (K-158). Plugins that are effective but not
     /// running yet are listed with `running = false` and contribute nothing until a turn starts
-    /// them. Instructions and memory reflect the last turn's refresh.
+    /// them. Instructions, skills, and memory are refreshed before the snapshot is taken.
     pub async fn context(&self, session_id: &SessionId) -> Result<SessionContext, SessionError> {
         let live = self.get_or_load(session_id).await?;
         let Ok(mut state) = tokio::time::timeout(std::time::Duration::from_millis(500), live.state.lock()).await else {
@@ -2159,6 +2263,11 @@ impl SessionManager {
         };
         let effective = live.plugins.effective_ids(state.project_id.as_ref()).await;
         let turn = live.turn_agent(&mut state, false).await;
+        state.refresh_instructions();
+        if state.depth == 0 {
+            state.refresh_extensions();
+        }
+        turn.agent.refresh_memory_block(&mut state).await;
         let agent = &turn.agent;
 
         let prompt_segments: Vec<ContextSegment> = agent
@@ -2203,22 +2312,59 @@ impl SessionManager {
                 }
             })
             .collect();
-        let messages = approx_tokens(&serde_json::to_string(&state.messages).unwrap_or_default());
-        let system = prompt_segments.iter().map(|s| s.approx_tokens).sum::<u64>();
-        let tool_tokens = tools.iter().map(|t| t.approx_tokens).sum::<u64>();
+        let (summarized, tool_calls, conversation) = split_message_tokens(&state.messages);
+        let tool_definitions =
+            tools.iter().filter(|tool| tool.source == "builtin").map(|tool| tool.approx_tokens).sum();
+        let mcp_tools = tools.iter().filter(|tool| tool.source != "builtin").map(|tool| tool.approx_tokens).sum();
+        let approx_tokens = ContextTokens::from_parts(ContextTokenParts {
+            prompt: segment_tokens(&prompt_segments, &["base", "plugin_prompts", "environment"]),
+            rules: segment_tokens(&prompt_segments, &["instructions"]),
+            skills: segment_tokens(&prompt_segments, &["skills"]),
+            memory: segment_tokens(&prompt_segments, &["memory"]),
+            plugins: segment_tokens(&prompt_segments, &["plugins"]),
+            tool_definitions,
+            mcp_tools,
+            tool_calls,
+            summarized,
+            conversation,
+        });
+        let live_used = state.last_input_tokens.is_some().then(|| state.estimated_context_tokens());
+        let context_window = agent
+            .config
+            .context_window
+            .filter(|window| *window > 0)
+            .unwrap_or(kith_core::compaction::UNKNOWN_CONTEXT_WINDOW as u32);
+        let message_count = state.messages.len();
+        drop(turn);
+        drop(state);
+        let sid = session_id.clone();
+        let (last_turn_usage, session_usage, last_request_input) = self
+            .inner
+            .store
+            .call(move |store| {
+                let events = store.list_events_after(&sid, 0)?;
+                let last_turn_usage =
+                    kith_protocol::event::last_completed_turn_usage(events.iter().map(|envelope| &envelope.event));
+                let last_request_input =
+                    kith_protocol::event::last_request_input_tokens(events.iter().map(|envelope| &envelope.event));
+                let session_usage =
+                    kith_store::usage_repo::UsageRepository::new(&store.conn).session_summary(&sid, 0)?;
+                Ok((last_turn_usage, session_usage, last_request_input))
+            })
+            .await?;
+        let used_tokens = live_used.or(last_request_input).unwrap_or(approx_tokens.total);
         Ok(SessionContext {
             session_id: session_id.clone(),
             prompt_segments,
             tools,
             skills,
             plugins,
-            message_count: state.messages.len(),
-            approx_tokens: ContextTokens {
-                system,
-                tools: tool_tokens,
-                messages,
-                total: system + tool_tokens + messages,
-            },
+            message_count,
+            approx_tokens,
+            used_tokens,
+            context_window,
+            last_turn_usage,
+            session_usage,
         })
     }
 
@@ -2522,6 +2668,20 @@ impl SessionManager {
         }));
         let approvals = Arc::new(SessionApprover::new(meta.id.clone(), self.inner.store.clone(), Arc::clone(&control)));
         let questions = Arc::new(SessionQuestionBroker::new());
+        let memory_proposals = Arc::new(SessionMemoryBroker::new(Arc::clone(&hub)));
+        let memory_home = self.home();
+        let memory_mode = Arc::new(move || {
+            memory_home
+                .as_ref()
+                .and_then(|home| crate::load_config(home).ok())
+                .map(|config| config.memory.write_mode)
+                .unwrap_or(MemoryWriteMode::Ask)
+        });
+        let memory_control = MemoryWriteControl::new(
+            meta.id.clone(),
+            memory_mode,
+            Arc::clone(&memory_proposals) as Arc<dyn MemoryProposalBroker>,
+        );
 
         let session_spec = meta.model.clone().unwrap_or_else(|| format!("{}/{bare_model}", provider.id()));
         let provider: Arc<dyn Provider> = Arc::new(RegistryProvider {
@@ -2582,7 +2742,7 @@ impl SessionManager {
             }
         }
         if let Some(ctx) = &mem_ctx {
-            for tool in self.inner.memory_plugin.tools_for(ctx.clone()) {
+            for tool in self.inner.memory_plugin.tools_for_session(ctx.clone(), memory_control.clone()) {
                 tools.register(tool);
             }
         }
@@ -2617,12 +2777,22 @@ impl SessionManager {
         agent.summarizer =
             Some(Arc::new(ProviderSummarizer::new(Arc::clone(&compaction_provider), compaction_model.clone())));
         let mut memory_pre_compact_hook = None;
+        let mut memory_extractor = None;
+        let mut memory_provider = None;
+        let memory_ctx = mem_ctx.clone();
         if let Some(ctx) = mem_ctx {
-            agent.memory = Some(self.inner.memory_plugin.provider());
+            let provider = self.inner.memory_plugin.provider();
+            agent.memory = Some(Arc::clone(&provider) as Arc<_>);
+            memory_provider = Some(provider);
             agent.memory_layers = memory_layers;
             agent.memory_recall_limit = (config.memory.recall_limit as usize).max(1);
             let extractor = Arc::new(ProviderMemoryExtractor::new(compaction_provider, compaction_model));
-            memory_pre_compact_hook = Some(self.inner.memory_plugin.pre_compact_hook(ctx, extractor));
+            memory_pre_compact_hook = Some(self.inner.memory_plugin.pre_compact_hook_with(
+                ctx,
+                Arc::clone(&extractor) as Arc<_>,
+                memory_control,
+            ));
+            memory_extractor = Some(extractor);
         }
         agent.audit = Some(Arc::new(StoreToolAudit::new(self.inner.store.clone())));
         agent.compaction = compaction;
@@ -2668,6 +2838,10 @@ impl SessionManager {
             hub,
             approvals,
             questions,
+            memory_proposals,
+            memory_extractor,
+            memory_provider,
+            memory_ctx,
             base_agent: agent,
             providers: Arc::clone(&self.inner.providers),
             selection: tokio::sync::Mutex::new(None),
@@ -2855,6 +3029,58 @@ async fn run_turn_with_file_capture(
     outcome
 }
 
+async fn settle_turn_memory(live: &LiveSession, messages: &[Message]) {
+    let (Some(extractor), Some(ctx)) = (&live.memory_extractor, &live.memory_ctx) else {
+        return;
+    };
+    let Some(provider) = &live.memory_provider else {
+        return;
+    };
+    let home = live.kith_home.clone();
+    let mode = Arc::new(move || {
+        home.as_ref()
+            .and_then(|home| crate::load_config(home).ok())
+            .map(|config| config.memory.write_mode)
+            .unwrap_or(MemoryWriteMode::Ask)
+    });
+    if (mode)() == MemoryWriteMode::Off {
+        return;
+    }
+    let existing = match provider.list(ctx, None, 100).await {
+        Ok(items) => items,
+        Err(err) => {
+            tracing::warn!(session_id = %live.id, %err, "turn memory list failed");
+            return;
+        }
+    };
+    let changes = match extractor.extract(messages, &existing).await {
+        Ok(items) => kith_store::prepare_memory_changes(items, &existing),
+        Err(err) => {
+            tracing::warn!(session_id = %live.id, %err, "turn memory extraction failed");
+            return;
+        }
+    };
+    let control = MemoryWriteControl::new(
+        live.id.clone(),
+        mode,
+        Arc::clone(&live.memory_proposals) as Arc<dyn MemoryProposalBroker>,
+    );
+    let cancel = CancellationToken::new();
+    if let Err(err) = kith_store::settle_memory_changes(
+        provider.as_ref(),
+        ctx,
+        &control,
+        kith_protocol::memory::MemoryProposalReason::Turn,
+        changes,
+        Some("turn"),
+        &cancel,
+    )
+    .await
+    {
+        tracing::warn!(session_id = %live.id, %err, "turn memory changes failed");
+    }
+}
+
 fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserPrompt>) {
     tokio::spawn(async move {
         let mut state = live.state.lock().await;
@@ -2874,6 +3100,13 @@ fn spawn_turn_runner(live: Arc<LiveSession>, mut initial_prompt: Option<UserProm
             };
 
             let outcome = run_turns_withplugin_snapshots(&live, &mut state, initial_prompt.take(), next_cancel).await;
+            if matches!(outcome, Ok(ref reasons) if reasons.last() == Some(&StopReason::EndTurn)) {
+                let live_for_memory = Arc::clone(&live);
+                let messages = state.messages.clone();
+                tokio::spawn(async move {
+                    settle_turn_memory(&live_for_memory, &messages).await;
+                });
+            }
 
             let (final_status, allow_redrain) = match outcome {
                 Ok(reasons) => {

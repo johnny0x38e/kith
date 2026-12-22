@@ -10,6 +10,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use crate::tooltip::CaptionTooltipExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -211,6 +212,8 @@ impl AppView {
         let tabs = self.current_tabs()?;
         let theme = cx.theme().clone();
         let kit = theme.kit();
+        let menu_view = cx.entity().downgrade();
+        let tab_count = tabs.tabs.len();
         let mut strip = h_flex()
             .id("mobile-preview-tabs")
             .flex_none()
@@ -259,7 +262,11 @@ impl AppView {
                                 this.close_tab(index, cx);
                             })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(index, cx)))
+                    .context_menu({
+                        let menu_view = menu_view.clone();
+                        move |menu, _, _| crate::chrome::preview_tab_menu(menu, &menu_view, index, tab_count)
+                    }),
             );
         }
         Some(strip.into_any_element())

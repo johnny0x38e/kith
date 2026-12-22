@@ -97,6 +97,7 @@ pub(super) fn usage_line(scope: &str, summary: &UsageSummary) -> gpui_kit::Share
             ("input", kith_i18n::FluentValue::from(summary.usage.input_tokens)),
             ("output", kith_i18n::FluentValue::from(summary.usage.output_tokens)),
             ("cost", kith_i18n::FluentValue::from(format!("{:.4}", summary.cost_usd).as_str())),
+            ("cache", kith_i18n::FluentValue::from(super::context_usage::cache_hit_label(&summary.usage).as_str())),
         ],
     )
 }
@@ -380,6 +381,12 @@ impl AppView {
             self.link = t("link-connecting").to_string();
         }
         self.save_ui_prefs();
+        cx.notify();
+    }
+
+    fn set_memory_write_mode(&mut self, mode: kith_protocol::memory::MemoryWriteMode, cx: &mut Context<Self>) {
+        self.config.memory.write_mode = mode;
+        self.save_config(false, cx);
         cx.notify();
     }
 
@@ -1396,6 +1403,39 @@ impl AppView {
                 settings_switch("setting-global-memory", self.config.memory.global, cx, |this, value, _, cx| {
                     this.set_global_memory(value, cx);
                 }),
+            ));
+            let mode = self.config.memory.write_mode;
+            rows.push(settings_row(
+                theme,
+                t("settings-memory-write-mode"),
+                Some(t("settings-memory-write-mode-hint")),
+                settings_segmented_control(
+                    "setting-memory-write-mode",
+                    kit,
+                    vec![
+                        choice(
+                            t("settings-memory-write-ask"),
+                            mode == kith_protocol::memory::MemoryWriteMode::Ask,
+                            cx.listener(|this, _, _, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Ask, cx);
+                            }),
+                        ),
+                        choice(
+                            t("settings-memory-write-auto"),
+                            mode == kith_protocol::memory::MemoryWriteMode::Auto,
+                            cx.listener(|this, _, _, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Auto, cx);
+                            }),
+                        ),
+                        choice(
+                            t("settings-memory-write-off"),
+                            mode == kith_protocol::memory::MemoryWriteMode::Off,
+                            cx.listener(|this, _, _, cx| {
+                                this.set_memory_write_mode(kith_protocol::memory::MemoryWriteMode::Off, cx);
+                            }),
+                        ),
+                    ],
+                ),
             ));
         }
         if let Some(error) = &self.memory_error {

@@ -981,6 +981,22 @@ impl HttpSseTransport {
         Ok(())
     }
 
+    pub async fn resolve_memory_proposal(
+        &self,
+        session: &SessionId,
+        proposal_id: &str,
+        accepted: bool,
+    ) -> Result<(), ClientError> {
+        let resp = self
+            .with_auth(self.client.post(self.url(&format!("/v1/sessions/{session}/memory-proposals/{proposal_id}"))))
+            .json(&json!({ "accepted": accepted }))
+            .send()
+            .await
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        Self::check_response(resp).await?;
+        Ok(())
+    }
+
     pub async fn answer_question(
         &self,
         session: &SessionId,

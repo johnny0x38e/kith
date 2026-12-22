@@ -37,6 +37,7 @@ pub(super) enum UiCmd {
     },
     GitStatus(SessionId),
     TurnFiles(SessionId),
+    SessionContext(SessionId),
     TurnFileContent {
         id: SessionId,
         turn: u32,
@@ -133,6 +134,11 @@ pub(super) enum UiCmd {
         id: QuestionId,
         answer: String,
     },
+    ResolveMemoryProposal {
+        session: SessionId,
+        id: String,
+        accepted: bool,
+    },
     CancelQuestion {
         session: SessionId,
         id: QuestionId,
@@ -219,6 +225,7 @@ pub(super) enum UiUpdate {
     RefreshGit,
     GitStatus(SessionId, Option<kith_protocol::files::GitStatus>),
     TurnFiles(SessionId, Result<Vec<kith_protocol::files::TurnFileResult>, String>),
+    SessionContext(SessionId, kith_protocol::context::SessionContext),
     TurnFileContent {
         session: SessionId,
         turn: u32,
@@ -468,6 +475,16 @@ async fn apply_cmd(
             });
             CmdEffect::Stay
         }
+        UiCmd::SessionContext(id) => {
+            let client = client.clone();
+            let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
+            tokio::spawn(async move {
+                if let Ok(context) = client.session_context(&id).await {
+                    reply.send(UiUpdate::SessionContext(id, context));
+                }
+            });
+            CmdEffect::Stay
+        }
         UiCmd::TurnFileContent { id, turn, path } => {
             let client = client.clone();
             let reply = LinkOut { tx: out.tx.clone(), epoch: out.epoch };
@@ -703,6 +720,11 @@ async fn apply_cmd(
                 id,
                 result: result.map_err(|err| super::i18n::localize_client_error(&err)),
             });
+            if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
+        }
+        UiCmd::ResolveMemoryProposal { session, id, accepted } => {
+            let result = client.resolve_memory_proposal(&session, &id, accepted).await;
+            let missing = matches!(result, Err(ClientError::NotFound(_)));
             if missing { CmdEffect::Reopen } else { CmdEffect::Stay }
         }
         UiCmd::AnswerQuestion { session, id, answer } => {

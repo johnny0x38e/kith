@@ -473,7 +473,12 @@ where
             let base_url = base_url.unwrap_or_else(|| OPENAI_BASE_URL.into());
             let cfg =
                 CompatConfig { id: name.to_string(), base_url, api_key, models: Vec::new(), quirks: Quirks::generic() };
-            Ok(Arc::new(OpenAiCompatProvider::with_client(cfg, client.clone()).with_options(entry.models.clone())))
+            let cache_path = cache.map(|path| kith_paths::model_cache(path, name));
+            Ok(Arc::new(
+                OpenAiCompatProvider::with_client(cfg, client.clone())
+                    .with_options(entry.models.clone())
+                    .with_cache_path(cache_path),
+            ))
         }
         ProviderKind::Aggregator => {
             let preset = entry

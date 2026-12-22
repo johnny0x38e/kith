@@ -60,6 +60,52 @@ impl Usage {
         self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
     }
+
+    /// Cache hits as a percent of prompt tokens. Cache writes count as input, not as hits.
+    pub fn cache_hit_percent(&self) -> Option<u8> {
+        if self.input_tokens == 0 {
+            return None;
+        }
+        let pct = (self.cache_read_tokens.saturating_mul(100) + self.input_tokens / 2) / self.input_tokens;
+        Some(u8::try_from(pct.min(100)).unwrap_or(100))
+    }
+}
+
+/// Usage of the last completed turn, summed from persisted `UsageUpdated` events.
+pub fn last_completed_turn_usage<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) -> Usage {
+    let mut current = Usage::default();
+    let mut last = Usage::default();
+    let mut in_turn = false;
+    let mut finished = false;
+    for event in events {
+        match event {
+            AgentEvent::TurnStarted { .. } => {
+                current = Usage::default();
+                in_turn = true;
+            }
+            AgentEvent::UsageUpdated { usage } if in_turn => current.add(usage),
+            AgentEvent::TurnFinished { .. } => {
+                last = current.clone();
+                in_turn = false;
+                finished = true;
+            }
+            _ => {}
+        }
+    }
+    if finished { last } else { Usage::default() }
+}
+
+/// Input tokens of the latest model request, unless a later compaction made that count stale.
+pub fn last_request_input_tokens<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) -> Option<u64> {
+    let mut last = None;
+    for event in events {
+        match event {
+            AgentEvent::UsageUpdated { usage } if usage.input_tokens > 0 => last = Some(usage.input_tokens),
+            AgentEvent::ItemCompleted { item: ItemDone::Compaction { .. }, .. } => last = None,
+            _ => {}
+        }
+    }
+    last
 }
 
 /// Status of one item in a session's model-maintained todo list (K-065).
@@ -192,6 +238,15 @@ pub enum AgentEvent {
         question_id: QuestionId,
         answer: Option<String>,
     },
+    /// Memory changes are waiting for the owner because write mode is `ask`.
+    MemoryProposalAsked {
+        proposal: crate::memory::MemoryProposal,
+    },
+    /// A pending memory proposal was accepted or declined.
+    MemoryProposalResolved {
+        proposal_id: String,
+        accepted: bool,
+    },
     UsageUpdated {
         usage: Usage,
     },
@@ -244,6 +299,8 @@ impl AgentEvent {
             | AgentEvent::PermissionResolved { .. }
             | AgentEvent::UserQuestionAsked { .. }
             | AgentEvent::UserQuestionAnswered { .. }
+            | AgentEvent::MemoryProposalAsked { .. }
+            | AgentEvent::MemoryProposalResolved { .. }
             | AgentEvent::UsageUpdated { .. }
             | AgentEvent::SessionTitleUpdated { .. }
             | AgentEvent::TodoUpdated { .. }
@@ -277,6 +334,10 @@ pub enum PromptRecord {
         /// `None` when the question was cancelled.
         answer: Option<String>,
     },
+    Memory {
+        proposal: crate::memory::MemoryProposal,
+        accepted: bool,
+    },
 }
 
 /// Pair durable `*Requested` / `*Asked` events with their resolutions, oldest first. Requests that
@@ -284,6 +345,7 @@ pub enum PromptRecord {
 pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) -> Vec<PromptRecord> {
     let mut open_requests = Vec::new();
     let mut open_questions = Vec::new();
+    let mut open_memory = Vec::new();
     let mut done = Vec::new();
     for event in events {
         match event {
@@ -301,6 +363,14 @@ pub fn resolved_prompts<'a>(events: impl IntoIterator<Item = &'a AgentEvent>) ->
                 if let Some(ix) = open_questions.iter().position(|q: &UserQuestion| &q.id == question_id) {
                     let question = open_questions.remove(ix);
                     done.push(PromptRecord::Question { question, answer: answer.clone() });
+                }
+            }
+            AgentEvent::MemoryProposalAsked { proposal } => open_memory.push(proposal.clone()),
+            AgentEvent::MemoryProposalResolved { proposal_id, accepted } => {
+                if let Some(ix) = open_memory.iter().position(|p: &crate::memory::MemoryProposal| &p.id == proposal_id)
+                {
+                    let proposal = open_memory.remove(ix);
+                    done.push(PromptRecord::Memory { proposal, accepted: *accepted });
                 }
             }
             _ => {}
@@ -438,5 +508,42 @@ mod tests {
         assert_eq!(decisions.len(), 2);
         assert_eq!(decisions.get(&ToolCallId::new("c1")), Some(&true));
         assert_eq!(decisions.get(&ToolCallId::new("c2")), Some(&false));
+    }
+
+    #[test]
+    fn cache_hit_percent_uses_cache_reads_over_input() {
+        let usage = Usage { input_tokens: 200, cache_read_tokens: 150, cache_write_tokens: 20, ..Default::default() };
+        assert_eq!(usage.cache_hit_percent(), Some(75));
+        assert_eq!(Usage::default().cache_hit_percent(), None);
+    }
+
+    #[test]
+    fn last_completed_turn_usage_ignores_the_turn_still_running() {
+        let events = [
+            AgentEvent::TurnStarted { turn: 1 },
+            AgentEvent::UsageUpdated {
+                usage: Usage { input_tokens: 100, cache_read_tokens: 40, ..Default::default() },
+            },
+            AgentEvent::TurnFinished { reason: crate::event::StopReason::EndTurn },
+            AgentEvent::TurnStarted { turn: 2 },
+            AgentEvent::UsageUpdated { usage: Usage { input_tokens: 80, cache_read_tokens: 10, ..Default::default() } },
+        ];
+        let last = last_completed_turn_usage(&events);
+        assert_eq!(last.input_tokens, 100);
+        assert_eq!(last.cache_read_tokens, 40);
+    }
+
+    #[test]
+    fn last_request_input_tokens_drops_after_compaction() {
+        let events = [
+            AgentEvent::UsageUpdated { usage: Usage { input_tokens: 80_000, ..Default::default() } },
+            AgentEvent::ItemCompleted {
+                item_id: crate::ids::ItemId::new("c1"),
+                item: ItemDone::Compaction { tokens_before: 80_000, tokens_after: 12_000 },
+            },
+        ];
+        assert_eq!(last_request_input_tokens(&events), None);
+        let events = [AgentEvent::UsageUpdated { usage: Usage { input_tokens: 22_840, ..Default::default() } }];
+        assert_eq!(last_request_input_tokens(&events), Some(22_840));
     }
 }

@@ -13,6 +13,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- The todo tray header is the same height as the todo rows, so the title no longer sits in a tall band.
+- Hovering the last row of a turn result card no longer shows square corners.
+- The composer and its tray no longer use a drop shadow. Focus draws a solid border, and when a tray or draft bar is present the tray uses a stronger fill so it stays distinct from the input.
+- The composer model button shows the model name and current thinking level. The same popup switches models and adjusts thinking effort, labeled Thinking effort.
+- After a session is open, the composer shows a context occupancy ring between the model button and the send button. The panel lists token use by system prompt, rules, skills, memory, tools, and conversation, plus cache hit rate for the last turn and the session. Settings and `kith usage` also show the cache hit rate. Occupancy uses the latest model request when available, and the context window follows the discovered model limit instead of the unknown-window fallback. Opening the panel refreshes rules, skills, and memory so those rows appear before the next turn.
+- Memory writes can ask before saving, save immediately, or stay off. The default is ask. After a turn and before compaction, Kith can add, update, or delete memories, and ask mode shows those changes for confirmation.
+- In the Snow dark theme, an on switch now uses a dark thumb on the light track, so the on state stays readable. Amber and Iris dark themes use the same dark thumb.
+- Right-click a content tab to close it, close the others, close tabs to the left or right, or close every tab.
+- After a turn finishes, changed files appear in a card with the file count, a Review icon, and per-file added and removed lines. The card lists at most five files at first; the rest stay behind a Show more row. The file-count title uses the muted text color. Review opens a diff tab for every changed file in that turn. When more than one file changed, the diff header shows previous and next controls and the current position. The card stays with that turn after the next message. The Changes panel no longer shows the turn number or the note about changes outside the session. Uncommitted and last-turn lists share the same header and row layout: file count, total added and removed lines, then status letter, file name, directory, and per-file line counts.
+- Conversation tool rows now name the action and its object, such as Read, Explore, List, Run, Open, and Hand off. Consecutive reads, lists, and searches collapse into one Consult row. File cards stay collapsed until opened. In detailed mode, thinking, tool rows, and file cards in the same stretch stay together as one block. Concise mode folds thinking and tools into one summary line, shows the current action while running, and keeps the thinking ticker in detailed mode. Explore rows show the match count alone. Successful commands omit the exit code. Collapsed rows that are still running show the current action, such as Reading chat.rs, with the same shimmer as Thinking.
 - Configure an outbound proxy for the connected `kithd` in Settings. A blank value retains default proxy discovery; manual HTTP(S) and SOCKS5 URLs cannot contain credentials. The setting covers model providers, ChatGPT OAuth, web tools and remote HTTP MCP connections; existing MCP connections use it after reconnecting. `web_fetch` still validates URLs and local DNS, but cannot control a proxy's independent DNS resolution or its final destination.
 - Fix multiline tool inputs overlapping adjacent conversation content in tool call summaries.
 - Allow compaction and checkpoint restore immediately after a turn finishes while its file summary is being saved.
@@ -63,6 +73,16 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 待办托盘标题行与待办条目同高，标题不再占一条偏高的带子。
+- 回合结果卡片最后一行悬停时，底角不再露出直角。
+- 输入框和外托盘不再使用投影。聚焦时描边改为实色；有托盘或草稿底栏时，托盘改用更深或更暖的底色，和输入框分开。
+- 输入框的模型按钮显示模型名和当前思考档位。点开后在同一个弹层里切换模型并调整思考强度，弹层标题为「思考强度」。
+- 打开会话后，输入框在模型按钮和发送按钮之间显示上下文占用环。点开可查看系统提示词、规则、技能、记忆、工具和对话等分类用量，以及上回合和本会话的缓存命中率。设置页和 `kith usage` 也会写出缓存命中率。占用优先用最近一次模型请求的真实输入；上下文窗口跟发现到的模型上限，不再在未知时误用 64k 回退。打开面板时会刷新规则、技能和记忆，不用先发一条消息才能看到这几项。
+- 记忆写入可询问、自动或关闭，默认询问。回合结束和压缩前可以新增、更新或删除记忆；询问档会先列出变更供确认。
+- 雪白深色主题下，开启的开关改为浅色轨道加深色滑块，开启状态可以看清。琥珀和鸢尾的深色主题也改用深色滑块。
+- 右键内容标签可关闭当前标签、关闭其他、关闭左侧、关闭右侧或关闭全部。
+- 回合结束后，改动文件收成一张卡片，写明更改了几个文件，右侧是审核图标，并列出每个文件的增减行数。卡片先最多显示 5 个文件，其余收在「再显示 N 条」里。标题用次要文字色，与文件名区分。点审核图标会打开该回合全部文件的差异标签；多于一个文件时，差异页顶部显示上一个、下一个和当前位置。发出下一条消息后，这张卡片留在该回合末尾。右侧「变更」不再显示回合编号，也不再提示可能包含会话外的修改。未提交与自上回合使用同一套顶栏和文件行：文件数、合计增减行数，以及状态字母、文件名、目录和该文件的增减行数。
+- 会话工具行改为显示动作和对象，例如阅读、探索、列出、运行、打开、交给。连续的阅读、列出和探索合成一行「查阅」。文件卡片默认折叠，点开才显示 diff。详细模式把同一段里的思考、工具行和文件卡片收在一起。简洁模式把思考和工具收成一行摘要，进行中显示当前动作；详细模式保留思考滚动窗口。探索结果只写「4 处」。运行成功不显示退出码。折叠且仍在运行的行显示「正在阅读 chat.rs」这类当前动作，微光与「思考中」相同。
 - 可在设置中为当前连接的 `kithd` 配置出站代理。留空保留默认代理发现；手动填写的 HTTP(S) 或 SOCKS5 URL 禁止包含凭据。设置覆盖模型服务商、ChatGPT OAuth、联网工具和远程 HTTP MCP 连接；已有 MCP 连接重连后才使用新设置。`web_fetch` 仍检查 URL 和本地 DNS，但无法控制代理独立解析 DNS 或其最终连接目标。
 - 修复多行工具输入在调用摘要中与对话内容重叠的问题。
 - 修复回合结束后文件汇总尚在保存时，立即压缩或回退检查点会被拒绝的问题。

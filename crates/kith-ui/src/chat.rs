@@ -9,7 +9,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -78,7 +77,7 @@ fn resolve_tray(
 }
 
 /// Height of the permission / model / effort trigger buttons: taller on compact viewports.
-fn composer_trigger_height(window: &Window) -> f32 {
+pub(super) fn composer_trigger_height(window: &Window) -> f32 {
     if crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width)) {
         tokens::MOBILE_COMPOSER_TRIGGER_HEIGHT
     } else {
@@ -245,13 +244,19 @@ impl AppView {
             div().opacity(if open { 1. } else { 0. }).group_hover(group.clone(), |this| this.opacity(1.)).child(
                 Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
             );
+        let verb = if super::transcript::tool_verb_key(&line.name) == "tool-verb-call" {
+            line.name.clone()
+        } else {
+            t(super::transcript::tool_verb_key(&line.name)).to_string()
+        };
+        let object = super::transcript::tool_object(&line.name, &line.input, &line.detail);
         let title: AnyElement = if running {
-            ShimmerText::new(line.name.clone()).text_ui().text_color(theme.kit().text_muted).into_any_element()
+            tool_shimmer(("tool-shimmer", tool_ix), live_tool_label(line), kit.text_muted, theme.foreground)
         } else {
             div()
                 .text_ui()
                 .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
-                .child(line.name.clone())
+                .child(verb)
                 .into_any_element()
         };
         use gpui_kit::assets::IconName as ToolIcon;
@@ -265,6 +270,7 @@ impl AppView {
             "task" => ToolIcon::Bot,
             _ => ToolIcon::Wrench,
         };
+        let status = tool_row_status(line);
         let header = h_flex()
             .id(("tool-row", tool_ix))
             .test_support()
@@ -274,7 +280,6 @@ impl AppView {
             .min_w_0()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_1))
             .rounded(px(tokens::CONTROL_RADIUS))
             .cursor_pointer()
             .px(px(tokens::SPACE_2))
@@ -282,42 +287,108 @@ impl AppView {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool_row(tool_ix, cx)))
             .child(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
             .child(title)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_ui_small()
-                    .text_color(kit.text_faint)
-                    .child(line.detail.clone()),
-            )
-            .when_some(line.classifier, |row, allowed| row.child(classifier_badge(tool_ix, allowed, &theme, kit)))
+            .when(!running, |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_ui_small()
+                        .when(matches!(line.name.as_str(), "shell" | "grep" | "glob"), |this| {
+                            this.font_family("JetBrains Mono")
+                        })
+                        .text_color(kit.text_faint)
+                        .child(object),
+                )
+            })
+            .when(running, |row| row.child(div().flex_1()))
+            .when_some(status, |row, status| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_ui_small()
+                        .text_color(if line.error { theme.danger } else { kit.text_faint })
+                        .child(status),
+                )
+            })
+            .when(line.classifier == Some(false), |row| row.child(classifier_badge(tool_ix, &theme)))
             .child(chevron);
         let mut row = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
-            let mut body = v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(tokens::SPACE_1))
-                .pl(px(tokens::TOOL_DETAIL_INDENT))
-                .border_l_1()
-                .border_color(theme.border)
-                .child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-input")))
-                .child(div().text_code(&theme).text_color(theme.kit().text_muted).child(format!("{:#}", line.input)));
-            if let Some(output) = &line.output {
-                body = body.child(div().text_ui_small().text_color(kit.text_faint).child(t("tool-output"))).child(
+            row = row.child(self.render_tool_detail(tool_ix, line, cx));
+        }
+        row.into_any_element()
+    }
+
+    fn render_tool_detail(
+        &mut self,
+        tool_ix: usize,
+        line: &super::transcript::ToolLine,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let raw_key = format!("raw:{}", line.id);
+        let raw_open = self.stream_groups_open.contains(&raw_key);
+        let toggle_raw = raw_key.clone();
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_1))
+            .pl(px(tokens::TOOL_DETAIL_INDENT))
+            .border_l_1()
+            .border_color(theme.border);
+        if line.name == "shell"
+            && let Some(command) = line.input.get("command").and_then(serde_json::Value::as_str)
+        {
+            body = body.child(div().text_code(&theme).text_color(kit.text_muted).child(command.to_owned()));
+        }
+        if line.name == "read"
+            && let Some(path) =
+                line.input.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.is_empty())
+        {
+            let path = path.to_owned();
+            body = body.child(Button::new(("tool-open-file", tool_ix)).ghost().label(t("tool-open-file")).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_file_tab(&path, cx);
+                }),
+            ));
+        }
+        if let Some(output) = &line.output {
+            let shown =
+                if line.name == "shell" { super::transcript::shell_output_body(output) } else { output.clone() };
+            if !shown.trim().is_empty() {
+                body = body.child(
                     div()
                         .id(("tool-output", tool_ix))
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .text_code(&theme)
                         .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
-                        .child(output.clone()),
+                        .child(shown),
                 );
             }
-            row = row.child(body);
         }
-        row.into_any_element()
+        body = body.child(
+            div()
+                .id(("tool-raw", tool_ix))
+                .cursor_pointer()
+                .text_ui_small()
+                .text_color(kit.text_faint)
+                .child(t("tool-raw"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.stream_groups_open.remove(&toggle_raw) {
+                        this.stream_groups_open.insert(toggle_raw.clone());
+                    }
+                    cx.notify();
+                })),
+        );
+        if raw_open {
+            body = body.child(div().text_code(&theme).text_color(kit.text_muted).child(format!("{:#}", line.input)));
+        }
+        body.into_any_element()
     }
 
     fn file_edit_is_snippet(line: &super::transcript::ToolLine) -> bool {
@@ -380,216 +451,21 @@ impl AppView {
         let Some(&first) = indices.first() else { return };
         let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
             indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
-        let file_group = matches!(self.transcript.tools[first].name.as_str(), "edit" | "write");
-        let detailed = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
-        if detailed && !file_group {
+        let file_group = super::transcript::is_file_tool(&self.transcript.tools[first].name);
+        let consult_group = indices.len() >= 2
+            && indices.iter().all(|&ix| super::transcript::is_consult_tool(&self.transcript.tools[ix].name));
+        let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
+        if file_group {
+            rows.push(self.render_file_batch(&indices, cx));
+        } else if consult_group {
+            rows.push(self.render_consult_group(first, &indices, cx));
+        } else {
             for ix in indices {
                 if let Some(card) = self.render_tool_row(ix, cx) {
                     rows.push(card);
                 }
             }
-            return;
         }
-        let key = format!("group:{}", self.transcript.tools[first].id);
-        let open = self.stream_groups_open.contains(&key) ^ (detailed || !file_group);
-        let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
-        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
-        let mut title = t(if file_group { "stream-files" } else { "stream-tools" }).to_string();
-        if file_group {
-            let mut paths = std::collections::HashSet::new();
-            let mut unknown = 0;
-            for &ix in &indices {
-                match self.transcript.tools[ix].input.get("path").and_then(serde_json::Value::as_str) {
-                    Some(path) if !path.is_empty() => {
-                        paths.insert(path);
-                    }
-                    _ => unknown += 1,
-                }
-            }
-            title.push_str(&format!(
-                " · {}",
-                t_args("stream-file-count", &[("count", ((paths.len() + unknown) as u32).into())])
-            ));
-        }
-        title.push_str(&format!(
-            " · {}",
-            t_args(
-                if file_group { "stream-change-count" } else { "stream-call-count" },
-                &[("count", (indices.len() as u32).into())],
-            )
-        ));
-        if running > 0 {
-            title.push_str(&format!(" · {} {}", running, t("stream-running")));
-        }
-        if failed > 0 {
-            title.push_str(&format!(" · {} {}", failed, t("stream-failed")));
-        }
-        let theme = cx.theme().clone();
-        let toggle = key.clone();
-        let header = h_flex()
-            .id(("stream-group", first))
-            .w_full()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .cursor_pointer()
-            .text_ui()
-            .text_color(theme.kit().text_muted)
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
-            .child(title)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.stream_groups_open.remove(&toggle) {
-                    this.stream_groups_open.insert(toggle.clone());
-                }
-                cx.notify();
-            }));
-        let mut group = v_flex().w_full().min_w_0().child(header);
-        if open && file_group {
-            let mut files: Vec<(String, Vec<usize>)> = Vec::new();
-            for ix in indices {
-                let line = &self.transcript.tools[ix];
-                let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-                if !path.is_empty()
-                    && let Some((_, calls)) = files.iter_mut().find(|(candidate, _)| *candidate == path)
-                {
-                    calls.push(ix);
-                } else {
-                    files.push((path, vec![ix]));
-                }
-            }
-            for (path, calls) in files {
-                let file_key = format!("file:{}", self.transcript.tools[calls[0]].id);
-                let file_open = self.stream_groups_open.contains(&file_key);
-                let toggle = file_key.clone();
-                let label = if path.is_empty() { self.transcript.tools[calls[0]].detail.clone() } else { path };
-                let (directory, filename) = match label.rfind(['/', '\\']) {
-                    Some(index) => (Some(label[..=index].to_owned()), label[index + 1..].to_owned()),
-                    None => (None, label),
-                };
-                let mut changes = Vec::new();
-                let mut additions = 0;
-                let mut deletions = 0;
-                let mut incomplete = false;
-                let mut running = 0;
-                let mut failed = 0;
-                for &ix in &calls {
-                    let line = self.transcript.tools[ix].clone();
-                    let snippet = Self::file_edit_is_snippet(&line);
-                    let diff = if !line.error
-                        && line.output.is_some()
-                        && (line.name == "edit" || line.before.is_some() || line.new_file)
-                    {
-                        self.inline_diff(&line.id, cx)
-                    } else {
-                        None
-                    };
-                    if line.error {
-                        failed += 1;
-                    } else if line.output.is_none() {
-                        running += 1;
-                    } else if let Some(diff) = &diff {
-                        let replace_all =
-                            line.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                        if snippet && replace_all {
-                            incomplete = true;
-                        } else {
-                            additions += diff.additions;
-                            deletions += diff.deletions;
-                        }
-                    } else {
-                        incomplete = true;
-                    }
-                    changes.push((ix, line, diff, snippet));
-                }
-                let tab_id = changes[0].1.id.clone();
-                let has_diff = changes.len() == 1 && changes[0].2.is_some() && !changes[0].3;
-                let tool_names =
-                    changes.iter().map(|(_, line, _, _)| line.name.as_str()).collect::<Vec<_>>().join(", ");
-                let header = h_flex()
-                    .id(("stream-file", calls[0]))
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .hover(|style| style.bg(theme.list_hover))
-                    .gap(px(tokens::SPACE_2))
-                    .cursor_pointer()
-                    .text_ui_small()
-                    .text_color(theme.foreground)
-                    .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
-                    .when(detailed, |row| row.child(div().text_color(theme.kit().text_muted).child(tool_names)))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .child(div().min_w_0().truncate().child(filename))
-                            .when_some(directory, |row, directory| {
-                                row.child(
-                                    div().min_w_0().truncate().text_color(theme.kit().text_muted).child(directory),
-                                )
-                            }),
-                    )
-                    .child(div().flex_shrink_0().text_color(theme.success_foreground).child(format!("+{additions}")))
-                    .child(div().flex_shrink_0().text_color(theme.danger).child(format!("-{deletions}")))
-                    .when(incomplete, |row| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.kit().text_muted)
-                                .child(t("chat-change-stats-incomplete")),
-                        )
-                    })
-                    .when(running > 0, |row| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.kit().text_muted)
-                                .child(format!("{running} {}", t("stream-running"))),
-                        )
-                    })
-                    .when(failed > 0, |row| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.danger)
-                                .child(format!("{failed} {}", t("stream-failed"))),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.stream_groups_open.remove(&toggle) {
-                            this.stream_groups_open.insert(toggle.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .children(has_diff.then(|| {
-                        Button::new(("stream-file-diff", calls[0]))
-                            .ghost()
-                            .icon(IconName::ExternalLink)
-                            .caption_tooltip(t("stream-open-single-diff"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_diff_tab(&tab_id, cx);
-                            }))
-                    }));
-                group = group.child(header);
-                if file_open {
-                    let mut body = v_flex().w_full().min_w_0().pl_4().gap_0p5();
-                    for (ix, line, diff, snippet) in changes {
-                        body = body.child(self.render_file_card(ix, &line, diff.as_ref(), snippet, cx));
-                    }
-                    group = group.child(body);
-                }
-            }
-        } else if open {
-            for ix in indices {
-                if let Some(card) = self.render_tool_row(ix, cx) {
-                    group = group.child(card);
-                }
-            }
-        }
-        rows.push(group.into_any_element());
         if running == 0 && !self.session_artifacts.is_empty() {
             let call_refs: Vec<&kith_protocol::ids::ToolCallId> = artifact_call_ids.iter().collect();
             let owned: Vec<kith_protocol::artifact::Artifact> =
@@ -606,6 +482,251 @@ impl AppView {
         }
     }
 
+    fn render_consult_group(&mut self, first: usize, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let key = format!("consult:{}", self.transcript.tools[first].id);
+        let open = self.stream_groups_open.contains(&key);
+        let toggle = key.clone();
+        let lines: Vec<&super::transcript::ToolLine> =
+            indices.iter().filter_map(|&ix| self.transcript.tools.get(ix)).collect();
+        let names = super::transcript::consult_names(&lines);
+        let sep = t("tool-name-join");
+        let joined = names.join(if sep.as_ref() == "," { ", " } else { sep.as_ref() });
+        let object = if indices.len() > 2 {
+            t_args("tool-consult-more", &[("names", joined.into()), ("count", (indices.len() as u32).into())])
+                .to_string()
+        } else {
+            joined
+        };
+        let running = indices.iter().rev().find_map(|&ix| {
+            let line = self.transcript.tools.get(ix)?;
+            line.output.is_none().then_some(line)
+        });
+        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
+        let group: SharedString = format!("consult-{}", self.transcript.tools[first].id).into();
+        let title: AnyElement = if let Some(line) = running {
+            let label = format!("{} · {}", t("tool-verb-consult"), live_tool_label(line));
+            tool_shimmer(("consult-shimmer", first), label, kit.text_muted, theme.foreground)
+        } else {
+            div().text_ui().text_color(kit.text_muted).child(t("tool-verb-consult")).into_any_element()
+        };
+        let mut header = h_flex()
+            .id(("consult-group", first))
+            .test_support()
+            .group(group.clone())
+            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_2))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .cursor_pointer()
+            .hover(|this| this.bg(kit.overlay_hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.stream_groups_open.remove(&toggle) {
+                    this.stream_groups_open.insert(toggle.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                Icon::new(gpui_kit::assets::IconName::Search)
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(kit.text_muted),
+            )
+            .child(title)
+            .when(running.is_none(), |row| {
+                row.child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(kit.text_faint).child(object))
+            })
+            .when(running.is_some(), |row| row.child(div().flex_1()));
+        if running.is_none() && failed > 0 {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(theme.danger)
+                    .child(format!("{failed} {}", t("stream-failed"))),
+            );
+        }
+        header =
+            header.child(div().opacity(if open { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
+            ));
+        let mut group_el = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
+        if open {
+            let mut body = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(tokens::SPACE_1))
+                .pl(px(tokens::TOOL_DETAIL_INDENT))
+                .border_l_1()
+                .border_color(theme.border);
+            for &ix in indices {
+                if let Some(card) = self.render_tool_row(ix, cx) {
+                    body = body.child(card);
+                }
+            }
+            group_el = group_el.child(body);
+        }
+        group_el.into_any_element()
+    }
+
+    fn render_file_batch(&mut self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let mut files: Vec<(String, Vec<usize>)> = Vec::new();
+        for &ix in indices {
+            let line = &self.transcript.tools[ix];
+            let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            if !path.is_empty()
+                && let Some((_, calls)) = files.iter_mut().find(|(candidate, _)| *candidate == path)
+            {
+                calls.push(ix);
+            } else {
+                files.push((path, vec![ix]));
+            }
+        }
+        let mut batch = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1));
+        for (path, calls) in files {
+            let file_key = format!("file:{}", self.transcript.tools[calls[0]].id);
+            let file_open = self.stream_groups_open.contains(&file_key);
+            let toggle = file_key.clone();
+            let label = if path.is_empty() { self.transcript.tools[calls[0]].detail.clone() } else { path };
+            let (directory, filename) = match label.rfind(['/', '\\']) {
+                Some(index) => (Some(label[..index].to_owned()), label[index + 1..].to_owned()),
+                None => (None, label),
+            };
+            let mut changes = Vec::new();
+            let mut additions = 0;
+            let mut deletions = 0;
+            let mut incomplete = false;
+            let mut running = 0;
+            let mut failed = 0;
+            for &ix in &calls {
+                let line = self.transcript.tools[ix].clone();
+                let snippet = Self::file_edit_is_snippet(&line);
+                let diff = if !line.error
+                    && line.output.is_some()
+                    && (line.name == "edit" || line.before.is_some() || line.new_file)
+                {
+                    self.inline_diff(&line.id, cx)
+                } else {
+                    None
+                };
+                if line.error {
+                    failed += 1;
+                } else if line.output.is_none() {
+                    running += 1;
+                } else if let Some(diff) = &diff {
+                    let replace_all =
+                        line.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    if snippet && replace_all {
+                        incomplete = true;
+                    } else {
+                        additions += diff.additions;
+                        deletions += diff.deletions;
+                    }
+                } else {
+                    incomplete = true;
+                }
+                changes.push((ix, line, diff, snippet));
+            }
+            let tab_id = changes[0].1.id.clone();
+            let has_diff = changes.len() == 1 && changes[0].2.is_some() && !changes[0].3;
+            let header = h_flex()
+                .id(("stream-file", calls[0]))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .px(px(tokens::SPACE_2))
+                .h(px(tokens::TOOL_ROW_HEIGHT))
+                .gap(px(tokens::SPACE_2))
+                .cursor_pointer()
+                .text_ui()
+                .text_color(theme.foreground)
+                .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
+                .child(
+                    Icon::new(gpui_kit::assets::IconName::FileText)
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(kit.text_muted),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(if running > 0 {
+                            tool_shimmer(("file-shimmer", calls[0]), filename.clone(), kit.text_muted, theme.foreground)
+                        } else {
+                            div().min_w_0().truncate().child(filename).into_any_element()
+                        })
+                        .when_some(directory.filter(|directory| !directory.is_empty()), |row, directory| {
+                            row.child(
+                                div().min_w_0().truncate().text_ui_small().text_color(kit.text_muted).child(directory),
+                            )
+                        }),
+                )
+                .child(div().flex_shrink_0().text_color(theme.success_foreground).child(format!("+{additions}")))
+                .child(div().flex_shrink_0().text_color(theme.danger).child(format!("-{deletions}")))
+                .when(incomplete, |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_ui_small()
+                            .text_color(kit.text_muted)
+                            .child(t("chat-change-stats-incomplete")),
+                    )
+                })
+                .when(running > 0, |row| {
+                    row.child(tool_shimmer(
+                        ("file-running", calls[0]),
+                        t("stream-running"),
+                        kit.text_muted,
+                        theme.foreground,
+                    ))
+                })
+                .when(failed > 0, |row| {
+                    row.child(div().flex_shrink_0().text_ui_small().text_color(theme.danger).child(t("stream-failed")))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.stream_groups_open.remove(&toggle) {
+                        this.stream_groups_open.insert(toggle.clone());
+                    }
+                    cx.notify();
+                }))
+                .children(has_diff.then(|| {
+                    Button::new(("stream-file-diff", calls[0]))
+                        .ghost()
+                        .icon(IconName::ExternalLink)
+                        .caption_tooltip(t("stream-open-single-diff"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_diff_tab(&tab_id, cx);
+                        }))
+                }));
+            let mut card = v_flex()
+                .w_full()
+                .min_w_0()
+                .rounded(px(tokens::CARD_RADIUS))
+                .border_1()
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .overflow_hidden()
+                .child(header);
+            if file_open {
+                let mut body = v_flex().w_full().min_w_0();
+                for (ix, line, diff, snippet) in changes {
+                    body = body.child(self.render_file_card(ix, &line, diff.as_ref(), snippet, cx));
+                }
+                card = card.child(body);
+            }
+            batch = batch.child(card);
+        }
+        batch.into_any_element()
+    }
+
     fn push_stream_tool(
         &mut self,
         ix: usize,
@@ -613,8 +734,17 @@ impl AppView {
         tools: &mut Vec<usize>,
         cx: &mut Context<Self>,
     ) {
-        let is_file = |ix: usize| matches!(self.transcript.tools[ix].name.as_str(), "edit" | "write");
-        if tools.first().is_some_and(|&first| is_file(first) != is_file(ix)) {
+        let kind = |this: &Self, ix: usize| {
+            let name = this.transcript.tools[ix].name.as_str();
+            if super::transcript::is_file_tool(name) {
+                0
+            } else if super::transcript::is_consult_tool(name) {
+                1
+            } else {
+                2
+            }
+        };
+        if tools.first().is_some_and(|&first| kind(self, first) != kind(self, ix)) {
             self.flush_stream_group(rows, tools, cx);
         }
         tools.push(ix);
@@ -643,40 +773,43 @@ impl AppView {
         let active = self.transcript.active_prompt.is_some()
             || !self.transcript.thinking.is_empty()
             || indices.iter().any(|&ix| self.transcript.tools[ix].output.is_none());
-        let label = if live && active && self.run_status.is_running() && !self.run_status.is_compacting() {
-            let session = self.current.as_ref().map_or("", |id| id.as_str());
-            let seed = group_key
-                .bytes()
-                .chain(session.bytes())
-                .fold(0usize, |value, byte| value.wrapping_mul(31).wrapping_add(byte as usize));
-            let labels =
-                ["work-busy", "work-thinking", "work-progress", "work-processing", "work-exploring", "work-tinkering"];
-            let slot = (self.run_status.turn_elapsed_ms / 8000) as usize;
-            let mixed = seed.wrapping_add(slot.wrapping_mul(0x9e37_79b9));
-            t(labels[(mixed ^ (mixed >> 11) ^ (mixed >> 19)) % labels.len()])
+        let live_title = live && active && self.run_status.is_running() && !self.run_status.is_compacting();
+        let title = if live_title {
+            if let Some(line) =
+                indices.iter().rev().find_map(|&ix| self.transcript.tools.get(ix).filter(|line| line.output.is_none()))
+            {
+                live_tool_label(line)
+            } else if !self.transcript.thinking.trim().is_empty() {
+                t("run-thinking").to_string()
+            } else {
+                t("run-working").to_string()
+            }
         } else {
-            t("work-process")
+            work_summary(&self.transcript.tools, &indices, failed)
         };
-        let mut title = label.to_string();
-        if !indices.is_empty() {
-            title.push_str(&format!(" · {}", t_args("stream-call-count", &[("count", (indices.len() as u32).into())])));
-        }
-        if failed > 0 {
-            title.push_str(&format!(" · {failed} {}", t("stream-failed")));
-        }
         let open = self.stream_groups_open.contains(&group_key);
         let toggle = group_key.clone();
+        let theme = cx.theme().clone();
         let header = h_flex()
-            .id(SharedString::from(group_key))
+            .id(SharedString::from(group_key.clone()))
             .test_support()
             .w_full()
             .items_center()
             .gap_2()
             .cursor_pointer()
             .text_ui()
-            .text_color(cx.theme().kit().text_muted)
+            .text_color(theme.kit().text_muted)
             .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
-            .child(title)
+            .child(if live_title {
+                tool_shimmer(
+                    SharedString::from(format!("work-shimmer-{group_key}")),
+                    title,
+                    theme.kit().text_muted,
+                    theme.foreground,
+                )
+            } else {
+                div().child(title).into_any_element()
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.stream_groups_open.remove(&toggle) {
                     this.stream_groups_open.insert(toggle.clone());
@@ -732,47 +865,143 @@ impl AppView {
     fn render_turn_result(
         &mut self,
         result: &kith_protocol::files::TurnFileResult,
-        show_metadata: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !show_metadata && result.complete && result.files.is_empty() {
+        if result.complete && result.files.is_empty() {
             return None;
         }
+        Some(self.turn_files_card(result, cx))
+    }
+
+    fn turn_files_card(&mut self, result: &kith_protocol::files::TurnFileResult, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let mut body = v_flex().w_full().min_w_0().gap_1();
-        if show_metadata {
-            body = body.child(self.render_turn_metadata(result, None, None, cx));
+        let kit = theme.kit();
+        let turn = result.turn;
+        let mut card = v_flex()
+            .id(("turn-files-card", turn as usize))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .rounded(px(tokens::CARD_RADIUS))
+            .border_1()
+            .border_color(kit.border_muted)
+            .bg(kit.layer_01)
+            .overflow_hidden();
+        let mut header = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_3))
+            .h(px(tokens::TOOL_ROW_HEIGHT + tokens::SPACE_2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ui()
+                    .text_color(kit.text_muted)
+                    .child(t_args("turn-files-changed", &[("count", (result.files.len() as u32).into())])),
+            );
+        if !result.files.is_empty() {
+            let paths: Vec<String> = result.files.iter().map(|file| file.path.clone()).collect();
+            header = header.child(
+                Button::new(("turn-files-review", turn as usize))
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::FileDiff)
+                    .accessibility_label(t("turn-files-review"))
+                    .caption_tooltip(t("turn-files-review"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_turn_review(turn, &paths, cx))),
+            );
         }
+        card = card.child(header);
         if !result.complete {
-            body =
-                body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-incomplete")));
-        } else if !result.files.is_empty() {
-            let mut summary = t_args("stream-file-count", &[("count", (result.files.len() as u32).into())]).to_string();
-            if result.files.iter().all(|file| file.additions.is_some() && file.deletions.is_some()) {
-                let added: u64 = result.files.iter().filter_map(|file| file.additions).sum();
-                let removed: u64 = result.files.iter().filter_map(|file| file.deletions).sum();
-                summary.push_str(&format!("  +{added}  -{removed}"));
-            }
-            body = body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(summary));
-            body =
-                body.child(div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-external")));
-            for (index, file) in result.files.iter().enumerate() {
-                let path = file.path.clone();
-                let turn = result.turn;
-                let label = match (file.additions, file.deletions) {
-                    (Some(additions), Some(deletions)) => format!("{path}  +{additions}  -{deletions}"),
-                    _ => format!("{path}  {}", t("chat-change-stats-incomplete")),
-                };
-                body = body.child(
-                    Button::new(SharedString::from(format!("turn-result-file-{turn}-{index}")))
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx))),
-                );
-            }
+            card = card.child(
+                div()
+                    .px(px(tokens::SPACE_3))
+                    .pb(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(kit.text_muted)
+                    .child(t("drawer-turn-incomplete")),
+            );
         }
-        Some(body.into_any_element())
+        const PREVIEW_LIMIT: usize = 5;
+        let expanded = self.turn_files_expanded.contains(&turn);
+        let visible = if expanded { result.files.len() } else { result.files.len().min(PREVIEW_LIMIT) };
+        let show_more = result.files.len() > PREVIEW_LIMIT;
+        for (index, file) in result.files.iter().take(visible).enumerate() {
+            let path = file.path.clone();
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
+            let additions = file.additions;
+            let deletions = file.deletions;
+            let last = !show_more && index + 1 == visible;
+            card = card.child(
+                h_flex()
+                    .id(("turn-result-file", turn as usize * 1000 + index))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .px(px(tokens::SPACE_3))
+                    .h(px(tokens::TOOL_ROW_HEIGHT))
+                    .cursor_pointer()
+                    .when(last, |row| row.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS)))
+                    .hover(|row| row.bg(kit.overlay_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx)))
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::FileText)
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(kit.text_muted),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_ui().text_color(theme.foreground).child(name))
+                    .when_some(additions, |row, additions| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_ui_small()
+                                .text_color(theme.success_foreground)
+                                .child(format!("+{additions}")),
+                        )
+                    })
+                    .when_some(deletions, |row, deletions| {
+                        row.child(
+                            div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{deletions}")),
+                        )
+                    }),
+            );
+        }
+        if show_more {
+            let remaining = result.files.len() - PREVIEW_LIMIT;
+            let label = if expanded {
+                t("turn-files-show-less").to_string()
+            } else {
+                t_args("turn-files-show-more", &[("count", (remaining as u32).into())]).to_string()
+            };
+            card = card.child(
+                h_flex()
+                    .id(("turn-files-more", turn as usize))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .px(px(tokens::SPACE_3))
+                    .h(px(tokens::TOOL_ROW_HEIGHT))
+                    .cursor_pointer()
+                    .rounded_bl(px(tokens::CARD_RADIUS))
+                    .rounded_br(px(tokens::CARD_RADIUS))
+                    .hover(|row| row.bg(kit.overlay_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.turn_files_expanded.remove(&turn) {
+                            this.turn_files_expanded.insert(turn);
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().flex_none().text_ui().text_color(kit.text_muted).child("···"))
+                    .child(div().text_ui().text_color(kit.text_muted).child(label)),
+            );
+        }
+        card.into_any_element()
     }
 
     pub(super) fn render_conversation(&mut self, hover_only: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -782,9 +1011,28 @@ impl AppView {
         let prompt_indices = super::transcript::prompt_indices(&messages, &self.transcript.entries);
         let mut turn_by_prompt = std::collections::HashMap::new();
         if let Some(Ok(turns)) = &self.turn_files {
+            let user_prompts: Vec<usize> = messages
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    message.role == Role::User && (!message.text().is_empty() || message.has_images())
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let mut used = std::collections::HashSet::new();
+            let mut unmatched = Vec::new();
             for turn in turns {
-                if let Some(index) = turn.prompt_entry.as_ref().and_then(|entry| prompt_indices.get(entry)) {
-                    turn_by_prompt.insert(*index, turn.clone());
+                if let Some(index) = turn.prompt_entry.as_ref().and_then(|entry| prompt_indices.get(entry)).copied() {
+                    turn_by_prompt.insert(index, turn.clone());
+                    used.insert(index);
+                } else {
+                    unmatched.push(turn.clone());
+                }
+            }
+            let mut free = user_prompts.into_iter().filter(|index| !used.contains(index));
+            for turn in unmatched {
+                if let Some(index) = free.next() {
+                    turn_by_prompt.insert(index, turn);
                 }
             }
         }
@@ -829,7 +1077,6 @@ impl AppView {
         let mut pending_tools = Vec::new();
         let mut work_calls = Vec::new();
         let mut work_key = None;
-        let concise = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Concise;
         let mut extra_thinking = 0;
         for (index, message) in messages.iter().enumerate() {
             match message.role {
@@ -844,14 +1091,10 @@ impl AppView {
                     if !text.is_empty() || !images.is_empty() {
                         self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
                         column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                        if let Some(result) = active_result.take() {
+                            column = column.children(self.render_turn_result(&result, cx));
+                        }
                         if turn_by_prompt.contains_key(&index) || live_prompt_index == Some(index) {
-                            if let Some(result) = active_result.take() {
-                                column = column.children(self.render_turn_result(
-                                    &result,
-                                    !action_indices.contains_key(&result.turn),
-                                    cx,
-                                ));
-                            }
                             active_result = turn_by_prompt.get(&index).cloned();
                         }
                         let content = self.user_message(index, &text, &images, hover_only, cx);
@@ -874,16 +1117,6 @@ impl AppView {
                         match block {
                             ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
                                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                                if !concise {
-                                    column = self.pack_work_rows(
-                                        column,
-                                        &mut tool_rows,
-                                        &mut work_calls,
-                                        &mut work_key,
-                                        false,
-                                        cx,
-                                    );
-                                }
                                 let key = if first_thinking {
                                     first_thinking = false;
                                     index
@@ -892,19 +1125,9 @@ impl AppView {
                                     usize::MAX - extra_thinking
                                 };
                                 let secs = self.thinking_secs.get(&index).copied();
-                                let thought = div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
-                                    key,
-                                    text.clone(),
-                                    false,
-                                    secs,
-                                    cx,
-                                ));
-                                if concise {
-                                    work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
-                                    tool_rows.push(thought.into_any_element());
-                                } else {
-                                    column = column.child(thought);
-                                }
+                                let thought = self.render_thinking(key, text.clone(), false, secs, cx);
+                                work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
+                                tool_rows.push(thought);
                             }
                             ContentBlock::Text { text } if !text.is_empty() => {
                                 self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
@@ -1046,20 +1269,9 @@ impl AppView {
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
             let thought = self.transcript.thinking.clone();
-            let thought = div().w_full().pt(px(tokens::SPACE_1)).child(self.render_thinking(
-                super::prompt_cards::LIVE_THINKING,
-                thought,
-                live,
-                secs,
-                cx,
-            ));
-            if concise {
-                work_key.get_or_insert_with(|| "work:live".to_owned());
-                tool_rows.push(thought.into_any_element());
-            } else {
-                column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
-                column = column.child(thought);
-            }
+            let thought = self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, cx);
+            work_key.get_or_insert_with(|| "work:live".to_owned());
+            tool_rows.push(thought);
         }
         column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, true, cx);
         if show_draft {
@@ -1073,17 +1285,8 @@ impl AppView {
                 )),
             );
         }
-        if active_result.is_none() && !self.run_status.is_running() {
-            active_result = self
-                .turn_files
-                .as_ref()
-                .and_then(|turns| turns.as_ref().ok())
-                .and_then(|turns| turns.last())
-                .filter(|turn| turn.prompt_entry.is_none())
-                .cloned();
-        }
         if let Some(result) = active_result {
-            column = column.children(self.render_turn_result(&result, !action_indices.contains_key(&result.turn), cx));
+            column = column.children(self.render_turn_result(&result, cx));
         }
         if let Some((notice, error)) = notice {
             let color = if error { theme.danger } else { theme.kit().text_muted };
@@ -1248,7 +1451,6 @@ impl AppView {
     pub(super) fn model_trigger(&self, spec: &str, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (provider, model) = spec.split_once('/')?;
         let theme = cx.theme().clone();
-        let kit = theme.kit();
         let display = self
             .providers
             .providers
@@ -1258,8 +1460,16 @@ impl AppView {
             .and_then(|item| item.display_name.clone())
             .unwrap_or_else(|| model.to_string());
         let provider_name = provider_label(provider);
-        let full_model_label = format!("{provider_name} / {display}");
+        let effort = self.effort_choices(spec);
+        let full_model_label = match &effort {
+            Some(effort) => format!("{provider_name} / {display} · {}", effort.label),
+            None => format!("{provider_name} / {display}"),
+        };
         let compact = self.split_preview() || self.ui_prefs.display.ui_font_size > 16;
+        let title = match &effort {
+            Some(effort) => format!("{display} · {}", effort.label),
+            None => display,
+        };
         let label = h_flex()
             .min_w_0()
             .items_center()
@@ -1271,17 +1481,13 @@ impl AppView {
                     .mr(px(tokens::SPACE_0_5))
                     .text_color(theme.kit().text_muted),
             )
-            .when(!compact, |row| {
-                row.child(div().flex_none().text_color(kit.text_faint).child(provider_name))
-                    .child(div().flex_none().text_color(kit.text_faint).child("/"))
-            })
             .child(
                 div()
                     .min_w_0()
-                    .max_w(px(if compact { 132. } else { 280. }))
+                    .max_w(px(if compact { 168. } else { 320. }))
                     .truncate()
                     .text_color(theme.foreground.opacity(0.86))
-                    .child(display),
+                    .child(title),
             )
             .child(
                 Icon::new(IconName::ChevronDown).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted),
@@ -1289,6 +1495,7 @@ impl AppView {
         let session_id = self.current.clone();
         let groups = self.model_picker_groups(Some(spec), false);
         let view = cx.weak_entity();
+        let effort_view = view.clone();
         let trigger = Button::new("choose-model")
             .ghost()
             .h(px(composer_trigger_height(window)))
@@ -1302,73 +1509,38 @@ impl AppView {
             div()
                 .min_w_0()
                 .flex_shrink_1()
-                .child(ModelPickerPopover::new(
-                    "choose-model",
-                    Anchor::BottomRight,
-                    trigger,
-                    groups,
-                    move |chosen, _, cx| {
-                        let Some((provider, model)) = chosen else { return };
-                        let session_id = session_id.clone();
-                        let _ = view.update(cx, |view, cx| {
-                            view.attachment_error = None;
-                            match session_id {
-                                Some(id) => {
-                                    if view
-                                        .cmd_tx
-                                        .unbounded_send(super::live::UiCmd::SelectModel { id, provider, model })
-                                        .is_err()
-                                    {
-                                        view.link = t("settings-link-closed").to_string();
+                .child(
+                    ModelPickerPopover::new(
+                        "choose-model",
+                        Anchor::BottomRight,
+                        trigger,
+                        groups,
+                        move |chosen, _, cx| {
+                            let Some((provider, model)) = chosen else { return };
+                            let session_id = session_id.clone();
+                            let _ = view.update(cx, |view, cx| {
+                                view.attachment_error = None;
+                                match session_id {
+                                    Some(id) => {
+                                        if view
+                                            .cmd_tx
+                                            .unbounded_send(super::live::UiCmd::SelectModel { id, provider, model })
+                                            .is_err()
+                                        {
+                                            view.link = t("settings-link-closed").to_string();
+                                        }
+                                    }
+                                    None => {
+                                        view.draft_model = Some(format!("{provider}/{model}"));
                                     }
                                 }
-                                None => {
-                                    view.draft_model = Some(format!("{provider}/{model}"));
-                                }
-                            }
-                            cx.notify();
-                        });
-                    },
-                ))
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn effort_trigger(&self, spec: &str, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let effort = self.effort_choices(spec)?;
-        let theme = cx.theme().clone();
-        let view = cx.entity().downgrade();
-        let trigger = Button::new("effort")
-            .ghost()
-            .h(px(composer_trigger_height(window)))
-            .pl(px(tokens::COMPOSER_TRIGGER_PAD_START))
-            .pr(px(tokens::COMPOSER_TRIGGER_PAD_START))
-            .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .caption_tooltip(t("model-thinking"))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(tokens::COMPOSER_TRIGGER_GAP))
-                    .text_ui_small()
-                    .text_color(theme.kit().text_muted)
-                    .child(
-                        Icon::new(gpui_kit::assets::IconName::Brain)
-                            .size(px(tokens::ICON_SIZE_SMALL))
-                            .text_color(theme.kit().text_muted),
+                                cx.notify();
+                            });
+                        },
                     )
-                    .child(effort.label.clone()),
-            );
-        Some(
-            EffortSliderPopover {
-                spec: spec.to_string(),
-                selected: effort.selected,
-                label: effort.label,
-                choices: effort.choices,
-                trigger,
-                view,
-            }
-            .into_any_element(),
+                    .with_composer_effort(effort_view),
+                )
+                .into_any_element(),
         )
     }
 
@@ -1845,9 +2017,8 @@ impl AppView {
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .min_h(px(tokens::COMPOSER_TRAY_ROW_HEIGHT))
+                .h(px(if compact { tokens::MOBILE_SMALL_BUTTON } else { tokens::COMPOSER_TRAY_ROW_HEIGHT }))
                 .px(px(tokens::SPACE_2))
-                .py(px(tokens::SPACE_1))
                 .items_center()
                 .gap(px(tokens::SPACE_2))
                 .child(
@@ -1878,9 +2049,6 @@ impl AppView {
                 .child(
                     Button::new("composer-tray-toggle-button")
                         .ghost()
-                        .when(compact, |button| {
-                            button.h(px(tokens::MOBILE_SMALL_BUTTON)).w(px(tokens::MOBILE_SMALL_BUTTON))
-                        })
                         .icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp })
                         .caption_tooltip(if expanded { t("tray-collapse") } else { t("tray-expand") })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1889,10 +2057,13 @@ impl AppView {
                         }))
                         .size(px(tokens::ICON_SIZE_SMALL))
                         .text_color(theme.kit().text_muted)
-                        .size(px(tokens::COMPOSER_TRAY_ROW_HEIGHT)),
+                        .h(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                        .w(px(tokens::COMPOSER_TRAY_TAB_HEIGHT))
+                        .when(compact, |button| {
+                            button.h(px(tokens::MOBILE_SMALL_BUTTON)).w(px(tokens::MOBILE_SMALL_BUTTON))
+                        }),
                 );
-            tray =
-                tray.child(div().w_full().flex_none().px(px(tokens::SPACE_1)).pt(px(tokens::SPACE_1)).child(summary));
+            tray = tray.child(div().w_full().flex_none().px(px(tokens::SPACE_1)).child(summary));
             if expanded {
                 tray = tray.child(
                     div().w_full().border_t_1().border_color(kit.border_muted).child(self.render_todo_rows(window, cx)),
@@ -2026,9 +2197,8 @@ impl AppView {
             .min_w_0()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_2))
-            .pt(px(tokens::SPACE_1_5))
-            .pb(px(tokens::SPACE_1))
+            .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
+            .pt(px(tokens::SPACE_1))
             .child(project_button)
             .when_some(branch, |row, branch| {
                 row.child(
@@ -2089,17 +2259,23 @@ impl AppView {
             .children(self.permission_trigger(window, cx))
             .child(div().flex_1().min_w(px(tokens::SPACE_1)))
             .children(self.model_trigger(&model, window, cx))
-            .children(self.effort_trigger(&model, window, cx))
-            .child(self.send_or_stop(window, cx));
+            .children(self.context_usage_trigger(window, cx))
+            .child(
+                div()
+                    .when(self.current.is_some(), |el| el.ml(px(tokens::SPACE_2)))
+                    .child(self.send_or_stop(window, cx)),
+            );
         let dark = theme.is_dark();
-        let composer_shadows = composer_shadows(dark, focused);
         let composer_border = if focused {
-            theme.ring.opacity(if dark { 0.62 } else { 0.48 })
+            theme.ring
         } else if dark {
             theme.border
         } else {
             kit.border_muted
         };
+        let top_tray = self.render_composer_tray(window, cx);
+        let bottom_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
+        let nested = top_tray.is_some() || bottom_bar.is_some();
         let input = v_flex()
             .id("composer-input-frame")
             .test_support()
@@ -2114,11 +2290,8 @@ impl AppView {
             .rounded(px(tokens::COMPOSER_RADIUS))
             .border_1()
             .border_color(composer_border)
-            .bg(kit.composer_fill)
-            .shadow(composer_shadows);
-        let top_tray = self.render_composer_tray(window, cx);
-        let bottom_bar = self.current.is_none().then(|| self.render_draft_context_bar(cx));
-        let content: AnyElement = if top_tray.is_some() || bottom_bar.is_some() {
+            .bg(if nested && dark { theme.background } else { kit.composer_fill });
+        let content: AnyElement = if nested {
             v_flex()
                 .id("composer-shell")
                 .test_support()
@@ -2127,7 +2300,7 @@ impl AppView {
                 .rounded(px(tokens::COMPOSER_SHELL_RADIUS))
                 .border_1()
                 .border_color(kit.border_muted)
-                .bg(kit.layer_01)
+                .bg(kit.layer_02)
                 .children(top_tray)
                 .child(input)
                 .children(bottom_bar)
@@ -2288,12 +2461,7 @@ fn pack_tool_rows<P: ParentElement>(column: P, rows: &mut Vec<AnyElement>) -> P 
     if rows.is_empty() {
         return column;
     }
-    let group = v_flex()
-        .w_full()
-        .min_w_0()
-        .pt(px(tokens::SPACE_1))
-        .gap(px(tokens::TOOL_ROW_GAP))
-        .children(std::mem::take(rows));
+    let group = v_flex().w_full().min_w_0().gap(px(tokens::TOOL_ROW_GAP)).children(std::mem::take(rows));
     column.child(group)
 }
 
@@ -2359,16 +2527,6 @@ struct EffortSliderSlot {
     _subscription: Subscription,
 }
 
-#[derive(IntoElement)]
-struct EffortSliderPopover {
-    spec: String,
-    selected: ThinkingMode,
-    label: SharedString,
-    choices: Vec<(ThinkingMode, SharedString)>,
-    trigger: Button,
-    view: WeakEntity<AppView>,
-}
-
 fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingMode, save: bool, cx: &mut App) {
     let Some((provider, model)) = spec.split_once('/') else { return };
     let provider = provider.to_string();
@@ -2388,168 +2546,113 @@ fn apply_thinking_choice(view: &WeakEntity<AppView>, spec: &str, mode: ThinkingM
     });
 }
 
-impl RenderOnce for EffortSliderPopover {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let max_index = self.choices.len().saturating_sub(1);
-        let selected_ix = self.choices.iter().position(|(mode, _)| *mode == self.selected).unwrap_or(0);
-        let slot_key: ElementId =
-            SharedString::from(format!("effort-slider:{}:{}", self.spec, self.choices.len())).into();
-        let choices_for_sub = self.choices.clone();
-        let spec_for_sub = self.spec.clone();
-        let view_for_sub = self.view.clone();
-        let slot = window.use_keyed_state(slot_key, cx, |window, cx| {
-            let slider =
-                cx.new(|_| SliderState::new().min(0.).max(max_index as f32).step(1.).default_value(selected_ix as f32));
-            let _subscription = window.subscribe(&slider, cx, move |_, event: &SliderEvent, _, cx| {
-                let (val, save) = match event {
-                    SliderEvent::Change(value) => (value.end(), false),
-                    SliderEvent::Release(value) => (value.end(), true),
-                };
-                let ix = (val.round().max(0.) as usize).min(choices_for_sub.len().saturating_sub(1));
-                if let Some((mode, _)) = choices_for_sub.get(ix) {
-                    apply_thinking_choice(&view_for_sub, &spec_for_sub, *mode, save, cx);
-                }
-            });
-            EffortSliderSlot { slider, _subscription }
-        });
-        let slider = slot.read(cx).slider.clone();
-        if (slider.read(cx).value().end().round().max(0.) as usize) != selected_ix {
-            slider.update(cx, |state, cx| state.set_value(selected_ix as f32, window, cx));
-        }
-
-        let view_for_ticks = self.view.clone();
-        let spec_for_ticks = self.spec.clone();
-        let choices = self.choices;
-        let current_label = self.label;
-        let popover_width = (choices.len() as f32 * 44.).clamp(220., 308.);
-
-        Popover::new("effort-popover")
-            .rounded(px(tokens::CARD_RADIUS))
-            .anchor(Anchor::BottomRight)
-            .w(px(popover_width))
-            .px(px(tokens::SPACE_3 + tokens::SPACE_0_5))
-            .py(px(tokens::SPACE_3))
-            .trigger(self.trigger)
-            .content(move |_, _, cx| {
-                let theme = cx.theme().clone();
-                let kit = theme.kit();
-                let mut stops = h_flex().w_full().items_center().justify_between();
-                for (ix, (mode, stop_label)) in choices.iter().enumerate() {
-                    let active = ix == selected_ix;
-                    let reached = ix <= selected_ix;
-                    let mode = *mode;
-                    let view = view_for_ticks.clone();
-                    let spec = spec_for_ticks.clone();
-                    let slider = slider.clone();
-                    stops = stops.child(
-                        v_flex()
-                            .id(("effort-stop", ix))
-                            .test_support()
-                            .items_center()
-                            .gap(px(tokens::SPACE_1))
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| {
-                                slider.update(cx, |state, cx| state.set_value(ix as f32, window, cx));
-                                apply_thinking_choice(&view, &spec, mode, true, cx);
-                            })
-                            .child(div().size(px(if active { 6. } else { 4. })).rounded_full().bg(if reached {
-                                theme.primary
-                            } else {
-                                theme.border
-                            }))
-                            .child(
-                                div()
-                                    .text_caption()
-                                    .text_color(if active { theme.foreground } else { kit.text_faint })
-                                    .when(active, |el| el.font_weight(FontWeight::MEDIUM))
-                                    .child(stop_label.clone()),
-                            ),
-                    );
-                }
-
-                v_flex()
-                    .id("effort-slider-panel")
-                    .test_support()
-                    .w_full()
-                    .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(tokens::SPACE_1_5))
-                                    .text_caption()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.kit().text_muted)
-                                    .child(
-                                        Icon::new(gpui_kit::assets::IconName::Brain)
-                                            .size(px(tokens::ICON_SIZE_SMALL - 1.))
-                                            .text_color(theme.kit().text_muted),
-                                    )
-                                    .child(t("model-thinking")),
-                            )
-                            .child(
-                                div()
-                                    .text_ui_small()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.foreground)
-                                    .child(current_label.clone()),
-                            ),
-                    )
-                    .child(div().w_full().px(px(tokens::SPACE_1)).child(Slider::new(&slider)))
-                    .child(stops)
-            })
-    }
+pub(super) fn composer_effort_panel(
+    view: gpui_kit::Entity<AppView>,
+    spec: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let effort = view.read(cx).effort_choices(spec)?;
+    Some(effort_slider_panel(view.downgrade(), spec, effort, window, cx))
 }
 
-pub(super) fn composer_shadows(dark: bool, focused: bool) -> Vec<BoxShadow> {
-    if dark {
-        let shadows = vec![
-            BoxShadow {
-                color: hsla(0., 0., 0., if focused { 0.42 } else { 0.30 }),
-                offset: point(px(0.), px(6.)),
-                blur_radius: px(16.),
-                spread_radius: px(-3.),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0., 0., 0., 0.22),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-        ];
-        shadows
-    } else {
-        let shadows = vec![
-            BoxShadow {
-                color: hsla(0., 0., 0., if focused { 0.055 } else { 0.04 }),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(1.5),
-                spread_radius: px(0.),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0., 0., 0., if focused { 0.045 } else { 0.03 }),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(6.),
-                spread_radius: px(-1.),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0., 0., 0., if focused { 0.08 } else { 0.055 }),
-                offset: point(px(0.), px(10.)),
-                blur_radius: px(20.),
-                spread_radius: px(-6.),
-                inset: false,
-            },
-        ];
-        shadows
+fn effort_slider_panel(
+    view: WeakEntity<AppView>,
+    spec: &str,
+    effort: EffortChoices,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let max_index = effort.choices.len().saturating_sub(1);
+    let selected_ix = effort.choices.iter().position(|(mode, _)| *mode == effort.selected).unwrap_or(0);
+    let slot_key: ElementId = SharedString::from(format!("effort-slider:{spec}:{}", effort.choices.len())).into();
+    let choices_for_sub = effort.choices.clone();
+    let spec_for_sub = spec.to_string();
+    let view_for_sub = view.clone();
+    let slot = window.use_keyed_state(slot_key, cx, |window, cx| {
+        let slider =
+            cx.new(|_| SliderState::new().min(0.).max(max_index as f32).step(1.).default_value(selected_ix as f32));
+        let _subscription = window.subscribe(&slider, cx, move |_, event: &SliderEvent, _, cx| {
+            let (val, save) = match event {
+                SliderEvent::Change(value) => (value.end(), false),
+                SliderEvent::Release(value) => (value.end(), true),
+            };
+            let ix = (val.round().max(0.) as usize).min(choices_for_sub.len().saturating_sub(1));
+            if let Some((mode, _)) = choices_for_sub.get(ix) {
+                apply_thinking_choice(&view_for_sub, &spec_for_sub, *mode, save, cx);
+            }
+        });
+        EffortSliderSlot { slider, _subscription }
+    });
+    let slider = slot.read(cx).slider.clone();
+    if (slider.read(cx).value().end().round().max(0.) as usize) != selected_ix {
+        slider.update(cx, |state, cx| state.set_value(selected_ix as f32, window, cx));
     }
+
+    let theme = cx.theme().clone();
+    let kit = theme.kit();
+    let mut stops = h_flex().w_full().items_center().justify_between();
+    for (ix, (mode, stop_label)) in effort.choices.iter().enumerate() {
+        let active = ix == selected_ix;
+        let reached = ix <= selected_ix;
+        let mode = *mode;
+        let view = view.clone();
+        let spec = spec.to_string();
+        let slider = slider.clone();
+        stops = stops.child(
+            v_flex()
+                .id(("effort-stop", ix))
+                .test_support()
+                .items_center()
+                .gap(px(tokens::SPACE_1))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    slider.update(cx, |state, cx| state.set_value(ix as f32, window, cx));
+                    apply_thinking_choice(&view, &spec, mode, true, cx);
+                })
+                .child(div().size(px(if active { 6. } else { 4. })).rounded_full().bg(if reached {
+                    theme.primary
+                } else {
+                    theme.border
+                }))
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(if active { theme.foreground } else { kit.text_faint })
+                        .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                        .child(stop_label.clone()),
+                ),
+        );
+    }
+
+    v_flex()
+        .id("effort-slider-panel")
+        .test_support()
+        .w_full()
+        .gap(px(tokens::SPACE_2 + tokens::SPACE_0_5))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_caption()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.kit().text_muted)
+                        .child(t("model-thinking-effort")),
+                )
+                .child(
+                    div()
+                        .text_ui_small()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(effort.label),
+                ),
+        )
+        .child(div().w_full().px(px(tokens::SPACE_1)).child(Slider::new(&slider)))
+        .child(stops)
+        .into_any_element()
 }
 
 fn reply_style(kit: &KithTokens) -> TextViewStyle {
@@ -2657,9 +2760,114 @@ fn stop_notice_key(reason: kith_protocol::event::StopReason) -> Option<&'static 
     }
 }
 
-fn classifier_badge(tool_ix: usize, allowed: bool, theme: &Theme, kit: KithTokens) -> AnyElement {
-    let color = if allowed { kit.text_faint } else { theme.danger };
-    let label = t(if allowed { "prompt-allowed-classifier" } else { "prompt-denied-classifier" });
+fn tool_row_status(line: &super::transcript::ToolLine) -> Option<String> {
+    if line.output.is_none() {
+        return None;
+    }
+    if line.name == "shell" {
+        let code = super::transcript::shell_exit_code(line.output.as_deref().unwrap_or(""));
+        return match (line.error, code) {
+            (_, Some(code)) if code != 0 => Some(t_args("tool-exit", &[("code", code.into())]).to_string()),
+            (true, _) => Some(t("stream-failed").to_string()),
+            _ => None,
+        };
+    }
+    if line.error {
+        return Some(t("stream-failed").to_string());
+    }
+    match line.name.as_str() {
+        "shell" => None,
+        "grep" => Some(
+            t_args(
+                "tool-match-count",
+                &[("count", (super::transcript::grep_match_count(line.output.as_deref().unwrap_or("")) as u32).into())],
+            )
+            .to_string(),
+        ),
+        "glob" => Some(
+            t_args(
+                "tool-item-count",
+                &[("count", (super::transcript::glob_item_count(line.output.as_deref().unwrap_or("")) as u32).into())],
+            )
+            .to_string(),
+        ),
+        "task" => Some(t("stream-done").to_string()),
+        _ => None,
+    }
+}
+
+fn tool_shimmer(id: impl Into<ElementId>, text: impl Into<SharedString>, color: Hsla, highlight: Hsla) -> AnyElement {
+    ShimmerText::new(text).id(id).spread(0.55).highlight_color(highlight).text_ui().text_color(color).into_any_element()
+}
+
+fn live_tool_label(line: &super::transcript::ToolLine) -> String {
+    let object = super::transcript::tool_object(&line.name, &line.input, &line.detail);
+    let object = if object.is_empty() { line.name.clone() } else { object };
+    t_args(super::transcript::tool_running_key(&line.name), &[("object", object.into())]).to_string()
+}
+
+fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed: usize) -> String {
+    let mut consult_files = std::collections::BTreeSet::new();
+    let mut consult_calls = 0usize;
+    let mut runs = 0usize;
+    let mut changed = Vec::new();
+    for &ix in indices {
+        let Some(line) = tools.get(ix) else { continue };
+        if super::transcript::is_consult_tool(&line.name) {
+            consult_calls += 1;
+            if let Some(path) =
+                line.input.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.is_empty())
+            {
+                consult_files.insert(path.to_owned());
+            } else {
+                consult_files.insert(super::transcript::tool_object(&line.name, &line.input, &line.detail));
+            }
+        } else if line.name == "shell" {
+            runs += 1;
+        } else if super::transcript::is_file_tool(&line.name)
+            && let Some(path) = line.input.get("path").and_then(serde_json::Value::as_str)
+        {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            if !changed.iter().any(|seen| seen == name) {
+                changed.push(name.to_owned());
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if consult_calls > 0 {
+        let count = if consult_files.is_empty() { consult_calls } else { consult_files.len() };
+        parts.push(t_args("tool-consult-count", &[("count", (count as u32).into())]).to_string());
+    }
+    if runs > 0 {
+        parts.push(t_args("tool-run-count", &[("count", (runs as u32).into())]).to_string());
+    }
+    if let Some(first) = changed.first() {
+        let label = if changed.len() == 1 {
+            first.clone()
+        } else {
+            t_args("tool-changed-more", &[("name", first.clone().into()), ("count", (changed.len() as u32).into())])
+                .to_string()
+        };
+        parts.push(t_args("tool-changed", &[("name", label.into())]).to_string());
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} {}", t("stream-failed")));
+    }
+    if parts.is_empty() {
+        if let Some(line) = indices.first().and_then(|&ix| tools.get(ix)) {
+            let verb = t(super::transcript::tool_verb_key(&line.name));
+            let object = super::transcript::tool_object(&line.name, &line.input, &line.detail);
+            if object.is_empty() { verb.to_string() } else { format!("{verb} {object}") }
+        } else {
+            t("thinking-done-short").to_string()
+        }
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn classifier_badge(tool_ix: usize, theme: &Theme) -> AnyElement {
+    let kit = theme.kit();
     h_flex()
         .id(("tool-classifier", tool_ix))
         .test_support()
@@ -2670,9 +2878,13 @@ fn classifier_badge(tool_ix: usize, allowed: bool, theme: &Theme, kit: KithToken
         .rounded(px(tokens::BADGE_RADIUS))
         .bg(kit.layer_01)
         .text_caption()
-        .text_color(color)
-        .child(Icon::new(gpui_kit::assets::IconName::ShieldCheck).size(px(tokens::UI_CAPTION_SIZE)).text_color(color))
-        .child(label)
+        .text_color(theme.danger)
+        .child(
+            Icon::new(gpui_kit::assets::IconName::ShieldCheck)
+                .size(px(tokens::UI_CAPTION_SIZE))
+                .text_color(theme.danger),
+        )
+        .child(t("prompt-denied-classifier"))
         .into_any_element()
 }
 
@@ -2881,6 +3093,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -2901,6 +3114,96 @@ mod tests {
             window.click("work:0:0", cx);
             window.render_frame(cx);
             assert!(window.try_find(("tool-row", 0usize)).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn consecutive_reads_collapse_into_one_consult_row(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let _app = app.expect("app view");
+        let first = ToolCallId::new("call-read-1");
+        let second = ToolCallId::new("call-read-2");
+        let summary = SessionSummary {
+            id: SessionId::new("s-consult"),
+            project_id: Some(ProjectId::new("p1")),
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s-consult"),
+            project_id: Some(ProjectId::new("p1")),
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 4,
+            messages: vec![
+                Message::assistant(vec![
+                    ContentBlock::ToolUse {
+                        id: first.clone(),
+                        name: "read".into(),
+                        input: serde_json::json!({"path": "chat.rs"}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: second.clone(),
+                        name: "grep".into(),
+                        input: serde_json::json!({"pattern": "brief_input"}),
+                    },
+                ]),
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::ToolResult {
+                            tool_use_id: first,
+                            content: "fn main() {}".into(),
+                            is_error: false,
+                        },
+                        ContentBlock::ToolResult {
+                            tool_use_id: second,
+                            content: "chat.rs:1:brief_input".into(),
+                            is_error: false,
+                        },
+                    ],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("consult-group", 0usize)).is_some());
+            assert!(window.try_find(("tool-row", 0usize)).is_none());
+            window.click(("consult-group", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_some());
+            assert!(window.try_find(("tool-row", 1usize)).is_some());
         });
     }
 
@@ -2974,6 +3277,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -3055,6 +3359,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -3113,7 +3418,7 @@ mod tests {
             window.render_frame(cx);
 
             while commands.try_recv().is_ok() {}
-            window.click("effort", cx);
+            window.click("choose-model", cx);
             window.render_frame(cx);
             assert!(window.try_find("effort-slider-panel").is_some());
 
@@ -3177,6 +3482,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -3324,6 +3630,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -3502,6 +3809,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: BTreeMap::from([(call_a, true)]),
         };
@@ -3511,7 +3819,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            assert!(window.try_find(("tool-classifier", 0usize)).is_some());
+            assert!(window.try_find(("tool-classifier", 0usize)).is_none());
             assert!(window.try_find(("tool-classifier", 1usize)).is_none());
         });
 
@@ -3758,6 +4066,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };

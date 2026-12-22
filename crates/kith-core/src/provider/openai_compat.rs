@@ -100,15 +100,16 @@ pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     options: std::collections::BTreeMap<String, super::registry::ModelOverride>,
     headers: Vec<(String, String)>,
+    cache_path: Option<std::path::PathBuf>,
 }
 
 impl OpenAiCompatProvider {
     pub fn new(cfg: CompatConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default() }
+        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default(), cache_path: None }
     }
 
     pub fn with_client(cfg: CompatConfig, client: reqwest::Client) -> Self {
-        Self { cfg, client, headers: Vec::new(), options: Default::default() }
+        Self { cfg, client, headers: Vec::new(), options: Default::default(), cache_path: None }
     }
 
     pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
@@ -118,6 +119,11 @@ impl OpenAiCompatProvider {
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.headers = headers;
+        self
+    }
+
+    pub fn with_cache_path(mut self, cache_path: Option<std::path::PathBuf>) -> Self {
+        self.cache_path = cache_path;
         self
     }
 
@@ -143,8 +149,18 @@ impl Provider for OpenAiCompatProvider {
 
     fn models(&self) -> Vec<ModelInfo> {
         let mut models = self.cfg.models.clone();
+        if let Some(discovered) = self.cache_path.as_deref().and_then(super::aggregator::read_model_cache) {
+            for model in discovered {
+                let info = super::aggregator::resolve_model(&self.cfg.id, &model).info;
+                models.retain(|existing| existing.id != info.id);
+                models.push(info);
+            }
+        }
         for (id, opts) in &self.options {
             let mut item = super::catalog::lookup(&self.cfg.id, id);
+            if let Some(existing) = models.iter().find(|model| model.id == *id) {
+                item.info = existing.clone();
+            }
             item.apply(&opts.options, kith_protocol::reasoning::Source::User);
             models.retain(|m| &m.id != id);
             models.push(item.info);

@@ -784,7 +784,7 @@ impl Agent {
         tools
     }
 
-    async fn refresh_memory_block(&self, session: &mut SessionState) {
+    pub async fn refresh_memory_block(&self, session: &mut SessionState) {
         let Some(provider) = &self.memory else {
             session.memory_block.clear();
             return;

@@ -647,6 +647,17 @@ async fn main() -> ExitCode {
                                             "cost",
                                             kith_i18n::FluentValue::from(format!("{:.4}", summary.cost_usd).as_str()),
                                         ),
+                                        (
+                                            "cache",
+                                            kith_i18n::FluentValue::from(
+                                                summary
+                                                    .usage
+                                                    .cache_hit_percent()
+                                                    .map(|percent| format!("{percent}%"))
+                                                    .unwrap_or_else(|| "—".into())
+                                                    .as_str(),
+                                            ),
+                                        ),
                                     ],
                                 )
                             );

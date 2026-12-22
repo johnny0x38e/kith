@@ -373,6 +373,42 @@ where
                             }
                         }
                     }
+                    AgentEvent::MemoryProposalAsked { proposal } => {
+                        if interrupted {
+                            continue;
+                        }
+                        writeln!(err, "{}", i18n.t(locale, "memory-proposal-title"))?;
+                        for change in &proposal.changes {
+                            let line = match change.op {
+                                kith_protocol::memory::MemoryChangeOp::Add => {
+                                    format!("{} {}", i18n.t(locale, "memory-proposal-add"), change.content)
+                                }
+                                kith_protocol::memory::MemoryChangeOp::Update => format!(
+                                    "{} {} → {}",
+                                    i18n.t(locale, "memory-proposal-update"),
+                                    change.previous.clone().unwrap_or_default(),
+                                    change.content
+                                ),
+                                kith_protocol::memory::MemoryChangeOp::Delete => format!(
+                                    "{} {}",
+                                    i18n.t(locale, "memory-proposal-delete"),
+                                    change.previous.clone().unwrap_or_else(|| change.content.clone())
+                                ),
+                            };
+                            writeln!(err, "{line}")?;
+                        }
+                        write!(
+                            err,
+                            "{} / {}: ",
+                            i18n.t(locale, "memory-proposal-accept"),
+                            i18n.t(locale, "memory-proposal-decline")
+                        )?;
+                        err.flush()?;
+                        let mut answer = String::new();
+                        let accepted = input.next_line(&mut answer).await.is_ok()
+                            && matches!(answer.trim(), "y" | "Y" | "yes" | "写入");
+                        let _ = client.resolve_memory_proposal(session_id, &proposal.id, accepted).await;
+                    }
                     AgentEvent::UserQuestionAsked { question } => {
                         if interrupted {
                             continue;
@@ -468,6 +504,7 @@ where
                     | AgentEvent::ItemCompleted { .. }
                     | AgentEvent::PermissionResolved { .. }
                     | AgentEvent::UserQuestionAnswered { .. }
+                    | AgentEvent::MemoryProposalResolved { .. }
                     | AgentEvent::TodoUpdated { .. }
                     | AgentEvent::ArtifactsRecorded { .. }
                     | AgentEvent::UsageUpdated { .. }

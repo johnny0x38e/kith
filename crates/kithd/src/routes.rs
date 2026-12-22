@@ -423,6 +423,7 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/sessions/{id}/extensions", get(session_extensions))
         .route("/v1/sessions/{id}/permissions/{pid}", post(resolve_permission))
         .route("/v1/sessions/{id}/questions/{qid}", post(answer_question))
+        .route("/v1/sessions/{id}/memory-proposals/{pid}", post(resolve_memory_proposal))
         .route("/v1/sessions/{id}/git-status", get(git_status))
         .route("/v1/sessions/{id}/git-diff", get(git_diff))
         .route("/v1/sessions/{id}/turn-files", get(turn_files))
@@ -1097,6 +1098,21 @@ async fn resolve_permission(
     let request_id = PermissionRequestId::new(pid);
     state.sessions.resolve_permission(&session_id, &request_id, reply).await?;
     Ok(Json(ResolvePermissionResponse { session_id, request_id, resolved: true }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveMemoryProposalRequest {
+    accepted: bool,
+}
+
+async fn resolve_memory_proposal(
+    State(state): State<AppState>,
+    Path((id, pid)): Path<(String, String)>,
+    Json(req): Json<ResolveMemoryProposalRequest>,
+) -> Result<StatusCode, ApiError> {
+    let session_id = SessionId::new(id);
+    state.sessions.resolve_memory_proposal(&session_id, &pid, req.accepted).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn answer_question(

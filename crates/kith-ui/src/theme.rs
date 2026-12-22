@@ -475,7 +475,7 @@ const AMBER_DARK: AccentPalette = AccentPalette {
     selection: "#d9a44f40",
     drop_target: "#d9a44f36",
     switch: "#4a4033",
-    switch_thumb: "#f2ebdf",
+    switch_thumb: "#1b1713",
     foreground: "#f2ebdf",
     list: "#1b1713",
     caret: "#d9a44f",
@@ -545,7 +545,7 @@ const IRIS_DARK: AccentPalette = AccentPalette {
     selection: "#a995dc42",
     drop_target: "#a995dc38",
     switch: "#433d57",
-    switch_thumb: "#eeebf4",
+    switch_thumb: "#17151d",
     foreground: "#eeebf4",
     list: "#17151d",
     caret: "#a995dc",
@@ -614,8 +614,8 @@ const SNOW_DARK: AccentPalette = AccentPalette {
     link_active: "#a1a1a1",
     selection: "#ffffff2e",
     drop_target: "#ffffff26",
-    switch: "#3a3a3a",
-    switch_thumb: "#f5f5f5",
+    switch: "#56565b",
+    switch_thumb: "#111111",
     foreground: "#f5f5f5",
     list: "#111111",
     caret: "#f5f5f5",
@@ -1211,6 +1211,8 @@ mod tests {
                 assert!(body >= 13., "{label} body text contrast {body:.2}");
                 let secondary = contrast_ratio(theme.muted_foreground, theme.sidebar);
                 assert!(secondary >= 4.5, "{label} secondary text on sidebar {secondary:.2}");
+                let switch_on = contrast_ratio(theme.switch_thumb, theme.primary);
+                assert!(switch_on >= 3., "{label} switch thumb on primary {switch_on:.2}");
 
                 // Diff lines paint the addition color at 12% opacity over the canvas.
                 let add_background = composite(theme.success, theme.background, 0.12);

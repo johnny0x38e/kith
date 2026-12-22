@@ -1,7 +1,6 @@
 //! Compact single-row pill mobile composer with a merged `+` options panel.
 
 use crate::app::AppView;
-use crate::chat::composer_shadows;
 use crate::i18n::t;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use crate::tooltip::CaptionTooltipExt as _;
@@ -102,7 +101,6 @@ impl AppView {
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.composer_fill)
-                .shadow(composer_shadows(theme.is_dark(), false))
                 .child(
                     h_flex()
                         .w_full()
@@ -113,14 +111,14 @@ impl AppView {
                         .child(attach_button)
                         .children(self.permission_trigger(window, cx))
                         .children(self.model_trigger(&model, window, cx))
-                        .children(self.effort_trigger(&model, window, cx)),
+                        .children(self.context_usage_trigger(window, cx)),
                 )
                 .children(draft_bar)
         });
 
         let dark = theme.is_dark();
         let composer_border = if focused {
-            theme.ring.opacity(if dark { 0.62 } else { 0.48 })
+            theme.ring
         } else if dark {
             theme.border
         } else {
@@ -137,6 +135,8 @@ impl AppView {
                 .child(strip)
         });
 
+        let top_tray = self.render_composer_tray(window, cx);
+        let nested = top_tray.is_some();
         let input = v_flex()
             .id("mobile-composer-frame")
             .w_full()
@@ -147,11 +147,9 @@ impl AppView {
             .rounded(px(tokens::MOBILE_COMPOSER_PILL_RADIUS))
             .border_1()
             .border_color(composer_border)
-            .bg(kit.composer_fill)
-            .shadow(composer_shadows(dark, focused));
+            .bg(if nested && dark { theme.background } else { kit.composer_fill });
 
-        let top_tray = self.render_composer_tray(window, cx);
-        let content: AnyElement = if top_tray.is_some() {
+        let content: AnyElement = if nested {
             v_flex()
                 .id("mobile-composer-shell")
                 .w_full()
@@ -159,7 +157,7 @@ impl AppView {
                 .rounded(px(tokens::MOBILE_COMPOSER_PILL_RADIUS + tokens::COMPOSER_SHELL_INSET))
                 .border_1()
                 .border_color(kit.border_muted)
-                .bg(kit.layer_01)
+                .bg(kit.layer_02)
                 .children(top_tray)
                 .child(input)
                 .into_any_element()

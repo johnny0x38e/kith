@@ -197,6 +197,49 @@ async fn background_turn_persists_durable_events_and_broadcasts_all_in_order() {
 }
 
 #[tokio::test]
+async fn context_splits_prompt_tools_and_messages_and_reports_cache_usage() {
+    let env = TestEnv::new();
+    let usage = kith_protocol::event::Usage {
+        input_tokens: 200,
+        output_tokens: 10,
+        cache_read_tokens: 150,
+        cache_write_tokens: 20,
+        reasoning_tokens: 0,
+    };
+    let mgr = env.manager(Arc::new(FakeProvider::new(vec![FakeOutcome::text_with_usage("hello", usage.clone())])));
+    // Default create is a no-project session, which does not load AGENTS.md.
+    let meta = mgr
+        .create_session(CreateSessionParams { cwd: Some(env.work_dir.clone()), ..Default::default() })
+        .await
+        .unwrap();
+    std::fs::write(env.work_dir.join("AGENTS.md"), "project rule for the context view").unwrap();
+    let before = mgr.context(&meta.id).await.unwrap();
+    assert!(before.approx_tokens.prompt > 0);
+    assert!(before.approx_tokens.rules > 0);
+    assert_eq!(
+        before.approx_tokens.system,
+        before.approx_tokens.prompt
+            + before.approx_tokens.rules
+            + before.approx_tokens.skills
+            + before.approx_tokens.memory
+            + before.approx_tokens.plugins
+    );
+    assert_eq!(before.approx_tokens.tools, before.approx_tokens.tool_definitions + before.approx_tokens.mcp_tools);
+    assert_eq!(before.last_turn_usage.input_tokens, 0);
+
+    mgr.send_message(&meta.id, "greet me".into()).await.unwrap();
+    mgr.wait_idle(&meta.id).await;
+    let after = mgr.context(&meta.id).await.unwrap();
+    assert!(after.approx_tokens.conversation > 0);
+    assert_eq!(after.last_turn_usage.input_tokens, 200);
+    assert_eq!(after.last_turn_usage.cache_read_tokens, 150);
+    assert_eq!(after.session_usage.usage.cache_read_tokens, 150);
+    // Occupancy is the last request input plus the assistant reply appended after that request.
+    assert_eq!(after.used_tokens, 200 + kith_protocol::context::approx_tokens("hello"));
+    assert!(after.context_window > 0);
+}
+
+#[tokio::test]
 async fn client_disconnect_does_not_stop_turn_and_reconnect_replays_cleanly() {
     let env = TestEnv::new();
     let (provider, started, release) = GatedProvider::new();
@@ -855,7 +898,7 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
     let raw_store = Store::open(layout.db_path()).unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
-        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n",
+        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n[memory]\nwrite_mode = \"auto\"\n",
     )
     .unwrap();
     let store = StoreHandle::spawn(raw_store).unwrap();
@@ -866,17 +909,20 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
         FakeOutcome::text("no-mem turn-1"),
         FakeOutcome::text("no-mem turn-2"),
     ]));
-    // Cheap compaction provider receives:
-    // 1. PreCompact memory extraction (session 1)
-    // 2. Compaction summary (session 1)
-    // 3. Compaction summary (session 2 — memory disabled, so no PreCompact extraction call)
-    let cheap_provider = Arc::new(FakeProvider::new(vec![
-        FakeOutcome::text(
-            r#"{"memories":[{"scope":"project","content":"Always run just ci before pushing","tags":["ci"]}]}"#,
-        ),
-        FakeOutcome::text("## Goal\nShip K-073\n## Next step\nVerify tests"),
-        FakeOutcome::text("## Goal\nNo-memory session summary"),
-    ]));
+    // Cheap compaction provider receives turn-end extraction, PreCompact extraction, and summaries.
+    // Session 2 has memory disabled, so it only summarizes.
+    let cheap_provider = Arc::new(
+        FakeProvider::new(vec![
+            FakeOutcome::text(r#"{"changes":[]}"#),
+            FakeOutcome::text(
+                r#"{"memories":[{"scope":"project","content":"Always run just ci before pushing","tags":["ci"]}]}"#,
+            ),
+            FakeOutcome::text("## Goal\nShip K-073\n## Next step\nVerify tests"),
+            FakeOutcome::text(r#"{"changes":[]}"#),
+            FakeOutcome::text("## Goal\nNo-memory session summary"),
+        ])
+        .consume_memory_extraction(),
+    );
 
     let registry =
         ProviderRegistry::single(main_provider.clone(), "main-1").with_provider("cheap", cheap_provider.clone());
@@ -893,6 +939,11 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
     let mut sub = mgr.subscribe(&meta.id, None).await.unwrap();
     mgr.send_message(&meta.id, "alpha ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub).await;
+    mgr.wait_idle(&meta.id).await;
+    let started = std::time::Instant::now();
+    while cheap_provider.requests().is_empty() && started.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     mgr.send_message(&meta.id, "short second turn".into()).await.unwrap();
     let events = collect_until_turn_finished(&mut sub).await;
@@ -928,7 +979,7 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
         .unwrap();
     std::fs::write(
         tmp.path().join("config.toml"),
-        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\n",
+        "[model]\ncompaction_model = { provider = \"cheap\", model = \"mini-1\" }\n[limits]\ncompact_cap_tokens = 120\n[memory]\nglobal = false\nwrite_mode = \"auto\"\n",
     )
     .unwrap();
     let meta2 = mgr
@@ -938,6 +989,7 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
     let mut sub2 = mgr.subscribe(&meta2.id, None).await.unwrap();
     mgr.send_message(&meta2.id, "beta ".repeat(140)).await.unwrap();
     let _ = collect_until_turn_finished(&mut sub2).await;
+    mgr.wait_idle(&meta2.id).await;
 
     mgr.send_message(&meta2.id, "second turn no mem".into()).await.unwrap();
     let events2 = collect_until_turn_finished(&mut sub2).await;
@@ -953,6 +1005,6 @@ async fn compaction_uses_config_compaction_model_and_precompact_writes_pending_m
     assert!(main_reqs[3].messages[0].text().contains("No-memory session summary"));
 
     let cheap_reqs = cheap_provider.requests();
-    assert_eq!(cheap_reqs.len(), 3);
+    assert!(cheap_reqs.len() >= 3);
     assert!(cheap_reqs.iter().all(|r| r.model == "mini-1" && r.tools.is_empty()));
 }

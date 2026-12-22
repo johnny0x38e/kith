@@ -12,8 +12,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Side, h_flex};
 use gpui_kit::{
-    Anchor, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Window, div, px, transparent_black,
+    Anchor, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px, transparent_black,
 };
 
 use super::app::AppView;
@@ -59,6 +59,8 @@ pub(super) struct ModelPickerPopover {
     trigger: Button,
     groups: Vec<ModelPickerGroup>,
     on_select: ModelSelectHandler,
+    /// Composer picker keeps the popover open and shows thinking effort for the selected model.
+    composer_effort: Option<gpui_kit::WeakEntity<AppView>>,
 }
 
 impl ModelPickerPopover {
@@ -69,7 +71,12 @@ impl ModelPickerPopover {
         groups: Vec<ModelPickerGroup>,
         on_select: impl Fn(ModelTarget, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), anchor, trigger, groups, on_select: Rc::new(on_select) }
+        Self { id: id.into(), anchor, trigger, groups, on_select: Rc::new(on_select), composer_effort: None }
+    }
+
+    pub(super) fn with_composer_effort(mut self, view: gpui_kit::WeakEntity<AppView>) -> Self {
+        self.composer_effort = Some(view);
+        self
     }
 }
 
@@ -130,7 +137,8 @@ impl AppView {
 impl RenderOnce for ModelPickerPopover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let option_count: usize = self.groups.iter().map(|group| group.items.len()).sum();
-        if !should_show_search(option_count) {
+        let composer_effort = self.composer_effort.clone();
+        if composer_effort.is_none() && !should_show_search(option_count) {
             let groups = self.groups;
             let on_select = self.on_select;
             return self
@@ -274,11 +282,12 @@ impl RenderOnce for ModelPickerPopover {
 
                 let targets = targets.clone();
                 let on_select = on_select.clone();
+                let searchable = should_show_search(option_count);
                 let mut command = Command::new(&command_state)
                     .bordered(false)
                     .bg(transparent_black())
                     .text_ui_small()
-                    .searchable(true)
+                    .searchable(searchable)
                     .max_h(px(tokens::MODEL_PICKER_MAX_HEIGHT))
                     .placeholder(t("model-search"))
                     .aria_label(t("settings-model-picker"))
@@ -288,16 +297,35 @@ impl RenderOnce for ModelPickerPopover {
                 for group in command_groups.clone() {
                     command = command.group(group);
                 }
-                command.on_confirm(move |path, window, cx| {
+                let dismiss_on_select = composer_effort.is_none();
+                let command = command.on_confirm(move |path, window, cx| {
                     let Some(chosen) = targets.get(path.section).and_then(|section| section.get(path.row)).cloned()
                     else {
                         return;
                     };
                     on_select(chosen, window, cx);
-                    if let Some(popover) = popover.upgrade() {
+                    if dismiss_on_select && let Some(popover) = popover.upgrade() {
                         popover.update(cx, |state, cx| state.dismiss(window, cx));
                     }
-                })
+                });
+                let mut panel = gpui_kit::component::v_flex().id("model-picker-panel").w_full().child(command);
+                if let Some(view) = composer_effort.clone()
+                    && let Some(effort) = view.upgrade().and_then(|view| {
+                        let spec = view.read(cx).active_model_spec()?;
+                        super::chat::composer_effort_panel(view, &spec, window, cx)
+                    })
+                {
+                    panel = panel.child(
+                        div()
+                            .w_full()
+                            .border_t_1()
+                            .border_color(cx.theme().kit().border_muted)
+                            .px(px(tokens::SPACE_3))
+                            .py(px(tokens::SPACE_3))
+                            .child(effort),
+                    );
+                }
+                panel
             })
             .into_any_element()
     }
@@ -504,6 +532,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -522,17 +551,16 @@ mod tests {
             window.click("choose-model", cx);
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
-            let menu_bounds = window.find("popup-menu").bounds();
+            let menu_bounds = window.find("model-picker-panel").bounds();
             let trigger_bounds = window.find("choose-model").bounds();
             assert!(menu_bounds.bottom() <= trigger_bounds.top());
 
-            // Index 0 is the group header, 1 is Model 1, 2 is Model 2.
-            window.within("popup-menu").click(2usize, cx);
+            window.within("model-picker-panel").click("Model 2", cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("popup-menu").is_none());
+            assert!(window.try_find("model-picker-panel").is_some());
             let selected = std::iter::from_fn(|| commands.try_recv().ok()).any(|cmd| {
                 matches!(
                     cmd,

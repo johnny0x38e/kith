@@ -19,6 +19,7 @@ use gpui_kit::*;
 use kith_client::SessionSummary;
 use kith_protocol::auth::DeviceTokenSummary;
 use kith_protocol::config::{ColorMode, Config, ConversationWidth, DiffLayout, DisplayPrefs};
+use kith_protocol::context::SessionContext;
 use kith_protocol::ids::{SessionId, ToolCallId};
 use kith_protocol::memory::MemoryRecord;
 use kith_protocol::message::ImageAttachment;
@@ -122,6 +123,7 @@ pub struct AppView {
     pub(super) providers: ProviderSettings,
     pub(super) current_usage: UsageSummary,
     pub(super) current_project_usage: UsageSummary,
+    pub(super) session_context: Option<SessionContext>,
     pub(super) listed_memories: Vec<MemoryRecord>,
     pub(super) daemon_version: Option<String>,
     #[cfg(not(feature = "gpui"))]
@@ -183,6 +185,8 @@ pub struct AppView {
     pub(super) has_project: bool,
     pub(super) git_status: Option<kith_protocol::files::GitStatus>,
     pub(super) turn_files: Option<Result<Vec<kith_protocol::files::TurnFileResult>, String>>,
+    /// Turns whose result card is showing every changed file, not just the first five.
+    pub(super) turn_files_expanded: HashSet<u32>,
     pub(super) turn_diffs: HashMap<(u32, String), CachedGitDiff>,
     pub(super) turn_baseline: bool,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
@@ -419,6 +423,7 @@ impl AppView {
             providers: ProviderSettings { default: None, providers: Vec::new() },
             current_usage: UsageSummary::default(),
             current_project_usage: UsageSummary::default(),
+            session_context: None,
             listed_memories: Vec::new(),
             daemon_version: None,
             #[cfg(not(feature = "gpui"))]
@@ -470,6 +475,7 @@ impl AppView {
             has_project: false,
             git_status: None,
             turn_files: None,
+            turn_files_expanded: HashSet::new(),
             turn_diffs: HashMap::new(),
             turn_baseline: false,
             git_diffs: HashMap::new(),
@@ -797,6 +803,7 @@ impl AppView {
             self.sync_file_tree_from_session();
         } else {
             self.current = None;
+            self.session_context = None;
             self.reset_transcript(cx);
             self.attachments = attachments;
             self.file_tree.set_root(None);
@@ -1013,6 +1020,7 @@ impl AppView {
         self.mobile.dismiss_overlay();
         self.epoch = self.epoch.saturating_add(1);
         self.current = None;
+        self.session_context = None;
         self.reset_transcript(cx);
         self.file_tree.set_root(None);
         self.draft_permission_mode = self.config.permissions.mode;
@@ -1037,6 +1045,7 @@ impl AppView {
         self.has_project = false;
         self.git_status = None;
         self.turn_files = None;
+        self.turn_files_expanded.clear();
         self.turn_diffs.clear();
         self.turn_baseline = false;
         self.git_diffs.clear();
@@ -1554,6 +1563,12 @@ impl AppView {
                 }
                 return;
             }
+            UiUpdate::SessionContext(id, context) => {
+                if self.current.as_ref() == Some(&id) {
+                    self.current_usage = context.session_usage.clone();
+                    self.session_context = Some(context);
+                }
+            }
             UiUpdate::TurnFiles(id, result) => {
                 if self.current.as_ref() == Some(&id) {
                     let previous = self
@@ -1974,6 +1989,7 @@ impl AppView {
                 self.sessions.retain(|s| s.id != id);
                 if self.current.as_ref() == Some(&id) {
                     self.current = None;
+                    self.session_context = None;
                     self.reset_transcript(cx);
                     self.file_tree.set_root(None);
                     if let Some(next) = self.sessions.first() {
@@ -2127,6 +2143,7 @@ impl AppView {
                 self.notify_status_changes(&rows, window, cx);
                 self.sessions = rows;
                 self.sync_file_tree_from_session();
+                self.refresh_session_context();
             }
             UiUpdate::Queue(id, rows) => {
                 if self.current.as_ref() != Some(&id) || self.queued == rows {
@@ -2154,6 +2171,7 @@ impl AppView {
                 }
                 self.current_usage = snap.usage.clone();
                 self.current_project_usage = snap.project_usage.clone();
+                self.refresh_session_context();
                 self.set_file_tree_cwd(snap.cwd.as_deref());
                 self.refresh_git();
                 self.session_artifacts.clear();
@@ -2204,6 +2222,7 @@ impl AppView {
                 }
                 self.run_status.apply(&env.event);
                 if matches!(env.event, kith_protocol::event::AgentEvent::TurnFinished { .. }) {
+                    self.refresh_session_context();
                     self.refresh_git();
                     self.refresh_file_tree_after_activity();
                     let _ = self.cmd_tx.unbounded_send(UiCmd::ListSessionArtifacts(env.session_id.clone()));

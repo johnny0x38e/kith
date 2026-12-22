@@ -413,6 +413,9 @@ pub struct MemoryPrefs {
     pub global: bool,
     #[serde(default = "default_recall_limit")]
     pub recall_limit: u32,
+    /// Ask before writing, write immediately, or turn agent memory writes off. Default ask.
+    #[serde(default)]
+    pub write_mode: crate::memory::MemoryWriteMode,
 }
 
 fn global_by_default() -> bool {
@@ -425,7 +428,11 @@ fn default_recall_limit() -> u32 {
 
 impl Default for MemoryPrefs {
     fn default() -> Self {
-        Self { global: global_by_default(), recall_limit: default_recall_limit() }
+        Self {
+            global: global_by_default(),
+            recall_limit: default_recall_limit(),
+            write_mode: crate::memory::MemoryWriteMode::Ask,
+        }
     }
 }
 
@@ -567,6 +574,7 @@ mod tests {
         assert!(config.memory.layers(false, Some(true)).global);
         assert!(!config.memory.layers(true, Some(false)).global);
         assert_eq!(config.memory.recall_limit, 8);
+        assert_eq!(config.memory.write_mode, crate::memory::MemoryWriteMode::Ask);
         assert_eq!(config.permissions.mode, PermissionMode::Auto);
         assert!(config.sandbox.enabled);
         assert_eq!(config.sandbox.network, SandboxNetwork::Enabled);

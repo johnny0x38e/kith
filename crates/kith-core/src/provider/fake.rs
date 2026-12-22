@@ -1,7 +1,11 @@
 //! Offline provider that replays a scripted sequence of outcomes. No network, no API keys.
 //!
-//! Each `stream` call consumes one [`FakeOutcome`]: either a request-layer error (429, 500, auth)
+//! Each conversation `stream` call consumes one [`FakeOutcome`]: either a request-layer error (429, 500, auth)
 //! or a stream of events that may itself end in a mid-stream disconnect.
+//!
+//! Memory-extraction calls are answered with `{"changes":[]}` by default and do not consume the
+//! script, so background extraction cannot steal the next turn's reply. Extractor tests that need
+//! those calls to use the script should call [`FakeProvider::consume_memory_extraction`].
 
 use super::{ChatRequest, ModelInfo, Provider, ProviderError, ProviderEvent, ProviderStop, ProviderStream};
 use async_trait::async_trait;
@@ -102,11 +106,23 @@ pub struct FakeProvider {
     outcomes: Mutex<VecDeque<FakeOutcome>>,
     requests: Mutex<Vec<ChatRequest>>,
     pub window: u32,
+    consume_memory_extraction: bool,
 }
 
 impl FakeProvider {
     pub fn new(outcomes: Vec<FakeOutcome>) -> Self {
-        Self { outcomes: Mutex::new(outcomes.into()), requests: Mutex::new(Vec::new()), window: 200_000 }
+        Self {
+            outcomes: Mutex::new(outcomes.into()),
+            requests: Mutex::new(Vec::new()),
+            window: 200_000,
+            consume_memory_extraction: false,
+        }
+    }
+
+    /// Replay scripted outcomes for memory-extraction calls instead of returning empty changes.
+    pub fn consume_memory_extraction(mut self) -> Self {
+        self.consume_memory_extraction = true;
+        self
     }
 
     pub fn remaining(&self) -> usize {
@@ -138,6 +154,13 @@ impl Provider for FakeProvider {
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        if !self.consume_memory_extraction && req.system == crate::compaction::MEMORY_EXTRACTION_SYSTEM_PROMPT {
+            let items = vec![
+                Ok(ProviderEvent::TextDelta(r#"{"changes":[]}"#.into())),
+                Ok(ProviderEvent::Done(ProviderStop::EndTurn)),
+            ];
+            return Ok(Box::pin(futures::stream::iter(items)));
+        }
         self.requests.lock().map_err(|_| ProviderError::Other("poisoned".into()))?.push(req);
         let next = self
             .outcomes

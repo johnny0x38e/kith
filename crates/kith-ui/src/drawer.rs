@@ -25,7 +25,60 @@ struct GitSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GitRow {
     Header { staged: bool, count: usize },
-    File { file_index: usize, path: String, code: char, staged: bool },
+    File { file_index: usize, path: String, code: char, staged: bool, additions: Option<u64>, deletions: Option<u64> },
+}
+
+fn change_stat(label: impl Into<SharedString>, color: Hsla) -> Div {
+    div().flex_none().text_ui_small().text_color(color).child(label.into())
+}
+
+fn change_code_color(code: char, theme: &Theme) -> Hsla {
+    match code {
+        'D' | 'U' => theme.danger,
+        'A' | '?' => theme.success_foreground,
+        _ => theme.warning_foreground,
+    }
+}
+
+fn split_change_path(path: &str) -> (Option<String>, String) {
+    match path.rsplit_once(['/', '\\']) {
+        Some((dir, name)) => (Some(dir.to_owned()), name.to_owned()),
+        None => (None, path.to_owned()),
+    }
+}
+
+fn dir_missing(path: &str) -> bool {
+    !path.contains(['/', '\\'])
+}
+
+fn turn_file_code(file: &kith_protocol::files::TurnFileSummary) -> char {
+    match (file.before_exists, file.after_exists) {
+        (false, true) => 'A',
+        (true, false) => 'D',
+        _ => 'M',
+    }
+}
+
+fn turn_change_stats(turn: Option<&kith_protocol::files::TurnFileResult>, theme: &Theme) -> Div {
+    let mut stats = h_flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(tokens::SPACE_2));
+    let Some(turn) = turn.filter(|turn| turn.complete && !turn.files.is_empty()) else {
+        return stats;
+    };
+    stats = stats.child(change_stat(
+        t_args("drawer-turn-file-count", &[("count", (turn.files.len() as u32).into())]),
+        theme.kit().text_muted,
+    ));
+    if turn.files.iter().all(|file| file.additions.is_some() && file.deletions.is_some()) {
+        let added: u64 = turn.files.iter().filter_map(|file| file.additions).sum();
+        let removed: u64 = turn.files.iter().filter_map(|file| file.deletions).sum();
+        if added > 0 {
+            stats = stats.child(change_stat(format!("+{added}"), theme.success_foreground));
+        }
+        if removed > 0 {
+            stats = stats.child(change_stat(format!("-{removed}"), theme.danger));
+        }
+    }
+    stats
 }
 
 fn partition_git_changes(changes: &[GitChange]) -> (GitSummary, Vec<GitRow>) {
@@ -47,10 +100,10 @@ fn partition_git_changes(changes: &[GitChange]) -> (GitSummary, Vec<GitRow>) {
         }
 
         if x != '.' && x != '?' {
-            staged_files.push((change.path.clone(), x));
+            staged_files.push((change.path.clone(), x, change.staged_additions, change.staged_deletions));
         }
         if y != '.' {
-            unstaged_files.push((change.path.clone(), y));
+            unstaged_files.push((change.path.clone(), y, change.additions, change.deletions));
         }
     }
 
@@ -58,15 +111,15 @@ fn partition_git_changes(changes: &[GitChange]) -> (GitSummary, Vec<GitRow>) {
     let mut file_index = 0usize;
     if !staged_files.is_empty() {
         rows.push(GitRow::Header { staged: true, count: staged_files.len() });
-        for (path, code) in staged_files {
-            rows.push(GitRow::File { file_index, path, code, staged: true });
+        for (path, code, additions, deletions) in staged_files {
+            rows.push(GitRow::File { file_index, path, code, staged: true, additions, deletions });
             file_index += 1;
         }
     }
     if !unstaged_files.is_empty() {
         rows.push(GitRow::Header { staged: false, count: unstaged_files.len() });
-        for (path, code) in unstaged_files {
-            rows.push(GitRow::File { file_index, path, code, staged: false });
+        for (path, code, additions, deletions) in unstaged_files {
+            rows.push(GitRow::File { file_index, path, code, staged: false, additions, deletions });
             file_index += 1;
         }
     }
@@ -266,48 +319,96 @@ impl AppView {
 
     fn turn_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let header = drawer_subheader(
-            h_flex().id("turn-changes-summary"),
-            drawer_title_left(t("drawer-baseline-last-turn"), None, &theme),
-            None,
-            &theme,
-        );
-        let mut panel =
-            v_flex().id("turn-changes-list").flex_1().min_h_0().w_full().overflow_y_scroll().gap_2().px_3().py_3();
+        let turn = self.turn_files.as_ref().and_then(|turns| turns.as_ref().ok()).and_then(|turns| turns.last());
+        let stats = turn_change_stats(turn, &theme);
+        let header = drawer_subheader(h_flex().id("turn-changes-summary"), stats, None, &theme);
+        let mut panel = v_flex()
+            .id("turn-changes-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(tokens::SPACE_2))
+            .pt(px(tokens::SPACE_1))
+            .pb(px(tokens::SPACE_3));
         match &self.turn_files {
-            None => panel = panel.child(div().text_ui_small().child(t("drawer-turn-loading"))),
+            None => panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-loading"))),
             Some(Err(_)) => {
-                panel = panel.child(div().text_ui_small().text_color(theme.danger).child(t("drawer-turn-error")))
+                panel = panel.child(div().px_1().text_ui_small().text_color(theme.danger).child(t("drawer-turn-error")))
             }
             Some(Ok(turns)) => match turns.last() {
-                None => panel = panel.child(div().text_ui_small().child(t("drawer-turn-none"))),
+                None => panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-none"))),
                 Some(turn) if !turn.complete => {
-                    panel = panel.child(div().text_ui_small().child(t("drawer-turn-incomplete")))
+                    panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-incomplete")))
                 }
                 Some(turn) => {
-                    panel = panel.child(
-                        div()
-                            .text_ui_small()
-                            .text_color(theme.kit().text_muted)
-                            .child(t_args("drawer-turn-summary", &[("turn", turn.turn.into())])),
-                    );
-                    panel = panel.child(
-                        div().text_ui_small().text_color(theme.kit().text_muted).child(t("drawer-turn-external")),
-                    );
                     if turn.files.is_empty() {
-                        panel = panel.child(div().text_ui_small().child(t("drawer-turn-empty")));
+                        panel = panel.child(div().px_1().text_ui_small().child(t("drawer-turn-empty")));
                     }
                     for (index, file) in turn.files.iter().enumerate() {
                         let path = file.path.clone();
                         let turn_id = turn.turn;
-                        let label = match (file.additions, file.deletions) {
-                            (Some(additions), Some(deletions)) => format!("{path}  +{additions}  -{deletions}"),
-                            _ => format!("{path}  {}", t("chat-change-stats-incomplete")),
-                        };
-                        panel =
-                            panel.child(Button::new(("turn-file", index)).ghost().small().label(label).on_click(
-                                cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn_id, &path, cx)),
-                            ));
+                        let code = turn_file_code(file);
+                        let color = change_code_color(code, &theme);
+                        let (dir, name) = split_change_path(&path);
+                        let additions = file.additions;
+                        let deletions = file.deletions;
+                        panel = panel.child(
+                            h_flex()
+                                .id(("turn-file", index))
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(tokens::SPACE_1_5))
+                                .px(px(tokens::SPACE_1_5))
+                                .h(px(tokens::DRAWER_FILE_ROW_HEIGHT))
+                                .rounded(px(tokens::CONTROL_RADIUS))
+                                .cursor_pointer()
+                                .hover(|row| row.bg(theme.sidebar_accent))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn_id, &path, cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(tokens::GIT_STATUS_WIDTH))
+                                        .text_ui_small()
+                                        .text_color(color)
+                                        .child(code.to_string()),
+                                )
+                                .child(div().min_w_0().truncate().text_ui_small().child(name))
+                                .when_some(dir, |row, dir| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_caption()
+                                            .text_color(theme.kit().text_muted)
+                                            .child(dir),
+                                    )
+                                })
+                                .when(dir_missing(&file.path), |row| row.child(div().flex_1()))
+                                .when_some(additions, |row, additions| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_ui_small()
+                                            .text_color(theme.success_foreground)
+                                            .child(format!("+{additions}")),
+                                    )
+                                })
+                                .when_some(deletions, |row, deletions| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_ui_small()
+                                            .text_color(theme.danger)
+                                            .child(format!("-{deletions}")),
+                                    )
+                                }),
+                        );
                     }
                 }
             },
@@ -317,34 +418,33 @@ impl AppView {
 
     fn git_changes(&self, changes: &[GitChange], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (summary, rows) = partition_git_changes(changes);
-        let stats = h_flex()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .items_center()
-            .gap(px(tokens::SPACE_2))
-            .child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(if summary.added > 0 { theme.success_foreground } else { theme.kit().text_muted })
-                    .child(t_args("drawer-git-stat-added", &[("count", summary.added.into())])),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(if summary.modified > 0 { theme.warning_foreground } else { theme.kit().text_muted })
-                    .child(t_args("drawer-git-stat-modified", &[("count", summary.modified.into())])),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(if summary.deleted > 0 { theme.danger } else { theme.kit().text_muted })
-                    .child(t_args("drawer-git-stat-deleted", &[("count", summary.deleted.into())])),
-            );
+        let (_summary, rows) = partition_git_changes(changes);
+        let mut stats = h_flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(tokens::SPACE_2));
+        if !changes.is_empty() {
+            stats = stats.child(change_stat(
+                t_args("drawer-turn-file-count", &[("count", (changes.len() as u32).into())]),
+                theme.kit().text_muted,
+            ));
+            let files: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match row {
+                    GitRow::File { additions, deletions, .. } => Some((*additions, *deletions)),
+                    GitRow::Header { .. } => None,
+                })
+                .collect();
+            if !files.is_empty()
+                && files.iter().all(|(additions, deletions)| additions.is_some() && deletions.is_some())
+            {
+                let added: u64 = files.iter().filter_map(|(additions, _)| *additions).sum();
+                let removed: u64 = files.iter().filter_map(|(_, deletions)| *deletions).sum();
+                if added > 0 {
+                    stats = stats.child(change_stat(format!("+{added}"), theme.success_foreground));
+                }
+                if removed > 0 {
+                    stats = stats.child(change_stat(format!("-{removed}"), theme.danger));
+                }
+            }
+        }
         let refresh = Button::new("git-changes-refresh")
             .ghost()
             .xsmall()
@@ -402,20 +502,15 @@ impl AppView {
                                     .into_any_element(),
                             )
                         }
-                        GitRow::File { file_index, path, code, staged } => {
-                            let color = match code {
-                                'D' | 'U' => theme.danger,
-                                'A' | '?' => theme.success_foreground,
-                                _ => theme.warning_foreground,
-                            };
+                        GitRow::File { file_index, path, code, staged, additions, deletions } => {
+                            let color = change_code_color(*code, &theme);
                             let selected = active_git == Some((path.as_str(), *staged));
                             let click_path = path.clone();
                             let staged_flag = *staged;
-                            let (dir, name) = match path.rsplit_once('/') {
-                                Some((dir, name)) => (Some(dir.to_owned()), name.to_owned()),
-                                None => (None, path.clone()),
-                            };
-                            let mut row = h_flex()
+                            let (dir, name) = split_change_path(path);
+                            let additions = *additions;
+                            let deletions = *deletions;
+                            let row = h_flex()
                                 .id(("git-file", *file_index))
                                 .test_support()
                                 .w_full()
@@ -439,18 +534,37 @@ impl AppView {
                                         .text_color(color)
                                         .child(code.to_string()),
                                 )
-                                .child(div().min_w_0().truncate().text_ui_small().child(name));
-                            if let Some(dir) = dir {
-                                row = row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_caption()
-                                        .text_color(theme.kit().text_muted)
-                                        .child(dir),
-                                );
-                            }
+                                .child(div().min_w_0().truncate().text_ui_small().child(name))
+                                .when_some(dir, |row, dir| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_caption()
+                                            .text_color(theme.kit().text_muted)
+                                            .child(dir),
+                                    )
+                                })
+                                .when(dir_missing(path), |row| row.child(div().flex_1()))
+                                .when_some(additions, |row, additions| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_ui_small()
+                                            .text_color(theme.success_foreground)
+                                            .child(format!("+{additions}")),
+                                    )
+                                })
+                                .when_some(deletions, |row, deletions| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_ui_small()
+                                            .text_color(theme.danger)
+                                            .child(format!("-{deletions}")),
+                                    )
+                                });
                             if *code == 'D' {
                                 Some(row.into_any_element())
                             } else {
@@ -1041,10 +1155,10 @@ mod tests {
         use kith_protocol::files::GitChange;
 
         let changes = vec![
-            GitChange { path: "added.rs".into(), status: "A.".into() },
-            GitChange { path: "both.rs".into(), status: "MM".into() },
-            GitChange { path: "gone.rs".into(), status: ".D".into() },
-            GitChange { path: "untracked.md".into(), status: "??".into() },
+            GitChange { path: "added.rs".into(), status: "A.".into(), ..GitChange::default() },
+            GitChange { path: "both.rs".into(), status: "MM".into(), ..GitChange::default() },
+            GitChange { path: "gone.rs".into(), status: ".D".into(), ..GitChange::default() },
+            GitChange { path: "untracked.md".into(), status: "??".into(), ..GitChange::default() },
         ];
         let (summary, rows) = super::partition_git_changes(&changes);
         assert_eq!(summary, super::GitSummary { added: 2, modified: 1, deleted: 1 });
@@ -1052,12 +1166,47 @@ mod tests {
             rows,
             vec![
                 super::GitRow::Header { staged: true, count: 2 },
-                super::GitRow::File { file_index: 0, path: "added.rs".into(), code: 'A', staged: true },
-                super::GitRow::File { file_index: 1, path: "both.rs".into(), code: 'M', staged: true },
+                super::GitRow::File {
+                    file_index: 0,
+                    path: "added.rs".into(),
+                    code: 'A',
+                    staged: true,
+                    additions: None,
+                    deletions: None,
+                },
+                super::GitRow::File {
+                    file_index: 1,
+                    path: "both.rs".into(),
+                    code: 'M',
+                    staged: true,
+                    additions: None,
+                    deletions: None,
+                },
                 super::GitRow::Header { staged: false, count: 3 },
-                super::GitRow::File { file_index: 2, path: "both.rs".into(), code: 'M', staged: false },
-                super::GitRow::File { file_index: 3, path: "gone.rs".into(), code: 'D', staged: false },
-                super::GitRow::File { file_index: 4, path: "untracked.md".into(), code: '?', staged: false },
+                super::GitRow::File {
+                    file_index: 2,
+                    path: "both.rs".into(),
+                    code: 'M',
+                    staged: false,
+                    additions: None,
+                    deletions: None,
+                },
+                super::GitRow::File {
+                    file_index: 3,
+                    path: "gone.rs".into(),
+                    code: 'D',
+                    staged: false,
+                    additions: None,
+                    deletions: None,
+                },
+                super::GitRow::File {
+                    file_index: 4,
+                    path: "untracked.md".into(),
+                    code: '?',
+                    staged: false,
+                    additions: None,
+                    deletions: None,
+                },
             ]
         );
     }
@@ -1110,7 +1259,8 @@ mod tests {
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::Diff{..})));
             use kith_protocol::files::{GitChange, GitStatus};
             let git = GitStatus {
-                branch: "main".into(), changes: vec![GitChange { path: "report.md".into(), status: "??".into() }],
+                branch: "main".into(),
+                changes: vec![GitChange { path: "report.md".into(), status: "??".into(), ..GitChange::default() }],
             };
             app.update(cx, |view,cx| {
                 view.apply_update(0, UiUpdate::GitStatus(SessionId::new("other"), Some(git.clone())),window,cx);
@@ -1634,6 +1784,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         };
@@ -1698,7 +1849,7 @@ mod tests {
             window.activate_window();
             let dirty = GitStatus {
                 branch: "main".into(),
-                changes: vec![GitChange { path: "README.md".into(), status: ".M".into() }],
+                changes: vec![GitChange { path: "README.md".into(), status: ".M".into(), ..GitChange::default() }],
             };
             app.update(cx, |view, cx| {
                 view.drawer_open = true;

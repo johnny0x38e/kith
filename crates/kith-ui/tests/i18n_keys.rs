@@ -44,6 +44,8 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("segment_button(")
             || s.ends_with("diff_wrap_button(")
             || s.ends_with("diff_mode_button(")
+            || s.ends_with("diff_button(")
+            || s.ends_with("tool_shimmer(")
             || s.ends_with("service_card(")
             || s.ends_with("dropdown_trigger(")
             || s.ends_with("drawer_footer(")
@@ -321,9 +323,15 @@ fn scan_finds_literal_and_helper_keys() {
     ] {
         assert!(found.contains(key), "scanner missed {key}");
     }
-    for id in
-        ["composer-tray-tab-messages", "composer-tray-tab-todos", "composer-tray-tab-tasks", "artifacts-project-filter"]
-    {
+    for id in [
+        "composer-tray-tab-messages",
+        "composer-tray-tab-todos",
+        "composer-tray-tab-tasks",
+        "artifacts-project-filter",
+        "turn-diff-prev",
+        "turn-diff-next",
+        "tool-shimmer",
+    ] {
         assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
     }
     assert!(found.len() > 50, "scanner found only {} keys", found.len());
@@ -342,6 +350,8 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         service_card("server-footer-card", row, theme, border);
         dropdown_trigger("artifacts-project-filter", label, kit);
         drawer_footer("drawer-changes-footer", trigger, theme);
+        diff_button("turn-diff-prev", icon, "diff-prev-file", false, compact);
+        tool_shimmer(("tool-shimmer", tool_ix), label, color, highlight);
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
@@ -356,7 +366,10 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "split-pane",
             "server-footer-card",
             "artifacts-project-filter",
-            "drawer-changes-footer"
+            "drawer-changes-footer",
+            "turn-diff-prev",
+            "diff-prev-file",
+            "tool-shimmer"
         ]
     );
     assert!(lits[0].in_t_call);
@@ -369,5 +382,8 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             && lits[6].element_id
             && lits[7].element_id
             && lits[8].element_id
+            && lits[9].element_id
+            && !lits[10].element_id
+            && lits[11].element_id
     );
 }

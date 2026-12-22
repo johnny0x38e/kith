@@ -244,7 +244,6 @@ async fn kith_chat_can_resume_existing_session() {
 async fn kith_chat_supports_compact_entries_and_fork_commands() {
     let daemon = TestDaemon::start(vec![
         FakeOutcome::text("Reply one."),
-        FakeOutcome::text("[]"),
         FakeOutcome::text("Compacted summary."),
         FakeOutcome::text("Reply on forked session."),
     ])

@@ -150,22 +150,30 @@ async fn agent_injects_recalled_memories_and_syncs_manual_markdown_edits() {
 
 #[tokio::test]
 async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors() {
-    use kith_core::compaction::{CandidateMemory, MemoryExtractor};
+    use kith_core::compaction::MemoryExtractor;
     use kith_plugin_api::{HookDecision, HookEvent};
     use kith_protocol::ids::SessionId;
     use kith_protocol::memory::MemoryItem;
+    use kith_protocol::memory::{MemoryChange, MemoryChangeOp};
     use kith_protocol::message::Message;
 
-    struct StaticExtractor(Result<Vec<CandidateMemory>, String>);
+    struct StaticExtractor(Result<Vec<MemoryChange>, String>);
 
     #[async_trait::async_trait]
     impl MemoryExtractor for StaticExtractor {
-        async fn extract(
-            &self,
-            _messages: &[Message],
-            _existing: &[MemoryItem],
-        ) -> Result<Vec<CandidateMemory>, String> {
+        async fn extract(&self, _messages: &[Message], _existing: &[MemoryItem]) -> Result<Vec<MemoryChange>, String> {
             self.0.clone()
+        }
+    }
+
+    fn add(scope: MemoryScope, content: &str, tags: &[&str]) -> MemoryChange {
+        MemoryChange {
+            op: MemoryChangeOp::Add,
+            id: None,
+            scope,
+            content: content.into(),
+            previous: None,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         }
     }
 
@@ -177,26 +185,10 @@ async fn pre_compact_hook_writes_pending_candidates_dedups_and_tolerates_errors(
     let hook = env.plugin.pre_compact_hook(
         env.mem_ctx.clone(),
         Arc::new(StaticExtractor(Ok(vec![
-            CandidateMemory {
-                scope: MemoryScope::Project,
-                content: "  already   stored fact ".into(), // duplicate of existing item
-                tags: vec!["dup".into()],
-            },
-            CandidateMemory {
-                scope: MemoryScope::Project,
-                content: "Repository uses Rust 1.100.1".into(),
-                tags: vec!["rust".into()],
-            },
-            CandidateMemory {
-                scope: MemoryScope::Project,
-                content: "Repository uses Rust 1.100.1".into(), // duplicate within batch
-                tags: vec!["rust".into()],
-            },
-            CandidateMemory {
-                scope: MemoryScope::Global,
-                content: "Router password is in the hallway drawer".into(),
-                tags: vec!["home".into()],
-            },
+            add(MemoryScope::Project, "  already   stored fact ", &["dup"]),
+            add(MemoryScope::Project, "Repository uses Rust 1.100.1", &["rust"]),
+            add(MemoryScope::Project, "Repository uses Rust 1.100.1", &["rust"]),
+            add(MemoryScope::Global, "Router password is in the hallway drawer", &["home"]),
         ]))),
     );
 

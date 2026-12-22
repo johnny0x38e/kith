@@ -5,7 +5,7 @@
 //! view writes a hex color, a pixel size, or a font size of its own.
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, FontWeight, Hsla, Styled, rems};
+use gpui_kit::{App, FontWeight, Hsla, Styled, hsla, rems};
 
 // MARK: Layout metrics
 
@@ -110,6 +110,9 @@ pub const COMPOSER_MAX_HEIGHT: f32 = 180.;
 pub const COMPOSER_DOCK_SIDE: f32 = 12.;
 pub const COMPOSER_TRIGGER_HEIGHT: f32 = 30.;
 pub const COMPOSER_SEND_SIZE: f32 = 32.;
+/// Occupancy ring between the thinking control and the send button.
+pub const CONTEXT_RING_SIZE: f32 = 16.;
+pub const CONTEXT_RING_STROKE: f32 = 2.;
 pub const COMPOSER_TRIGGER_PAD_START: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END: f32 = 12.;
 pub const COMPOSER_TRIGGER_PAD_END_CHEVRON: f32 = 8.;
@@ -334,6 +337,12 @@ pub struct KithTokens {
     pub status_unreachable: Hsla,
     /// Faint dot while the state is unknown.
     pub status_unknown: Hsla,
+}
+
+/// Distinct hues for the context-usage stacked bar. Index wraps when there are more buckets.
+pub fn context_segment_color(index: usize, dark: bool) -> Hsla {
+    const HUES: [f32; 10] = [0.58, 0.08, 0.33, 0.75, 0.12, 0.50, 0.95, 0.42, 0.18, 0.66];
+    hsla(HUES[index % HUES.len()], 0.52, if dark { 0.62 } else { 0.46 }, 1.0)
 }
 
 impl KithTokens {

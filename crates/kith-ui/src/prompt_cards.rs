@@ -2,6 +2,7 @@
 
 use super::app::AppView;
 use super::i18n::{t, t_args};
+use super::live::UiCmd;
 use super::run_status::{Phase, ThinkingView, thinking_view};
 use super::tooltip::CaptionTooltipExt as _;
 use super::transcript::{PromptCard, outcome_key, pending_hint_visible};
@@ -213,6 +214,67 @@ impl AppView {
                 };
                 (t("permission-title"), body)
             }
+            PromptCard::Memory(proposal) => {
+                let proposal_id = proposal.id.clone();
+                let session = self.current.clone();
+                let mut body = v_flex().gap_1();
+                for change in &proposal.changes {
+                    let text = match change.op {
+                        kith_protocol::memory::MemoryChangeOp::Add => {
+                            format!("{} {}", t("memory-proposal-add"), change.content)
+                        }
+                        kith_protocol::memory::MemoryChangeOp::Update => format!(
+                            "{} {} → {}",
+                            t("memory-proposal-update"),
+                            change.previous.clone().unwrap_or_default(),
+                            change.content
+                        ),
+                        kith_protocol::memory::MemoryChangeOp::Delete => format!(
+                            "{} {}",
+                            t("memory-proposal-delete"),
+                            change.previous.clone().unwrap_or_else(|| change.content.clone())
+                        ),
+                    };
+                    body = body.child(div().text_ui().child(text));
+                }
+                if let Some(session) = session {
+                    let accept_id = proposal_id.clone();
+                    let decline_id = proposal_id.clone();
+                    let accept_session = session.clone();
+                    body = body.child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new(("memory-proposal-accept", ix))
+                                    .small()
+                                    .label(t("memory-proposal-accept"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.cmd_tx.unbounded_send(UiCmd::ResolveMemoryProposal {
+                                            session: accept_session.clone(),
+                                            id: accept_id.clone(),
+                                            accepted: true,
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(("memory-proposal-decline", ix))
+                                    .ghost()
+                                    .small()
+                                    .label(t("memory-proposal-decline"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.cmd_tx.unbounded_send(UiCmd::ResolveMemoryProposal {
+                                            session: session.clone(),
+                                            id: decline_id.clone(),
+                                            accepted: false,
+                                        });
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                (t("memory-proposal-title"), body.into_any_element())
+            }
             PromptCard::Question(question) => {
                 let form = self.question.clone().filter(|form| form.read(cx).question.id == question.id);
                 let body = match form {
@@ -233,6 +295,9 @@ impl AppView {
                     }
                     PromptRecord::Question { question, answer } => {
                         (t("question-title"), question.question.clone(), answer.is_some())
+                    }
+                    PromptRecord::Memory { proposal, accepted } => {
+                        (t("memory-proposal-title"), format!("{}", proposal.changes.len()), *accepted)
                     }
                 };
                 let outcome = match quoted {
@@ -579,6 +644,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: pending,
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: resolved,
             classifier_decisions: Default::default(),
         }

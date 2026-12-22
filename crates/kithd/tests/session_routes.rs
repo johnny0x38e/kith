@@ -169,7 +169,7 @@ async fn config_is_authenticated_and_reads_current_file() {
     let (status, body) = send_json(&app, Method::GET, "/v1/config", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["memory"]["recall_limit"], 7);
-    let memory = json!({"global": false, "recall_limit": 5});
+    let memory = json!({"global": false, "recall_limit": 5, "write_mode": "ask"});
     let config = json!({"locale":"zh-CN","permissions":{"mode":"auto"},"memory":memory,"busy_mode":"follow_up"});
     let (status, body) = send_json(&app, Method::PUT, "/v1/config", Some(config), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -1483,8 +1483,6 @@ async fn compact_session_summarizes_history_and_persists_compaction() {
     let provider = Arc::new(FakeProvider::new(vec![
         FakeOutcome::text("first reply"),
         FakeOutcome::text("second reply"),
-        // BuiltinMemoryPlugin pre-compact extractor runs before ProviderSummarizer.
-        FakeOutcome::text("[]"),
         FakeOutcome::text("Summary of turns 1 and 2."),
         FakeOutcome::text("third reply after compact"),
     ]));
@@ -2078,7 +2076,20 @@ async fn git_status_uses_the_authenticated_sessions_worktree() {
     std::fs::write(repo.join("测试 file"), "new").unwrap();
     let (status, body) = send_json(&app, Method::GET, &url, None, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"branch":"topic","changes":[{"path":"测试 file","status":"??"}]}));
+    assert_eq!(
+        body,
+        json!({
+            "branch": "topic",
+            "changes": [{
+                "path": "测试 file",
+                "status": "??",
+                "staged_additions": null,
+                "staged_deletions": null,
+                "additions": 1,
+                "deletions": 0
+            }]
+        })
+    );
 }
 
 #[tokio::test]

@@ -30,11 +30,21 @@ pub struct GitStatus {
     pub changes: Vec<GitChange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitChange {
     pub path: String,
     /// Index and worktree columns from Git's porcelain v2 format.
     pub status: String,
+    /// Staged line counts, when Git can report them.
+    #[serde(default)]
+    pub staged_additions: Option<u64>,
+    #[serde(default)]
+    pub staged_deletions: Option<u64>,
+    /// Unstaged or untracked line counts, when Git can report them.
+    #[serde(default)]
+    pub additions: Option<u64>,
+    #[serde(default)]
+    pub deletions: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

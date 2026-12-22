@@ -7,10 +7,20 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use kith_protocol::config::{DiffChangeStyle, PreviewLayout};
 use kith_protocol::ids::ToolCallId;
+
+struct TurnDiffNav {
+    turn: u32,
+    index: usize,
+    total: usize,
+    prev: Option<String>,
+    next: Option<String>,
+}
 
 fn diff_button(
     id: impl Into<ElementId>,
@@ -124,6 +134,52 @@ impl AppView {
         self.request_turn_diff(turn, rel_path);
     }
 
+    /// Open every changed file from `turn` as its own diff tab, then focus the first.
+    pub(super) fn open_turn_review(&mut self, turn: u32, paths: &[String], cx: &mut Context<Self>) {
+        let Some(first) = paths.first().cloned() else { return };
+        self.mobile.dismiss_overlay();
+        if let Some(tabs) = self.current_tabs_mut() {
+            for path in paths {
+                tabs.open(TabKind::TurnDiff { turn, rel_path: path.clone() });
+            }
+            if let Some(index) = tabs.tabs.iter().position(|tab| {
+                matches!(tab, TabKind::TurnDiff { turn: tab_turn, rel_path } if *tab_turn == turn && rel_path == &first)
+            }) {
+                tabs.select(index);
+            }
+        }
+        for path in paths {
+            self.request_turn_diff(turn, path);
+        }
+        self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
+    }
+
+    fn turn_file_paths(&self, turn: u32) -> Vec<String> {
+        self.turn_files
+            .as_ref()
+            .and_then(|turns| turns.as_ref().ok())
+            .and_then(|turns| turns.iter().find(|result| result.turn == turn))
+            .map(|result| result.files.iter().map(|file| file.path.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn turn_diff_nav(&self, turn: u32, rel_path: &str) -> Option<TurnDiffNav> {
+        let paths = self.turn_file_paths(turn);
+        if paths.len() < 2 {
+            return None;
+        }
+        let index = paths.iter().position(|path| path == rel_path)?;
+        Some(TurnDiffNav {
+            turn,
+            index,
+            total: paths.len(),
+            prev: index.checked_sub(1).map(|prev| paths[prev].clone()),
+            next: paths.get(index + 1).cloned(),
+        })
+    }
+
     /// Open (or jump to) a read-only preview of `rel_path` under the session's working directory.
     pub(super) fn open_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         self.open_content(TabKind::File { rel_path: rel_path.to_owned() }, cx);
@@ -134,11 +190,16 @@ impl AppView {
             tabs.select(index);
         }
         self.reveal_tab();
-        if let Some(TabKind::GitDiff { rel_path, staged }) =
-            self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned()
-            && !self.git_diffs.contains_key(&(rel_path.clone(), staged))
-        {
-            self.request_git_diff(&rel_path, staged);
+        match self.current_tabs().and_then(|tabs| tabs.active_tab()).cloned() {
+            Some(TabKind::GitDiff { rel_path, staged })
+                if !self.git_diffs.contains_key(&(rel_path.clone(), staged)) =>
+            {
+                self.request_git_diff(&rel_path, staged);
+            }
+            Some(TabKind::TurnDiff { turn, rel_path }) if !self.turn_diffs.contains_key(&(turn, rel_path.clone())) => {
+                self.request_turn_diff(turn, &rel_path);
+            }
+            _ => {}
         }
         self.refresh_preview();
         cx.notify();
@@ -149,6 +210,41 @@ impl AppView {
             tabs.close(index);
         }
         self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
+    }
+
+    pub(super) fn close_other_tabs(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.current_tabs_mut() {
+            tabs.close_others(index);
+        }
+        self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
+    }
+
+    pub(super) fn close_tabs_to_left(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.current_tabs_mut() {
+            tabs.close_left(index);
+        }
+        self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
+    }
+
+    pub(super) fn close_tabs_to_right(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.current_tabs_mut() {
+            tabs.close_right(index);
+        }
+        self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
+    }
+
+    pub(super) fn close_all_tabs(&mut self, cx: &mut Context<Self>) {
+        if let Some(tabs) = self.current_tabs_mut() {
+            tabs.close_all();
+        }
         self.refresh_preview();
         cx.notify();
     }
@@ -351,13 +447,13 @@ impl AppView {
                 let Some(diff) = self.tool_diff(tool, cx) else {
                     return unavailable(cx);
                 };
-                self.render_diff_pane(path, None, &diff, window, cx)
+                self.render_diff_pane(path, None, None, &diff, window, cx)
             }
             TabKind::GitDiff { rel_path, staged } => {
                 let key = (rel_path.clone(), *staged);
                 match self.git_diffs.get(&key).cloned() {
                     Some(CachedGitDiff::Ready(diff)) => {
-                        self.render_diff_pane(rel_path, Some(*staged), &diff, window, cx)
+                        self.render_diff_pane(rel_path, Some(*staged), None, &diff, window, cx)
                     }
                     Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
                     Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
@@ -370,16 +466,27 @@ impl AppView {
                 }
             }
             TabKind::TurnDiff { turn, rel_path } => {
+                let nav = self.turn_diff_nav(*turn, rel_path);
                 let key = (*turn, rel_path.clone());
                 match self.turn_diffs.get(&key).cloned() {
-                    Some(CachedGitDiff::Ready(diff)) => self.render_diff_pane(rel_path, None, &diff, window, cx),
-                    Some(CachedGitDiff::Loading) => diff_status_message("diff-loading", cx),
-                    Some(CachedGitDiff::Binary) => diff_status_message("diff-binary", cx),
-                    Some(CachedGitDiff::Empty) => diff_status_message("diff-empty", cx),
-                    Some(CachedGitDiff::Unavailable) => unavailable(cx),
+                    Some(CachedGitDiff::Ready(diff)) => {
+                        self.render_diff_pane(rel_path, None, nav.as_ref(), &diff, window, cx)
+                    }
+                    Some(CachedGitDiff::Loading) => {
+                        self.render_turn_diff_status(rel_path, nav.as_ref(), "diff-loading", window, cx)
+                    }
+                    Some(CachedGitDiff::Binary) => {
+                        self.render_turn_diff_status(rel_path, nav.as_ref(), "diff-binary", window, cx)
+                    }
+                    Some(CachedGitDiff::Empty) => {
+                        self.render_turn_diff_status(rel_path, nav.as_ref(), "diff-empty", window, cx)
+                    }
+                    Some(CachedGitDiff::Unavailable) => {
+                        self.render_turn_diff_status(rel_path, nav.as_ref(), "files-preview-unavailable", window, cx)
+                    }
                     None => {
                         self.request_turn_diff(*turn, rel_path);
-                        diff_status_message("diff-loading", cx)
+                        self.render_turn_diff_status(rel_path, nav.as_ref(), "diff-loading", window, cx)
                     }
                 }
             }
@@ -440,21 +547,46 @@ impl AppView {
         self.file_previews.insert(key, state.clone());
         Some(state)
     }
-    fn render_diff_pane(
+
+    fn render_turn_diff_status(
         &self,
         path: &str,
-        staged: Option<bool>,
-        diff: &CachedToolDiff,
+        nav: Option<&TurnDiffNav>,
+        key: &str,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(nav) = nav else {
+            return if key == "files-preview-unavailable" { unavailable(cx) } else { diff_status_message(key, cx) };
+        };
         let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
         let theme = cx.theme().clone();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .p(px(tokens::SPACE_3))
+            .gap(px(tokens::SPACE_2))
+            .child(self.diff_header(path, None, Some(nav), None, None, compact, &theme, cx))
+            .child(if key == "files-preview-unavailable" { unavailable(cx) } else { diff_status_message(key, cx) })
+            .into_any_element()
+    }
+
+    fn diff_header(
+        &self,
+        path: &str,
+        staged: Option<bool>,
+        nav: Option<&TurnDiffNav>,
+        counts: Option<(usize, usize)>,
+        diff: Option<&CachedToolDiff>,
+        compact: bool,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let kit = theme.kit();
-        let mode = diff.state.read(cx).mode();
-        let unified = diff.state.clone();
-        let split = diff.state.clone();
         let mut header = h_flex().w_full().min_w_0().gap(px(tokens::SPACE_2)).items_center();
+        if let Some(nav) = nav {
+            header = header.child(self.turn_diff_nav_controls(nav, compact, theme, cx));
+        }
         if let Some(staged) = staged {
             let badge_key = if staged { "drawer-git-staged" } else { "drawer-git-unstaged" };
             let badge_color = if staged { theme.success_foreground } else { theme.warning_foreground };
@@ -470,50 +602,117 @@ impl AppView {
                     .child(t(badge_key)),
             );
         }
-        header = header
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_ui_small()
-                    .text_color(theme.kit().text_muted)
-                    .child(path.to_owned()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_ui_small()
-                    .text_color(theme.success_foreground)
-                    .child(format!("+{}", diff.additions)),
-            )
-            .child(div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)))
-            .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap, compact).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.diff_soft_wrap = !this.diff_soft_wrap;
-                    cx.notify();
-                },
+        header = header.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_ui_small()
+                .text_color(theme.kit().text_muted)
+                .child(path.to_owned()),
+        );
+        if let Some((additions, deletions)) = counts {
+            header = header
+                .child(
+                    div()
+                        .flex_none()
+                        .text_ui_small()
+                        .text_color(theme.success_foreground)
+                        .child(format!("+{additions}")),
+                )
+                .child(div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{deletions}")));
+        }
+        if let Some(diff) = diff {
+            let mode = diff.state.read(cx).mode();
+            let unified = diff.state.clone();
+            let split = diff.state.clone();
+            header = header
+                .child(diff_wrap_button("tab-diff-wrap", self.diff_soft_wrap, compact).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                        cx.notify();
+                    },
+                )))
+                .child(diff_mode_button("tab-diff-unified", DiffMode::Unified, mode, compact).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.diff_mode = DiffMode::Unified;
+                        unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+                        cx.notify();
+                    },
+                )))
+                .child(diff_mode_button("tab-diff-split", DiffMode::Split, mode, compact).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.diff_mode = DiffMode::Split;
+                        split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
+                        cx.notify();
+                    },
+                )));
+        }
+        header.into_any_element()
+    }
+
+    fn turn_diff_nav_controls(
+        &self,
+        nav: &TurnDiffNav,
+        compact: bool,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prev = nav.prev.clone();
+        let next = nav.next.clone();
+        let turn = nav.turn;
+        let mut previous =
+            diff_button("turn-diff-prev", gpui_kit::assets::IconName::ChevronLeft, "diff-prev-file", false, compact)
+                .disabled(prev.is_none());
+        if let Some(path) = prev {
+            previous = previous.on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx)));
+        }
+        let mut following =
+            diff_button("turn-diff-next", gpui_kit::assets::IconName::ChevronRight, "diff-next-file", false, compact)
+                .disabled(next.is_none());
+        if let Some(path) = next {
+            following = following.on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx)));
+        }
+        h_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_1))
+            .child(previous)
+            .child(div().flex_none().text_ui_small().text_color(theme.kit().text_muted).child(format!(
+                "{} / {}",
+                nav.index + 1,
+                nav.total
             )))
-            .child(diff_mode_button("tab-diff-unified", DiffMode::Unified, mode, compact).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.diff_mode = DiffMode::Unified;
-                    unified.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
-                    cx.notify();
-                },
-            )))
-            .child(diff_mode_button("tab-diff-split", DiffMode::Split, mode, compact).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.diff_mode = DiffMode::Split;
-                    split.update(cx, |s, cx| s.set_mode(DiffMode::Split, cx));
-                    cx.notify();
-                },
-            )));
+            .child(following)
+            .into_any_element()
+    }
+
+    fn render_diff_pane(
+        &self,
+        path: &str,
+        staged: Option<bool>,
+        nav: Option<&TurnDiffNav>,
+        diff: &CachedToolDiff,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
+        let theme = cx.theme().clone();
         v_flex()
             .size_full()
             .min_h_0()
             .p(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_2))
-            .child(header)
+            .child(self.diff_header(
+                path,
+                staged,
+                nav,
+                Some((diff.additions, diff.deletions)),
+                Some(diff),
+                compact,
+                &theme,
+                cx,
+            ))
             .child(
                 div()
                     .flex_1()

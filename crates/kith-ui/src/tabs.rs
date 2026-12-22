@@ -89,6 +89,43 @@ impl SessionTabs {
         }
     }
 
+    pub(super) fn close_others(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let keep = self.tabs[index].clone();
+        self.tabs = vec![keep];
+        self.active = 0;
+        self.visible = true;
+    }
+
+    pub(super) fn close_left(&mut self, index: usize) {
+        if index == 0 || index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.drain(..index);
+        self.active = self.active.saturating_sub(index);
+        self.visible = true;
+    }
+
+    pub(super) fn close_right(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.truncate(index + 1);
+        if self.active > index {
+            self.active = index;
+        }
+        self.visible = true;
+    }
+
+    pub(super) fn close_all(&mut self) {
+        self.tabs.clear();
+        self.active = 0;
+        self.visible = false;
+        self.layout = None;
+    }
+
     pub(super) fn active_tab(&self) -> Option<&TabKind> {
         self.tabs.get(self.active).filter(|_| self.visible)
     }
@@ -154,6 +191,37 @@ mod tests {
         assert_eq!(tabs.active_tab(), Some(&file("c")));
         tabs.layout = Some(PreviewLayout::Split);
         tabs.close(0);
+        assert!(tabs.active_tab().is_none());
+        assert_eq!(tabs.layout, None);
+    }
+
+    #[test]
+    fn close_others_left_right_and_all_keep_the_chosen_tab() {
+        let mut tabs = SessionTabs::default();
+        tabs.open(file("a"));
+        tabs.open(file("b"));
+        tabs.open(file("c"));
+        tabs.open(file("d"));
+        tabs.select(2);
+        tabs.close_left(2);
+        assert_eq!(tabs.tabs, vec![file("c"), file("d")]);
+        assert_eq!(tabs.active_tab(), Some(&file("c")));
+
+        tabs.open(file("e"));
+        tabs.open(file("f"));
+        tabs.select(1);
+        tabs.close_right(1);
+        assert_eq!(tabs.tabs, vec![file("c"), file("d")]);
+        assert_eq!(tabs.active_tab(), Some(&file("d")));
+
+        tabs.open(file("g"));
+        tabs.select(0);
+        tabs.close_others(1);
+        assert_eq!(tabs.tabs, vec![file("d")]);
+        assert_eq!(tabs.active_tab(), Some(&file("d")));
+
+        tabs.layout = Some(PreviewLayout::Split);
+        tabs.close_all();
         assert!(tabs.active_tab().is_none());
         assert_eq!(tabs.layout, None);
     }

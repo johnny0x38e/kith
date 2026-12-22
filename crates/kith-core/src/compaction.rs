@@ -7,7 +7,7 @@
 use crate::provider::{ChatRequest, Provider, ProviderError, ProviderEvent, ThinkingMode};
 use async_trait::async_trait;
 use futures::StreamExt;
-use kith_protocol::memory::{MemoryItem, MemoryScope};
+use kith_protocol::memory::{MemoryChange, MemoryChangeOp, MemoryItem, MemoryScope};
 use kith_protocol::message::{ContentBlock, Message, Role};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -151,7 +151,7 @@ pub trait Summarizer: Send + Sync {
     async fn summarize(&self, head: &[Message], prior_summary: Option<&str>) -> Result<String, SummarizeError>;
 }
 
-pub const SUMMARY_PREFIX: &str = "[Summary of earlier conversation]\n";
+pub use kith_protocol::context::SUMMARY_PREFIX;
 
 fn drop_oldest_unit(head: &[Message]) -> &[Message] {
     if head.is_empty() {
@@ -313,31 +313,25 @@ pub const MAX_PRECOMPACT_CANDIDATES: usize = 5;
 /// Default output token limit for pre-compaction memory extraction.
 pub const DEFAULT_EXTRACTION_MAX_TOKENS: u32 = 1024;
 
-/// A durable fact extracted right before compaction to persist as a candidate memory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CandidateMemory {
-    pub scope: MemoryScope,
-    pub content: String,
-    pub tags: Vec<String>,
-}
-
-/// Extracts candidate durable memories from the conversation head right before compaction.
+/// Extracts durable memory changes from a conversation.
 #[async_trait]
 pub trait MemoryExtractor: Send + Sync {
-    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<CandidateMemory>, String>;
+    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<MemoryChange>, String>;
 }
 
-const MEMORY_EXTRACTION_SYSTEM_PROMPT: &str = "\
-You extract durable facts, preferences, and decisions worth remembering from a conversation that is \
-about to be compacted.\n\
+/// System prompt used by [`ProviderMemoryExtractor`]. Tests can key off this to recognise extraction calls.
+pub const MEMORY_EXTRACTION_SYSTEM_PROMPT: &str = "\
+You extract durable facts, preferences, and decisions worth remembering from a conversation.\n\
 Return ONLY valid JSON matching this schema:\n\
-{\"memories\":[{\"scope\":\"project\"|\"global\",\"content\":\"...\",\"tags\":[\"...\"]}]}\n\n\
+{\"changes\":[{\"op\":\"add\"|\"update\"|\"delete\",\"id\":\"existing-id or omit\",\"scope\":\"project\"|\"global\",\"content\":\"...\",\"tags\":[\"...\"]}]}\n\n\
 Rules:\n\
 - Include only durable, reusable facts (preferences, environment details, team conventions, decisions). \
 Skip transient debugging noise or one-off task output.\n\
-- Do not repeat anything already present in <existing_memories>.\n\
+- Use add for a new fact. Use update with the existing id when a stored memory is outdated. \
+Use delete with the existing id when a stored memory is contradicted or no longer true.\n\
+- Do not add a fact that is already present in <existing_memories>.\n\
 - Use \"project\" for project-specific facts and \"global\" for facts across projects.\n\
-- Return {\"memories\":[]} when nothing is worth saving.\n\
+- Return {\"changes\":[]} when nothing should change.\n\
 - At most 5 items.";
 
 /// [`MemoryExtractor`] backed by a configured [`Provider`] and model (typically `compaction_model`).
@@ -359,7 +353,7 @@ impl ProviderMemoryExtractor {
 
 #[async_trait]
 impl MemoryExtractor for ProviderMemoryExtractor {
-    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<CandidateMemory>, String> {
+    async fn extract(&self, messages: &[Message], existing: &[MemoryItem]) -> Result<Vec<MemoryChange>, String> {
         let sanitized = strip_thinking(messages);
         if sanitized.is_empty() {
             return Ok(Vec::new());
@@ -369,7 +363,11 @@ impl MemoryExtractor for ProviderMemoryExtractor {
         if !existing.is_empty() {
             existing_block.push_str("<existing_memories>\n");
             for item in existing {
-                let _ = writeln!(existing_block, "- {}", item.content);
+                let scope = match item.scope {
+                    MemoryScope::Global => "global",
+                    MemoryScope::Project => "project",
+                };
+                let _ = writeln!(existing_block, "- [{}] ({scope}) {}", item.id, item.content);
             }
             existing_block.push_str("</existing_memories>\n\n");
         }
@@ -382,7 +380,7 @@ impl MemoryExtractor for ProviderMemoryExtractor {
             }
             let prompt = format!(
                 "{existing_block}<conversation>\n{transcript}\n</conversation>\n\n\
-                 Extract durable candidate memories as JSON."
+                 Extract durable memory changes as JSON."
             );
             let req = ChatRequest {
                 model: self.model.clone(),
@@ -395,7 +393,7 @@ impl MemoryExtractor for ProviderMemoryExtractor {
                 end_user: None,
             };
             match collect_provider_text(self.provider.as_ref(), req).await {
-                Ok(raw) => return parse_candidate_memories(&raw),
+                Ok(raw) => return parse_memory_changes(&raw),
                 Err(ProviderError::ContextOverflow) => {
                     current = drop_oldest_unit(current);
                     if current.is_empty() {
@@ -411,13 +409,20 @@ impl MemoryExtractor for ProviderMemoryExtractor {
 #[derive(Deserialize)]
 struct RawCandidateEnvelope {
     #[serde(default)]
+    changes: Vec<RawCandidate>,
+    #[serde(default)]
     memories: Vec<RawCandidate>,
 }
 
 #[derive(Deserialize)]
 struct RawCandidate {
     #[serde(default)]
+    op: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
     content: String,
     #[serde(default)]
     tags: Vec<String>,
@@ -434,25 +439,34 @@ fn strip_code_fences(raw: &str) -> &str {
     trimmed
 }
 
-/// Parse JSON returned by a memory extractor (`{"memories":[...]}` or `[...]`, optionally wrapped
-/// in Markdown code fences).
-pub fn parse_candidate_memories(raw: &str) -> Result<Vec<CandidateMemory>, String> {
+/// Parse JSON returned by a memory extractor (`{"changes":[...]}`, `{"memories":[...]}`, or `[...]`,
+/// optionally wrapped in Markdown code fences). A `memories` item is treated as an add.
+pub fn parse_memory_changes(raw: &str) -> Result<Vec<MemoryChange>, String> {
     let cleaned = strip_code_fences(raw);
     if cleaned.is_empty() {
         return Ok(Vec::new());
     }
     let items: Vec<RawCandidate> = if cleaned.starts_with('[') {
-        serde_json::from_str(cleaned).map_err(|e| format!("invalid candidate memories JSON: {e}"))?
+        serde_json::from_str(cleaned).map_err(|e| format!("invalid memory changes JSON: {e}"))?
     } else {
-        serde_json::from_str::<RawCandidateEnvelope>(cleaned)
-            .map_err(|e| format!("invalid candidate memories JSON: {e}"))?
-            .memories
+        let envelope: RawCandidateEnvelope =
+            serde_json::from_str(cleaned).map_err(|e| format!("invalid memory changes JSON: {e}"))?;
+        if envelope.changes.is_empty() { envelope.memories } else { envelope.changes }
     };
 
     let mut out = Vec::new();
     for item in items {
+        let op = match item.op.as_deref().map(str::trim) {
+            Some("update") => MemoryChangeOp::Update,
+            Some("delete") => MemoryChangeOp::Delete,
+            _ => MemoryChangeOp::Add,
+        };
+        let id = item.id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
         let content = item.content.trim().to_owned();
-        if content.is_empty() {
+        if matches!(op, MemoryChangeOp::Add | MemoryChangeOp::Update) && content.is_empty() {
+            continue;
+        }
+        if matches!(op, MemoryChangeOp::Update | MemoryChangeOp::Delete) && id.is_none() {
             continue;
         }
         let scope = match item.scope.as_deref().map(str::trim) {
@@ -466,12 +480,17 @@ pub fn parse_candidate_memories(raw: &str) -> Result<Vec<CandidateMemory>, Strin
                 tags.push(t.to_owned());
             }
         }
-        out.push(CandidateMemory { scope, content, tags });
+        out.push(MemoryChange { op, id, scope, content, previous: None, tags });
         if out.len() >= MAX_PRECOMPACT_CANDIDATES {
             break;
         }
     }
     Ok(out)
+}
+
+/// Kept for callers that still parse the older add-only payload.
+pub fn parse_candidate_memories(raw: &str) -> Result<Vec<MemoryChange>, String> {
+    parse_memory_changes(raw)
 }
 
 /// Stage 2. Replaces `messages[..split]` with one summary user message. Returns
@@ -640,8 +659,9 @@ mod tests {
   ]
 }
 ```"#;
-        let items = parse_candidate_memories(raw).unwrap();
+        let items = parse_memory_changes(raw).unwrap();
         assert_eq!(items.len(), MAX_PRECOMPACT_CANDIDATES);
+        assert_eq!(items[0].op, MemoryChangeOp::Add);
         assert_eq!(items[0].scope, MemoryScope::Project);
         assert_eq!(items[0].content, "Use just ci before commit");
         assert_eq!(items[0].tags, vec!["dev"]);
@@ -656,10 +676,15 @@ mod tests {
         use crate::provider::fake::{FakeOutcome, FakeProvider};
         use kith_protocol::message::ThinkingOrigin;
 
-        let fake = Arc::new(FakeProvider::new(vec![
-            FakeOutcome::Fail(ProviderError::ContextOverflow),
-            FakeOutcome::text(r#"{"memories":[{"scope":"global","content":"Drinks black coffee","tags":["pref"]}]}"#),
-        ]));
+        let fake = Arc::new(
+            FakeProvider::new(vec![
+                FakeOutcome::Fail(ProviderError::ContextOverflow),
+                FakeOutcome::text(
+                    r#"{"memories":[{"scope":"global","content":"Drinks black coffee","tags":["pref"]}]}"#,
+                ),
+            ])
+            .consume_memory_extraction(),
+        );
         let extractor = ProviderMemoryExtractor::new(fake.clone(), "cheap-mini");
         let msgs = vec![
             Message::user_text("oldest message"),
@@ -677,6 +702,7 @@ mod tests {
         let items = extractor.extract(&msgs, &[]).await.unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].scope, MemoryScope::Global);
+        assert_eq!(items[0].op, MemoryChangeOp::Add);
         assert_eq!(items[0].content, "Drinks black coffee");
 
         let reqs = fake.requests();

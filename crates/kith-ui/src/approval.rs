@@ -306,6 +306,7 @@ mod tests {
             project_usage: Default::default(),
             pending_permissions: vec![request()],
             pending_questions: vec![],
+            pending_memory_proposals: vec![],
             resolved_prompts: vec![],
             classifier_decisions: Default::default(),
         }
