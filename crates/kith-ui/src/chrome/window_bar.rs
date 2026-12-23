@@ -101,7 +101,6 @@ impl AppView {
         let search_layer = (!in_settings).then(|| {
             let search = h_flex()
                 .id("workspace-search")
-                .test_support()
                 .flex_none()
                 .w(px(tokens::WINDOW_SEARCH_WIDTH))
                 .h(px(tokens::WINDOW_SEARCH_HEIGHT))
@@ -122,6 +121,7 @@ impl AppView {
                 })
                 .on_double_click(|_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                .test_support()
                 .child(Icon::new(IconName::Search).size(px(tokens::ICON_SIZE_SMALL)).text_color(theme.kit().text_muted))
                 .child(div().flex_1().min_w_0().truncate().text_ui_small().child(t("toolbar-search")))
                 .child(div().flex_none().text_caption().text_color(kit.text_faint).child("Ctrl+K"));

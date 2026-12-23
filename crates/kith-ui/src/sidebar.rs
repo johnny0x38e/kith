@@ -1738,11 +1738,13 @@ fn server_menu(
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::AppView;
+    use super::{AppView, WeakEntity, service_card_dot};
+    use crate::i18n::{t, t_args};
     use crate::live::UiCmd;
+    use crate::theme::KithTheme as _;
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::{AppContext as _, TestAppContext};
     use kith_client::SessionSummary;
     use kith_protocol::ids::{ProjectId, SessionId};

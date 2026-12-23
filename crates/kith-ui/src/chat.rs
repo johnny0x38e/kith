@@ -4151,7 +4151,7 @@ mod tests {
                     new_file: false,
                     output: None,
                     expanded: false,
-                    error: false,
+                    status: None,
                     classifier: None,
                 });
                 cx.notify();

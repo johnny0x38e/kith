@@ -646,9 +646,15 @@ fn open_url(url: &str, cx: &mut Context<AppView>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use kith_protocol::artifact::ArtifactSource;
+    // Plain imports instead of `use super::*`: the parent glob-imports `gpui_kit::*`, whose `test`
+    // macro would otherwise shadow Rust's `#[test]` and recurse (K-262).
+    use super::{
+        ArtifactKind, ProjectId, artifact_containing_dir, artifacts_for_message_text, artifacts_for_tool_calls,
+        filtered_artifacts, format_artifact_time, format_file_size,
+    };
+    use kith_protocol::artifact::{Artifact, ArtifactSource};
     use kith_protocol::ids::{ArtifactId, SessionId, ToolCallId};
+    use std::path::{Path, PathBuf};
 
     fn sample_artifact(
         id: &str,

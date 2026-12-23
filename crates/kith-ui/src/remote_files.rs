@@ -486,13 +486,13 @@ mod tests {
             window.render_frame(cx);
 
             // Hidden dotfiles are filtered out by default; only "Projects" renders.
-            assert!(window.try_find(("folder", 0)).is_some());
-            assert!(window.try_find(("folder", 1)).is_none());
+            assert!(window.try_find(("folder", 0usize)).is_some());
+            assert!(window.try_find(("folder", 1usize)).is_none());
 
             // Toggling "Show hidden" reveals ".cache" as well.
             window.click("folder-show-hidden", cx);
             window.render_frame(cx);
-            assert!(window.try_find(("folder", 1)).is_some());
+            assert!(window.try_find(("folder", 1usize)).is_some());
 
             // Adding the current directory sends AddProject and closes the dialog.
             window.click("add-folder", cx);

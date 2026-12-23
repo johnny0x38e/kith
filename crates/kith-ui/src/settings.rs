@@ -3751,7 +3751,9 @@ mod tests {
             assert_eq!(app.read(cx).settings.as_ref().map(|page| page.tab), Some(SettingsTab::Usage));
 
             // Sub-dialogs opened inside Settings sit cleanly on the dialog layer and handle Escape first.
-            window.open_dialog(cx, |dialog, _, _| dialog.title("Inner dialog").child("Body"));
+            window.open_dialog(cx, |dialog, _, _| {
+                dialog.title("Inner dialog").content(|content, _, _| gpui::ParentElement::child(content, "Body"))
+            });
             window.render_frame(cx);
             assert!(window.has_active_dialog(cx));
             assert!(app.read(cx).settings.is_some());

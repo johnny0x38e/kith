@@ -580,11 +580,15 @@ impl AppView {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::*;
+    use super::{McpTransport, parse_map};
+    use crate::app::AppView;
+    use crate::live::UiCmd;
+    use crate::settings::{ProjectDetailTab, SettingsTab};
     use futures::channel::mpsc::unbounded;
     use gpui_kit as gpui;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext};
+    use serde_json::{Value, json};
 
     fn plugin(id: &str, runtime: &str, effective: bool, project_only: bool) -> kith_client::PluginSummary {
         kith_client::PluginSummary {
@@ -715,7 +719,7 @@ mod tests {
             });
             while commands.try_recv().is_ok() {}
             window.render_frame(cx);
-            window.click(("mcp-edit", 0), cx);
+            window.click(("mcp-edit", 0usize), cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.as_ref().unwrap().mcp.transport == McpTransport::Sse);
             window.click("mcp-transport", cx);

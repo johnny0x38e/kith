@@ -4,7 +4,7 @@ use super::i18n::{t, t_args};
 use super::tabs::TabKind;
 use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -187,7 +187,7 @@ fn drawer_title_left(title: impl Into<SharedString>, count: Option<usize>, theme
 
 /// Bottom filter bar of a drawer tab. Sits below the scrollable content; the free space on the
 /// right is left for a future search box.
-fn drawer_footer(id: &'static str, filter: impl IntoElement, theme: &Theme) -> Stateful<Div> {
+fn drawer_footer(id: &'static str, filter: impl IntoElement, theme: &Theme) -> ObservedElement<Stateful<Div>> {
     h_flex()
         .id(id)
         .test_support()
@@ -1249,7 +1249,8 @@ mod tests {
                     view.transcript.tools.push(ToolLine {
                         id: ToolCallId::new(format!("call-{i}")), name:"write".into(),detail:String::new(),
                         input:serde_json::json!({"path":path,"content":"result"}),
-                        before:None,new_file:true,output:(i!=3).then(String::new),expanded:false,error:i==2,classifier:None,
+                        before:None,new_file:true,output:(i!=3).then(String::new),expanded:false,
+                        status:(i==2).then_some(kith_protocol::message::ToolResultStatus::Error),classifier:None,
                     });
                 }
                 cx.notify();
@@ -1657,6 +1658,7 @@ mod tests {
                         item: ItemDone::ToolCall {
                             tool_call_id: edit_call_id.clone(),
                             is_error: false,
+                            status: kith_protocol::message::ToolResultStatus::Ok,
                             summary: "edited lib.rs".into(),
                         },
                     },
@@ -1702,6 +1704,7 @@ mod tests {
                         item: ItemDone::ToolCall {
                             tool_call_id: write_call_id.clone(),
                             is_error: false,
+                            status: kith_protocol::message::ToolResultStatus::Ok,
                             summary: "wrote lib.rs".into(),
                         },
                     },
@@ -1983,7 +1986,12 @@ mod tests {
                 2,
                 AgentEvent::ItemCompleted {
                     item_id: ItemId::new("item-1"),
-                    item: ItemDone::ToolCall { tool_call_id: call, is_error: false, summary: "wrote notes.md".into() },
+                    item: ItemDone::ToolCall {
+                        tool_call_id: call,
+                        is_error: false,
+                        status: kith_protocol::message::ToolResultStatus::Ok,
+                        summary: "wrote notes.md".into(),
+                    },
                 },
             ),
         ] {
