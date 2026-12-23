@@ -606,8 +606,10 @@ impl AppView {
             }
             TabKind::Task(id) => {
                 let line = self.transcript.tool_by_id(id)?;
-                let status = if line.error {
+                let status = if line.error() {
                     "drawer-failed"
+                } else if line.stopped() {
+                    "drawer-incomplete"
                 } else if line.output.is_some() {
                     "drawer-done"
                 } else if self.run_status.is_running() {
@@ -676,7 +678,7 @@ impl AppView {
         if tab == CHANGES {
             let mut seen = std::collections::HashSet::new();
             for (index, line) in self.transcript.tools.iter().enumerate().rev() {
-                if !matches!(line.name.as_str(), "edit" | "write") || line.error || line.output.is_none() {
+                if !matches!(line.name.as_str(), "edit" | "write") || line.error() || line.output.is_none() {
                     continue;
                 }
                 let Some(raw) = line.input["path"].as_str().filter(|p| !p.is_empty()) else { continue };
@@ -1772,11 +1774,11 @@ mod tests {
                 }]),
                 Message {
                     role: Role::User,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id: call.clone(),
-                        content: "edited".into(),
-                        is_error: false,
-                    }],
+                    content: vec![ContentBlock::tool_result(
+                        call.clone(),
+                        "edited",
+                        kith_protocol::message::ToolResultStatus::Ok,
+                    )],
                 },
             ],
             entries: vec![],

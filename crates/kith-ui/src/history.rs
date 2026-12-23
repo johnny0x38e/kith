@@ -224,11 +224,11 @@ mod tests {
         let messages = [
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("t"),
-                    content: "hidden".into(),
-                    is_error: false,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new("t"),
+                    "hidden",
+                    kith_protocol::message::ToolResultStatus::Ok,
+                )],
             },
             Message::assistant(vec![ContentBlock::Text { text: "answer".into() }]),
             Message::user_text("another question"),

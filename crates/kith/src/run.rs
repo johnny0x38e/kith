@@ -326,9 +326,16 @@ where
                         err.flush()?;
                         tool_names.insert(item_id, name);
                     }
-                    AgentEvent::ItemCompleted { item_id, item: ItemDone::ToolCall { is_error, .. } } => {
+                    AgentEvent::ItemCompleted { item_id, item: ItemDone::ToolCall { status, .. } } => {
                         let name = tool_names.remove(&item_id).unwrap_or_else(|| "tool".into());
-                        let status = i18n.t(locale, if is_error { "cli-tool-error" } else { "cli-tool-ok" });
+                        let status_key = match status {
+                            kith_protocol::message::ToolResultStatus::Ok => "cli-tool-ok",
+                            kith_protocol::message::ToolResultStatus::Error => "cli-tool-error",
+                            kith_protocol::message::ToolResultStatus::Denied => "cli-tool-denied",
+                            kith_protocol::message::ToolResultStatus::Interrupted => "cli-tool-interrupted",
+                            kith_protocol::message::ToolResultStatus::Cancelled => "cli-tool-cancelled",
+                        };
+                        let status = i18n.t(locale, status_key);
                         writeln!(
                             err,
                             "{}",

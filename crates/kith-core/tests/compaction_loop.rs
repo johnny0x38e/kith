@@ -242,11 +242,11 @@ async fn compaction_overflow_drops_oldest_entries_keeping_tool_pairs_and_retries
         }]),
         Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("c1"),
-                content: "res".into(),
-                is_error: false,
-            }],
+            content: vec![ContentBlock::tool_result(
+                ToolCallId::new("c1"),
+                "res",
+                kith_protocol::message::ToolResultStatus::Ok,
+            )],
         },
         Message::user_text("u2 ".repeat(20)),
         Message::assistant(vec![ContentBlock::Text { text: "a2".into() }]),

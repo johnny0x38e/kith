@@ -10,6 +10,7 @@ use kith_protocol::event::{
     UserQuestion,
 };
 use kith_protocol::ids::ToolCallId;
+pub(super) use kith_protocol::message::ToolResultStatus;
 use kith_protocol::message::{ContentBlock, Message, Role};
 use kith_protocol::permission::PermissionRequest;
 use std::collections::BTreeMap;
@@ -25,9 +26,22 @@ pub(super) struct ToolLine {
     pub new_file: bool,
     pub output: Option<String>,
     pub expanded: bool,
-    pub error: bool,
+    /// How the call ended; `None` while it is still running in this client's view (K-261).
+    pub status: Option<ToolResultStatus>,
     /// Auto-classifier verdict for this tool call (`Some(true)` = allowed, `Some(false)` = blocked).
     pub classifier: Option<bool>,
+}
+
+impl ToolLine {
+    /// Whether the call ended in an error. Denials, stops and cancellations are not failures.
+    pub(super) fn error(&self) -> bool {
+        self.status == Some(ToolResultStatus::Error)
+    }
+
+    /// Non-failure outcomes that still deserve a short outcome label.
+    pub(super) fn stopped(&self) -> bool {
+        matches!(self.status, Some(ToolResultStatus::Interrupted | ToolResultStatus::Cancelled))
+    }
 }
 
 /// One approval or question shown inline in the conversation (K-173), open or answered.
@@ -88,6 +102,8 @@ pub(super) fn outcome_key(record: &PromptRecord) -> (&'static str, Option<String
                 None,
             ),
             (Some(PermissionReply::Deny { reason }), _) => match reason.as_deref().map(str::trim) {
+                // `ask_human` records a cancelled wait with this reason; show it as stopped, not denied.
+                Some(reason) if reason == super::transcript::CANCELLED_APPROVAL_REASON => ("prompt-interrupted", None),
                 Some(reason) if !reason.is_empty() => ("prompt-denied-reason", Some(reason.to_owned())),
                 _ => ("prompt-denied", None),
             },
@@ -104,6 +120,32 @@ pub(super) fn outcome_key(record: &PromptRecord) -> (&'static str, Option<String
         PromptRecord::Memory { accepted: false, .. } => ("memory-proposal-declined", None),
     }
 }
+
+/// Fluent key for the notice after a turn stopped on its own (K-261).
+pub(super) fn stop_notice_key(reason: StopReason) -> Option<&'static str> {
+    match reason {
+        StopReason::MaxTokens => Some("run-stopped-max-tokens"),
+        StopReason::MaxSteps => Some("run-stopped-max-steps"),
+        StopReason::BudgetExceeded => Some("run-stopped-budget"),
+        StopReason::Interrupted => Some("run-stopped-interrupted"),
+        StopReason::EndTurn | StopReason::Denied | StopReason::Error => None,
+    }
+}
+
+/// Fluent key for a tool call that did not produce a normal result (K-261).
+pub(super) fn tool_outcome_key(status: Option<ToolResultStatus>) -> Option<&'static str> {
+    match status {
+        Some(ToolResultStatus::Error) => Some("tool-outcome-error"),
+        Some(ToolResultStatus::Denied) => Some("tool-outcome-denied"),
+        Some(ToolResultStatus::Interrupted) => Some("tool-outcome-interrupted"),
+        Some(ToolResultStatus::Cancelled) => Some("tool-outcome-cancelled"),
+        _ => None,
+    }
+}
+
+/// `PermissionReply::Deny` reason `kith-core` records when a permission wait was cancelled (K-261).
+/// Mirrors `kith_core::agent::CANCELLED_APPROVAL_REASON`; `kith-ui` does not depend on `kith-core`.
+pub(super) const CANCELLED_APPROVAL_REASON: &str = "interrupted";
 
 /// Tolerance for treating the conversation as scrolled to the bottom.
 pub(super) const SCROLL_BOTTOM_SLACK: f32 = 24.;
@@ -210,7 +252,7 @@ impl Transcript {
                 .tools
                 .iter()
                 .rev()
-                .filter(|line| !line.error && line.output.is_none())
+                .filter(|line| !line.error() && line.output.is_none())
                 .find_map(|line| parse_todo_write(&line.name, &line.input))
         {
             self.todos = items;
@@ -267,9 +309,9 @@ impl Transcript {
                     });
                 }
             }
-            AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
+            AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, status, summary, .. }, .. } => {
                 if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_call_id) {
-                    line.error = *is_error;
+                    line.status = Some(*status);
                     line.output.get_or_insert_with(|| summary.clone());
                 }
             }
@@ -374,7 +416,7 @@ impl Transcript {
             new_file: false,
             output: None,
             expanded: false,
-            error: false,
+            status: None,
             classifier,
         });
     }
@@ -385,10 +427,12 @@ impl Transcript {
                 ContentBlock::ToolUse { id, name, input } => {
                     self.start_tool(id, name, input);
                 }
-                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                ContentBlock::ToolResult { tool_use_id, content, is_error, status } => {
                     if let Some(line) = self.tools.iter_mut().rev().find(|line| &line.id == tool_use_id) {
                         line.output = Some(content.clone());
-                        line.error = *is_error;
+                        // Snapshot and history messages predate the status field: fall back to the bit.
+                        line.status =
+                            Some(if status.is_ok() { ToolResultStatus::from_is_error(*is_error) } else { *status });
                         if !is_error && let Some(items) = parse_todo_write(&line.name, &line.input) {
                             self.todos = items;
                         }
@@ -719,11 +763,7 @@ mod tests {
 
         let result = Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: id.clone(),
-                content: "full error".into(),
-                is_error: true,
-            }],
+            content: vec![ContentBlock::tool_result(id.clone(), "full error", ToolResultStatus::Error)],
         };
         transcript.apply_event(&env(
             3,
@@ -736,7 +776,12 @@ mod tests {
             4,
             AgentEvent::ItemCompleted {
                 item_id,
-                item: ItemDone::ToolCall { tool_call_id: id.clone(), is_error: true, summary: "error".into() },
+                item: ItemDone::ToolCall {
+                    tool_call_id: id.clone(),
+                    is_error: true,
+                    status: ToolResultStatus::Error,
+                    summary: "error".into(),
+                },
             },
         ));
         assert_eq!(transcript.tools.len(), 1);
@@ -746,7 +791,7 @@ mod tests {
         assert_eq!(line.before.as_deref(), Some("original"));
         assert!(line.expanded);
         assert_eq!(line.output.as_deref(), Some("full error"));
-        assert!(line.error);
+        assert!(line.error());
         assert_eq!(transcript.messages.len(), 2);
     }
 
@@ -761,11 +806,7 @@ mod tests {
         }]);
         let result = Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: id.clone(),
-                content: "full error".into(),
-                is_error: true,
-            }],
+            content: vec![ContentBlock::tool_result(id.clone(), "full error", ToolResultStatus::Error)],
         };
         let mut transcript = Transcript::default();
         transcript.push_message(&call);
@@ -784,7 +825,12 @@ mod tests {
             2,
             AgentEvent::ItemCompleted {
                 item_id,
-                item: ItemDone::ToolCall { tool_call_id: id, is_error: true, summary: "err".into() },
+                item: ItemDone::ToolCall {
+                    tool_call_id: id,
+                    is_error: true,
+                    status: ToolResultStatus::Error,
+                    summary: "err".into(),
+                },
             },
         ));
         let snap = SessionSnapshot {
@@ -816,8 +862,95 @@ mod tests {
             assert_eq!(line.detail.len(), 80);
             assert_eq!(line.input, input);
             assert_eq!(line.output.as_deref(), Some("full error"));
-            assert!(line.error);
+            assert!(line.error());
         }
+    }
+
+    #[test]
+    fn tool_status_is_restored_from_snapshots_and_old_messages_fall_back_to_is_error() {
+        let id = ToolCallId::new("call");
+        let call = Message::assistant(vec![ContentBlock::ToolUse {
+            id: id.clone(),
+            name: "write".into(),
+            input: serde_json::json!({"path": "a.txt", "content": "x"}),
+        }]);
+
+        // A stopped call: snapshot carries `interrupted`, not an error.
+        let stopped = Message {
+            role: Role::User,
+            content: vec![ContentBlock::tool_result(id.clone(), "interrupted", ToolResultStatus::Interrupted)],
+        };
+        let mut transcript = Transcript::default();
+        let snap = |messages: Vec<Message>| SessionSnapshot {
+            id: SessionId::new("s"),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: PermissionMode::Ask,
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages,
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        transcript.apply_snapshot(&snap(vec![call.clone(), stopped.clone()]));
+        assert_eq!(transcript.tools[0].status, Some(ToolResultStatus::Interrupted));
+        assert!(!transcript.tools[0].error());
+        assert!(transcript.tools[0].stopped());
+
+        // Older entries only have `is_error`; an error still becomes `Error`.
+        let legacy = Message {
+            role: Role::User,
+            content: vec![
+                serde_json::from_str::<ContentBlock>(
+                    r#"{"type":"tool_result","tool_use_id":"call","content":"boom","is_error":true}"#,
+                )
+                .unwrap(),
+            ],
+        };
+        transcript.apply_snapshot(&snap(vec![call, legacy]));
+        assert_eq!(transcript.tools[0].status, Some(ToolResultStatus::Error));
+        assert!(transcript.tools[0].error());
+    }
+
+    #[test]
+    fn stop_and_outcome_keys_name_the_reason() {
+        use kith_protocol::event::StopReason;
+        assert_eq!(stop_notice_key(StopReason::MaxTokens), Some("run-stopped-max-tokens"));
+        assert_eq!(stop_notice_key(StopReason::MaxSteps), Some("run-stopped-max-steps"));
+        assert_eq!(stop_notice_key(StopReason::BudgetExceeded), Some("run-stopped-budget"));
+        assert_eq!(stop_notice_key(StopReason::Interrupted), Some("run-stopped-interrupted"));
+        assert_eq!(stop_notice_key(StopReason::EndTurn), None);
+        assert_eq!(stop_notice_key(StopReason::Denied), None);
+        assert_eq!(stop_notice_key(StopReason::Error), None);
+
+        assert_eq!(tool_outcome_key(Some(ToolResultStatus::Ok)), None);
+        assert_eq!(tool_outcome_key(None), None);
+        assert_eq!(tool_outcome_key(Some(ToolResultStatus::Error)), Some("tool-outcome-error"));
+        assert_eq!(tool_outcome_key(Some(ToolResultStatus::Denied)), Some("tool-outcome-denied"));
+        assert_eq!(tool_outcome_key(Some(ToolResultStatus::Interrupted)), Some("tool-outcome-interrupted"));
+        assert_eq!(tool_outcome_key(Some(ToolResultStatus::Cancelled)), Some("tool-outcome-cancelled"));
+    }
+
+    #[test]
+    fn cancelled_approval_reason_shows_stopped_not_denied() {
+        use kith_protocol::event::ResolvedBy;
+        use kith_protocol::permission::PermissionReply;
+        let record = PromptRecord::Permission {
+            request: permission("p", "c"),
+            allowed: false,
+            by: ResolvedBy::Human,
+            reply: Some(PermissionReply::Deny { reason: Some(CANCELLED_APPROVAL_REASON.into()) }),
+        };
+        assert_eq!(outcome_key(&record), ("prompt-interrupted", None));
     }
 
     #[test]
@@ -885,7 +1018,7 @@ mod tests {
                 new_file: false,
                 output: None,
                 expanded: false,
-                error: false,
+                status: None,
                 classifier: None,
             }],
             last_seq: 4,
@@ -1275,11 +1408,7 @@ mod tests {
         }]);
         let ok_res = Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("t-ok"),
-                content: "[~] (1) Keep me".into(),
-                is_error: false,
-            }],
+            content: vec![ContentBlock::tool_result(ToolCallId::new("t-ok"), "[~] (1) Keep me", ToolResultStatus::Ok)],
         };
         let err_call = Message::assistant(vec![ContentBlock::ToolUse {
             id: ToolCallId::new("t-err"),
@@ -1291,11 +1420,11 @@ mod tests {
         }]);
         let err_res = Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("t-err"),
-                content: "duplicate todo item id".into(),
-                is_error: true,
-            }],
+            content: vec![ContentBlock::tool_result(
+                ToolCallId::new("t-err"),
+                "duplicate todo item id",
+                ToolResultStatus::Error,
+            )],
         };
 
         let mut transcript = Transcript::default();

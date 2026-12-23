@@ -249,11 +249,11 @@ fn history() -> Vec<Message> {
         ]),
         Message {
             role: Role::User,
-            content: vec![ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("c1"),
-                content: "Cloudy".into(),
-                is_error: false,
-            }],
+            content: vec![ContentBlock::tool_result(
+                ToolCallId::new("c1"),
+                "Cloudy",
+                kith_protocol::message::ToolResultStatus::Ok,
+            )],
         },
         // a turn that had no reasoning at all (e.g. produced by another provider)
         Message::assistant(vec![ContentBlock::Text { text: "Cloudy, 7-13C.".into() }]),

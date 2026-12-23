@@ -216,11 +216,11 @@ mod tests {
             }]),
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("c1"),
-                    content: "fn main() {}".into(),
-                    is_error: false,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new("c1"),
+                    "fn main() {}",
+                    crate::message::ToolResultStatus::Ok,
+                )],
             },
         ];
         let (summarized, tool_calls, conversation) = split_message_tokens(&messages);

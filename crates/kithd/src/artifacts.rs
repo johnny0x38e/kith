@@ -206,8 +206,8 @@ impl ArtifactContext {
                 self.observe_started(tool_call_id, name, input);
                 Vec::new()
             }
-            AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, is_error, summary }, .. } => {
-                self.observe_tool_completed(tool_call_id, *is_error, summary)
+            AgentEvent::ItemCompleted { item: ItemDone::ToolCall { tool_call_id, status, summary, .. }, .. } => {
+                self.observe_tool_completed(tool_call_id, status.is_error(), summary)
             }
             AgentEvent::ItemCompleted { item: ItemDone::Message { entry, message }, .. } => {
                 self.observe_message_completed(entry, message.role, &message.content)

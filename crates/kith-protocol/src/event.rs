@@ -182,6 +182,9 @@ pub enum ItemDone {
     ToolCall {
         tool_call_id: ToolCallId,
         is_error: bool,
+        /// How the call ended; keeps the UI from treating a stop or denial as a failure (K-261).
+        #[serde(default)]
+        status: crate::message::ToolResultStatus,
         summary: String,
     },
     Compaction {

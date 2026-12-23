@@ -2,6 +2,7 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
 use super::tooltip::CaptionTooltipExt as _;
+use super::transcript::{stop_notice_key, tool_outcome_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -253,11 +254,7 @@ impl AppView {
         let title: AnyElement = if running {
             tool_shimmer(("tool-shimmer", tool_ix), live_tool_label(line), kit.text_muted, theme.foreground)
         } else {
-            div()
-                .text_ui()
-                .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
-                .child(verb)
-                .into_any_element()
+            div().text_ui().text_color(tool_outcome_color(line, &theme, kit.text_muted)).child(verb).into_any_element()
         };
         use gpui_kit::assets::IconName as ToolIcon;
 
@@ -307,7 +304,7 @@ impl AppView {
                     div()
                         .flex_none()
                         .text_ui_small()
-                        .text_color(if line.error { theme.danger } else { kit.text_faint })
+                        .text_color(tool_outcome_color(line, &theme, kit.text_faint))
                         .child(status),
                 )
             })
@@ -365,7 +362,7 @@ impl AppView {
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .text_code(&theme)
-                        .text_color(if line.error { theme.danger } else { theme.kit().text_muted })
+                        .text_color(tool_outcome_color(line, &theme, theme.kit().text_muted))
                         .child(shown),
                 );
             }
@@ -430,10 +427,11 @@ impl AppView {
                     ),
                 ),
             );
-        } else if line.error {
-            card = card.child(div().px_3().text_ui_small().text_color(theme.danger).child(t("stream-failed")));
+        } else if let Some(key) = tool_outcome_key(line.status) {
+            let color = if line.error() { theme.danger } else { theme.kit().text_muted };
+            card = card.child(div().px_3().text_ui_small().text_color(color).child(t(key)));
             if let Some(output) = &line.output {
-                card = card.child(div().px_3().pb_2().text_code(&theme).text_color(theme.danger).child(output.clone()));
+                card = card.child(div().px_3().pb_2().text_code(&theme).text_color(color).child(output.clone()));
             }
         } else if line.output.is_none() {
             card =
@@ -503,7 +501,8 @@ impl AppView {
             let line = self.transcript.tools.get(ix)?;
             line.output.is_none().then_some(line)
         });
-        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
+        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
+        let stopped = indices.iter().filter(|&&ix| self.transcript.tools[ix].stopped()).count();
         let group: SharedString = format!("consult-{}", self.transcript.tools[first].id).into();
         let title: AnyElement = if let Some(line) = running {
             let label = format!("{} · {}", t("tool-verb-consult"), live_tool_label(line));
@@ -546,7 +545,16 @@ impl AppView {
                     .flex_none()
                     .text_ui_small()
                     .text_color(theme.danger)
-                    .child(format!("{failed} {}", t("stream-failed"))),
+                    .child(format!("{failed} {}", t("tool-outcome-error"))),
+            );
+        }
+        if running.is_none() && stopped > 0 {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .text_ui_small()
+                    .text_color(kit.text_faint)
+                    .child(format!("{stopped} {}", t("tool-outcome-stopped"))),
             );
         }
         header =
@@ -603,10 +611,13 @@ impl AppView {
             let mut incomplete = false;
             let mut running = 0;
             let mut failed = 0;
+            let mut stopped = 0;
             for &ix in &calls {
                 let line = self.transcript.tools[ix].clone();
                 let snippet = Self::file_edit_is_snippet(&line);
-                let diff = if !line.error
+                let stopped_line = line.stopped();
+                let diff = if !line.error()
+                    && !stopped_line
                     && line.output.is_some()
                     && (line.name == "edit" || line.before.is_some() || line.new_file)
                 {
@@ -614,8 +625,10 @@ impl AppView {
                 } else {
                     None
                 };
-                if line.error {
+                if line.error() {
                     failed += 1;
+                } else if stopped_line {
+                    stopped += 1;
                 } else if line.output.is_none() {
                     running += 1;
                 } else if let Some(diff) = &diff {
@@ -688,7 +701,22 @@ impl AppView {
                     ))
                 })
                 .when(failed > 0, |row| {
-                    row.child(div().flex_shrink_0().text_ui_small().text_color(theme.danger).child(t("stream-failed")))
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_ui_small()
+                            .text_color(theme.danger)
+                            .child(format!("{failed} {}", t("tool-outcome-error"))),
+                    )
+                })
+                .when(stopped > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_ui_small()
+                            .text_color(kit.text_muted)
+                            .child(format!("{stopped} {}", t("tool-outcome-stopped"))),
+                    )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.stream_groups_open.remove(&toggle) {
@@ -769,7 +797,7 @@ impl AppView {
         if self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed {
             return pack_tool_rows(column, rows);
         }
-        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error).count();
+        let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
         let active = self.transcript.active_prompt.is_some()
             || !self.transcript.thinking.is_empty()
             || indices.iter().any(|&ix| self.transcript.tools[ix].output.is_none());
@@ -1289,7 +1317,9 @@ impl AppView {
             column = column.children(self.render_turn_result(&result, cx));
         }
         if let Some((notice, error)) = notice {
-            let color = if error { theme.danger } else { theme.kit().text_muted };
+            // A stopped turn is an expected outcome, not an error (K-261).
+            let danger = error && self.transcript.stop_reason != Some(kith_protocol::event::StopReason::Interrupted);
+            let color = if danger { theme.danger } else { theme.kit().text_muted };
             column =
                 column.child(div().id("conversation-notice").test_support().text_ui().text_color(color).child(notice));
         }
@@ -2771,30 +2801,26 @@ pub(super) fn permission_mode_menu(
     menu
 }
 
-fn stop_notice_key(reason: kith_protocol::event::StopReason) -> Option<&'static str> {
-    use kith_protocol::event::StopReason;
-    match reason {
-        StopReason::MaxTokens => Some("run-stopped-max-tokens"),
-        StopReason::MaxSteps => Some("run-stopped-max-steps"),
-        StopReason::BudgetExceeded => Some("run-stopped-budget"),
-        StopReason::EndTurn | StopReason::Denied | StopReason::Interrupted | StopReason::Error => None,
-    }
+/// Text color for a tool row: only a real error is red; a stop, cancel or denial is muted.
+fn tool_outcome_color(line: &super::transcript::ToolLine, theme: &Theme, fallback: Hsla) -> Hsla {
+    if line.error() { theme.danger } else { fallback }
 }
 
 fn tool_row_status(line: &super::transcript::ToolLine) -> Option<String> {
     if line.output.is_none() {
         return None;
     }
+    if let Some(key) = tool_outcome_key(line.status) {
+        return Some(t(key).to_string());
+    }
     if line.name == "shell" {
         let code = super::transcript::shell_exit_code(line.output.as_deref().unwrap_or(""));
-        return match (line.error, code) {
-            (_, Some(code)) if code != 0 => Some(t_args("tool-exit", &[("code", code.into())]).to_string()),
-            (true, _) => Some(t("stream-failed").to_string()),
-            _ => None,
-        };
-    }
-    if line.error {
-        return Some(t("stream-failed").to_string());
+        if let Some(code) = code
+            && code != 0
+        {
+            return Some(t_args("tool-exit", &[("code", code.into())]).to_string());
+        }
+        return None;
     }
     match line.name.as_str() {
         "shell" => None,
@@ -2872,7 +2898,11 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
         parts.push(t_args("tool-changed", &[("name", label.into())]).to_string());
     }
     if failed > 0 {
-        parts.push(format!("{failed} {}", t("stream-failed")));
+        parts.push(format!("{failed} {}", t("tool-outcome-error")));
+    }
+    let stopped = indices.iter().filter(|&&ix| tools.get(ix).is_some_and(|line| line.stopped())).count();
+    if stopped > 0 {
+        parts.push(format!("{stopped} {}", t("tool-outcome-stopped")));
     }
     if parts.is_empty() {
         if let Some(line) = indices.first().and_then(|&ix| tools.get(ix)) {
@@ -3102,11 +3132,7 @@ mod tests {
                 }]),
                 Message {
                     role: Role::User,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id: call,
-                        content: "hi".into(),
-                        is_error: false,
-                    }],
+                    content: vec![ContentBlock::tool_result(call, "hi", kith_protocol::message::ToolResultStatus::Ok)],
                 },
             ],
             entries: vec![],
@@ -3191,16 +3217,12 @@ mod tests {
                 Message {
                     role: Role::User,
                     content: vec![
-                        ContentBlock::ToolResult {
-                            tool_use_id: first,
-                            content: "fn main() {}".into(),
-                            is_error: false,
-                        },
-                        ContentBlock::ToolResult {
-                            tool_use_id: second,
-                            content: "chat.rs:1:brief_input".into(),
-                            is_error: false,
-                        },
+                        ContentBlock::tool_result(first, "fn main() {}", kith_protocol::message::ToolResultStatus::Ok),
+                        ContentBlock::tool_result(
+                            second,
+                            "chat.rs:1:brief_input",
+                            kith_protocol::message::ToolResultStatus::Ok,
+                        ),
                     ],
                 },
             ],
@@ -3820,8 +3842,8 @@ mod tests {
                 Message {
                     role: Role::User,
                     content: vec![
-                        ContentBlock::ToolResult { tool_use_id: call_a.clone(), content: "ok".into(), is_error: false },
-                        ContentBlock::ToolResult { tool_use_id: call_b.clone(), content: "hi".into(), is_error: false },
+                        ContentBlock::tool_result(call_a.clone(), "ok", kith_protocol::message::ToolResultStatus::Ok),
+                        ContentBlock::tool_result(call_b.clone(), "hi", kith_protocol::message::ToolResultStatus::Ok),
                     ],
                 },
             ],

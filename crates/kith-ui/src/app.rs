@@ -2277,9 +2277,10 @@ impl AppView {
                     }
                 }
                 if let kith_protocol::event::AgentEvent::ItemCompleted {
-                    item: kith_protocol::event::ItemDone::ToolCall { tool_call_id, is_error: false, .. },
+                    item: kith_protocol::event::ItemDone::ToolCall { tool_call_id, status, .. },
                     ..
                 } = &env.event
+                    && !status.is_error()
                     && self
                         .transcript
                         .tool_by_id(tool_call_id)

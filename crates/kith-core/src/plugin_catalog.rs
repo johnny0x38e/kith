@@ -181,11 +181,11 @@ mod tests {
             }]),
             Message {
                 role: kith_protocol::message::Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new(id),
-                    content: String::new(),
-                    is_error,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new(id),
+                    String::new(),
+                    kith_protocol::message::ToolResultStatus::from_is_error(is_error),
+                )],
             },
         ]
     }

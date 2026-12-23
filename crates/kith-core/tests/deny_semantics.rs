@@ -15,7 +15,7 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::SessionState;
 use kith_protocol::audit::{AuditDecision, ToolCallStatus};
 use kith_protocol::event::{AgentEvent, StopReason};
-use kith_protocol::message::{ContentBlock, Message};
+use kith_protocol::message::{ContentBlock, Message, ToolResultStatus};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -106,7 +106,12 @@ async fn plain_user_deny_stops_turn_with_denied_and_skips_remaining_calls() {
 
     // Both tool_use ids still have paired error tool_results so history stays valid.
     assert_eq!(s.messages[2].content.len(), 2);
-    assert!(s.messages[2].content.iter().all(|b| matches!(b, ContentBlock::ToolResult { is_error: true, .. })));
+    assert!(
+        s.messages[2]
+            .content
+            .iter()
+            .all(|b| matches!(b, ContentBlock::ToolResult { is_error: true, status: ToolResultStatus::Denied, .. }))
+    );
 
     // TurnFinished event carries StopReason::Denied.
     assert!(
@@ -130,12 +135,67 @@ async fn user_deny_with_reason_returns_feedback_and_continues_turn() {
     assert_eq!(reason, StopReason::EndTurn);
     assert_eq!(provider.stream_calls(), 2);
     match &s.messages[2].content[0] {
-        ContentBlock::ToolResult { content, is_error, .. } => {
+        ContentBlock::ToolResult { content, is_error, status, .. } => {
             assert!(*is_error && content.contains("edit b.txt instead"), "{content}");
+            assert_eq!(*status, ToolResultStatus::Denied);
         }
         other => panic!("unexpected {other:?}"),
     }
     assert_eq!(s.messages.last().unwrap().text(), "understood, I will not write a.txt");
+}
+
+/// Approver whose answer never arrives, so the turn can only end by cancellation.
+struct HangingApprover;
+
+#[async_trait]
+impl Approver for HangingApprover {
+    async fn ask(&self, _request: PermissionRequest) -> PermissionReply {
+        std::future::pending::<PermissionReply>().await
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_approval_marks_the_call_interrupted_not_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeOutcome::tool("w1", "write", json!({"path": "a.txt", "content": "1"})),
+        FakeOutcome::text("should not be called"),
+    ]));
+    let sink = Arc::new(VecSink::default());
+    let agent = Agent::new(provider, ToolRegistry::with_builtin(), Arc::new(HangingApprover), sink.clone());
+    let mut s = SessionState::new("s-interrupt", dir.path(), PermissionEngine::new(PermissionMode::Ask, vec![]));
+
+    let cancel = CancellationToken::new();
+    let cancel_driver = cancel.clone();
+    tokio::spawn(async move {
+        // Give the loop time to raise the permission prompt, then cancel while it waits.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        cancel_driver.cancel();
+    });
+
+    let reason =
+        tokio::time::timeout(std::time::Duration::from_secs(2), agent.run_turn(&mut s, "write a.txt".into(), cancel))
+            .await
+            .expect("turn did not stop on cancel")
+            .unwrap();
+    assert_eq!(reason, StopReason::Interrupted);
+    assert!(!dir.path().join("a.txt").exists());
+
+    match &s.messages[2].content[0] {
+        ContentBlock::ToolResult { content, is_error, status, .. } => {
+            assert!(*is_error, "{content}");
+            assert_eq!(*status, ToolResultStatus::Interrupted, "{content}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // The recorded prompt resolution keeps the interrupted reason instead of reporting a user denial.
+    let events = sink.0.lock().unwrap().clone();
+    let reply = events.iter().find_map(|e| match e {
+        AgentEvent::PermissionResolved { reply, allowed: false, .. } => reply.clone(),
+        _ => None,
+    });
+    assert_eq!(reply, Some(PermissionReply::Deny { reason: Some("interrupted".into()) }));
 }
 
 #[tokio::test]
@@ -171,8 +231,9 @@ async fn rule_deny_and_classifier_block_still_continue_turn() {
     assert_eq!(reason, StopReason::EndTurn);
     assert_eq!(provider.stream_calls(), 2);
     match &s.messages[2].content[0] {
-        ContentBlock::ToolResult { content, is_error, .. } => {
+        ContentBlock::ToolResult { content, is_error, status, .. } => {
             assert!(*is_error && content.contains("looks suspicious"), "{content}");
+            assert_eq!(*status, ToolResultStatus::Denied);
         }
         other => panic!("unexpected {other:?}"),
     }

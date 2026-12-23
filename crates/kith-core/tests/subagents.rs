@@ -117,7 +117,7 @@ async fn parallel_subagents_cap_at_four_and_return_structured_results_in_order()
     for (idx, block) in s.messages[2].content.iter().enumerate() {
         let n = idx + 1;
         match block {
-            ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+            ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
                 assert_eq!(tool_use_id.as_str(), format!("t{n}"));
                 assert!(!is_error, "{content}");
                 let res: SubagentResult = serde_json::from_str(content).expect("valid SubagentResult JSON");

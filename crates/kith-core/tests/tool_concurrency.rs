@@ -15,7 +15,7 @@ use kith_core::provider::{FakeOutcome, FakeProvider};
 use kith_core::session::SessionState;
 use kith_protocol::audit::ToolCallStatus;
 use kith_protocol::event::StopReason;
-use kith_protocol::message::ContentBlock;
+use kith_protocol::message::{ContentBlock, ToolResultStatus};
 use kith_protocol::permission::{Effect, PermissionMode, PermissionReply, PermissionRequest, Risk, RuleScope};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::{Value, json};
@@ -261,10 +261,22 @@ fn tool_results(session: &SessionState) -> Vec<(String, String, bool)> {
         .content
         .iter()
         .map(|b| match b {
-            ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+            ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
                 (tool_use_id.as_str().to_string(), content.clone(), *is_error)
             }
             other => panic!("unexpected block {other:?}"),
+        })
+        .collect()
+}
+
+fn tool_statuses(session: &SessionState) -> Vec<ToolResultStatus> {
+    session
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult { status, .. } => Some(*status),
+            _ => None,
         })
         .collect()
 }
@@ -291,6 +303,7 @@ async fn read_only_tools_run_concurrently_and_commit_in_model_order() {
         tool_results(&s),
         vec![("c1".into(), "result:slow".into(), false), ("c2".into(), "result:fast".into(), false)]
     );
+    assert_eq!(tool_statuses(&s), vec![ToolResultStatus::Ok, ToolResultStatus::Ok]);
 }
 
 #[tokio::test]
@@ -476,6 +489,7 @@ async fn cancellation_aborts_all_concurrent_tools_and_audits_interrupted() {
     assert_eq!(res[1].0, "h2");
     assert!(res[0].2 && res[0].1.contains("cancelled"));
     assert!(res[1].2 && res[1].1.contains("cancelled"));
+    assert_eq!(tool_statuses(&s), vec![ToolResultStatus::Cancelled, ToolResultStatus::Cancelled]);
 
     let recs = audit.0.lock().unwrap().clone();
     assert_eq!(recs.len(), 2);

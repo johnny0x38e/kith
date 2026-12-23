@@ -557,7 +557,11 @@ mod tests {
             }]),
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult { tool_use_id: id, content: "x".repeat(size), is_error: false }],
+                content: vec![ContentBlock::tool_result(
+                    id,
+                    "x".repeat(size),
+                    kith_protocol::message::ToolResultStatus::Ok,
+                )],
             },
         ]
     }

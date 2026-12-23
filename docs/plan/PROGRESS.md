@@ -12,13 +12,23 @@
 
 **下一步**
 
-1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260 已完成并等待验收。近期执行队列按 K-260（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
+1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260 已完成并等待验收；K-261 已完成并等待验收。近期执行队列按 K-260、K-261（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-23
+
+### 完成并归档 K-261（工具结果区分中断、取消与失败）
+
+- 协议：`kith-protocol` 新增 `ToolResultStatus`（`ok` / `error` / `denied` / `interrupted` / `cancelled`）；`ContentBlock::ToolResult` 与 `ItemDone::ToolCall` 增加 `status` 字段（`serde(default)`，`ok` 不序列化），并加 `ContentBlock::tool_result(id, content, status)` 构造器，由状态决定 `is_error`。未改名的字段仍保留 `is_error`，作为给 provider 的错误位。
+- 核心：`repair_dangling_tool_uses` 补出的占位结果标 `Interrupted`；`agent.rs` 的所有工具结果路径按原因标状态：权限拒绝/hook 拦截标 `Denied`，取消或工具自身 `Cancelled` 标 `Cancelled`，流式中断与审批等待被取消标 `Interrupted`，执行失败标 `Error`。`ask_human` 区分等待权限被取消（`Interrupted`，不按 `stop_turn` 处理）与用户拒绝。审计行 `ToolCallStatus` 维持原词表，`cancelled`/`interrupted` 记为 `Interrupted`。`CANCELLED_APPROVAL_REASON` 常量统一 core 与 `kithd` 的「审批被取消」措辞。
+- 界面：`ToolLine` 用 `status: Option<ToolResultStatus>` 取代 `error: bool`，`error()` 仅在真正出错时为真，`stopped()` 表示中断/取消；历史消息缺 `status` 时按 `is_error` 回退。工具行、consult 分组、文件批次和文件卡片的文案改为按状态显示本地化文案（`tool-outcome-denied` / `interrupted` / `cancelled` / `error` / `stopped`），只有 `Error` 用危险色；`StopReason::Interrupted` 在对话内显示「回合已停止」提示（非危险色）；等待权限被取消的卡片显示「已停止」。
+- CLI：`kith run`/`chat` 的工具完成按状态打印 `cli-tool-ok` / `error` / `denied` / `interrupted` / `cancelled`。
+- 测试：协议 serde 往返与旧 payload 兼容；`repair_dangling_tool_uses` 断言 `Interrupted`；并发取消断言 `Cancelled`；新增「等待权限被取消标 `Interrupted` 并保留 interrupted 原因」用例；`transcript` 补快照状态重建、旧消息回退、停止提示与取消原因文案测试。
+- 文档同步：中英 `CHANGELOG.md`、`docs/architecture.md` §4 与 §20、`docs/usage.md`、`docs/design.md`、`TASKS.md`（K-261 移入 `archive/TASKS-done.md`，统计改为 done 213、todo 40）、本文。`just ci` 通过（Fedora；另顺手修了 `archive/TASKS-done.md` 的 oxfmt 格式）。
+- 已知限制：`cargo test -p kith-ui --features ui-tests` 在当前 gpui-pre 0.13.0 环境本身编译不过（recursion limit），与本次无关；UI 测试以纯 reducer 测试覆盖。
 
 ### 完成并归档 K-260（PWA 远程访问性能与首屏优化，第一部分）
 

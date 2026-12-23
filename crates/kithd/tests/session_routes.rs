@@ -814,8 +814,10 @@ async fn daemon_restart_reconciles_running_session_and_resumes_via_http() {
     // Dangling tool_use was repaired with a synthetic interrupted ToolResult.
     assert!(snap.messages.last().unwrap().content.iter().any(|b| matches!(
         b,
-        ContentBlock::ToolResult { tool_use_id, content, is_error: true }
-            if tool_use_id.as_str() == "tc-crash" && content == INTERRUPTED_TOOL_RESULT
+        ContentBlock::ToolResult { tool_use_id, content, status, .. }
+            if tool_use_id.as_str() == "tc-crash"
+                && content == INTERRUPTED_TOOL_RESULT
+                && *status == kith_protocol::message::ToolResultStatus::Interrupted
     )));
 
     // Continue the old session after restart.

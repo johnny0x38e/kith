@@ -43,11 +43,11 @@ fn request() -> ChatRequest {
             ]),
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("c1"),
-                    content: "hi".into(),
-                    is_error: false,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new("c1"),
+                    "hi",
+                    kith_protocol::message::ToolResultStatus::Ok,
+                )],
             },
             Message::assistant(vec![ContentBlock::Text { text: "done".into() }]),
             Message::user_text("now in office mode"),

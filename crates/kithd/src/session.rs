@@ -497,7 +497,8 @@ impl Approver for SessionApprover {
         let _guard = ApprovalGuard { approver: self, request_id };
         match rx.await {
             Ok(reply) => reply,
-            Err(_) => PermissionReply::Deny { reason: Some("approval cancelled".into()) },
+            // The approval wait ended without a reply (cancelled or interrupted); same wording as kith-core.
+            Err(_) => PermissionReply::Deny { reason: Some(kith_core::agent::CANCELLED_APPROVAL_REASON.into()) },
         }
     }
 }

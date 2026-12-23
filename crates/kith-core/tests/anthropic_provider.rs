@@ -176,11 +176,11 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
             ]),
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("toolu_1"),
-                    content: "contents".into(),
-                    is_error: false,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new("toolu_1"),
+                    "contents",
+                    kith_protocol::message::ToolResultStatus::Ok,
+                )],
             },
         ],
         tools: vec![ToolSpec {

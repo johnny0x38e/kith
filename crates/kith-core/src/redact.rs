@@ -210,6 +210,7 @@ mod tests {
             item: ItemDone::ToolCall {
                 tool_call_id: ToolCallId::new("t1"),
                 is_error: false,
+                status: kith_protocol::message::ToolResultStatus::Ok,
                 summary: format!("read: {secret}"),
             },
         };
@@ -226,11 +227,11 @@ mod tests {
                 entry: EntryId::new("e1"),
                 message: Message {
                     role: Role::User,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id: ToolCallId::new("t1"),
-                        content: format!("DB_PASSWORD=myverysecretpass\n{secret}"),
-                        is_error: false,
-                    }],
+                    content: vec![ContentBlock::tool_result(
+                        ToolCallId::new("t1"),
+                        format!("DB_PASSWORD=myverysecretpass\n{secret}"),
+                        kith_protocol::message::ToolResultStatus::Ok,
+                    )],
                 },
             },
         };

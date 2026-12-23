@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Tool results now carry a status instead of only an error bit: a stopped, cancelled, or denied call is no longer shown as failed or in red, and the row shows a localized outcome such as Stopped, Cancelled, or Denied. Tool calls left without a result after a stop or crash are marked as stopped rather than as errors. An interrupted turn now shows a turn stopped notice in the conversation. The CLI prints stopped, cancelled, and denied tool outcomes, and a permission wait cancelled by stopping the turn is shown as stopped instead of denied.
 - The todo tray header is the same height as the todo rows, so the title no longer sits in a tall band.
 - Hovering the last row of a turn result card no longer shows square corners.
 - The composer and its tray no longer use a drop shadow. Focus draws a solid border, and when a tray or draft bar is present the tray uses a stronger fill so it stays distinct from the input.
@@ -75,6 +76,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- 工具结果现在带状态而不只是错误位：被停止、取消或拒绝的工具调用不再显示成失败，也不用红色；动作行按状态显示本地化文案（已停止、已取消、已拒绝）。中断或崩溃后缺少结果的工具调用标为已停止，而不是错误。回合被中断时，对话内显示「回合已停止」提示。CLI 也会打印已停止、已取消、已拒绝的工具结果；停止回合时取消的权限等待显示为已停止，而不是已拒绝。
 - 待办托盘标题行与待办条目同高，标题不再占一条偏高的带子。
 - 回合结果卡片最后一行悬停时，底角不再露出直角。
 - 输入框和外托盘不再使用投影。聚焦时描边改为实色；有托盘或草稿底栏时，托盘改用更深或更暖的底色，和输入框分开。

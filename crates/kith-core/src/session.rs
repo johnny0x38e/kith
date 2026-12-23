@@ -8,7 +8,7 @@ use kith_protocol::command::QueuedKind;
 use kith_protocol::config::Config;
 use kith_protocol::event::{TodoItem, Usage};
 use kith_protocol::ids::{EntryId, ProjectId, SessionId, ToolCallId};
-use kith_protocol::message::{ContentBlock, Message, Role};
+use kith_protocol::message::{ContentBlock, Message, Role, ToolResultStatus};
 use kith_tools::{ReadTracker, TodoStore};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -422,11 +422,11 @@ pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
                     ordered.push(block);
                 } else {
                     repaired += 1;
-                    ordered.push(ContentBlock::ToolResult {
-                        tool_use_id: wanted.clone(),
-                        content: INTERRUPTED_TOOL_RESULT.into(),
-                        is_error: true,
-                    });
+                    ordered.push(ContentBlock::tool_result(
+                        wanted.clone(),
+                        INTERRUPTED_TOOL_RESULT,
+                        ToolResultStatus::Interrupted,
+                    ));
                 }
             }
             for extra in remaining.into_iter().flatten() {
@@ -438,7 +438,7 @@ pub fn repair_dangling_tool_uses(messages: &mut Vec<Message>) -> usize {
                 .into_iter()
                 .map(|tool_use_id| {
                     repaired += 1;
-                    ContentBlock::ToolResult { tool_use_id, content: INTERRUPTED_TOOL_RESULT.into(), is_error: true }
+                    ContentBlock::tool_result(tool_use_id, INTERRUPTED_TOOL_RESULT, ToolResultStatus::Interrupted)
                 })
                 .collect();
             messages.insert(i + 1, Message { role: Role::User, content });
@@ -560,7 +560,15 @@ mod tests {
     }
 
     fn tool_res(id: &str, content: &str, is_error: bool) -> ContentBlock {
-        ContentBlock::ToolResult { tool_use_id: ToolCallId::new(id), content: content.into(), is_error }
+        ContentBlock::tool_result(
+            ToolCallId::new(id),
+            content,
+            if is_error { ToolResultStatus::Error } else { ToolResultStatus::Ok },
+        )
+    }
+
+    fn interrupted_res(id: &str) -> ContentBlock {
+        ContentBlock::tool_result(ToolCallId::new(id), INTERRUPTED_TOOL_RESULT, ToolResultStatus::Interrupted)
     }
 
     #[test]
@@ -568,16 +576,13 @@ mod tests {
         let mut msgs = vec![Message::user_text("go"), Message::assistant(vec![tool_use("c1"), tool_use("c2")])];
         assert_eq!(repair_dangling_tool_uses(&mut msgs), 2);
         assert_eq!(msgs.len(), 3);
-        assert_eq!(
-            msgs[2],
-            Message {
-                role: Role::User,
-                content: vec![
-                    tool_res("c1", INTERRUPTED_TOOL_RESULT, true),
-                    tool_res("c2", INTERRUPTED_TOOL_RESULT, true),
-                ],
-            }
-        );
+        assert_eq!(msgs[2], Message { role: Role::User, content: vec![interrupted_res("c1"), interrupted_res("c2")] });
+        for block in &msgs[2].content {
+            assert!(matches!(
+                block,
+                ContentBlock::ToolResult { status: ToolResultStatus::Interrupted, is_error: true, .. }
+            ));
+        }
     }
 
     #[test]
@@ -589,14 +594,7 @@ mod tests {
         ];
         assert_eq!(repair_dangling_tool_uses(&mut msgs), 2);
         assert_eq!(msgs.len(), 3);
-        assert_eq!(
-            msgs[2].content,
-            vec![
-                tool_res("c1", INTERRUPTED_TOOL_RESULT, true),
-                tool_res("c2", "ok-2", false),
-                tool_res("c3", INTERRUPTED_TOOL_RESULT, true),
-            ]
-        );
+        assert_eq!(msgs[2].content, vec![interrupted_res("c1"), tool_res("c2", "ok-2", false), interrupted_res("c3")]);
     }
 
     #[test]
@@ -608,7 +606,7 @@ mod tests {
         ];
         assert_eq!(repair_dangling_tool_uses(&mut msgs), 1);
         assert_eq!(msgs.len(), 4);
-        assert_eq!(msgs[2].content, vec![tool_res("c1", INTERRUPTED_TOOL_RESULT, true)]);
+        assert_eq!(msgs[2].content, vec![interrupted_res("c1")]);
         assert_eq!(msgs[3].text(), "next prompt");
         assert_eq!(repair_dangling_tool_uses(&mut msgs), 0);
     }

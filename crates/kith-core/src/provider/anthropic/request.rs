@@ -151,7 +151,7 @@ fn encode_messages(messages: &[Message], target_origin: &ThinkingOrigin) -> Vec<
                         "input": input,
                     }));
                 }
-                ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
                     let mut obj = Map::new();
                     obj.insert("type".into(), json!("tool_result"));
                     obj.insert("tool_use_id".into(), json!(tool_use_id.as_str()));

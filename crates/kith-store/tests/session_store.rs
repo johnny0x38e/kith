@@ -376,16 +376,16 @@ async fn tool_results_persist_per_call_and_merge_in_tool_use_order() {
         assert_eq!(
             msgs[2].content,
             vec![
-                ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("c1"),
-                    content: "slow-out".into(),
-                    is_error: false,
-                },
-                ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("c2"),
-                    content: "fast-out".into(),
-                    is_error: false,
-                },
+                ContentBlock::tool_result(
+                    ToolCallId::new("c1"),
+                    "slow-out",
+                    kith_protocol::message::ToolResultStatus::Ok
+                ),
+                ContentBlock::tool_result(
+                    ToolCallId::new("c2"),
+                    "fast-out",
+                    kith_protocol::message::ToolResultStatus::Ok
+                ),
             ]
         );
     }
@@ -441,16 +441,12 @@ async fn mid_batch_kill_preserves_already_completed_tool_results() {
     assert_eq!(
         reloaded[2].content,
         vec![
-            ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("c1"),
-                content: INTERRUPTED_TOOL_RESULT.into(),
-                is_error: true,
-            },
-            ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("c2"),
-                content: "fast-out".into(),
-                is_error: false,
-            },
+            ContentBlock::tool_result(
+                ToolCallId::new("c1"),
+                INTERRUPTED_TOOL_RESULT,
+                kith_protocol::message::ToolResultStatus::Interrupted
+            ),
+            ContentBlock::tool_result(ToolCallId::new("c2"), "fast-out", kith_protocol::message::ToolResultStatus::Ok),
         ]
     );
 }
@@ -502,16 +498,16 @@ async fn repaired_history_is_legal_for_provider_follow_up_and_reconciles_interru
     assert_eq!(
         repaired[2].content,
         vec![
-            ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("t1"),
-                content: INTERRUPTED_TOOL_RESULT.into(),
-                is_error: true,
-            },
-            ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new("t2"),
-                content: INTERRUPTED_TOOL_RESULT.into(),
-                is_error: true,
-            },
+            ContentBlock::tool_result(
+                ToolCallId::new("t1"),
+                INTERRUPTED_TOOL_RESULT,
+                kith_protocol::message::ToolResultStatus::Interrupted
+            ),
+            ContentBlock::tool_result(
+                ToolCallId::new("t2"),
+                INTERRUPTED_TOOL_RESULT,
+                kith_protocol::message::ToolResultStatus::Interrupted
+            ),
         ]
     );
 

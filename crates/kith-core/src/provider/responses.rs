@@ -333,11 +333,11 @@ mod tests {
                 ]),
                 Message {
                     role: Role::User,
-                    content: vec![ContentBlock::ToolResult {
-                        tool_use_id: ToolCallId::new("call_1"),
-                        content: "contents".into(),
-                        is_error: false,
-                    }],
+                    content: vec![ContentBlock::tool_result(
+                        ToolCallId::new("call_1"),
+                        "contents",
+                        kith_protocol::message::ToolResultStatus::Ok,
+                    )],
                 },
             ],
             tools: vec![ToolSpec {

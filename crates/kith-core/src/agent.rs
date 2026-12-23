@@ -32,7 +32,7 @@ use kith_protocol::command::{QueuedKind, QueuedMessage};
 use kith_protocol::event::{AgentEvent, ItemDelta, ItemDone, ItemStart, ResolvedBy, StopReason, Usage, UserQuestion};
 use kith_protocol::ids::{CheckpointId, EntryId, ItemId, PermissionRequestId, SessionId, ToolCallId};
 use kith_protocol::memory::{MemoryItem, MemoryScope};
-use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin};
+use kith_protocol::message::{ContentBlock, Message, Role, ThinkingOrigin, ToolResultStatus};
 use kith_protocol::permission::{Effect, PermissionReply, PermissionRequest, Risk};
 use kith_tools::{ActionAssessment, Tool, ToolContext, ToolError, ToolRegistry, ToolSpec, UserQuestionBroker};
 use serde_json::Value;
@@ -367,11 +367,22 @@ impl Agent {
         });
     }
 
-    fn emit_tool_completed(&self, item_id: &ItemId, tool_call_id: &ToolCallId, is_error: bool, summary: String) {
+    fn emit_tool_completed(
+        &self,
+        item_id: &ItemId,
+        tool_call_id: &ToolCallId,
+        status: ToolResultStatus,
+        summary: String,
+    ) {
         let summary = crate::redact::redact_secrets(&summary);
         self.sink.emit(AgentEvent::ItemCompleted {
             item_id: item_id.clone(),
-            item: ItemDone::ToolCall { tool_call_id: tool_call_id.clone(), is_error, summary },
+            item: ItemDone::ToolCall {
+                tool_call_id: tool_call_id.clone(),
+                is_error: status.is_error(),
+                status,
+                summary,
+            },
         });
     }
 
@@ -487,7 +498,13 @@ impl Agent {
             if sample.interrupted {
                 self.commit_sample(session, &sample, req_msg_count).await?;
                 if !sample.calls.is_empty() {
-                    self.commit_tool_errors(&sample.calls, session, "interrupted by user").await?;
+                    self.commit_tool_errors(
+                        &sample.calls,
+                        session,
+                        "interrupted by user",
+                        ToolResultStatus::Interrupted,
+                    )
+                    .await?;
                 }
                 if !cancel.is_cancelled() && self.wall_time_exceeded(turn_start) {
                     break self.finish_with_summary(session, StopReason::BudgetExceeded, &cancel).await?;
@@ -505,6 +522,7 @@ impl Agent {
                     &sample.calls,
                     session,
                     "tool call omitted: the model response was truncated (max tokens)",
+                    ToolResultStatus::Error,
                 )
                 .await?;
                 continue;
@@ -921,14 +939,11 @@ impl Agent {
         calls: &[(String, String, Value)],
         session: &mut SessionState,
         content: &str,
+        status: ToolResultStatus,
     ) -> Result<(), AgentError> {
         let mut results = Vec::with_capacity(calls.len());
         for (id, _, _) in calls {
-            let block = ContentBlock::ToolResult {
-                tool_use_id: ToolCallId::new(id.clone()),
-                content: content.into(),
-                is_error: true,
-            };
+            let block = ContentBlock::tool_result(ToolCallId::new(id.clone()), content, status);
             self.persist_tool_result(session, block.clone()).await?;
             results.push(block);
         }
@@ -1234,8 +1249,8 @@ impl Agent {
                 let item_id = ItemId::new(session.fresh_id("item"));
                 self.emit_tool_started(&item_id, &id, name, input);
                 let msg = "skipped: turn stopped after permission denial".to_string();
-                self.emit_tool_completed(&item_id, &id, true, msg.clone());
-                let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                self.emit_tool_completed(&item_id, &id, ToolResultStatus::Denied, msg.clone());
+                let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Denied);
                 self.persist_tool_result(session, block.clone()).await?;
                 results[index] = Some(block);
                 continue;
@@ -1257,16 +1272,16 @@ impl Agent {
                             let item_id = ItemId::new(session.fresh_id("item"));
                             self.emit_tool_started(&item_id, &id, name, input);
                             let msg = "skipped: turn stopped after permission denial".to_string();
-                            self.emit_tool_completed(&item_id, &id, true, msg.clone());
-                            let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                            self.emit_tool_completed(&item_id, &id, ToolResultStatus::Denied, msg.clone());
+                            let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Denied);
                             self.persist_tool_result(session, block.clone()).await?;
                             results[index] = Some(block);
                             continue;
                         }
                     }
-                    let (content, is_error, stop_turn) =
+                    let (content, status, stop_turn) =
                         self.run_tool_call(session, &id, &name, &input, cancel, &mut hook_contexts).await;
-                    let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                    let block = ContentBlock::tool_result(id, content, status);
                     self.persist_tool_result(session, block.clone()).await?;
                     results[index] = Some(block);
                     if stop_turn {
@@ -1305,16 +1320,16 @@ impl Agent {
                     self.emit_tool_started(&item_id, &id, TASK_TOOL.to_string(), input.clone());
                     if denied_stop {
                         let msg = "skipped: turn stopped after permission denial".to_string();
-                        self.emit_tool_completed(&item_id, &id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        self.emit_tool_completed(&item_id, &id, ToolResultStatus::Denied, msg.clone());
+                        let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[index] = Some(block);
                         continue;
                     }
                     if cancel.is_cancelled() {
-                        let msg = "tool error: cancelled".to_string();
-                        self.emit_tool_completed(&item_id, &id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        let msg = TOOL_CANCELLED_RESULT.to_string();
+                        self.emit_tool_completed(&item_id, &id, ToolResultStatus::Cancelled, msg.clone());
+                        let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Cancelled);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[index] = Some(block);
                         continue;
@@ -1324,7 +1339,7 @@ impl Agent {
                     if let Some(reason) = pre.blocked {
                         let msg = format!("permission denied: blocked by hook: {reason}");
                         let summary: String = msg.chars().take(200).collect();
-                        self.emit_tool_completed(&item_id, &id, true, summary);
+                        self.emit_tool_completed(&item_id, &id, ToolResultStatus::Denied, summary);
                         let (_, post_ctx) = self
                             .run_hooks(&HookEvent::PostToolUse {
                                 session: session.id.clone(),
@@ -1334,7 +1349,7 @@ impl Agent {
                             })
                             .await;
                         hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                        let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[index] = Some(block);
                         continue;
@@ -1343,7 +1358,7 @@ impl Agent {
                         Ok(sub) => prepared.push(PreparedConcurrent::Subagent(Box::new(sub))),
                         Err(msg) => {
                             let summary: String = msg.chars().take(200).collect();
-                            self.emit_tool_completed(&item_id, &id, true, summary);
+                            self.emit_tool_completed(&item_id, &id, ToolResultStatus::Error, summary);
                             let (_, post_ctx) = self
                                 .run_hooks(&HookEvent::PostToolUse {
                                     session: session.id.clone(),
@@ -1353,7 +1368,7 @@ impl Agent {
                                 })
                                 .await;
                             hook_contexts.extend(post_ctx);
-                            let block = ContentBlock::ToolResult { tool_use_id: id, content: msg, is_error: true };
+                            let block = ContentBlock::tool_result(id, msg, ToolResultStatus::Error);
                             self.persist_tool_result(session, block.clone()).await?;
                             results[index] = Some(block);
                         }
@@ -1365,16 +1380,16 @@ impl Agent {
                     self.emit_tool_started(&item_id, &item.id, item.name.clone(), item.input.clone());
                     if denied_stop {
                         let msg = "skipped: turn stopped after permission denial".to_string();
-                        self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        self.emit_tool_completed(&item_id, &item.id, ToolResultStatus::Denied, msg.clone());
+                        let block = ContentBlock::tool_result(item.id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[item.index] = Some(block);
                         continue;
                     }
                     if cancel.is_cancelled() {
-                        let msg = "tool error: cancelled".to_string();
-                        self.emit_tool_completed(&item_id, &item.id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        let msg = TOOL_CANCELLED_RESULT.to_string();
+                        self.emit_tool_completed(&item_id, &item.id, ToolResultStatus::Cancelled, msg.clone());
+                        let block = ContentBlock::tool_result(item.id, msg, ToolResultStatus::Cancelled);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[item.index] = Some(block);
                         continue;
@@ -1393,7 +1408,7 @@ impl Agent {
                             Err(e) => {
                                 let msg = format!("invalid tool call: {e}");
                                 let summary: String = msg.chars().take(200).collect();
-                                self.emit_tool_completed(&item_id, &item.id, true, summary);
+                                self.emit_tool_completed(&item_id, &item.id, ToolResultStatus::Error, summary);
                                 let (_, post_ctx) = self
                                     .run_hooks(&HookEvent::PostToolUse {
                                         session: session.id.clone(),
@@ -1403,8 +1418,7 @@ impl Agent {
                                     })
                                     .await;
                                 hook_contexts.extend(post_ctx);
-                                let block =
-                                    ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                                let block = ContentBlock::tool_result(item.id, msg, ToolResultStatus::Error);
                                 self.persist_tool_result(session, block.clone()).await?;
                                 results[item.index] = Some(block);
                                 continue;
@@ -1432,7 +1446,7 @@ impl Agent {
                         let msg = format!("permission denied: blocked by hook: {reason}");
                         self.audit_denied(record, ResolvedBy::Rule, &msg);
                         let summary: String = msg.chars().take(200).collect();
-                        self.emit_tool_completed(&item_id, &item.id, true, summary);
+                        self.emit_tool_completed(&item_id, &item.id, ToolResultStatus::Denied, summary);
                         let (_, post_ctx) = self
                             .run_hooks(&HookEvent::PostToolUse {
                                 session: session.id.clone(),
@@ -1442,7 +1456,7 @@ impl Agent {
                             })
                             .await;
                         hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                        let block = ContentBlock::tool_result(item.id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[item.index] = Some(block);
                         continue;
@@ -1465,14 +1479,15 @@ impl Agent {
                                 let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
                                 let cp_pending =
                                     self.snapshot_before_write(session, &item.name, &effective_input, &item.ctx);
-                                let (content, is_error, status) =
+                                let (content, status) =
                                     invoke_tool(item.tool.as_ref(), effective_input, &item.ctx, cancel).await;
+                                let is_error = status.is_error();
                                 self.record_after_write(session, cp_pending, is_error).await;
                                 if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
-                                    audit.finish(&aid, status, content.chars().take(500).collect());
+                                    audit.finish(&aid, audit_status(status), content.chars().take(500).collect());
                                 }
                                 let summary: String = content.chars().take(200).collect();
-                                self.emit_tool_completed(&item_id, &item.id, is_error, summary);
+                                self.emit_tool_completed(&item_id, &item.id, status, summary);
                                 let (_, post_ctx) = self
                                     .run_hooks(&HookEvent::PostToolUse {
                                         session: session.id.clone(),
@@ -1482,7 +1497,7 @@ impl Agent {
                                     })
                                     .await;
                                 hook_contexts.extend(post_ctx);
-                                let block = ContentBlock::ToolResult { tool_use_id: item.id, content, is_error };
+                                let block = ContentBlock::tool_result(item.id, content, status);
                                 self.persist_tool_result(session, block.clone()).await?;
                                 results[item.index] = Some(block);
                             }
@@ -1490,7 +1505,7 @@ impl Agent {
                                 let msg = format!("permission denied: {}", denied.message);
                                 self.audit_denied(record, denied.by, &msg);
                                 let summary: String = msg.chars().take(200).collect();
-                                self.emit_tool_completed(&item_id, &item.id, true, summary);
+                                self.emit_tool_completed(&item_id, &item.id, denied.status, summary);
                                 let (_, post_ctx) = self
                                     .run_hooks(&HookEvent::PostToolUse {
                                         session: session.id.clone(),
@@ -1500,8 +1515,7 @@ impl Agent {
                                     })
                                     .await;
                                 hook_contexts.extend(post_ctx);
-                                let block =
-                                    ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                                let block = ContentBlock::tool_result(item.id, msg, denied.status);
                                 self.persist_tool_result(session, block.clone()).await?;
                                 results[item.index] = Some(block);
                                 if denied.stop_turn {
@@ -1530,7 +1544,7 @@ impl Agent {
                             let msg = format!("permission denied: {}", denied.message);
                             self.audit_denied(record, denied.by, &msg);
                             let summary: String = msg.chars().take(200).collect();
-                            self.emit_tool_completed(&item_id, &item.id, true, summary);
+                            self.emit_tool_completed(&item_id, &item.id, denied.status, summary);
                             let (_, post_ctx) = self
                                 .run_hooks(&HookEvent::PostToolUse {
                                     session: session.id.clone(),
@@ -1540,7 +1554,7 @@ impl Agent {
                                 })
                                 .await;
                             hook_contexts.extend(post_ctx);
-                            let block = ContentBlock::ToolResult { tool_use_id: item.id, content: msg, is_error: true };
+                            let block = ContentBlock::tool_result(item.id, msg, denied.status);
                             self.persist_tool_result(session, block.clone()).await?;
                             results[item.index] = Some(block);
                             if denied.stop_turn {
@@ -1561,14 +1575,14 @@ impl Agent {
                         if let (Some(audit), Some(aid)) = (&self.audit, call.audit_id) {
                             audit.finish(&aid, ToolCallStatus::Interrupted, msg.clone());
                         }
-                        self.emit_tool_completed(&call.item_id, &call.id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: call.id, content: msg, is_error: true };
+                        self.emit_tool_completed(&call.item_id, &call.id, ToolResultStatus::Denied, msg.clone());
+                        let block = ContentBlock::tool_result(call.id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[call.index] = Some(block);
                     }
                     PreparedConcurrent::Subagent(sub) => {
-                        self.emit_tool_completed(&sub.tool_item_id, &sub.id, true, msg.clone());
-                        let block = ContentBlock::ToolResult { tool_use_id: sub.id, content: msg, is_error: true };
+                        self.emit_tool_completed(&sub.tool_item_id, &sub.id, ToolResultStatus::Denied, msg.clone());
+                        let block = ContentBlock::tool_result(sub.id, msg, ToolResultStatus::Denied);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[sub.index] = Some(block);
                     }
@@ -1662,29 +1676,22 @@ impl Agent {
 
             while let Some(done) = in_flight.next().await {
                 match done {
-                    ConcurrentOutcome::Tool {
-                        index,
-                        item_id,
-                        id,
-                        name,
-                        audit_id,
-                        outcome: (content, is_error, status),
-                    } => {
+                    ConcurrentOutcome::Tool { index, item_id, id, name, audit_id, outcome: (content, status) } => {
                         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
-                            audit.finish(&aid, status, content.chars().take(500).collect());
+                            audit.finish(&aid, audit_status(status), content.chars().take(500).collect());
                         }
                         let summary: String = content.chars().take(200).collect();
-                        self.emit_tool_completed(&item_id, &id, is_error, summary);
+                        self.emit_tool_completed(&item_id, &id, status, summary);
                         let (_, post_ctx) = self
                             .run_hooks(&HookEvent::PostToolUse {
                                 session: session.id.clone(),
                                 tool: name,
                                 output: content.clone(),
-                                is_error,
+                                is_error: status.is_error(),
                             })
                             .await;
                         hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                        let block = ContentBlock::tool_result(id, content, status);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[index] = Some(block);
                     }
@@ -1693,31 +1700,36 @@ impl Agent {
                         session.session_usage.add(&child_session.turn_usage);
                         session.turn_cost_usd += child_session.turn_cost_usd;
                         session.session_cost_usd += child_session.turn_cost_usd;
-                        let (content, is_error) = match run_res {
+                        let (content, status) = match run_res {
                             Ok(stop_reason) => {
                                 let payload = SubagentResult {
                                     child_session_id: child_session.id,
                                     summary,
                                     steps: child_session.last_turn_steps,
-                                    tokens: child_session.turn_usage,
+                                    tokens: child_session.turn_usage.clone(),
                                     stop_reason,
                                 };
-                                (serde_json::to_string(&payload).unwrap_or(payload.summary), false)
+                                let status = if stop_reason == StopReason::Interrupted {
+                                    ToolResultStatus::Interrupted
+                                } else {
+                                    ToolResultStatus::Ok
+                                };
+                                (serde_json::to_string(&payload).unwrap_or(payload.summary), status)
                             }
-                            Err(e) => (e.to_string(), true),
+                            Err(e) => (e.to_string(), ToolResultStatus::Error),
                         };
                         let short: String = content.chars().take(200).collect();
-                        self.emit_tool_completed(&tool_item_id, &id, is_error, short);
+                        self.emit_tool_completed(&tool_item_id, &id, status, short);
                         let (_, post_ctx) = self
                             .run_hooks(&HookEvent::PostToolUse {
                                 session: session.id.clone(),
                                 tool: TASK_TOOL.into(),
                                 output: content.clone(),
-                                is_error,
+                                is_error: status.is_error(),
                             })
                             .await;
                         hook_contexts.extend(post_ctx);
-                        let block = ContentBlock::ToolResult { tool_use_id: id, content, is_error };
+                        let block = ContentBlock::tool_result(id, content, status);
                         self.persist_tool_result(session, block.clone()).await?;
                         results[index] = Some(block);
                     }
@@ -1727,7 +1739,7 @@ impl Agent {
         })
     }
 
-    /// Returns `(content_for_model, is_error, stop_turn)`.
+    /// Returns `(content_for_model, status, stop_turn)`.
     async fn run_tool_call(
         &self,
         session: &mut SessionState,
@@ -1736,26 +1748,26 @@ impl Agent {
         input: &Value,
         cancel: &CancellationToken,
         hook_contexts: &mut Vec<String>,
-    ) -> (String, bool, bool) {
+    ) -> (String, ToolResultStatus, bool) {
         let item_id = ItemId::new(session.fresh_id("item"));
         self.emit_tool_started(&item_id, id, name.to_string(), input.clone());
-        let (content, is_error, stop_turn) = if cancel.is_cancelled() {
-            ("tool error: cancelled".to_string(), true, false)
+        let (content, status, stop_turn) = if cancel.is_cancelled() {
+            (TOOL_CANCELLED_RESULT.to_string(), ToolResultStatus::Cancelled, false)
         } else {
             self.execute(session, id, name, input, cancel, hook_contexts).await
         };
         let summary: String = content.chars().take(200).collect();
-        self.emit_tool_completed(&item_id, id, is_error, summary);
+        self.emit_tool_completed(&item_id, id, status, summary);
         let (_, post_ctx) = self
             .run_hooks(&HookEvent::PostToolUse {
                 session: session.id.clone(),
                 tool: name.to_string(),
                 output: content.clone(),
-                is_error,
+                is_error: status.is_error(),
             })
             .await;
         hook_contexts.extend(post_ctx);
-        (content, is_error, stop_turn)
+        (content, status, stop_turn)
     }
 
     async fn execute(
@@ -1766,25 +1778,25 @@ impl Agent {
         input: &Value,
         cancel: &CancellationToken,
         hook_contexts: &mut Vec<String>,
-    ) -> (String, bool, bool) {
+    ) -> (String, ToolResultStatus, bool) {
         let pre = self.run_pre_tool_use_hooks(&session.id, name, input.clone()).await;
         hook_contexts.extend(pre.contexts);
         let effective_input = pre.input;
 
         if name == TASK_TOOL {
             if let Some(reason) = pre.blocked {
-                return (format!("permission denied: blocked by hook: {reason}"), true, false);
+                return (format!("permission denied: blocked by hook: {reason}"), ToolResultStatus::Denied, false);
             }
             if session.depth >= MAX_SUBAGENT_DEPTH {
-                return ("subagents cannot spawn subagents".into(), true, false);
+                return ("subagents cannot spawn subagents".into(), ToolResultStatus::Error, false);
             }
             return match self.run_subagent(session, &effective_input, cancel).await {
-                Ok(summary) => (summary, false, false),
-                Err(e) => (e, true, false),
+                Ok(summary) => (summary, ToolResultStatus::Ok, false),
+                Err(e) => (e, ToolResultStatus::Error, false),
             };
         }
         let Some(tool) = self.resolve_tool(name, session) else {
-            return (format!("unknown tool `{name}`"), true, false);
+            return (format!("unknown tool `{name}`"), ToolResultStatus::Error, false);
         };
         let mut ctx = ToolContext::new(session.id.clone(), session.cwd.clone(), cancel.clone())
             .with_project_root(session.project_root.clone().unwrap_or_else(|| session.cwd.clone()))
@@ -1796,7 +1808,7 @@ impl Agent {
         }
         let assessment = match tool.assess(&effective_input, &ctx) {
             Ok(a) => a,
-            Err(e) => return (format!("invalid tool call: {e}"), true, false),
+            Err(e) => return (format!("invalid tool call: {e}"), ToolResultStatus::Error, false),
         };
         let protected = assessment.protected_write(&ctx);
         let req = PermissionRequest {
@@ -1815,28 +1827,28 @@ impl Agent {
         if let Some(reason) = pre.blocked {
             let msg = format!("permission denied: blocked by hook: {reason}");
             self.audit_denied(record, ResolvedBy::Rule, &msg);
-            return (msg, true, false);
+            return (msg, ToolResultStatus::Denied, false);
         }
         let by = match self.authorize(session, req, cancel, &mut ctx.sandbox).await {
             Ok(by) => by,
             Err(denied) => {
                 let msg = format!("permission denied: {}", denied.message);
                 self.audit_denied(record, denied.by, &msg);
-                return (msg, true, denied.stop_turn);
+                return (msg, denied.status, denied.stop_turn);
             }
         };
         let audit_id = self.audit_begin(record, AuditDecision::Allow, by);
         let todo_before = session.todo_list.version();
         let cp_pending = self.snapshot_before_write(session, name, &effective_input, &ctx);
-        let (content, is_error, status) = invoke_tool(tool.as_ref(), effective_input, &ctx, cancel).await;
-        self.record_after_write(session, cp_pending, is_error).await;
+        let (content, status) = invoke_tool(tool.as_ref(), effective_input, &ctx, cancel).await;
+        self.record_after_write(session, cp_pending, status.is_error()).await;
         if let (Some(audit), Some(aid)) = (&self.audit, audit_id) {
-            audit.finish(&aid, status, content.chars().take(500).collect());
+            audit.finish(&aid, audit_status(status), content.chars().take(500).collect());
         }
-        if !is_error && session.todo_list.version() != todo_before {
+        if !status.is_error() && session.todo_list.version() != todo_before {
             self.sink.emit(AgentEvent::TodoUpdated { items: session.todo_list.snapshot() });
         }
-        (content, is_error, false)
+        (content, status, false)
     }
 
     fn snapshot_before_write(
@@ -1930,13 +1942,9 @@ impl Agent {
     async fn refresh_rules(&self, session: &mut SessionState) -> Result<(), AuthDenied> {
         if let Some(store) = &self.store {
             let scope_id = session.parent.as_ref().unwrap_or(&session.id);
-            if let Some(rules) = store
-                .permission_rules(session.project_id.as_ref(), scope_id, &session.id)
-                .await
-                .map_err(|message| AuthDenied {
-                    message: format!("cannot load permission rules: {message}"),
-                    by: ResolvedBy::Rule,
-                    stop_turn: false,
+            if let Some(rules) =
+                store.permission_rules(session.project_id.as_ref(), scope_id, &session.id).await.map_err(|message| {
+                    AuthDenied::denied(format!("cannot load permission rules: {message}"), ResolvedBy::Rule, false)
                 })?
             {
                 session.permissions.replace_rules(rules);
@@ -1960,7 +1968,7 @@ impl Agent {
         }
         match session.permissions.evaluate_in_mode(&req, sandbox.enforces(), mode) {
             Verdict::Allow(by) => Ok(by),
-            Verdict::Deny(reason) => Err(AuthDenied { message: reason, by: ResolvedBy::Rule, stop_turn: false }),
+            Verdict::Deny(reason) => Err(AuthDenied::denied(reason, ResolvedBy::Rule, false)),
             Verdict::Ask => self.ask_human(session, req, cancel).await,
             Verdict::Classify => match &self.auto {
                 None => {
@@ -1999,7 +2007,7 @@ impl Agent {
                         ClassifierVerdict::Allow => {
                             self.refresh_rules(session).await?;
                             if let Verdict::Deny(message) = session.permissions.evaluate(&req, sandbox.enforces()) {
-                                return Err(AuthDenied { message, by: ResolvedBy::Rule, stop_turn: false });
+                                return Err(AuthDenied::denied(message, ResolvedBy::Rule, false));
                             }
                             session.classifier_rejections = 0;
                             self.sink.emit(AgentEvent::PermissionResolved {
@@ -2030,11 +2038,11 @@ impl Agent {
                                 by: ResolvedBy::Classifier,
                                 reply: None,
                             });
-                            Err(AuthDenied {
-                                message: format!("blocked by auto-review: {reason}"),
-                                by: ResolvedBy::Classifier,
-                                stop_turn: false,
-                            })
+                            Err(AuthDenied::denied(
+                                format!("blocked by auto-review: {reason}"),
+                                ResolvedBy::Classifier,
+                                false,
+                            ))
                         }
                         ClassifierVerdict::Unsure => {
                             session.classifier_rejections = 0;
@@ -2053,9 +2061,12 @@ impl Agent {
         cancel: &CancellationToken,
     ) -> Result<ResolvedBy, AuthDenied> {
         self.sink.emit(AgentEvent::PermissionRequested { request: req.clone() });
-        let reply = tokio::select! {
-            _ = cancel.cancelled() => PermissionReply::Deny { reason: Some("interrupted".into()) },
-            r = self.approver.ask(req.clone()) => r,
+        // A cancelled wait keeps the interrupted wording; a plain denial is the user's decision.
+        let (reply, interrupted) = tokio::select! {
+            _ = cancel.cancelled() => {
+                (PermissionReply::Deny { reason: Some(CANCELLED_APPROVAL_REASON.into()) }, true)
+            }
+            reply = self.approver.ask(req.clone()) => (reply, false),
         };
         let reply = if matches!(reply, PermissionReply::Deny { .. }) {
             reply
@@ -2068,6 +2079,12 @@ impl Agent {
             }
         };
         let recorded = reply.clone();
+        let denied = |message: String, stop_turn: bool| AuthDenied {
+            message,
+            by: ResolvedBy::Human,
+            stop_turn,
+            status: if interrupted { ToolResultStatus::Interrupted } else { ToolResultStatus::Denied },
+        };
         let (allowed, result) = match reply {
             PermissionReply::AllowOnce => (true, Ok(ResolvedBy::Human)),
             PermissionReply::AllowAlways { rule_scope, pattern } => {
@@ -2075,12 +2092,8 @@ impl Agent {
                 session.permissions.add_rule(Rule::new(Effect::Allow, rule_scope, &req.action, &pattern));
                 (true, Ok(ResolvedBy::Human))
             }
-            PermissionReply::Deny { reason: None } => {
-                (false, Err(AuthDenied { message: "denied by user".into(), by: ResolvedBy::Human, stop_turn: true }))
-            }
-            PermissionReply::Deny { reason: Some(reason) } => {
-                (false, Err(AuthDenied { message: reason, by: ResolvedBy::Human, stop_turn: false }))
-            }
+            PermissionReply::Deny { reason: None } => (false, Err(denied("denied by user".into(), !interrupted))),
+            PermissionReply::Deny { reason: Some(reason) } => (false, Err(denied(reason, false))),
         };
         self.sink.emit(AgentEvent::PermissionResolved {
             request_id: req.id,
@@ -2431,6 +2444,15 @@ struct AuthDenied {
     message: String,
     by: ResolvedBy,
     stop_turn: bool,
+    /// What a client should show for the blocked call. A cancelled approval wait is an
+    /// interruption, not a user denial.
+    status: ToolResultStatus,
+}
+
+impl AuthDenied {
+    fn denied(message: String, by: ResolvedBy, stop_turn: bool) -> Self {
+        Self { message, by, stop_turn, status: ToolResultStatus::Denied }
+    }
 }
 
 struct PreparedToolCall {
@@ -2467,7 +2489,7 @@ enum ConcurrentOutcome {
         id: ToolCallId,
         name: String,
         audit_id: Option<String>,
-        outcome: (String, bool, ToolCallStatus),
+        outcome: (String, ToolResultStatus),
     },
     Subagent {
         index: usize,
@@ -2501,7 +2523,7 @@ async fn invoke_tool(
     input: Value,
     ctx: &ToolContext,
     cancel: &CancellationToken,
-) -> (String, bool, ToolCallStatus) {
+) -> (String, ToolResultStatus) {
     let outcome = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(kith_tools::ToolError::Cancelled),
@@ -2509,13 +2531,29 @@ async fn invoke_tool(
     };
     match outcome {
         Ok(out) => {
-            let status = if out.is_error { ToolCallStatus::Error } else { ToolCallStatus::Ok };
-            (crate::redact::redact_secrets(&out.content), out.is_error, status)
+            let status = ToolResultStatus::from_is_error(out.is_error);
+            (crate::redact::redact_secrets(&out.content), status)
         }
-        Err(kith_tools::ToolError::Cancelled) => {
-            ("tool error: cancelled".to_string(), true, ToolCallStatus::Interrupted)
-        }
-        Err(e) => (crate::redact::redact_secrets(&format!("tool error: {e}")), true, ToolCallStatus::Error),
+        Err(kith_tools::ToolError::Cancelled) => (TOOL_CANCELLED_RESULT.to_string(), ToolResultStatus::Cancelled),
+        Err(e) => (crate::redact::redact_secrets(&format!("tool error: {e}")), ToolResultStatus::Error),
+    }
+}
+
+/// Content stored in a `tool_result` whose call was cancelled before or while running.
+pub const TOOL_CANCELLED_RESULT: &str = "cancelled";
+
+/// `PermissionReply::Deny` reason recorded when a permission wait was cancelled (K-261). Clients
+/// show this as stopped rather than denied, so `kithd` uses the same wording.
+pub const CANCELLED_APPROVAL_REASON: &str = "interrupted";
+
+/// Audit rows keep their own vocabulary (`denied` rows are written by `audit_denied`), which has
+/// no `cancelled` state.
+fn audit_status(status: ToolResultStatus) -> ToolCallStatus {
+    match status {
+        ToolResultStatus::Ok => ToolCallStatus::Ok,
+        ToolResultStatus::Error => ToolCallStatus::Error,
+        ToolResultStatus::Denied => ToolCallStatus::Denied,
+        ToolResultStatus::Interrupted | ToolResultStatus::Cancelled => ToolCallStatus::Interrupted,
     }
 }
 

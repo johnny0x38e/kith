@@ -28,6 +28,34 @@ impl ThinkingOrigin {
     }
 }
 
+/// Why a tool result ended the way it did, so clients can tell a failure from a denial, a
+/// user interrupt, or a cancellation (K-261). `is_error` stays the provider-facing bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultStatus {
+    #[default]
+    Ok,
+    Error,
+    Denied,
+    Interrupted,
+    Cancelled,
+}
+
+impl ToolResultStatus {
+    /// Whether the result counts as an error for providers and error counters.
+    pub fn is_error(self) -> bool {
+        !matches!(self, ToolResultStatus::Ok)
+    }
+
+    pub fn is_ok(&self) -> bool {
+        matches!(self, ToolResultStatus::Ok)
+    }
+
+    pub fn from_is_error(is_error: bool) -> Self {
+        if is_error { ToolResultStatus::Error } else { ToolResultStatus::Ok }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
@@ -53,6 +81,8 @@ pub enum ContentBlock {
         tool_use_id: ToolCallId,
         content: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "ToolResultStatus::is_ok")]
+        status: ToolResultStatus,
     },
     /// Image input attached to a user message. `data` is base64 (no data URL prefix).
     Image {
@@ -139,6 +169,13 @@ impl Message {
     }
 }
 
+impl ContentBlock {
+    /// Build a `ToolResult` whose status picks `is_error`.
+    pub fn tool_result(tool_use_id: ToolCallId, content: impl Into<String>, status: ToolResultStatus) -> Self {
+        Self::ToolResult { tool_use_id, content: content.into(), is_error: status.is_error(), status }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +197,33 @@ mod tests {
         let json = serde_json::to_string(&full).unwrap();
         let back: ContentBlock = serde_json::from_str(&json).unwrap();
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn tool_result_status_serde_skips_ok_and_defaults_legacy_payloads() {
+        let ok = ContentBlock::tool_result(ToolCallId::new("c1"), "done", ToolResultStatus::Ok);
+        let wire = serde_json::to_value(&ok).unwrap();
+        assert_eq!(wire["is_error"], false);
+        assert!(wire.get("status").is_none(), "ok status is omitted on the wire");
+        let legacy: ContentBlock =
+            serde_json::from_str(r#"{"type":"tool_result","tool_use_id":"c1","content":"done","is_error":false}"#)
+                .unwrap();
+        assert_eq!(legacy, ok);
+
+        let stopped = ContentBlock::tool_result(ToolCallId::new("c2"), "interrupted", ToolResultStatus::Interrupted);
+        assert!(matches!(
+            &stopped,
+            ContentBlock::ToolResult { is_error: true, status: ToolResultStatus::Interrupted, .. }
+        ));
+        let wire = serde_json::to_value(&stopped).unwrap();
+        assert_eq!(wire["status"], "interrupted");
+        assert_eq!(wire["is_error"], true);
+        assert_eq!(serde_json::from_value::<ContentBlock>(wire).unwrap(), stopped);
+
+        assert!(!ToolResultStatus::Ok.is_error());
+        assert!(ToolResultStatus::Denied.is_error());
+        assert_eq!(ToolResultStatus::from_is_error(false), ToolResultStatus::Ok);
+        assert_eq!(ToolResultStatus::from_is_error(true), ToolResultStatus::Error);
     }
 
     #[test]

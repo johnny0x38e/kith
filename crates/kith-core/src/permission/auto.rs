@@ -367,11 +367,11 @@ mod tests {
             ]),
             Message {
                 role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: ToolCallId::new("t"),
-                    content: "private tool output".into(),
-                    is_error: false,
-                }],
+                content: vec![ContentBlock::tool_result(
+                    ToolCallId::new("t"),
+                    "private tool output",
+                    kith_protocol::message::ToolResultStatus::Ok,
+                )],
             },
         ];
         assert_eq!(reviewer.review(&request(), &transcript).await, ClassifierVerdict::Allow);
