@@ -72,11 +72,11 @@ jobs:
       - name: Install just
         uses: extractions/setup-just@v3
 
+      - name: Install oxfmt
+        run: npm install -g oxfmt@0.82.0
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Build kithd binary for daemon lifecycle tests
-        run: cargo build -p kithd --bin kithd
 
       - name: Run full CI checks
         run: just ci

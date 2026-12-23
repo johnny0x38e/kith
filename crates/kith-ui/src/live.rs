@@ -1383,6 +1383,9 @@ mod tests {
                 let mut status = "200 OK";
                 let body = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
                     ["GET", "/healthz", _] => "{}".into(),
+                    ["GET", "/v1/version", _] => {
+                        r#"{"name":"kithd","version":"0.1.0","protocol":1,"plugin_api":1}"#.into()
+                    }
                     ["GET", "/v1/config", _] => serde_json::to_string(&Config::default()).unwrap(),
                     ["GET", "/v1/rules", _] => r#"{"rules":[]}"#.into(),
                     ["GET", "/v1/providers", _] => r#"{"providers":[]}"#.into(),

@@ -5,12 +5,14 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CliTarget {
     UsrLocal,
     HomeLocal,
 }
 
+#[cfg(target_os = "macos")]
 impl CliTarget {
     pub(super) fn path(self) -> Option<PathBuf> {
         match self {
@@ -28,6 +30,7 @@ pub(super) enum CliLinkStatus {
     BlockedByFile,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InstallError {
     Cancelled,
@@ -52,6 +55,7 @@ pub(super) fn bundled_cli_path(current_exe: &Path) -> Option<PathBuf> {
     (cli.is_file() && !cli.is_dir()).then_some(cli)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn current_bundled_cli_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let resolved = exe.canonicalize().unwrap_or(exe);

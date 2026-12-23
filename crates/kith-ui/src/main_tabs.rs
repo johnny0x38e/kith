@@ -560,13 +560,12 @@ impl AppView {
             return if key == "files-preview-unavailable" { unavailable(cx) } else { diff_status_message(key, cx) };
         };
         let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
-        let theme = cx.theme().clone();
         v_flex()
             .size_full()
             .min_h_0()
             .p(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_2))
-            .child(self.diff_header(path, None, Some(nav), None, None, compact, &theme, cx))
+            .child(self.diff_header(path, None, Some(nav), None, compact, cx))
             .child(if key == "files-preview-unavailable" { unavailable(cx) } else { diff_status_message(key, cx) })
             .into_any_element()
     }
@@ -576,16 +575,15 @@ impl AppView {
         path: &str,
         staged: Option<bool>,
         nav: Option<&TurnDiffNav>,
-        counts: Option<(usize, usize)>,
         diff: Option<&CachedToolDiff>,
         compact: bool,
-        theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut header = h_flex().w_full().min_w_0().gap(px(tokens::SPACE_2)).items_center();
         if let Some(nav) = nav {
-            header = header.child(self.turn_diff_nav_controls(nav, compact, theme, cx));
+            header = header.child(self.turn_diff_nav_controls(nav, compact, &theme, cx));
         }
         if let Some(staged) = staged {
             let badge_key = if staged { "drawer-git-staged" } else { "drawer-git-unstaged" };
@@ -611,18 +609,18 @@ impl AppView {
                 .text_color(theme.kit().text_muted)
                 .child(path.to_owned()),
         );
-        if let Some((additions, deletions)) = counts {
+        if let Some(diff) = diff {
             header = header
                 .child(
                     div()
                         .flex_none()
                         .text_ui_small()
                         .text_color(theme.success_foreground)
-                        .child(format!("+{additions}")),
+                        .child(format!("+{}", diff.additions)),
                 )
-                .child(div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{deletions}")));
-        }
-        if let Some(diff) = diff {
+                .child(
+                    div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{}", diff.deletions)),
+                );
             let mode = diff.state.read(cx).mode();
             let unified = diff.state.clone();
             let split = diff.state.clone();
@@ -703,16 +701,7 @@ impl AppView {
             .min_h_0()
             .p(px(tokens::SPACE_3))
             .gap(px(tokens::SPACE_2))
-            .child(self.diff_header(
-                path,
-                staged,
-                nav,
-                Some((diff.additions, diff.deletions)),
-                Some(diff),
-                compact,
-                &theme,
-                cx,
-            ))
+            .child(self.diff_header(path, staged, nav, Some(diff), compact, cx))
             .child(
                 div()
                     .flex_1()

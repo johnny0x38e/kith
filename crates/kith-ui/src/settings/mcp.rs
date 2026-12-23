@@ -147,12 +147,12 @@ impl AppView {
         page.mcp.url.update(cx, |input, cx| {
             input.set_value(value.get("url").and_then(Value::as_str).unwrap_or(""), window, cx)
         });
-        page.mcp.args.update(cx, |input, cx| input.set_value(&text_list(value.get("args")), window, cx));
-        page.mcp.env.update(cx, |input, cx| input.set_value(&text_map(value.get("env")), window, cx));
-        page.mcp.headers.update(cx, |input, cx| input.set_value(&text_map(value.get("headers")), window, cx));
+        page.mcp.args.update(cx, |input, cx| input.set_value(text_list(value.get("args")), window, cx));
+        page.mcp.env.update(cx, |input, cx| input.set_value(text_map(value.get("env")), window, cx));
+        page.mcp.headers.update(cx, |input, cx| input.set_value(text_map(value.get("headers")), window, cx));
         page.mcp
             .static_headers
-            .update(cx, |input, cx| input.set_value(&text_map(value.get("staticHeaders")), window, cx));
+            .update(cx, |input, cx| input.set_value(text_map(value.get("staticHeaders")), window, cx));
         page.mcp.transport = transport;
         page.mcp.original = value;
         page.mcp.editing = Some(name);
@@ -727,15 +727,20 @@ mod tests {
             window.within("popup-menu").click(0usize, cx);
             window.render_frame(cx);
             assert!(app.read(cx).settings.as_ref().unwrap().mcp.transport == McpTransport::Stdio);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
             window.click("mcp-transport", cx);
             window.render_frame(cx);
             window.within("popup-menu").click(1usize, cx);
             window.render_frame(cx);
             window.click("mcp-save", cx);
-            let request = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|command| match command {
-                UiCmd::SaveMcp { request, .. } => Some(request),
-                _ => None,
-            }).unwrap();
+            let request = std::iter::from_fn(|| commands.try_recv().ok())
+                .find_map(|command| match command {
+                    UiCmd::SaveMcp { request, .. } => Some(request),
+                    _ => None,
+                })
+                .unwrap();
             let document: Value = serde_json::from_str(&request.document).unwrap();
             let server = &document["mcpServers"]["example"];
             assert_eq!(server["type"], "http");

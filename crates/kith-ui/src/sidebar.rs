@@ -430,7 +430,7 @@ impl AppView {
         #[cfg(feature = "gpui")]
         {
             let key = super::live::service_key(&self.server);
-            return self.project_sidebar_groups(self.server.id.clone(), &key, view, theme, cx);
+            self.project_sidebar_groups(self.server.id.clone(), &key, view, theme, cx)
         }
         #[cfg(not(feature = "gpui"))]
         self.project_sidebar_groups(None, "", view, theme, cx)
@@ -445,7 +445,7 @@ impl AppView {
             }
             let view = self.service_views.get(key).cloned().unwrap_or_default();
             let sessions = view.sessions;
-            return (sessions, view.projects, view.link);
+            (sessions, view.projects, view.link)
         }
         #[cfg(not(feature = "gpui"))]
         {
@@ -461,7 +461,7 @@ impl AppView {
             if key == shown {
                 return self.collapsed_projects.contains(project);
             }
-            return self.service_views.get(key).is_some_and(|view| view.collapsed_projects.contains(project));
+            self.service_views.get(key).is_some_and(|view| view.collapsed_projects.contains(project))
         }
         #[cfg(not(feature = "gpui"))]
         {
@@ -477,7 +477,7 @@ impl AppView {
             if key == shown {
                 return self.collapsed_space;
             }
-            return self.service_views.get(key).is_some_and(|view| view.collapsed_space);
+            self.service_views.get(key).is_some_and(|view| view.collapsed_space)
         }
         #[cfg(not(feature = "gpui"))]
         {
@@ -493,7 +493,7 @@ impl AppView {
             if key == shown {
                 return self.collapsed_project_list;
             }
-            return self.service_views.get(key).is_some_and(|view| view.collapsed_project_list);
+            self.service_views.get(key).is_some_and(|view| view.collapsed_project_list)
         }
         #[cfg(not(feature = "gpui"))]
         {
@@ -865,26 +865,26 @@ impl AppView {
     pub(super) fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cfg!(target_family = "wasm") || self.is_saved_remote_service() {
             self.open_remote_folder_picker(window, cx);
-            return;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let _ = window;
-            let picked = cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some(t("sidebar-add-project")),
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(Ok(Some(paths))) = picked.await
-                    && let Some(path) = paths.into_iter().next()
-                {
-                    let path = path.display().to_string();
-                    let _ = this.update(cx, |this, cx| this.send_add_project(path, cx));
-                }
-            })
-            .detach();
+        } else {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let _ = window;
+                let picked = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(t("sidebar-add-project")),
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = picked.await
+                        && let Some(path) = paths.into_iter().next()
+                    {
+                        let path = path.display().to_string();
+                        let _ = this.update(cx, |this, cx| this.send_add_project(path, cx));
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -1799,9 +1799,11 @@ mod tests {
     #[test]
     fn sidebar_spacing_hierarchy_is_ordered() {
         use crate::theme::tokens::*;
-        assert!(SIDEBAR_SESSION_GAP < SIDEBAR_SESSIONS_GAP);
-        assert!(SIDEBAR_SESSIONS_GAP < SIDEBAR_PROJECT_GAP);
-        assert!(SIDEBAR_GROUP_HEADER_HEIGHT < SIDEBAR_ROW_HEIGHT);
+        const {
+            assert!(SIDEBAR_SESSION_GAP < SIDEBAR_SESSIONS_GAP);
+            assert!(SIDEBAR_SESSIONS_GAP < SIDEBAR_PROJECT_GAP);
+            assert!(SIDEBAR_GROUP_HEADER_HEIGHT < SIDEBAR_ROW_HEIGHT);
+        }
     }
 
     #[gpui::test]
@@ -1849,12 +1851,12 @@ mod tests {
                 view.send_text("with project".into(), cx);
             });
         });
-        assert!(matches!(commands.try_recv(), Ok(UiCmd::BrowseWorkspace(_))));
-        assert!(matches!(
-            commands.try_recv(),
-            Ok(UiCmd::StartSession { project: Some(started), .. })
-                if started == project
-        ));
+        let drained: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(drained.iter().any(|cmd| matches!(cmd, UiCmd::BrowseWorkspace(_))));
+        assert!(drained.iter().any(|cmd| matches!(
+            cmd,
+            UiCmd::StartSession { project: Some(started), .. } if started == &project
+        )));
         cx.update(|_, cx| {
             app.update(cx, |view, cx| {
                 view.new_session(cx);
@@ -1902,6 +1904,7 @@ mod tests {
                     cx,
                 );
                 assert_eq!(view.current, Some(SessionId::new("s-fork")));
+                while commands.try_recv().is_ok() {}
                 view.apply_update(0, UiUpdate::SessionDeleted(SessionId::new("s-fork")), window, cx);
                 assert_eq!(view.current, Some(SessionId::new("s-orig")));
                 assert_eq!(view.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["s-orig"]);

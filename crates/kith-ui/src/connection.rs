@@ -64,6 +64,11 @@ impl SavedService {
     fn usable(&self) -> bool {
         HttpSseTransport::server_origin(&self.url).is_some() && !self.token.trim().is_empty()
     }
+
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn for_test(id: impl Into<String>, name: impl Into<String>, url: impl Into<String>) -> Self {
+        Self { id: id.into(), name: name.into(), url: url.into(), token: String::new() }
+    }
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
@@ -122,7 +127,7 @@ fn new_id(existing: &[SavedService]) -> String {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let mut n = 0u128;
     loop {
-        let id = format!("s{:x}{:x}", nanos, n);
+        let id = format!("s{nanos:x}{n:x}");
         if !existing.iter().any(|s| s.id == id) {
             return id;
         }
@@ -764,12 +769,16 @@ mod service_key_tests {
 
     #[test]
     fn service_view_keeps_work_state_apart() {
-        let mut local = super::ServiceView::default();
-        local.draft = "local draft".into();
-        local.current = Some(kith_protocol::ids::SessionId::new("same"));
-        let mut remote = super::ServiceView::default();
-        remote.draft = "remote draft".into();
-        remote.current = Some(kith_protocol::ids::SessionId::new("same"));
+        let local = super::ServiceView {
+            draft: "local draft".into(),
+            current: Some(kith_protocol::ids::SessionId::new("same")),
+            ..Default::default()
+        };
+        let remote = super::ServiceView {
+            draft: "remote draft".into(),
+            current: Some(kith_protocol::ids::SessionId::new("same")),
+            ..Default::default()
+        };
         assert_ne!(local.draft, remote.draft);
         assert_eq!(local.current, remote.current);
     }

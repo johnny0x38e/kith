@@ -13,7 +13,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Side, h_flex};
 use gpui_kit::{
     Anchor, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px, transparent_black,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, px, transparent_black,
 };
 
 use super::app::AppView;
@@ -308,7 +308,8 @@ impl RenderOnce for ModelPickerPopover {
                         popover.update(cx, |state, cx| state.dismiss(window, cx));
                     }
                 });
-                let mut panel = gpui_kit::component::v_flex().id("model-picker-panel").w_full().child(command);
+                let mut panel =
+                    gpui_kit::component::v_flex().id("model-picker-panel").test_support().w_full().child(command);
                 if let Some(view) = composer_effort.clone()
                     && let Some(effort) = view.upgrade().and_then(|view| {
                         let spec = view.read(cx).active_model_spec()?;
@@ -555,7 +556,7 @@ mod tests {
             let trigger_bounds = window.find("choose-model").bounds();
             assert!(menu_bounds.bottom() <= trigger_bounds.top());
 
-            window.within("model-picker-panel").click("Model 2", cx);
+            window.within("model-picker-panel").click(IndexPath::new(1).section(0), cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {

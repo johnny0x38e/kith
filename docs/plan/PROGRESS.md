@@ -20,6 +20,18 @@
 
 ## 2026-12-23
 
+### 完成并归档 K-267（UI / Web clippy 检查与 CI 安装 oxfmt）
+
+- 清理 `kith-ui`（`ui-tests` / `gpui` / `wasm32`）下的 25 条存量 clippy 警告，并顺手调整 `settings.rs` macOS 分支的 `needless_return`：`artifacts.rs` 简化过滤条件、`chat.rs` 改用 `?`、`connection.rs` 内联格式化与 struct update 初始化、`live_web.rs` 提取 `WakeListener` 类型别名、`main_tabs.rs` 精简 `diff_header` 参数（9 → 7）、`settings/mcp.rs` 去掉多余借用、`settings.rs` 合并 match guard / `sort_by_key` / 去掉多余 `let _ =`、`sidebar.rs` 去掉多余 `return` 并用 `const { assert!(...) }` 检查常量间隔。
+- `justfile` 与 CI：新增 `lint-desktop`（`kith-ui --features ui-tests` 与 `kith-desktop --features gpui`）和 `lint-wasm`，`ci` 更新为 `fmt-check lint lint-desktop lint-wasm build-kithd test test-ui`；`fmt-oxfmt-check` 在 `CI` 环境变量非空且缺少 `oxfmt` 时报错退出。`.github/workflows/ci.yaml` 新增安装 `oxfmt@0.82.0` 的步骤，并移除已被 `just ci` 涵盖的 `Build kithd` 步骤。
+- 文档同步：`AGENTS.md` §3、`TASKS.md`（K-267 移入 `archive/TASKS-done.md`，统计更新为共 275、done 216、todo 39）与本文。`CI=true just ci` 通过（Fedora，含 `lint-desktop`、`lint-wasm` 与 187 + 4 个 `ui-tests`）。
+
+### 完成并归档 K-266（修复 ui-tests 的 26 个陈旧失败与整理 justfile）
+
+- 测试支撑与排序：`chat.rs` 的 `inline-diff-view`、`drawer.rs` 的 `turn-changes-list`、`model_picker.rs` 的 `model-picker-panel` 补上 `.test_support()`；删除 `drawer.rs` 中 `session_panel` 内不可达的 `CHANGES` 分支。`artifacts.rs` 的 `filtered_artifacts` 改为与 `merge_artifact_list` 相同的更新时间倒序。`macos_cli.rs` 将仅在 macOS 使用的 `CliTarget`、`InstallError`、`current_bundled_cli_path` 加上 `#[cfg(target_os = "macos")]`，消除 Linux 测试编译的 4 条 dead-code 警告。`connection.rs` 为 `ui-tests` 补充 `SavedService::for_test`。
+- 陈旧断言更新：mock 服务补上 `GET /v1/version`（`live.rs`）；`approval` / `chat` / `prompt_cards` / `question` / `sidebar` 在校验用户操作命令前清空快照触发的后台刷新命令；`question` 切换会话改为经由 `open_session` 更新 epoch；`drawer` 先发 `UiUpdate::Created` 并按当前未拉取 Git 状态时显示 `git-unavailable` 更新断言；`prompt_cards` 宽度测试改为通过调整总窗口宽度保持桌面布局、跳到底部按钮改查 `label()`；`model_picker` 用 `IndexPath::new(1).section(0)` 点击列表项；`settings` / `settings/mcp` 在关闭并重开下拉菜单之间补 `cx.run_until_parked()`，并将 Snow 浅色主色、`setting-conversation-detail` 和远端服务列表更新到当前实现。
+- `justfile` 与文档：新增 `just test-ui` 和私有 `build-kithd`，`just ci` 更新为 `fmt-check lint build-kithd test test-ui check-desktop check-wasm`；`service` 并入 `run` 组，`web-icons` 设为私有，`web-spike-build` 清理旧的 `.br` / `.gz` 预压缩文件。同步更新 `AGENTS.md` §3、`TASKS.md`（K-266 移入 `archive/TASKS-done.md`，新增 K-267 跟进 UI/Web clippy 与 CI 安装 `oxfmt`，统计改为共 275、done 215、todo 40）与本文。`just ci` 通过（Fedora，`ui-tests` 187 + 4 全通过、无警告）。
+
 ### 完成并归档 K-262（PWA 长消息超出屏幕左侧）
 
 - `chat.rs` 的 `user_message`：用户消息文本放在 `w_full().min_w_0().whitespace_normal()` 的容器里；气泡和行容器加 `min_w_0()`，气泡加 `overflow_hidden()`，外层 `h_flex` 加 `min_w_0()`。长单词、URL、代码现在在气泡内换行，不再把气泡撑宽后被 `justify_end` 推到屏幕左侧。

@@ -132,7 +132,7 @@ pub(super) fn filtered_artifacts(
     query: &str,
 ) -> Vec<Artifact> {
     let needle = query.trim().to_ascii_lowercase();
-    items
+    let mut out: Vec<Artifact> = items
         .iter()
         .filter(|item| {
             if let Some(k) = kind
@@ -145,16 +145,14 @@ pub(super) fn filtered_artifacts(
             {
                 return false;
             }
-            if !needle.is_empty()
-                && !item.title.to_ascii_lowercase().contains(&needle)
-                && !item.target.to_ascii_lowercase().contains(&needle)
-            {
-                return false;
-            }
-            true
+            needle.is_empty()
+                || item.title.to_ascii_lowercase().contains(&needle)
+                || item.target.to_ascii_lowercase().contains(&needle)
         })
         .cloned()
-        .collect()
+        .collect();
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.created_at.cmp(&a.created_at)));
+    out
 }
 
 pub(super) fn artifacts_for_tool_calls<'a>(items: &'a [Artifact], call_ids: &[&ToolCallId]) -> Vec<&'a Artifact> {

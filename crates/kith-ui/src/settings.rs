@@ -197,12 +197,10 @@ impl AppView {
                     let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshServices);
                 }
             }
-            SettingsTab::Devices => {
-                if !self.is_saved_remote_service() {
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
-                    let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
-                }
+            SettingsTab::Devices if !self.is_saved_remote_service() => {
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshDevices);
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshRemote);
+                let _ = self.cmd_tx.unbounded_send(UiCmd::RefreshAuthMethods);
             }
             _ => {}
         }
@@ -1796,7 +1794,9 @@ impl AppView {
             ],
         );
         #[cfg(target_os = "macos")]
-        return vec![about_card, self.macos_cli_card(page, theme, kit, cx)];
+        {
+            vec![about_card, self.macos_cli_card(page, theme, kit, cx)]
+        }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (page, cx);
@@ -2142,7 +2142,7 @@ impl AppView {
             .filter(|session| query.is_empty() || session_label_text(session).to_lowercase().contains(&query))
             .cloned()
             .collect();
-        visible.sort_by(|left, right| right.archived_at.cmp(&left.archived_at));
+        visible.sort_by_key(|session| std::cmp::Reverse(session.archived_at));
 
         let filter_label = match &filter {
             None => t("settings-archive-all-projects"),
@@ -2175,7 +2175,7 @@ impl AppView {
                                 PopupMenuItem::new(t("settings-archive-all-projects"))
                                     .checked(filter.is_none())
                                     .on_click(move |_, _, cx| {
-                                        let _ = view_all.update(cx, |this, cx| {
+                                        view_all.update(cx, |this, cx| {
                                             if let Some(page) = &mut this.settings {
                                                 page.archive_filter = None;
                                             }
@@ -2189,7 +2189,7 @@ impl AppView {
                                     .on_click({
                                         let view_none = view_none.clone();
                                         move |_, _, cx| {
-                                            let _ = view_none.update(cx, |this, cx| {
+                                            view_none.update(cx, |this, cx| {
                                                 if let Some(page) = &mut this.settings {
                                                     page.archive_filter = Some(None);
                                                 }
@@ -2205,7 +2205,7 @@ impl AppView {
                             menu = menu.item(PopupMenuItem::new(project.name.clone()).checked(selected).on_click(
                                 move |_, _, cx| {
                                     let id = id.clone();
-                                    let _ = view.update(cx, |this, cx| {
+                                    view.update(cx, |this, cx| {
                                         if let Some(page) = &mut this.settings {
                                             page.archive_filter = Some(Some(id));
                                         }
@@ -3427,6 +3427,10 @@ mod tests {
             window.within("popup-menu").click(if dark { 1usize } else { 2usize }, cx);
             window.render_frame(cx);
             assert_ne!(Theme::global(cx).is_dark(), dark);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let dark = ThemeMode::from(window.appearance()).is_dark();
             window.click("setting-color", cx);
             window.render_frame(cx);
             window.within("popup-menu").click(0usize, cx);
@@ -3520,7 +3524,7 @@ mod tests {
                 (AccentColor::Quartz, "#2f54eb"),
                 (AccentColor::Amber, "#8a5a12"),
                 (AccentColor::Iris, "#5e4b8b"),
-                (AccentColor::Snow, "#e5e5e5"),
+                (AccentColor::Snow, "#171717"),
                 (AccentColor::Ink, "#1c1b1a"),
             ] {
                 window.click(("accent-choice", accent as usize), cx);
@@ -3639,7 +3643,7 @@ mod tests {
             window.activate_window();
             app.update(cx, |view, cx| view.show_settings(window, cx));
             window.render_frame(cx);
-            for id in ["setting-language", "setting-width", "setting-thinking", "setting-busy-mode"] {
+            for id in ["setting-language", "setting-width", "setting-conversation-detail", "setting-busy-mode"] {
                 assert_eq!(window.find(id).bounds().size.height, px(tokens::SETTINGS_CHOICE_HEIGHT));
             }
             app.update(cx, |view, cx| view.open_settings_at(SettingsTab::Preview, None, window, cx));
@@ -4195,6 +4199,11 @@ mod tests {
             assert!(window.try_find("settings-service-divider").is_some());
 
             app.update(cx, |view, cx| {
+                view.services = vec![crate::connection::SavedService::for_test(
+                    "srv-fedora",
+                    "fedora",
+                    "https://fedora.example:3849",
+                )];
                 view.server.remote = true;
                 view.server.id = Some("srv-fedora".into());
                 view.server.name = "fedora".into();

@@ -294,6 +294,7 @@ mod tests {
         let question = make_question("q1", &["Rust", "Go"], true);
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![question])))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         cx.update(|window, cx| {
             assert!(app.read(cx).question.is_some());
@@ -339,6 +340,7 @@ mod tests {
         let first = make_question("qk1", &["Rust", "Go", "Zig"], true);
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![first])))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         cx.update(|window, cx| {
             window.activate_window();
@@ -359,6 +361,7 @@ mod tests {
         let second = make_question("qk2", &["Rust", "Go"], true);
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![second])))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -379,6 +382,7 @@ mod tests {
         let third = make_question("qk3", &["Yes", "No"], false);
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![third])))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -418,6 +422,7 @@ mod tests {
             ))
             .unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         // Empty submit is rejected locally without sending a command.
         cx.update(|window, cx| {
@@ -507,6 +512,7 @@ mod tests {
             ))
             .unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         cx.update(|window, cx| {
             window.activate_window();
@@ -601,7 +607,13 @@ mod tests {
         cx.update(|_, cx| assert!(app.read(cx).question.is_some()));
 
         // Opening another session without pending questions closes the previous prompt.
-        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s2", vec![])))).unwrap();
+        let next_epoch = cx.update(|_, cx| {
+            app.update(cx, |view, cx| {
+                view.open_session(SessionId::new("s2"), cx);
+                view.epoch
+            })
+        });
+        update_tx.unbounded_send((next_epoch, UiUpdate::Snapshot(snapshot_with_questions("s2", vec![])))).unwrap();
         cx.run_until_parked();
 
         cx.update(|_, cx| assert!(app.read(cx).question.is_none()));

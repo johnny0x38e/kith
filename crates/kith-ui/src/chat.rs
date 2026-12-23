@@ -417,14 +417,20 @@ impl AppView {
                 .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
             card = card.child(
                 div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
-                    div().id(("inline-diff-view", tool_ix)).w_full().h(px(height)).overflow_hidden().child(
-                        super::main_tabs::styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
-                            .header_visible(false)
-                            .line_number(!snippet)
-                            .border_0()
-                            .soft_wrap(false)
-                            .size_full(),
-                    ),
+                    div()
+                        .id(("inline-diff-view", tool_ix))
+                        .test_support()
+                        .w_full()
+                        .h(px(height))
+                        .overflow_hidden()
+                        .child(
+                            super::main_tabs::styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
+                                .header_visible(false)
+                                .line_number(!snippet)
+                                .border_0()
+                                .soft_wrap(false)
+                                .size_full(),
+                        ),
                 ),
             );
         } else if let Some(key) = tool_outcome_key(line.status) {
@@ -2812,9 +2818,7 @@ fn tool_outcome_color(line: &super::transcript::ToolLine, theme: &Theme, fallbac
 }
 
 fn tool_row_status(line: &super::transcript::ToolLine) -> Option<String> {
-    if line.output.is_none() {
-        return None;
-    }
+    line.output.as_ref()?;
     if let Some(key) = tool_outcome_key(line.status) {
         return Some(t(key).to_string());
     }
@@ -3598,6 +3602,7 @@ mod tests {
             app.update(cx, |view, cx| {
                 assert_eq!(view.attachments.len(), 1);
                 assert!(view.attachment_error.is_none());
+                while commands.try_recv().is_ok() {}
                 view.send_message(window, cx);
                 assert!(view.attachments.is_empty());
             });

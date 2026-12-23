@@ -324,6 +324,7 @@ impl AppView {
         let header = drawer_subheader(h_flex().id("turn-changes-summary"), stats, None, &theme);
         let mut panel = v_flex()
             .id("turn-changes-list")
+            .test_support()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -673,47 +674,6 @@ impl AppView {
                         .on_click(cx.listener(move |this, _, _, cx| this.open_content(kind.clone(), cx)))
                         .into_any_element(),
                 );
-            }
-        }
-        if tab == CHANGES {
-            let mut seen = std::collections::HashSet::new();
-            for (index, line) in self.transcript.tools.iter().enumerate().rev() {
-                if !matches!(line.name.as_str(), "edit" | "write") || line.error() || line.output.is_none() {
-                    continue;
-                }
-                let Some(raw) = line.input["path"].as_str().filter(|p| !p.is_empty()) else { continue };
-                if !seen.insert(raw.to_owned()) {
-                    continue;
-                }
-                let id = line.id.clone();
-                let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-                let row = h_flex()
-                    .id(("panel-file", index))
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .p_2()
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_diff_tab(&id, cx)))
-                    .child(Icon::new(IconName::File).size(px(16.)).text_color(theme.kit().text_muted))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_ui_medium().child(name.to_owned()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_ui_small()
-                                    .text_color(theme.kit().text_muted)
-                                    .child(raw.to_owned()),
-                            ),
-                    );
-                rows.push(row.into_any_element());
             }
         }
         if tab == ARTIFACTS {
@@ -1256,9 +1216,9 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            assert!(window.try_find(("panel-file",0usize)).is_some());
-            assert!(window.try_find(("panel-file",4usize)).is_some());
-            window.click(("panel-file",1usize),cx);
+            assert!(window.try_find("git-unavailable").is_some());
+            assert!(window.try_find(("panel-file", 0usize)).is_none());
+            app.update(cx, |view, cx| view.open_diff_tab(&ToolCallId::new("call-1"), cx));
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::Diff{..})));
             use kith_protocol::files::{GitChange, GitStatus};
             let git = GitStatus {
@@ -1562,6 +1522,7 @@ mod tests {
         let app = app.unwrap();
 
         let sid = SessionId::new("s1");
+        update_tx.unbounded_send((0, UiUpdate::Created(sid.clone()))).unwrap();
         update_tx.unbounded_send((0, UiUpdate::Sessions(vec![session_summary("s1", repo.path())]))).unwrap();
 
         let edit_call_id = ToolCallId::new("call-edit");

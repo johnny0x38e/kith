@@ -1581,8 +1581,10 @@ mod wake {
     use wasm_bindgen::closure::Closure;
     use web_sys::VisibilityState;
 
+    type WakeListener = Closure<dyn FnMut(web_sys::Event)>;
+
     thread_local! {
-        static LISTENERS: RefCell<Vec<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(Vec::new()) };
+        static LISTENERS: RefCell<Vec<WakeListener>> = const { RefCell::new(Vec::new()) };
     }
 
     fn page_visible() -> bool {

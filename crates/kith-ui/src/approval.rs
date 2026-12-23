@@ -338,6 +338,7 @@ mod tests {
         // y and 1 allow once.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("ry")))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -355,6 +356,7 @@ mod tests {
 
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("r1")))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -372,6 +374,7 @@ mod tests {
         // 2 allows always for this session and 3 allows always for this project, both without a confirmation step.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rs")))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -391,6 +394,7 @@ mod tests {
 
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rp")))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -411,6 +415,7 @@ mod tests {
         // The focused reason field keeps its keys; 4 denies with the typed reason.
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_for("rr")))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -450,6 +455,7 @@ mod tests {
         snap.project_id = None;
         tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
@@ -474,6 +480,7 @@ mod tests {
 
         update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot()))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         cx.update(|window, cx| {
             window.activate_window();

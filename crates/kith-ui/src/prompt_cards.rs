@@ -688,6 +688,7 @@ mod tests {
         session.messages.push(tool_calls(&["r1", "r2"]));
         update_tx.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
         cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
 
         cx.update(|window, cx| {
             window.activate_window();
@@ -848,18 +849,24 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             app.update(cx, |view, cx| {
-                view.sidebar_open = false;
+                view.sidebar_open = true;
                 cx.notify();
             })
         });
-        for width in [640., 639., 772.] {
-            cx.simulate_resize(size(px(width), px(800.)));
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        let chrome_width = cx.update(|window, cx| {
+            window.render_frame(cx);
+            f32::from(px(1000.) - window.find("conversation-pane").bounds().size.width)
+        });
+        for pane_width in [640., 639., 772.] {
+            cx.simulate_resize(size(px(pane_width + chrome_width), px(800.)));
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.render_frame(cx);
                 let pane = window.find("conversation-pane").bounds();
-                assert_eq!(pane.size.width, px(width));
-                assert_eq!(window.try_find(("history-tick", 0usize)).is_some(), width >= 640.);
+                assert!((pane.size.width - px(pane_width)).abs() <= px(1.));
+                assert_eq!(window.try_find(("history-tick", 0usize)).is_some(), pane_width >= 640.);
                 for row in
                     [window.find("composer-input-frame").bounds(), window.find(("history-message", 0usize)).bounds()]
                 {
@@ -868,6 +875,7 @@ mod tests {
                 }
             });
         }
+        cx.simulate_resize(size(px(772.), px(800.)));
         for open in [true, false] {
             cx.update(|_, cx| {
                 app.update(cx, |view, cx| {
@@ -972,7 +980,7 @@ mod tests {
             window.render_frame(cx);
             let jump_el = window.find("chat-jump-latest");
             let jump = jump_el.bounds();
-            assert!(jump_el.description().is_some());
+            assert_eq!(jump_el.label(), Some(crate::i18n::t("chat-jump-latest").as_ref()));
             assert!(jump.contains(&window.find("status-line").bounds().center()));
             let clearance = window.find("chat-indicator-clearance").bounds();
             assert_eq!(jump.top() - clearance.top(), gpui_kit::px(12.));

@@ -14,7 +14,7 @@ kith *args:
     cargo run -p kith -- {{ args }}
 
 # Manage kithd: just service --help / 管理 kithd 服务
-[group('service')]
+[group('run')]
 service *args:
     cargo run -p kith -- service {{ args }}
 
@@ -42,6 +42,7 @@ web-build: web-icons
 web-spike-build: web-icons
     cargo build -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/debug/kith_web.wasm
+    rm -f crates/kith-web/www/pkg/*.br crates/kith-web/www/pkg/*.gz
 
 # Precompress existing Web assets (br + gz) / 预压缩已有的 Web 资源
 [group('web')]
@@ -54,7 +55,7 @@ web-dev *args: web-spike-build
     cargo run -p kithd -- {{ args }}
 
 # Copy app icons into the web assets / 复制 Web 应用图标
-[group('web')]
+[private]
 web-icons:
     mkdir -p crates/kith-web/www/assets
     cp assets/icons/flying.svg assets/icons/perched.svg crates/kith-web/www/assets/
@@ -125,6 +126,9 @@ fmt-rust-check:
 fmt-oxfmt-check:
     @if command -v oxfmt >/dev/null 2>&1; then \
         oxfmt --check --no-error-on-unmatched-pattern .; \
+    elif [[ -n "${CI:-}" ]]; then \
+        echo "oxfmt not found in CI" >&2; \
+        exit 1; \
     else \
         echo "oxfmt not found; skipping non-Rust formatting" >&2; \
     fi
@@ -134,10 +138,31 @@ fmt-oxfmt-check:
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
+# Clippy for GPUI desktop and UI tests / 检查桌面端和界面测试（clippy）
+[group('check')]
+lint-desktop:
+    cargo clippy -p kith-ui --features ui-tests --all-targets -- -D warnings
+    cargo clippy -p kith-desktop --features gpui --all-targets -- -D warnings
+
+# Clippy for WASM crates / 检查 WASM crate（clippy）
+[group('check')]
+lint-wasm:
+    cargo clippy --target wasm32-unknown-unknown -p kith-protocol -p kith-client -p kith-i18n -p kith-web -- -D warnings
+
+# Build kithd binary for daemon lifecycle tests / 构建 kithd 可执行文件供启停测试使用
+[private]
+build-kithd:
+    cargo build -p kithd --bin kithd
+
 # Run tests, optional filter: just test retry / 跑测试，可带过滤参数
 [group('check')]
 test *args:
     cargo test --workspace {{ args }}
+
+# Run GPUI headless UI tests, optional filter: just test-ui approval / 跑 GPUI 无头界面测试，可带过滤参数
+[group('check')]
+test-ui *args:
+    cargo test -p kith-ui --features ui-tests {{ args }}
 
 # Quick type check, without desktop UI / 快速类型检查（不含桌面 UI）
 [group('check')]
@@ -156,7 +181,7 @@ check-wasm:
 
 # Full pre-commit check / 提交前全套检查
 [group('check')]
-ci: fmt-check lint test check-desktop check-wasm
+ci: fmt-check lint lint-desktop lint-wasm build-kithd test test-ui
 
 # --- Other / 其他 ---
 
