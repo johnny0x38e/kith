@@ -12,13 +12,20 @@
 
 **下一步**
 
-1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260 已完成并等待验收；K-261 已完成并等待验收。近期执行队列按 K-260、K-261（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
+1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260、K-261、K-262 已完成并等待验收。近期执行队列按 K-260、K-261、K-262（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-23
+
+### 完成并归档 K-262（PWA 长消息超出屏幕左侧）
+
+- `chat.rs` 的 `user_message`：用户消息文本放在 `w_full().min_w_0().whitespace_normal()` 的容器里；气泡和行容器加 `min_w_0()`，气泡加 `overflow_hidden()`，外层 `h_flex` 加 `min_w_0()`。长单词、URL、代码现在在气泡内换行，不再把气泡撑宽后被 `justify_end` 推到屏幕左侧。
+- 回归测试 `chat::tests::long_user_messages_wrap_inside_the_conversation_column`：在 1400 和 390 宽度下渲染 400 个 `x` 加长 URL 的用户消息，断言气泡左右边界都在 `conversation-column` 内。撤掉修复时该测试在 390 宽度下失败（气泡左侧 -216.5、列左侧 0），修复后通过。
+- 顺带修复 `ui-tests` 特性的编译：该特性此前编译不过，原因是历史遗留的陈旧测试代码（`artifacts.rs` 的 `use super::*` 把 `gpui_kit::*` 的 `test` 宏带进来导致 `#[test]` 递归；`drawer_footer` / `window_bar` 的 `test_support` 包装类型；测试里缺 K-261 的 `status` 字段；`("folder", 0)` 应为 `usize`；`Dialog::child`；`sidebar` / `settings/mcp` 测试模块导入）。编译恢复后 `cargo test -p kith-ui --features ui-tests` 为 161 passed / 26 failed：26 个是长期未运行而陈旧的断言（如新增的 `SessionContext`、设置页结构变化），与 K-261 / K-262 无关，另开 K-266 跟进。
+- 文档同步：中英 `CHANGELOG.md`、`docs/plan/TASKS.md`（K-262 移入 `archive/TASKS-done.md`，统计改为 done 214、todo 39；新增 K-266）与本文。`just ci` 通过（Fedora）。
 
 ### 完成并归档 K-261（工具结果区分中断、取消与失败）
 

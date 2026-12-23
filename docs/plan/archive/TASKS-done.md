@@ -407,3 +407,7 @@ Johnny 试用后提出的界面问题。排在 K-087、Command Code provider、K
 ### 工具结果状态（2026-12-23）
 
 | K-261 | M4 | 工具结果区分中断、取消与失败 | done | - | kith-protocol, kith-core, kithd, kith-client, kith-ui, kith-i18n | 工具结果不再只用 `is_error` 表示失败：消息 `ToolResult` 与 `ItemDone::ToolCall` 带上 `ToolCallStatus`（ok / error / denied / interrupted / cancelled），`repair_dangling_tool_uses` 补出的占位结果标为 `interrupted`；快照、entries、SSE 三条路径一致还原；界面按状态显示本地化文案（如「已停止」「已取消」「已拒绝」），不再直接显示原始 `interrupted` / `tool error: cancelled`，只有真正出错才用红色；`StopReason::Interrupted` 在对话内给出回合已停止提示；统一取消路径的措辞，补快照重建、取消、等待权限被取消和界面文案测试 | 2026-12-23 Johnny 提出：界面把 `interrupted` 显示成「失败」。先做只改界面文案和颜色的过渡，再做协议加状态字段；不要用文本匹配判断状态；提交 `1d8dc6d`，待 Johnny 验收|
+
+### PWA 长消息溢出（2026-12-23）
+
+| K-262 | M4 | PWA 长消息超出屏幕左侧 | done | K-076 | kith-ui | Web 端（尤其移动端外壳）用户消息文本较长或含长单词、URL、代码时向左溢出屏幕：消息容器限制在可用宽度内并允许换行、断开长串，补移动端与桌面宽度下的回归测试 | 2026-12-23 Johnny 提出：PWA 上用户发送的内容太长时左边会超出屏幕；提交 `COMMIT_PLACEHOLDER`，待 Johnny 验收|

@@ -2448,21 +2448,26 @@ impl AppView {
             }
         }
         if !text.is_empty() {
-            content = content.child(div().child(text.to_string()));
+            // Long words, URLs and code wrap inside the bubble instead of widening it past the
+            // conversation width (K-262).
+            content = content.child(div().w_full().min_w_0().whitespace_normal().child(text.to_string()));
         }
         let bubble = div()
             .id(("user-bubble", index))
             .test_support()
+            .min_w_0()
             .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
             .px(px(tokens::USER_BUBBLE_PAD_X))
             .py(px(tokens::USER_BUBBLE_PAD_Y))
             .rounded(px(tokens::CARD_RADIUS))
+            .overflow_hidden()
             .text_bubble()
             .text_color(theme.foreground)
             .bg(kit.layer_02)
             .child(content);
         let group: SharedString = format!("message-hover-{index}").into();
         let mut row = v_flex()
+            .min_w_0()
             .max_w(px(tokens::USER_BUBBLE_MAX_WIDTH))
             .group(group.clone())
             .gap(px(tokens::SPACE_2))
@@ -2478,7 +2483,7 @@ impl AppView {
                     .child(self.message_actions(index, text.to_owned(), cx)),
             );
         }
-        h_flex().w_full().justify_end().child(row).into_any_element()
+        h_flex().w_full().min_w_0().justify_end().child(row).into_any_element()
     }
 
     fn message_actions(&mut self, index: usize, text: String, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4179,5 +4184,89 @@ mod tests {
             assert!(window.try_find("composer-tray-todos").is_some());
             assert_eq!(window.find(("composer-todo-row", 0usize)).bounds().size.height, message_height);
         });
+    }
+
+    /// A long unbroken word or URL must wrap inside the user bubble instead of pushing it past the
+    /// conversation column (K-262).
+    #[gpui::test]
+    fn long_user_messages_wrap_inside_the_conversation_column(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-long");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let long_text = format!("{} https://example.com/{}", "x".repeat(400), "y".repeat(300));
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![Message::user_text(long_text)],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        // Desktop width and a narrow phone-width viewport both keep the bubble inside the column.
+        for width in [1400., 390.] {
+            cx.simulate_resize(size(px(width), px(900.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.activate_window();
+                app.update(cx, |view, cx| {
+                    view.sidebar_open = false;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let column = window.find("conversation-column").bounds();
+                let bubble = window.find(("user-bubble", 0usize)).bounds();
+                assert!(
+                    bubble.left() >= column.left() - px(0.5),
+                    "bubble left {} is outside column left {} at width {width}",
+                    f32::from(bubble.left()),
+                    f32::from(column.left()),
+                );
+                assert!(
+                    bubble.right() <= column.right() + px(0.5),
+                    "bubble right {} is outside column right {} at width {width}",
+                    f32::from(bubble.right()),
+                    f32::from(column.right()),
+                );
+            });
+        }
     }
 }
