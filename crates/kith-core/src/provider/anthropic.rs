@@ -79,15 +79,22 @@ pub struct AnthropicProvider {
     client: reqwest::Client,
     options: std::collections::BTreeMap<String, super::registry::ModelOverride>,
     headers: Vec<(String, String)>,
+    session_id_header: Option<String>,
 }
 
 impl AnthropicProvider {
     pub fn new(cfg: AnthropicConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default() }
+        Self {
+            cfg,
+            client: reqwest::Client::new(),
+            headers: Vec::new(),
+            session_id_header: None,
+            options: Default::default(),
+        }
     }
 
     pub fn with_client(cfg: AnthropicConfig, client: reqwest::Client) -> Self {
-        Self { cfg, client, headers: Vec::new(), options: Default::default() }
+        Self { cfg, client, headers: Vec::new(), session_id_header: None, options: Default::default() }
     }
 
     pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
@@ -97,6 +104,11 @@ impl AnthropicProvider {
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.headers = headers;
+        self
+    }
+
+    pub fn with_session_id_header(mut self, header: Option<String>) -> Self {
+        self.session_id_header = header;
         self
     }
 
@@ -145,6 +157,9 @@ impl Provider for AnthropicProvider {
         };
         for (name, value) in &self.headers {
             request = request.header(name, value);
+        }
+        if let Some(header) = &self.session_id_header {
+            request = request.header(header, super::resolve_session_id(req.session_id.as_deref()));
         }
         let resp = request.send().await.map_err(|_| ProviderError::Transport("provider request failed".into()))?;
 

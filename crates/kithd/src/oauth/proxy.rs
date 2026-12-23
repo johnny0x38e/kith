@@ -94,6 +94,7 @@ mod tests {
             temperature: None,
             thinking: kith_core::provider::ThinkingMode::ProviderDefault,
             end_user: None,
+            session_id: None,
         };
         let _stream = provider
             .send_responses(&request, "http://proxy-test.invalid/token", "http://proxy-test.invalid/responses")

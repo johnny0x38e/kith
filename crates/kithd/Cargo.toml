@@ -12,7 +12,7 @@ kith-paths.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
 ignore.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid.workspace = true
 base64 = "0.22"
 jsonwebtoken = { version = "9", default-features = false }
 kith-protocol.workspace = true

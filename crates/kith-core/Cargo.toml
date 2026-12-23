@@ -25,6 +25,7 @@ toml.workspace = true
 tracing.workspace = true
 reqwest.workspace = true
 regex.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

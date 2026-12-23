@@ -219,6 +219,7 @@ async fn stream_refreshes_on_401_maps_context_overflow_and_blocks_silent_key_fal
         temperature: None,
         thinking: ThinkingMode::ProviderDefault,
         end_user: None,
+        session_id: None,
     };
     let events: Vec<_> = provider
         .send_responses(&req, &format!("{url}/token"), &format!("{url}/responses"))

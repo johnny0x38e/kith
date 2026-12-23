@@ -206,6 +206,7 @@ mod tests {
             temperature: Some(0.0),
             thinking: ThinkingMode::Effort(effort),
             end_user: None,
+            session_id: None,
         }
     }
 

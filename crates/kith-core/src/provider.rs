@@ -52,6 +52,19 @@ pub struct ChatRequest {
     pub thinking: ThinkingMode,
     /// Optional opaque identifier forwarded to providers that support it; never use a name or email.
     pub end_user: Option<String>,
+    /// Optional stable identifier for the active conversation thread, sent when a provider requires a session header.
+    pub session_id: Option<String>,
+}
+
+/// Return a printable-ASCII session identifier (1..=256 bytes) or a fresh UUID v4 when absent or invalid.
+pub(crate) fn resolve_session_id(session_id: Option<&str>) -> String {
+    if let Some(raw) = session_id {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 256 && trimmed.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return trimmed.to_owned();
+        }
+    }
+    uuid::Uuid::new_v4().to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -139,5 +152,27 @@ impl Provider for MockProvider {
             .pop_front()
             .ok_or_else(|| ProviderError::Other("mock script exhausted".into()))?;
         Ok(Box::pin(futures::stream::iter(next.into_iter().map(Ok))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_session_id_preserves_valid_ascii_and_falls_back_to_uuid() {
+        assert_eq!(resolve_session_id(Some("  s-123-abc  ")), "s-123-abc");
+        assert_eq!(resolve_session_id(Some("s-1:auto")), "s-1:auto");
+
+        let max_len = "a".repeat(256);
+        assert_eq!(resolve_session_id(Some(&max_len)), max_len);
+
+        let too_long = "a".repeat(257);
+        for invalid in [None, Some(""), Some("   "), Some("bad\nid"), Some("非ascii"), Some(too_long.as_str())] {
+            let resolved = resolve_session_id(invalid);
+            assert!(uuid::Uuid::parse_str(&resolved).is_ok(), "expected UUID fallback for {invalid:?}, got {resolved}");
+        }
+
+        assert_ne!(resolve_session_id(None), resolve_session_id(None));
     }
 }

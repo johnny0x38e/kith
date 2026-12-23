@@ -294,6 +294,7 @@ impl Summarizer for ProviderSummarizer {
             temperature: Some(0.0),
             thinking: ThinkingMode::Off,
             end_user: None,
+            session_id: None,
         };
         let raw = collect_provider_text(self.provider.as_ref(), req).await.map_err(|e| match e {
             ProviderError::ContextOverflow => SummarizeError::ContextOverflow,
@@ -391,6 +392,7 @@ impl MemoryExtractor for ProviderMemoryExtractor {
                 temperature: Some(0.0),
                 thinking: ThinkingMode::Off,
                 end_user: None,
+                session_id: None,
             };
             match collect_provider_text(self.provider.as_ref(), req).await {
                 Ok(raw) => return parse_memory_changes(&raw),

@@ -13,6 +13,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### English
 
+- Command Code requests now send the `CommandCode-Session-Id` header on both `/chat/completions` and `/messages`. Conversation turns reuse the current session ID, auto-approval classifier calls reuse `<session_id>:auto`, and stateless requests (connection tests, title generation, compaction, and memory extraction) generate a fresh UUID v4 per request.
 - Long user messages, URLs, and unbroken words now wrap inside the message bubble instead of overflowing to the left of the screen on the PWA and other narrow layouts.
 - Tool results now carry a status instead of only an error bit: a stopped, cancelled, or denied call is no longer shown as failed or in red, and the row shows a localized outcome such as Stopped, Cancelled, or Denied. Tool calls left without a result after a stop or crash are marked as stopped rather than as errors. An interrupted turn now shows a turn stopped notice in the conversation. The CLI prints stopped, cancelled, and denied tool outcomes, and a permission wait cancelled by stopping the turn is shown as stopped instead of denied.
 - The todo tray header is the same height as the todo rows, so the title no longer sits in a tall band.
@@ -77,6 +78,7 @@ Alpha and beta releases are recorded here too. When the first formal release shi
 
 ### 简体中文
 
+- Command Code 的 `/chat/completions` 和 `/messages` 请求现在会带上 `CommandCode-Session-Id` 请求头：对话轮次复用当前会话 ID，自动审批分类器复用 `<session_id>:auto`，连接测试、标题生成、压缩和记忆提取等无会话请求每次生成新的 UUID v4。
 - 用户发送的长消息、URL 和长单词现在会在消息气泡内换行，不再在 PWA 和其他窄布局里向左溢出屏幕。
 - 工具结果现在带状态而不只是错误位：被停止、取消或拒绝的工具调用不再显示成失败，也不用红色；动作行按状态显示本地化文案（已停止、已取消、已拒绝）。中断或崩溃后缺少结果的工具调用标为已停止，而不是错误。回合被中断时，对话内显示「回合已停止」提示。CLI 也会打印已停止、已取消、已拒绝的工具结果；停止回合时取消的权限等待显示为已停止，而不是已拒绝。
 - 待办托盘标题行与待办条目同高，标题不再占一条偏高的带子。

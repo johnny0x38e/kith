@@ -215,6 +215,7 @@ fn encodes_image_parts_in_user_messages() {
             temperature: None,
             thinking: ThinkingMode::Off,
             end_user: None,
+            session_id: None,
         },
     );
     assert_eq!(
@@ -271,6 +272,7 @@ fn req(tools: Vec<ToolSpec>, thinking: ThinkingMode) -> ChatRequest {
         temperature: Some(0.3),
         thinking,
         end_user: Some("ws:1/user 7@x.com".into()),
+        session_id: None,
     }
 }
 
@@ -501,6 +503,134 @@ async fn aggregator_discovers_routes_caches_and_sends_bearer_auth() {
         assert!(headers.to_lowercase().contains("x-test-provider: custom"));
         assert!(!headers.to_lowercase().contains("x-api-key:"));
     }
+}
+
+fn header_value(raw_head: &str, name: &str) -> Option<String> {
+    let prefix = format!("{}:", name.to_ascii_lowercase());
+    raw_head.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with(&prefix).then(|| line[prefix.len()..].trim().to_owned())
+    })
+}
+
+#[tokio::test]
+async fn aggregator_sends_session_id_header_on_chat_and_messages() {
+    use kith_core::provider::aggregator::{AggregatorProvider, COMMANDCODE};
+    let list = br#"{"data":[{"id":"claude-test","context_length":200000,"supported_endpoints":["/messages"]},{"id":"vendor/chat","supported_endpoints":["/chat/completions"]}]}"#;
+    let messages = include_bytes!("fixtures/anthropic/thinking_tool_calls.sse");
+    let (base, cap) = fake_server(vec![
+        Reply { status: 200, headers: vec![("Content-Type", "application/json")], body: list.to_vec() },
+        sse(fixture("thinking_tool_calls.sse")),
+        sse(messages.to_vec()),
+        sse(fixture("thinking_tool_calls.sse")),
+        sse(messages.to_vec()),
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("commandcode.json");
+    let p = AggregatorProvider::new(
+        "commandcode".into(),
+        format!("{base}/provider/v1"),
+        "test-key".into(),
+        Default::default(),
+        Some(cache),
+    )
+    .with_session_id_header(COMMANDCODE.session_id_header.map(str::to_owned));
+
+    for model in ["vendor/chat", "claude-test"] {
+        let mut request = req(vec![], ThinkingMode::Off);
+        request.model = model.into();
+        request.session_id = Some("s-thread-1".into());
+        let events: Vec<_> = p.stream(request).await.unwrap().collect().await;
+        assert!(events.iter().all(Result::is_ok));
+    }
+    for model in ["vendor/chat", "claude-test"] {
+        let mut request = req(vec![], ThinkingMode::Off);
+        request.model = model.into();
+        request.session_id = None;
+        let events: Vec<_> = p.stream(request).await.unwrap().collect().await;
+        assert!(events.iter().all(Result::is_ok));
+    }
+
+    let requests = cap.lock().unwrap();
+    assert!(requests[0].0.starts_with("GET /provider/v1/models "));
+    assert!(header_value(&requests[0].0, "commandcode-session-id").is_none());
+    assert!(requests[1].0.starts_with("POST /provider/v1/chat/completions "));
+    assert_eq!(header_value(&requests[1].0, "commandcode-session-id").as_deref(), Some("s-thread-1"));
+    assert!(requests[2].0.starts_with("POST /provider/v1/messages "));
+    assert_eq!(header_value(&requests[2].0, "commandcode-session-id").as_deref(), Some("s-thread-1"));
+
+    let fallback_chat = header_value(&requests[3].0, "commandcode-session-id").unwrap();
+    let fallback_messages = header_value(&requests[4].0, "commandcode-session-id").unwrap();
+    assert!(!fallback_chat.is_empty());
+    assert!(!fallback_messages.is_empty());
+    assert_ne!(fallback_chat, fallback_messages);
+}
+
+#[tokio::test]
+async fn agent_reuses_session_id_across_steps_for_commandcode() {
+    use kith_core::provider::aggregator::{AggregatorProvider, COMMANDCODE};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello from a.txt").unwrap();
+    let list = br#"{"data":[{"id":"vendor/chat","supported_endpoints":["/chat/completions"]}]}"#;
+    let step1 = [
+        sse_chunk(
+            json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.txt\"}"}}]}),
+            None,
+            Value::Null,
+        ),
+        sse_chunk(json!({}), Some("tool_calls"), Value::Null),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let step2 = [
+        sse_chunk(json!({"content": "Done."}), None, Value::Null),
+        sse_chunk(json!({}), Some("stop"), Value::Null),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let step3 = [
+        sse_chunk(json!({"content": "Second session."}), None, Value::Null),
+        sse_chunk(json!({}), Some("stop"), Value::Null),
+        "data: [DONE]\n\n".into(),
+    ]
+    .concat();
+    let (base, cap) = fake_server(vec![
+        Reply { status: 200, headers: vec![("Content-Type", "application/json")], body: list.to_vec() },
+        sse(step1),
+        sse(step2),
+        sse(step3),
+    ])
+    .await;
+
+    let cache = dir.path().join("commandcode.json");
+    let provider = Arc::new(
+        AggregatorProvider::new(
+            "commandcode".into(),
+            format!("{base}/provider/v1"),
+            "test-key".into(),
+            Default::default(),
+            Some(cache),
+        )
+        .with_session_id_header(COMMANDCODE.session_id_header.map(str::to_owned)),
+    );
+    let sink = Arc::new(VecSink::default());
+    let mut agent = Agent::new(provider, ToolRegistry::with_builtin(), Arc::new(DenyAll), sink);
+    agent.config.model = "vendor/chat".into();
+
+    let mut session1 = SessionState::new("s-kith-42", dir.path(), PermissionEngine::default());
+    let reason1 = agent.run_turn(&mut session1, "read a.txt".into(), CancellationToken::new()).await.unwrap();
+    assert_eq!(reason1, StopReason::EndTurn);
+
+    let mut session2 = SessionState::new("s-kith-99", dir.path(), PermissionEngine::default());
+    let reason2 = agent.run_turn(&mut session2, "say hi".into(), CancellationToken::new()).await.unwrap();
+    assert_eq!(reason2, StopReason::EndTurn);
+
+    let requests = cap.lock().unwrap();
+    assert!(requests[0].0.starts_with("GET /provider/v1/models "));
+    assert_eq!(header_value(&requests[1].0, "commandcode-session-id").as_deref(), Some("s-kith-42"));
+    assert_eq!(header_value(&requests[2].0, "commandcode-session-id").as_deref(), Some("s-kith-42"));
+    assert_eq!(header_value(&requests[3].0, "commandcode-session-id").as_deref(), Some("s-kith-99"));
 }
 
 #[tokio::test]

@@ -100,16 +100,31 @@ pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     options: std::collections::BTreeMap<String, super::registry::ModelOverride>,
     headers: Vec<(String, String)>,
+    session_id_header: Option<String>,
     cache_path: Option<std::path::PathBuf>,
 }
 
 impl OpenAiCompatProvider {
     pub fn new(cfg: CompatConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), headers: Vec::new(), options: Default::default(), cache_path: None }
+        Self {
+            cfg,
+            client: reqwest::Client::new(),
+            headers: Vec::new(),
+            session_id_header: None,
+            options: Default::default(),
+            cache_path: None,
+        }
     }
 
     pub fn with_client(cfg: CompatConfig, client: reqwest::Client) -> Self {
-        Self { cfg, client, headers: Vec::new(), options: Default::default(), cache_path: None }
+        Self {
+            cfg,
+            client,
+            headers: Vec::new(),
+            session_id_header: None,
+            options: Default::default(),
+            cache_path: None,
+        }
     }
 
     pub fn with_options(mut self, options: std::collections::BTreeMap<String, super::registry::ModelOverride>) -> Self {
@@ -119,6 +134,11 @@ impl OpenAiCompatProvider {
 
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.headers = headers;
+        self
+    }
+
+    pub fn with_session_id_header(mut self, header: Option<String>) -> Self {
+        self.session_id_header = header;
         self
     }
 
@@ -187,6 +207,9 @@ impl Provider for OpenAiCompatProvider {
         }
         for (name, value) in &self.headers {
             http = http.header(name, value);
+        }
+        if let Some(header) = &self.session_id_header {
+            http = http.header(header, super::resolve_session_id(req.session_id.as_deref()));
         }
         let resp = http.send().await.map_err(|_| ProviderError::Transport("provider request failed".into()))?;
         let status = resp.status();

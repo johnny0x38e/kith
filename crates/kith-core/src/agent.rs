@@ -851,6 +851,7 @@ impl Agent {
             temperature: None,
             thinking: self.config.thinking,
             end_user: None,
+            session_id: Some(session.id.as_str().to_owned()),
         }
     }
 

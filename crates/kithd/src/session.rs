@@ -3205,6 +3205,7 @@ async fn generate_title(provider: Arc<dyn Provider>, model: String, prompt: &str
         temperature: Some(0.2),
         thinking: ThinkingMode::Off,
         end_user: None,
+        session_id: None,
     };
     let mut stream = provider.stream(request).await.ok()?;
     let mut title = String::new();

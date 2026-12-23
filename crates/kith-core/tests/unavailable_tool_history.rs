@@ -57,6 +57,7 @@ fn request() -> ChatRequest {
         temperature: None,
         thinking: ThinkingMode::ProviderDefault,
         end_user: None,
+        session_id: None,
     }
 }
 

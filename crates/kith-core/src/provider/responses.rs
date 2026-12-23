@@ -250,6 +250,7 @@ mod tests {
             temperature: Some(0.5),
             thinking: ThinkingMode::Effort(ReasoningEffort::Xhigh),
             end_user: Some("unused".into()),
+            session_id: None,
         };
         let b = body(&req);
         assert_eq!(b["store"], false);
@@ -282,6 +283,7 @@ mod tests {
             temperature: None,
             thinking: ThinkingMode::ProviderDefault,
             end_user: None,
+            session_id: None,
         };
         let b = body(&req);
         assert_eq!(b["input"][0], json!({"role": "user", "content": "look"}));
@@ -350,6 +352,7 @@ mod tests {
             temperature: None,
             thinking: ThinkingMode::ProviderDefault,
             end_user: None,
+            session_id: None,
         };
         let b = body(&req);
         let input = b["input"].as_array().unwrap();

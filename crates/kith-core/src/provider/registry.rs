@@ -504,6 +504,7 @@ where
                 )
                 .with_options(entry.models.clone())
                 .with_headers(headers)
+                .with_session_id_header(preset.session_id_header.map(str::to_owned))
                 .with_messages_bearer_auth(preset.messages_bearer_auth)
                 .with_chat_quirks(preset.chat_quirks),
             ))
@@ -716,6 +717,7 @@ api_key_env = "DEEPSEEK_API_KEY"
                 temperature: None,
                 thinking: Default::default(),
                 end_user: None,
+                session_id: None,
             })
             .await
             .err()
@@ -742,5 +744,10 @@ api_key_env = "DEEPSEEK_API_KEY"
         override_off.compatibility.insert("reasoning_effort_none".into(), String::new());
         override_off.apply_body(&mut body);
         assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn commandcode_preset_declares_session_id_header() {
+        assert_eq!(aggregator::COMMANDCODE.session_id_header, Some(aggregator::COMMANDCODE_SESSION_ID_HEADER));
     }
 }

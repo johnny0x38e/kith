@@ -169,7 +169,7 @@ impl ProviderAutoApprover {
         Self { provider, model: model.into() }
     }
 
-    async fn classify(&self, phase: &str, data: &str, instruction: &str) -> Option<String> {
+    async fn classify(&self, phase: &str, data: &str, instruction: &str, session_id: &str) -> Option<String> {
         let info = self.provider.models().into_iter().find(|model| model.id == self.model).or_else(|| {
             let resolved = crate::provider::catalog::lookup(self.provider.id(), &self.model);
             resolved.info.capabilities.reasoning.value().is_some().then_some(resolved.info)
@@ -197,6 +197,7 @@ impl ProviderAutoApprover {
             temperature,
             thinking,
             end_user: None,
+            session_id: Some(session_id.to_owned()),
         };
         let mut stream = match self.provider.stream(req).await {
             Ok(stream) => stream,
@@ -266,12 +267,13 @@ impl AutoApprover for ProviderAutoApprover {
             );
             return ClassifierVerdict::Unsure;
         };
+        let classifier_session = format!("{}:auto", request.session_id.as_str());
         let outcome = tokio::time::timeout(Duration::from_secs(30), async {
-            let quick_raw = self.classify("quick", &data, QUICK).await?;
+            let quick_raw = self.classify("quick", &data, QUICK, &classifier_session).await?;
             match parse_decision(&quick_raw).as_deref() {
                 Some("ALLOW") => Some("ALLOW".to_owned()),
                 Some("REVIEW") => {
-                    let review_raw = self.classify("review", &data, REVIEW).await?;
+                    let review_raw = self.classify("review", &data, REVIEW, &classifier_session).await?;
                     let parsed = parse_decision(&review_raw);
                     if parsed.is_none() {
                         tracing::warn!(

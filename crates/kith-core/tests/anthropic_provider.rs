@@ -110,6 +110,7 @@ fn encodes_attached_images_as_base64_sources() {
         temperature: None,
         thinking: ThinkingMode::ProviderDefault,
         end_user: None,
+        session_id: None,
     };
     let body = request::build_body(&req, "anthropic");
     let blocks = body["messages"][0]["content"].as_array().unwrap();
@@ -193,6 +194,7 @@ fn replays_thinking_signatures_and_redacted_blocks_only_for_exact_origin() {
         temperature: Some(0.5),
         thinking: ThinkingMode::Effort(ReasoningEffort::High),
         end_user: Some("u1".into()),
+        session_id: None,
     };
 
     let mut adaptive = req.clone();
@@ -323,6 +325,7 @@ fn places_up_to_four_cache_breakpoints_across_tools_system_memory_and_history() 
         temperature: None,
         thinking: ThinkingMode::ProviderDefault,
         end_user: None,
+        session_id: None,
     };
 
     let body = request::build_body(&req, "anthropic");

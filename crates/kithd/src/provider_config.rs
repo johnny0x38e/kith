@@ -837,6 +837,7 @@ async fn first_event(provider: std::sync::Arc<dyn Provider>, model: String) -> R
         temperature: None,
         thinking: ThinkingMode::Off,
         end_user: None,
+        session_id: None,
     };
     let mut stream = provider.stream(request).await?;
     match stream.next().await {

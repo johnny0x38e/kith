@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 pub const COMMANDCODE_BASE_URL: &str = "https://api.commandcode.ai/provider/v1";
 pub const COMMANDCODE_API_KEY_ENV: &str = "CMD_API_KEY";
 pub const COMMANDCODE_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash";
+pub const COMMANDCODE_SESSION_ID_HEADER: &str = "CommandCode-Session-Id";
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct ProviderPreset {
@@ -23,6 +24,7 @@ pub struct ProviderPreset {
     pub default_model: &'static str,
     pub messages_bearer_auth: bool,
     pub extra_headers: &'static [(&'static str, &'static str)],
+    pub session_id_header: Option<&'static str>,
     pub chat_quirks: Quirks,
 }
 
@@ -35,6 +37,7 @@ pub const COMMANDCODE: ProviderPreset = ProviderPreset {
     default_model: COMMANDCODE_DEFAULT_MODEL,
     messages_bearer_auth: true,
     extra_headers: &[],
+    session_id_header: Some(COMMANDCODE_SESSION_ID_HEADER),
     chat_quirks: Quirks { reasoning_effort_none: "off", ..Quirks::generic() },
 };
 
@@ -205,6 +208,12 @@ impl AggregatorProvider {
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.chat = self.chat.with_headers(headers.clone());
         self.messages = self.messages.with_headers(headers);
+        self
+    }
+
+    pub fn with_session_id_header(mut self, header: Option<String>) -> Self {
+        self.chat = self.chat.with_session_id_header(header.clone());
+        self.messages = self.messages.with_session_id_header(header);
         self
     }
 
