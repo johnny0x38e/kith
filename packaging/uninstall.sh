@@ -35,7 +35,7 @@ if [ "$dest" = "/" ] || [ "$dest" = "${HOME:-}" ] ||
     exit 1
 fi
 
-if [ -x "$dest/kith" ]; then
+if [ -x "$dest/kith" ] && "$dest/kith" --version >/dev/null 2>&1; then
     "$dest/kith" service uninstall >/dev/null 2>&1 || true
 fi
 
@@ -57,9 +57,31 @@ if [ -n "${HOME:-}" ]; then
     done
 fi
 
-paths=$("$dest/kith" paths)
+if [ -x "$dest/kith" ]; then
+    paths=$("$dest/kith" paths 2>/dev/null || true)
+else
+    paths=""
+fi
 user_dir=$(printf '%s\n' "$paths" | sed -n 's/^home: //p')
 data_dir=$(printf '%s\n' "$paths" | sed -n 's/^data: //p')
+case "${KITH_HOME:-}" in
+    /*) ;;
+    *) KITH_HOME="${HOME:-}/.kith" ;;
+esac
+if [ -z "$user_dir" ]; then
+    user_dir="$KITH_HOME"
+fi
+if [ -z "$data_dir" ]; then
+    if [ -n "${KITH_DATA_HOME:-}" ]; then
+        data_dir="$KITH_DATA_HOME"
+    elif [ "${KITH_HOME:-}" != "${HOME:-}/.kith" ]; then
+        data_dir="$KITH_HOME/data"
+    elif [ -n "${XDG_DATA_HOME:-}" ]; then
+        data_dir="$XDG_DATA_HOME/kith"
+    else
+        data_dir="${HOME:-}/.local/share/kith"
+    fi
+fi
 
 if [ "$purge" -eq 1 ]; then
     for dir in "$user_dir" "$data_dir"; do
