@@ -138,9 +138,11 @@ fn theme_env_override() -> Option<gpui_kit::component::ThemeMode> {
 gpui_kit::assets::icon_assets!(
     KithExtraIcons,
     [
+        Archive,
+        ArchiveRestore,
         ArrowLeftRight,
         ArrowUpRight,
-        Archive,
+        Ban,
         Brain,
         Columns2,
         Diff,
@@ -156,7 +158,9 @@ gpui_kit::assets::icon_assets!(
         PanelsTopLeft,
         Pencil,
         Plug,
+        PlugZap,
         Puzzle,
+        QrCode,
         Rows2,
         Server,
         ShieldCheck,
@@ -167,6 +171,7 @@ gpui_kit::assets::icon_assets!(
         SunMoon,
         TextQuote,
         TextWrap,
+        Trash,
         Wrench,
         Zap
     ]
@@ -393,6 +398,11 @@ mod asset_tests {
         }
         assert!(assets.load("icons/layers.svg").unwrap().is_some());
         assert!(assets.load("icons/settings.svg").unwrap().is_some());
+        for path in
+            ["icons/archive-restore.svg", "icons/ban.svg", "icons/plug-zap.svg", "icons/qr-code.svg", "icons/trash.svg"]
+        {
+            assert!(assets.load(path).unwrap().is_some(), "missing {path}");
+        }
         assert!(assets.list("icons/").unwrap().iter().any(|path| path == "icons/git-branch.svg"));
     }
 }

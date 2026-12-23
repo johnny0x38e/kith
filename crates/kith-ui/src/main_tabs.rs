@@ -116,11 +116,31 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open (or jump to) the diff tab for an `edit` / `write` call in the current session.
-    pub(super) fn open_diff_tab(&mut self, tool: &ToolCallId, cx: &mut Context<Self>) {
-        let Some(line) = self.transcript.tool_by_id(tool) else { return };
-        let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or(&line.name).to_owned();
-        self.open_content(TabKind::Diff { tool: tool.clone(), path }, cx);
+    /// Open every diff in an inline file batch as its own tab, then focus the first.
+    pub(super) fn open_batch_review(&mut self, tools: &[ToolCallId], cx: &mut Context<Self>) {
+        let items: Vec<(ToolCallId, String)> = tools
+            .iter()
+            .filter_map(|tool| {
+                let line = self.transcript.tool_by_id(tool)?;
+                let path = line.input.get("path").and_then(serde_json::Value::as_str).unwrap_or(&line.name).to_owned();
+                Some((tool.clone(), path))
+            })
+            .collect();
+        let Some((first_tool, first_path)) = items.first().cloned() else { return };
+        self.mobile.dismiss_overlay();
+        if let Some(tabs) = self.current_tabs_mut() {
+            for (tool, path) in items {
+                tabs.open(TabKind::Diff { tool, path });
+            }
+            if let Some(index) = tabs.tabs.iter().position(
+                |tab| matches!(tab, TabKind::Diff { tool, path } if tool == &first_tool && path == &first_path),
+            ) {
+                tabs.select(index);
+            }
+        }
+        self.reveal_tab();
+        self.refresh_preview();
+        cx.notify();
     }
 
     /// Open (or jump to) the Git diff tab for a staged or unstaged file in the session repo.
@@ -271,7 +291,6 @@ impl AppView {
             .min_w_0()
             .flex_wrap()
             .gap(px(tokens::SPACE_1))
-            .pt(px(tokens::SPACE_2))
             .children(artifacts.iter().map(|artifact| {
                 let item = (*artifact).clone();
                 let click_item = item.clone();
@@ -283,22 +302,24 @@ impl AppView {
                     .px(px(tokens::SPACE_2))
                     .py(px(tokens::SPACE_1))
                     .rounded(px(tokens::CONTROL_RADIUS))
-                    .bg(kit.layer_02)
+                    .border_1()
+                    .border_color(kit.border_muted)
+                    .bg(kit.layer_01)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.sidebar_accent.opacity(0.7)))
+                    .hover(|style| style.bg(kit.overlay_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_artifact(&click_item, window, cx);
                     }))
                     .child(
                         Icon::new(super::artifacts::artifact_kind_icon(item.kind))
-                            .size(px(tokens::ICON_SIZE_SMALL + 2.))
+                            .size(px(tokens::ICON_SIZE_SMALL))
                             .text_color(theme.kit().text_muted),
                     )
                     .child(
                         div()
                             .max_w(px(280.))
                             .truncate()
-                            .text_caption()
+                            .text_ui_small()
                             .text_color(theme.foreground)
                             .child(item.title.clone()),
                     )
@@ -712,6 +733,7 @@ impl AppView {
                     .overflow_hidden()
                     .child(
                         styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
+                            .line_number(diff.line_numbers)
                             .soft_wrap(self.diff_soft_wrap)
                             .size_full(),
                     ),

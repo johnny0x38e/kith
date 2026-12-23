@@ -637,7 +637,7 @@ impl AppView {
         let os_id = current.os_id;
         let menu_rows = self.service_menu_rows();
 
-        let avatar_bg = if theme.is_dark() { kit.layer_02 } else { theme.background };
+        let avatar_bg = if theme.is_dark() { kit.layer_01 } else { theme.background };
         let avatar_icon = super::os_icon::os_icon(&os_id, 13., theme.foreground);
         let avatar = div()
             .relative()
@@ -659,7 +659,7 @@ impl AppView {
                     .size(px(7.))
                     .rounded_full()
                     .border_1()
-                    .border_color(kit.layer_01)
+                    .border_color(theme.sidebar)
                     .bg(dot),
             );
 
@@ -672,7 +672,7 @@ impl AppView {
                     div()
                         .text_size(px(11.))
                         .line_height(px(14.))
-                        .text_color(kit.text_faint)
+                        .text_color(kit.text_muted)
                         .child(t("settings-service-scope")),
                 )
                 .child(
@@ -691,58 +691,46 @@ impl AppView {
             let current_id = self.server.id.clone();
             #[cfg(not(feature = "gpui"))]
             let current_id = self.web_active_service.clone();
-            return div()
+            return Button::new("settings-service-divider")
+                .ghost()
                 .w_full()
-                .rounded(px(tokens::CARD_RADIUS))
-                .bg(kit.layer_01)
-                .border_1()
-                .border_color(kit.border_muted)
-                .overflow_hidden()
+                .h(px(46.))
+                .justify_start()
+                .px(px(tokens::SPACE_3))
+                .rounded(px(tokens::CONTROL_RADIUS))
                 .child(
-                    Button::new("settings-service-divider")
-                        .ghost()
-                        .w_full()
-                        .h(px(46.))
-                        .justify_start()
-                        .px(px(10.))
-                        .rounded(px(tokens::CARD_RADIUS))
-                        .child(
-                            body.child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(px(tokens::ICON_SIZE_SMALL))
-                                    .flex_none()
-                                    .text_color(kit.text_faint),
-                            ),
-                        )
-                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                            let mut menu = menu;
-                            for row in &menu_rows {
-                                let id = row.id.clone();
-                                let selected = row.id.as_deref() == current_id.as_deref();
-                                let view = view.clone();
-                                menu = menu.item(PopupMenuItem::new(row.label.clone()).checked(selected).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.switch_server(id.clone(), window, cx);
-                                            this.open_settings_at(active_tab, None, window, cx);
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
+                    body.child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .flex_none()
+                            .text_color(kit.text_muted),
+                    ),
                 )
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let mut menu = menu;
+                    for row in &menu_rows {
+                        let id = row.id.clone();
+                        let selected = row.id.as_deref() == current_id.as_deref();
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new(row.label.clone()).checked(selected).on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.switch_server(id.clone(), window, cx);
+                                    this.open_settings_at(active_tab, None, window, cx);
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
                 .into_any_element();
         }
 
         body.id("settings-service-divider")
             .test_support()
             .h(px(46.))
-            .px(px(10.))
-            .rounded(px(tokens::CARD_RADIUS))
-            .bg(kit.layer_01)
-            .border_1()
-            .border_color(kit.border_muted)
+            .px(px(tokens::SPACE_3))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .into_any_element()
     }
 
@@ -881,7 +869,7 @@ impl AppView {
 
     fn accent_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let dark = theme.is_dark();
-        let mut choices = h_flex().items_center().gap(px(tokens::SPACE_2));
+        let mut choices = h_flex().flex_wrap().justify_end().items_center().gap(px(tokens::SPACE_2));
         for accent in AccentColor::ALL {
             let selected = self.ui_prefs.accent_color == accent;
             let label = t(accent_key(accent));
@@ -996,6 +984,9 @@ impl AppView {
                     this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Concise;
                     this.stream_groups_open.clear();
                     this.thinking_open.clear();
+                    this.work_scrolls.clear();
+                    this.work_groups_open.clear();
+                    this.work_scroll_detached.clear();
                     this.save_ui_prefs();
                     cx.notify();
                 }),
@@ -1007,6 +998,9 @@ impl AppView {
                     this.ui_prefs.conversation_detail = super::ui_prefs::ConversationDetail::Detailed;
                     this.stream_groups_open.clear();
                     this.thinking_open.clear();
+                    this.work_scrolls.clear();
+                    this.work_groups_open.clear();
+                    this.work_scroll_detached.clear();
                     this.save_ui_prefs();
                     cx.notify();
                 }),
@@ -1202,7 +1196,18 @@ impl AppView {
                             kit,
                         ),
                     ),
-                    settings_row(theme, t("settings-accent-color"), None, self.accent_picker(theme, cx)),
+                    h_flex()
+                        .w_full()
+                        .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_x(px(tokens::SPACE_4))
+                        .gap_y(px(tokens::SPACE_2))
+                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+                        .child(div().text_ui_medium().child(t("settings-accent-color")))
+                        .child(self.accent_picker(theme, cx))
+                        .into_any_element(),
                     settings_row(theme, t("settings-app-icon"), None, self.icon_picker(theme, cx)),
                 ],
             ),
@@ -1469,7 +1474,7 @@ impl AppView {
                         .w_full()
                         .py(px(tokens::SETTINGS_ROW_PAD_Y))
                         .gap(px(tokens::SPACE_2))
-                        .child(Input::new(&self.memory_edit))
+                        .child(Textarea::new(&self.memory_edit).rounded(px(tokens::CARD_RADIUS)).max_h(px(220.)))
                         .child(
                             h_flex()
                                 .justify_end()
@@ -1517,34 +1522,42 @@ impl AppView {
                 let delete_project = project.clone();
                 let controls = h_flex()
                     .gap(px(tokens::SPACE_1))
-                    .child(action_button(Button::new(("memory-edit", index))).ghost().label(t("memory-edit")).on_click(
-                        cx.listener(move |this, _, window, cx| {
+                    .child(
+                        settings_icon_button(
+                            ("memory-edit", index),
+                            gpui_kit::assets::IconName::Pencil,
+                            t("memory-edit"),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.editing_memory = Some(edit_id.clone());
                             this.memory_error = None;
                             this.memory_edit.update(cx, |state, cx| {
                                 state.set_value(edit_content.clone(), window, cx);
                             });
+                            this.memory_edit.focus_handle(cx).focus(window, cx);
                             cx.notify();
-                        }),
-                    ))
+                        })),
+                    )
                     .child(
-                        action_button(Button::new(("memory-delete", index)))
-                            .ghost()
-                            .label(t("settings-memory-delete"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this
-                                    .cmd_tx
-                                    .unbounded_send(UiCmd::DeleteMemory {
-                                        id: id.clone(),
-                                        scope,
-                                        project: delete_project.clone(),
-                                    })
-                                    .is_err()
-                                {
-                                    this.memory_error = Some(t("settings-link-closed").to_string());
-                                    cx.notify();
-                                }
-                            })),
+                        settings_icon_button(
+                            ("memory-delete", index),
+                            gpui_kit::assets::IconName::Trash,
+                            t("settings-memory-delete"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this
+                                .cmd_tx
+                                .unbounded_send(UiCmd::DeleteMemory {
+                                    id: id.clone(),
+                                    scope,
+                                    project: delete_project.clone(),
+                                })
+                                .is_err()
+                            {
+                                this.memory_error = Some(t("settings-link-closed").to_string());
+                                cx.notify();
+                            }
+                        })),
                     );
                 rows.push(settings_row(theme, SharedString::from(content), None, controls.into_any_element()));
             }
@@ -1659,16 +1672,18 @@ impl AppView {
                 if revoked {
                     div().into_any_element()
                 } else {
-                    action_button(Button::new(("revoke-device", index)))
-                        .ghost()
-                        .label(t("settings-device-revoke"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::RevokeDevice(id.clone())).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                                cx.notify();
-                            }
-                        }))
-                        .into_any_element()
+                    settings_icon_button(
+                        ("revoke-device", index),
+                        gpui_kit::assets::IconName::Ban,
+                        t("settings-device-revoke"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.cmd_tx.unbounded_send(UiCmd::RevokeDevice(id.clone())).is_err() {
+                            this.link = t("settings-link-closed").to_string();
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
                 },
             ));
         }
@@ -2296,30 +2311,29 @@ impl AppView {
             .child(
                 h_flex()
                     .flex_none()
-                    .gap(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_1))
                     .child(
-                        Button::new(("archive-unarchive", index))
-                            .outline()
-                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::CONTROL_RADIUS))
-                            .label(t("session-unarchive"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = this.cmd_tx.unbounded_send(UiCmd::ArchiveSession {
-                                    id: unarchive_id.clone(),
-                                    archived: false,
-                                });
-                                cx.notify();
-                            })),
+                        settings_icon_button(
+                            ("archive-unarchive", index),
+                            gpui_kit::assets::IconName::ArchiveRestore,
+                            t("session-unarchive"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this
+                                .cmd_tx
+                                .unbounded_send(UiCmd::ArchiveSession { id: unarchive_id.clone(), archived: false });
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        Button::new(("archive-delete", index))
-                            .danger()
-                            .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                            .rounded(px(tokens::CONTROL_RADIUS))
-                            .label(t("session-delete"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_delete_session(delete_session.clone(), window, cx);
-                            })),
+                        settings_icon_button(
+                            ("archive-delete", index),
+                            gpui_kit::assets::IconName::Trash,
+                            t("session-delete"),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete_session(delete_session.clone(), window, cx);
+                        })),
                     ),
             )
             .into_any_element()
@@ -2797,6 +2811,18 @@ pub(super) fn action_button(button: Button) -> Button {
         .rounded(px(tokens::CONTROL_RADIUS))
 }
 
+pub(super) fn settings_icon_button(id: impl Into<ElementId>, icon: impl Into<Icon>, tip: SharedString) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .icon(icon)
+        .accessibility_label(tip.clone())
+        .caption_tooltip(tip)
+}
+
 fn choice_trigger(id: impl Into<ElementId>, label: SharedString) -> Button {
     Button::new(id)
         .ghost()
@@ -3095,6 +3121,44 @@ pub(super) fn settings_detail_row(
     settings_row_content(theme, title, None, detail, control)
 }
 
+pub(super) fn settings_service_row(
+    theme: &Theme,
+    os_id: &str,
+    dot: Hsla,
+    title: SharedString,
+    detail: Option<SharedString>,
+    control: AnyElement,
+) -> AnyElement {
+    let kit = theme.kit();
+    h_flex()
+        .w_full()
+        .min_h(px(tokens::SETTINGS_ROW_TALL_HEIGHT))
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::SPACE_4))
+        .py(px(tokens::SETTINGS_ROW_PAD_Y))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(tokens::SPACE_3))
+                .child(super::sidebar::service_avatar(os_id, dot, theme, kit.layer_01, kit.layer_02))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(tokens::SPACE_0_5))
+                        .child(div().text_ui_medium().truncate().child(title))
+                        .when_some(detail, |column, detail| {
+                            column.child(div().text_caption().text_color(kit.text_faint).truncate().child(detail))
+                        }),
+                ),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
 pub(super) fn settings_hint(hint: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
     let hint = hint.into();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -3180,6 +3244,8 @@ fn accent_key(accent: AccentColor) -> &'static str {
         AccentColor::Amber => "settings-accent-amber",
         AccentColor::Iris => "settings-accent-iris",
         AccentColor::Snow => "settings-accent-snow",
+        AccentColor::Fjord => "settings-accent-fjord",
+        AccentColor::Garnet => "settings-accent-garnet",
     }
 }
 
@@ -3525,6 +3591,8 @@ mod tests {
                 (AccentColor::Amber, "#8a5a12"),
                 (AccentColor::Iris, "#5e4b8b"),
                 (AccentColor::Snow, "#171717"),
+                (AccentColor::Fjord, "#0f646e"),
+                (AccentColor::Garnet, "#842438"),
                 (AccentColor::Ink, "#1c1b1a"),
             ] {
                 window.click(("accent-choice", accent as usize), cx);

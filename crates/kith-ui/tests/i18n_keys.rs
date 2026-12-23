@@ -47,14 +47,30 @@ fn ends_with_element_id(before: &str) -> bool {
             || s.ends_with("diff_button(")
             || s.ends_with("tool_shimmer(")
             || s.ends_with("service_card(")
+            || s.ends_with("review_icon_button(")
+            || s.ends_with("settings_icon_button(")
             || s.ends_with("dropdown_trigger(")
             || s.ends_with("drawer_footer(")
             || s.ends_with("mobile_icon_button(")
             || s.ends_with("mobile_settings_button(")
+            || s.ends_with("render_inline_diff_box(")
+            || s.ends_with("render_memory_change_row(")
     };
-    let trimmed = before.trim_end();
-    // `("id", index)`: the call paren is followed by a tuple paren.
-    is_id_call(trimmed) || trimmed.strip_suffix('(').is_some_and(|s| is_id_call(s.trim_end()))
+    let mut s = before.trim_end();
+    // Tuple id `("id", index)` (including `Some(("id", index))`): strip the tuple paren first
+    // unless the `(` belongs to `Some(`.
+    if !is_id_call(s)
+        && !s.ends_with("Some(")
+        && let Some(rest) = s.strip_suffix('(')
+    {
+        s = rest.trim_end();
+    }
+    if !is_id_call(s)
+        && let Some(rest) = s.strip_suffix("Some(")
+    {
+        s = rest.trim_end();
+    }
+    is_id_call(s)
 }
 
 fn source_files() -> Vec<PathBuf> {
@@ -331,6 +347,8 @@ fn scan_finds_literal_and_helper_keys() {
         "turn-diff-prev",
         "turn-diff-next",
         "tool-shimmer",
+        "memory-change",
+        "turn-inline-diff-view",
     ] {
         assert!(!found.contains(id), "element id was mistaken for a translation key: {id}");
     }
@@ -352,6 +370,9 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
         drawer_footer("drawer-changes-footer", trigger, theme);
         diff_button("turn-diff-prev", icon, "diff-prev-file", false, compact);
         tool_shimmer(("tool-shimmer", tool_ix), label, color, highlight);
+        render_inline_diff_box(("turn-inline-diff-view", i), diff);
+        render_memory_change_row(Some(("memory-change", i)), change);
+        Some("mode-ask");
     "##;
     let lits = string_literals(src);
     let texts: Vec<&str> = lits.iter().map(|l| l.text.as_str()).collect();
@@ -369,7 +390,10 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             "drawer-changes-footer",
             "turn-diff-prev",
             "diff-prev-file",
-            "tool-shimmer"
+            "tool-shimmer",
+            "turn-inline-diff-view",
+            "memory-change",
+            "mode-ask"
         ]
     );
     assert!(lits[0].in_t_call);
@@ -385,5 +409,8 @@ fn literal_scanner_handles_comments_chars_and_raw_strings() {
             && lits[9].element_id
             && !lits[10].element_id
             && lits[11].element_id
+            && lits[12].element_id
+            && lits[13].element_id
+            && !lits[14].element_id
     );
 }

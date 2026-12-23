@@ -84,7 +84,7 @@ async fn kith_run_streams_answer_and_handles_localized_approval() {
     assert_eq!(code, 0);
     assert_eq!(String::from_utf8(out).unwrap(), "Done writing hello.txt.\n");
     let stderr_text = String::from_utf8(err).unwrap();
-    assert!(stderr_text.contains("需要你的许可"));
+    assert!(stderr_text.contains("请求批准"));
     assert!(stderr_text.contains("[工具] write"));
     assert_eq!(std::fs::read_to_string(daemon.work_dir.join("hello.txt")).unwrap(), "from-kith-run");
 }

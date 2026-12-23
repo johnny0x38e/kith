@@ -104,11 +104,25 @@ pub enum AccentColor {
     /// Pure neutral white and light gray surfaces in light mode, with a charcoal primary, and
     /// matching neutral near-black surfaces in dark mode.
     Snow,
+    /// Cool mineral neutral surfaces with a deep fjord-teal accent.
+    Fjord,
+    /// Warm limestone and smoked-charcoal surfaces with a deep garnet accent.
+    Garnet,
 }
 
 impl AccentColor {
-    pub const ALL: [Self; 8] =
-        [Self::Ink, Self::Vermilion, Self::Slate, Self::Sage, Self::Quartz, Self::Amber, Self::Iris, Self::Snow];
+    pub const ALL: [Self; 10] = [
+        Self::Ink,
+        Self::Vermilion,
+        Self::Slate,
+        Self::Sage,
+        Self::Quartz,
+        Self::Amber,
+        Self::Iris,
+        Self::Snow,
+        Self::Fjord,
+        Self::Garnet,
+    ];
 }
 
 /// Syntax palette for file previews, diffs, and code blocks. `Kith` is the default and omitted.
@@ -555,7 +569,7 @@ mod tests {
     #[test]
     fn accent_color_names_round_trip_and_default_to_ink() {
         assert_eq!(AccentColor::default(), AccentColor::Ink);
-        assert_eq!(AccentColor::ALL.len(), 8);
+        assert_eq!(AccentColor::ALL.len(), 10);
         for (accent, name) in [
             (AccentColor::Ink, "ink"),
             (AccentColor::Vermilion, "vermilion"),
@@ -565,6 +579,8 @@ mod tests {
             (AccentColor::Amber, "amber"),
             (AccentColor::Iris, "iris"),
             (AccentColor::Snow, "snow"),
+            (AccentColor::Fjord, "fjord"),
+            (AccentColor::Garnet, "garnet"),
         ] {
             assert!(AccentColor::ALL.contains(&accent));
             assert_eq!(serde_json::to_value(accent).unwrap(), serde_json::json!(name));

@@ -42,6 +42,20 @@ impl ToolLine {
     pub(super) fn stopped(&self) -> bool {
         matches!(self.status, Some(ToolResultStatus::Interrupted | ToolResultStatus::Cancelled))
     }
+
+    pub(super) fn edit_is_snippet(&self) -> bool {
+        if self.name != "edit" {
+            return false;
+        }
+        let Some(before) = self.before.as_deref() else { return true };
+        let Some(old) = self.input.get("old_string").and_then(serde_json::Value::as_str) else { return true };
+        if old.is_empty() {
+            return true;
+        }
+        let count = before.matches(old).count();
+        let replace_all = self.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        count != 1 && !(replace_all && count > 1)
+    }
 }
 
 /// One approval or question shown inline in the conversation (K-173), open or answered.
@@ -167,7 +181,8 @@ pub(super) fn pending_hint_visible(pending: usize, offset_y: f32, max_y: f32) ->
 const ASK_TOOL: &str = "ask_user";
 
 /// For each card, the message and content block containing its tool call. Questions match the
-/// n-th `ask_user` call in order; unmatched pending cards are shown at the end of the conversation.
+/// n-th `ask_user` call in order. Memory proposals have no tool-call anchor. They appear at the
+/// end of the conversation along with unmatched pending cards.
 pub(super) fn prompt_anchors(messages: &[Message], prompts: &[PromptCard]) -> Vec<Option<(usize, usize)>> {
     let mut ask_calls = Vec::new();
     for (index, message) in messages.iter().enumerate() {
@@ -473,15 +488,31 @@ fn parse_todo_write(name: &str, input: &serde_json::Value) -> Option<Vec<TodoIte
     serde_json::from_value::<Vec<TodoItem>>(input.get("items")?.clone()).ok()
 }
 
+const BRIEF_INPUT_KEYS: &[&str] = &[
+    "command",
+    "path",
+    "file_path",
+    "filepath",
+    "file",
+    "pattern",
+    "query",
+    "symbol",
+    "url",
+    "prompt",
+    "libraryName",
+    "library_id",
+    "topic",
+    "name",
+    "title",
+    "table",
+    "sql",
+];
+
 fn brief_input(input: &serde_json::Value) -> String {
-    let raw = input
-        .get("command")
-        .and_then(|value| value.as_str())
-        .or_else(|| input.get("path").and_then(|value| value.as_str()))
-        .or_else(|| input.get("pattern").and_then(|value| value.as_str()))
-        .or_else(|| input.get("query").and_then(|value| value.as_str()))
-        .or_else(|| input.get("url").and_then(|value| value.as_str()))
-        .or_else(|| input.get("prompt").and_then(|value| value.as_str()))
+    let raw = BRIEF_INPUT_KEYS
+        .iter()
+        .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty()))
+        .or_else(|| input.as_object()?.values().find_map(|value| value.as_str().filter(|text| !text.trim().is_empty())))
         .map(str::to_string)
         .unwrap_or_else(|| input.to_string());
     raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
@@ -498,10 +529,10 @@ pub(super) fn is_file_tool(name: &str) -> bool {
 pub(super) fn tool_verb_key(name: &str) -> &'static str {
     match name {
         "read" => "tool-verb-read",
-        "grep" => "tool-verb-explore",
+        "grep" | "web_search" => "tool-verb-search",
         "glob" => "tool-verb-list",
         "shell" => "tool-verb-run",
-        "web_fetch" | "web_search" => "tool-verb-open",
+        "web_fetch" => "tool-verb-open",
         "task" => "tool-verb-hand-off",
         "todo" => "tool-verb-note",
         "plugin_load" => "tool-verb-load",
@@ -513,10 +544,10 @@ pub(super) fn tool_verb_key(name: &str) -> &'static str {
 pub(super) fn tool_running_key(name: &str) -> &'static str {
     match name {
         "read" => "tool-running-read",
-        "grep" => "tool-running-explore",
+        "grep" | "web_search" => "tool-running-search",
         "glob" => "tool-running-list",
         "shell" => "tool-running-run",
-        "web_fetch" | "web_search" => "tool-running-open",
+        "web_fetch" => "tool-running-open",
         "task" => "tool-running-hand-off",
         "todo" => "tool-running-note",
         "plugin_load" => "tool-running-load",
@@ -534,6 +565,7 @@ pub(super) fn tool_object(name: &str, input: &serde_json::Value, fallback: &str)
         "web_search" => input.get("query").and_then(serde_json::Value::as_str),
         "task" => input.get("prompt").and_then(serde_json::Value::as_str),
         "plugin_load" => input.get("name").and_then(serde_json::Value::as_str),
+        "todo" => Some(""),
         _ => None,
     }
     .unwrap_or(fallback);
@@ -661,6 +693,16 @@ mod tests {
         assert_eq!(brief_input(&input), "python3 <<'EOF' import pathlib print('hello') EOF");
         assert_eq!(input["command"], "python3 <<'EOF'\nimport pathlib\r\n\tprint('hello')\nEOF");
         assert_eq!(brief_input(&serde_json::json!({"command": "界".repeat(81)})).chars().count(), 80);
+    }
+
+    #[test]
+    fn brief_input_extracts_common_mcp_fields_before_json_fallback() {
+        assert_eq!(
+            brief_input(&serde_json::json!({"file_path": "internal/gpu/metal/metal.go", "limit": 70})),
+            "internal/gpu/metal/metal.go"
+        );
+        assert_eq!(brief_input(&serde_json::json!({"repo": "kith", "limit": 5})), "kith");
+        assert_eq!(brief_input(&serde_json::json!({"limit": 5})), r#"{"limit":5}"#);
     }
 
     #[test]
@@ -1557,7 +1599,13 @@ mod tests {
     #[test]
     fn tool_labels_prefer_action_objects_and_parse_result_counts() {
         assert_eq!(tool_verb_key("read"), "tool-verb-read");
-        assert_eq!(tool_verb_key("grep"), "tool-verb-explore");
+        assert_eq!(tool_verb_key("grep"), "tool-verb-search");
+        assert_eq!(tool_verb_key("web_search"), "tool-verb-search");
+        assert_eq!(tool_verb_key("web_fetch"), "tool-verb-open");
+        assert_eq!(
+            tool_object("todo", &serde_json::json!({"action": "write", "items": [{"content": "a"}]}), "fallback"),
+            ""
+        );
         assert_eq!(tool_object("read", &serde_json::json!({"path": "crates/kith-ui/src/chat.rs"}), ""), "chat.rs");
         assert_eq!(tool_object("grep", &serde_json::json!({"pattern": "brief_input"}), ""), "brief_input");
         assert_eq!(tool_object("web_fetch", &serde_json::json!({"url": "https://docs.rs/tokio"}), ""), "docs.rs/tokio");

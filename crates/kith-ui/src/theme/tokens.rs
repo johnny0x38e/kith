@@ -64,6 +64,11 @@ pub const PREVIEW_MIN_WIDTH: f32 = 180.;
 pub const CONVERSATION_TOP_PAD: f32 = 8.;
 /// Breathing room between the last line of the conversation and the composer.
 pub const CONVERSATION_BOTTOM_PAD: f32 = 60.;
+/// Subtle top fade shown when conversation content has scrolled above the viewport.
+pub const CONVERSATION_TOP_FADE_HEIGHT: f32 = 18.;
+/// Two-band eased bottom scrim above the composer so scrolling text dissolves cleanly instead of clipping.
+pub const CONVERSATION_BOTTOM_FADE_UPPER: f32 = 26.;
+pub const CONVERSATION_BOTTOM_FADE_LOWER: f32 = 18.;
 pub const USER_BUBBLE_MAX_WIDTH: f32 = 570.5;
 pub const USER_BUBBLE_PAD_X: f32 = 14.;
 pub const USER_BUBBLE_PAD_Y: f32 = 10.;
@@ -77,6 +82,17 @@ pub const TOOL_ROW_HEIGHT: f32 = 30.;
 pub const TOOL_ROW_GAP: f32 = SPACE_1;
 pub const TOOL_DETAIL_INDENT: f32 = 12.;
 pub const TOOL_DETAIL_MAX_HEIGHT: f32 = 320.;
+/// Maximum height of an expanded concise-mode work group; taller lists scroll inside with faded edges.
+pub const CONCISE_WORK_MAX_HEIGHT: f32 = TOOL_DETAIL_MAX_HEIGHT;
+/// Compact height cap for expanded work blocks on mobile/PWA viewports.
+pub const MOBILE_CONCISE_WORK_MAX_HEIGHT: f32 = 240.;
+/// Breathing room kept above an expanded work block's header so it stays easy to click.
+pub const WORK_BLOCK_TOP_CLEARANCE: f32 = 38.;
+pub const MOBILE_WORK_BLOCK_TOP_CLEARANCE: f32 = 20.;
+/// Minimum height floor for an expanded work block on very short viewports.
+pub const WORK_BLOCK_MIN_HEIGHT: f32 = 160.;
+pub const MOBILE_WORK_BLOCK_MIN_HEIGHT: f32 = 140.;
+pub const CONCISE_WORK_FADE_HEIGHT: f32 = 24.;
 pub const THINKING_TICKER_FADE_HEIGHT: f32 = 16.;
 pub const THINKING_TICKER_HEIGHT: f32 = BODY_LINE_HEIGHT * 5. + THINKING_TICKER_FADE_HEIGHT;
 pub const INLINE_DIFF_LINE_HEIGHT: f32 = 22.;

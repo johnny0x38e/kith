@@ -2,11 +2,13 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::live::UiCmd;
 use super::settings::{
-    action_button, choice, segmented_control, settings_card, settings_detail_row, settings_row,
+    action_button, choice, segmented_control, settings_card, settings_detail_row, settings_icon_button, settings_row,
     settings_segmented_control, settings_switch,
 };
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
+#[cfg(feature = "gpui")]
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -127,10 +129,13 @@ impl AppView {
                     div().into_any_element(),
                 ));
             } else if !addresses.lan.is_empty() {
-                rows.push(address_group_label(theme, t("remote-access-address"), None));
-            }
-            for (index, url) in addresses.lan.iter().enumerate() {
-                rows.push(self.share_address_row(theme, url, format!("lan-{index}"), cx));
+                let lan_rows = addresses
+                    .lan
+                    .iter()
+                    .enumerate()
+                    .map(|(index, url)| self.share_address_row(theme, url, format!("lan-{index}"), cx))
+                    .collect();
+                rows.push(address_group_section(theme, t("remote-access-address"), None, lan_rows));
             }
             if !addresses.other.is_empty() {
                 let expanded = self.settings.as_ref().is_some_and(|page| page.show_other_remote_urls);
@@ -138,36 +143,39 @@ impl AppView {
                     "remote-other-addresses",
                     &[("count", kith_i18n::FluentValue::from(addresses.other.len() as i64))],
                 );
-                rows.push(
-                    h_flex()
-                        .id("remote-other-addresses")
-                        .test_support()
-                        .w_full()
-                        .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .py(px(tokens::SETTINGS_ROW_PAD_Y))
-                        .cursor_pointer()
-                        .text_color(theme.kit().text_muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(page) = &mut this.settings {
-                                page.show_other_remote_urls = !page.show_other_remote_urls;
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(theme.kit().text_faint),
-                        )
-                        .child(div().min_w_0().text_ui_small().child(label))
-                        .into_any_element(),
-                );
+                let toggle = h_flex()
+                    .id("remote-other-addresses")
+                    .test_support()
+                    .w_full()
+                    .when(expanded, |row| row.pt(px(tokens::SPACE_3)).pb(px(tokens::SPACE_1)))
+                    .when(!expanded, |row| row.min_h(px(tokens::SETTINGS_ROW_COMPACT_HEIGHT)).py(px(tokens::SPACE_2)))
+                    .items_center()
+                    .gap(px(tokens::SPACE_2))
+                    .cursor_pointer()
+                    .text_color(theme.kit().text_muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings {
+                            page.show_other_remote_urls = !page.show_other_remote_urls;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(theme.kit().text_faint),
+                    )
+                    .child(div().min_w_0().text_ui_small().child(label));
+                let mut section = v_flex().w_full().child(toggle);
                 if expanded {
-                    for (index, url) in addresses.other.iter().enumerate() {
-                        rows.push(self.share_address_row(theme, url, format!("other-{index}"), cx));
-                    }
+                    let other_rows = addresses
+                        .other
+                        .iter()
+                        .enumerate()
+                        .map(|(index, url)| self.share_address_row(theme, url, format!("other-{index}"), cx));
+                    section = section
+                        .child(v_flex().w_full().pb(px(tokens::SPACE_2)).gap(px(tokens::SPACE_1)).children(other_rows));
                 }
+                rows.push(section.into_any_element());
             }
         }
         if let Some(error) = &status.error {
@@ -226,21 +234,30 @@ impl AppView {
         let pending = self.settings.as_ref().is_some_and(|page| page.login_link_pending);
         let origin = url.to_owned();
         let selected = self.settings.as_ref().filter(|page| page.login_link_origin.as_deref() == Some(url));
-        let row = settings_detail_row(
-            theme,
-            SharedString::from(url.to_owned()),
-            None,
-            h_flex()
-                .items_center()
-                .gap(px(tokens::SPACE_2))
-                .child(crate::tooltip::clipboard_caption_tooltip(
-                    Clipboard::new(SharedString::from(format!("copy-{id}"))).small().value(url.to_owned()),
-                    SharedString::from(format!("copy-{id}-tip")),
-                    t("server-remote-copy-address"),
-                ))
-                .child(
-                    action_button(Button::new(SharedString::from(format!("share-{id}"))))
-                        .label(t("remote-quick-login"))
+        let row = h_flex()
+            .w_full()
+            .min_h(px(40.))
+            .items_center()
+            .justify_between()
+            .gap(px(tokens::SPACE_3))
+            .py(px(tokens::SPACE_1))
+            .child(div().flex_1().min_w_0().text_ui_medium().truncate().child(SharedString::from(url.to_owned())))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(tokens::SPACE_1))
+                    .child(crate::tooltip::clipboard_caption_tooltip(
+                        Clipboard::new(SharedString::from(format!("copy-{id}"))).small().value(url.to_owned()),
+                        SharedString::from(format!("copy-{id}-tip")),
+                        t("server-remote-copy-address"),
+                    ))
+                    .child(
+                        settings_icon_button(
+                            SharedString::from(format!("share-{id}")),
+                            gpui_kit::assets::IconName::QrCode,
+                            t("remote-quick-login"),
+                        )
                         .disabled(pending)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(page) = &mut this.settings {
@@ -254,9 +271,9 @@ impl AppView {
                             }
                             cx.notify();
                         })),
-                )
-                .into_any_element(),
-        );
+                    ),
+            )
+            .into_any_element();
         let Some(page) = selected else { return row };
         let body = match &page.login_link {
             Some(Ok(link)) => {
@@ -273,16 +290,14 @@ impl AppView {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(tokens::SPACE_2))
+                            .gap(px(tokens::SPACE_1))
                             .child(crate::tooltip::clipboard_caption_tooltip(
                                 Clipboard::new("copy-login-link").small().value(link.url.clone()),
                                 "copy-login-link-tip",
                                 t("remote-copy-login"),
                             ))
                             .child(
-                                action_button(Button::new("close-login-link"))
-                                    .ghost()
-                                    .label(t("remote-close-link"))
+                                settings_icon_button("close-login-link", IconName::Close, t("remote-close-link"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clear_login_link();
                                         cx.notify();
@@ -300,9 +315,7 @@ impl AppView {
     fn tailscale_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let status = self.local_remote.as_ref().map(|remote| &remote.tailscale);
         let pending = self.settings.as_ref().is_some_and(|page| page.tailscale_pending);
-        let refresh = action_button(Button::new("refresh-tailscale"))
-            .ghost()
-            .label(t("remote-refresh"))
+        let refresh = settings_icon_button("refresh-tailscale", IconName::RefreshCw, t("remote-refresh"))
             .disabled(pending)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.clear_login_link();
@@ -343,23 +356,29 @@ impl AppView {
                 )
             })
             .collect();
-            rows.push(settings_detail_row(
+            let mut mode_section = v_flex().w_full().child(settings_detail_row(
                 theme,
                 t("remote-tailscale-mode"),
                 Some(t("remote-tailscale-mode-hint")),
                 segmented_control("tailscale-mode", &theme.kit(), choices, pending),
             ));
             if pending {
-                rows.push(
+                mode_section = mode_section.child(
                     div()
+                        .pb(px(tokens::SPACE_3))
                         .text_ui_small()
                         .text_color(theme.kit().text_muted)
-                        .child(t("remote-tailscale-updating"))
-                        .into_any_element(),
+                        .child(t("remote-tailscale-updating")),
                 );
             } else if let Some(url) = &status.url {
-                rows.push(self.share_address_row(theme, url, "tailscale".into(), cx));
+                mode_section = mode_section.child(div().pb(px(tokens::SPACE_2)).child(self.share_address_row(
+                    theme,
+                    url,
+                    "tailscale".into(),
+                    cx,
+                )));
             }
+            rows.push(mode_section.into_any_element());
         }
         // The direct tunnel address only works while the LAN/direct listener is open.
         let direct = self
@@ -369,14 +388,17 @@ impl AppView {
             .map(|remote| classify_candidate_urls(&remote.candidate_urls).tailscale_direct)
             .unwrap_or_default();
         if !direct.is_empty() {
-            rows.push(address_group_label(
+            let direct_rows = direct
+                .iter()
+                .enumerate()
+                .map(|(index, url)| self.share_address_row(theme, url, format!("tailscale-direct-{index}"), cx))
+                .collect();
+            rows.push(address_group_section(
                 theme,
                 t("remote-tailscale-direct"),
                 Some(t("remote-tailscale-direct-hint")),
+                direct_rows,
             ));
-            for (index, url) in direct.iter().enumerate() {
-                rows.push(self.share_address_row(theme, url, format!("tailscale-direct-{index}"), cx));
-            }
         }
         if let Some(error) = &status.error {
             let control = match https_link(error) {
@@ -462,16 +484,29 @@ fn https_link(message: &str) -> Option<String> {
     (link.len() > "https://".len()).then(|| link.to_owned())
 }
 
-/// Small heading above a group of address rows, with an optional explanation underneath.
-fn address_group_label(theme: &Theme, label: SharedString, hint: Option<SharedString>) -> AnyElement {
+/// Heading paired with its address rows inside one card slot without internal dividers.
+fn address_group_section(
+    theme: &Theme,
+    label: SharedString,
+    hint: Option<SharedString>,
+    items: Vec<AnyElement>,
+) -> AnyElement {
+    let kit = theme.kit();
     v_flex()
         .w_full()
-        .pt(px(tokens::SPACE_3))
-        .gap(px(tokens::SPACE_0_5))
-        .child(div().text_ui_small().text_color(theme.kit().text_muted).child(label))
-        .when_some(hint, |column, hint| {
-            column.child(div().text_caption().text_color(theme.kit().text_faint).child(hint))
-        })
+        .pb(px(tokens::SPACE_2))
+        .child(
+            v_flex()
+                .w_full()
+                .pt(px(tokens::SPACE_3))
+                .pb(px(tokens::SPACE_1))
+                .gap(px(tokens::SPACE_0_5))
+                .child(div().text_caption().font_weight(FontWeight::MEDIUM).text_color(kit.text_muted).child(label))
+                .when_some(hint, |column, hint| {
+                    column.child(div().text_caption().text_color(kit.text_faint).child(hint))
+                }),
+        )
+        .child(v_flex().w_full().gap(px(tokens::SPACE_1)).children(items))
         .into_any_element()
 }
 

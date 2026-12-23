@@ -7,18 +7,26 @@
 
 **在哪里**
 
-- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。会话工具行已改成动作行，连续查阅可折叠，文件卡片默认收起。回合审核可打开全部差异。
+- 方向和里程碑见 [ROADMAP](ROADMAP.md)，任务统计见 [TASKS](TASKS.md)，组件现状见 [architecture §20](../architecture.md#20-组件一览现状目标与任务)。M4 进行中。K-268、K-269 已完成并通过 CI。Command Code 支持会话请求头，对话过程汇总块、差异审核、提示卡片和设置页已更新。
 - 最新发布的预发布版是 [v0.1.0-alpha.8](https://github.com/johnny0x38e/kith/releases/tag/v0.1.0-alpha.8)。工作区版本号已升到 `0.1.0-alpha.11`，alpha.9 没有打标签；之后的改动都记在 `CHANGELOG.md` 的 `## [Unreleased]`。
 
 **下一步**
 
-1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260、K-261、K-262 已完成并等待验收。近期执行队列按 K-260、K-261、K-262（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
+1. 12 月 22 日的 K-240、K-242 和同批界面改动已由 Johnny 验收通过；K-260、K-261、K-262 已完成并等待验收，K-269 的界面体验也待验收。近期执行队列按 K-260、K-261、K-262（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-23
+
+### 完成并归档 K-268、K-269
+
+- K-268（`a594400`）：Command Code 的 chat / messages 请求均发送 `CommandCode-Session-Id`，对话跨步骤复用会话 ID，Auto 分类器使用独立的 `<session_id>:auto`，无会话或无效 ID 使用 UUID v4。统一 workspace 的 uuid 依赖，覆盖协议发送、ID 校验及跨步骤复用测试。
+- K-269：详细和简洁模式共用过程汇总块，支持手动折叠、运行中跟随、嵌套独立滚动与上下渐隐。文件改动卡片独立展示，展开 diff 与批次审核共用可用差异，历史 edit 片段可审核并隐藏原文件行号。提问、审批和记忆卡片统一样式，长文本可换行，已确认记忆以折叠摘要保留在会话末尾。
+- 设置页：服务列表显示操作系统和连接状态，侧栏切换项融入底色，列表次要操作改为有提示的 30px 图标按钮。记忆支持多行编辑，上下文分类用量条保留首尾圆角，新增峡湾、绛石两套明暗配色。
+- 测试：调整旧工具行和快照恢复断言，覆盖两档详细程度、查阅分组、分类器徽章、文件卡片、历史差异审核、长提问与已处理记忆。联动更新 CLI 审批文案与 i18n 测试。Johnny 确认 `just ci` 全部通过，200 个 UI 单测通过。
+- 文档同步：中英 `CHANGELOG.md`、`architecture.md` §10.1 / §14.3 / §20、`data-model.md`、`design.md`、`usage.md`、`ROADMAP.md`、`TASKS.md` 与归档。按实际任务行重新核对，共 275 个，done 216，todo 40，blocked 8，canceled 11。
 
 ### 完成并归档 K-267（UI / Web clippy 检查与 CI 安装 oxfmt）
 
@@ -218,60 +226,3 @@
 - **MCP 与 Skill 体验改进**：全局 `~/.kith/mcp.json` 服务默认启用且默认 `load = "eager"`（保留显式 `"load": "on_demand"` + `"description"` 选项，项目 `.kith/mcp.json` 仍默认关闭）；`headers`/`env` 保存与解析时拒绝明文令牌与空白字符；设置页展示插件启动报错；强化 `# Available Skills` 系统提示词。工具粒度自动按需检索记为 `K-257`。
 - **新主题与测试修复**：新增第 5 套应用主题 `Quartz`（石英，纯白浅色 + 深岩暗色）；修复 `services.rs` clippy 告警及 `i18n_keys` 测试里的未使用旧 key 与元素 ID 误判。
 - 测试验证与 CI 通过。统计：共 265 个，done 199，doing 3，todo 44，blocked 8，canceled 11。
-
-## 2026-12-21
-
-### K-246 与 K-247 实现，待验证
-
-- K-246 接入两分钟一次性登录码、Web 自动登录、桌面端服务菜单与 `kith web`；局域网和 Tailscale 地址均可生成快速登录链接和二维码。本机管理权限遵循 [auth.md](../auth.md)。
-- K-247 在「远程访问」页接入 Tailscale 状态查询和 Serve/Funnel 切换，局域网监听独立控制；共用 Web 登录流程，保留已有服务配置。
-- 根据 Johnny 的使用反馈，修正 Web 登录脚本，完善登录状态、超时恢复和资源缓存；桌面端与 Web 的左下角及设置页服务卡片共用渲染，Web 读取所连服务的系统和版本信息。
-- Johnny 要求检查 Web 与 Desktop 的视图分支。Web 接入现有 `/v1/browse` 接口，共用目录选择弹窗、文件树、文本预览和工具调用差异读取；合并会话及项目菜单回调、远程访问只读卡片和已登录 ChatGPT 的账户操作区。
-- 根据 Johnny 在 iPhone Chrome 经 Tailscale 设备 IP（HTTP）登录后的反馈，Web 增加 WASM 下载进度、加载阶段超时及图形窗口就绪检查；HTTP 环境直接使用 WebGL2。
-- Johnny 选择自行执行格式化、构建和测试，待验证后归档。统计：共 264 个，done 199，doing 2，todo 44，blocked 8，canceled 11。
-
-### K-246 与 K-247 提前执行
-
-- Johnny 决定将 K-246（桌面端一键打开 Web 端与快速登录链接）和 K-247（Tailscale 跨网与公网访问集成）移到近期执行队列最前面，先实现 K-246，再接入 K-247，同批交付。两项任务共用「远程访问」页的访问地址、快速登录链接和二维码，完成后继续 K-238。
-
-### 完成 K-236、K-237 与 K-253
-
-- **K-236**：`kithd` 将 `/v1/auth/devices*`、`/v1/auth/password` 和 `/v1/remote` 严格限制为本机 daemon token 及由其换取的 `Local` 浏览器会话；`kith_dev_` 设备令牌、派生浏览器会话与口令会话均返回 `403 Forbidden`（含经 `127.0.0.1` 反向代理的场景），日常操控与普通设置权限不受影响。
-- **K-237**：设置侧栏分为上段「应用」（通用、外观、内容预览、桌面端服务列表）、带 OS 图标与状态点的「当前服务」卡片（多服务时可在设置内直接切换）、下段当前服务四组（模型与用量、项目管理、工具与扩展、安全与访问）及底部「关于」；`busy_mode` 从 `config.toml` 迁回客户端本地界面偏好；本地「远程访问」页支持设置与清除 Web 口令，非本机凭据下整页只读且不再向全局连接状态泄露 `403` 错误。
-- **K-253 与体验优化**：设置改为占满整个窗口的完整页面（左栏宽 240 px），打开期间隐藏左右侧栏与命令面板、离开后恢复原开合状态并支持页内打开弹窗；远程「添加项目」改为独立目录浏览弹窗（默认隐藏点目录、左对齐带图标行、回车跳转）；修复已连接空服务在侧栏左下角状态点仍为灰色的问题。
-- Johnny 确认测试与 `just ci` 通过，代码提交 `2e738df`。K-236、K-237 与 K-253 原文移入[归档](archive/TASKS-done.md)，同步 `architecture.md`、`auth.md`、`data-model.md`、`design.md`、`reference.md`、`usage.md`、`web.md` 与中英 `CHANGELOG.md`。统计：共 264 个，done 199，doing 0，todo 46，blocked 8，canceled 11。
-
-### 完成 K-254 和设置界面调整
-
-- 全局和项目 MCP 服务器可在设置页查看、添加、编辑、删除和开关；项目可覆盖全局服务器的开关。配置保存前校验并检查文件是否已变化，使用临时文件替换。MCP 和插件卡片显示已启用数与总数，MCP 不再重复出现在插件页。
-- 设置中的单选控件、远程访问协议、密钥状态和对话权限提示已调整；主题配色与应用图标保留可视化选择。Johnny 确认 `just ci` 通过，代码提交 `130284c`。K-254 原文移入[归档](archive/TASKS-done.md)。统计：共 264 个，done 196，doing 0，todo 49，blocked 8，canceled 11。
-
-### K-256 归档；K-254 开工
-
-- K-256 已提交 `eef8069`，Johnny 确认 `just ci` 通过；任务原文移入[归档](archive/TASKS-done.md)。K-254 改为 doing。统计：共 264 个，done 195，doing 1，todo 49，blocked 8，canceled 11。
-- K-254 已接入全局和项目 MCP 设置、配置读写接口及客户端：表单可选择 stdio、HTTP 或 SSE，保存前校验并检查文件是否已变化，用临时文件替换；项目可覆盖全局服务开关。
-
-### K-255 与 K-252 归档；K-256 开工
-
-- K-255（合并编码与办公模式）的代码已在 `9ed3c36` 提交，本次补计划文档收尾；K-252（`owner_` / `single_owner` 命名清理、`permission_rules.owner_id` → `scope_id`、`OwnerConfig` → `Config`）核对后由 Johnny 确认 `just ci` 通过并提交 `cd0acd4`，改名不改行为，`0001_init.sql` 原地改。两项原文移入[归档](archive/TASKS-done.md)。
-- Johnny 决定技能与插件开关不再用三态：全局页和项目页都改为二态开关，开关显示生效值，拨到与继承值不同的值写覆盖、拨回继承值即清除覆盖（回到跟随上一层）；技能默认开、插件默认关不变，`builtin.memory` 保持由记忆配置控制。全局技能发现加扫 `~/.claude/skills` 与 `~/.agents/skills`（优先级 `~/.claude` < `~/.agents` < `<KITH_HOME>/skills`，项目层更高）。新增 K-256 插在队列最前。统计：共 264 个，done 194，doing 1，todo 50，blocked 8，canceled 11。
-
-### 完成 K-158g；K-255 与 K-252 紧急插队
-
-- K-158g 新增 `skill_overrides` 存储和全局 / 项目 skills API、CLI 开关；每个 turn 按生效插件重建 skills 目录并过滤关闭项；插件可自带 `skills/` 目录；设置页接入全局与项目 skill 开关。Johnny 确认验证通过，原文移入[归档](archive/TASKS-done.md)，实现提交 `adc11a9`。`CHANGELOG.md` 的 `## [Unreleased]` 补了中英三条；`docs/architecture.md` §9.5、§9.7 和 §20，`docs/data-model.md` §8，`docs/reference.md` 的新路由与 `kith skill` 命令，`docs/usage.md` 的设置一节都已同步。
-- Johnny 决定合并「编码」和「办公」两个工作模式，新增 K-255 排在近期执行队列最前，与从「后续 / 排期未定」移入队列的 K-252 同批：同一个 PR 两个提交，先 K-255 后 K-252，各自可独立 review / bisect 并各自通过 `just ci`。开始 K-255 前先和 Johnny 确认四条替代设计，已写进 K-255 备注：办公插件默认关闭的替代机制（建议 manifest 加 `default_enabled`）、系统提示词与办公语境的归属、无项目会话的默认工作目录、界面和 CLI 里工作模式入口的清理范围。统计：共 263 个，done 192，doing 0，todo 52，blocked 8，canceled 11。
-
-### 补充体验与能力路线任务
-
-- 新增 K-240 至 K-251 共 12 项任务：记忆更新与确认机制（K-240）、消息引用与拷贝（K-241）、缓存率统计与上下文构成拆解（K-242）、LSP 集成与实时诊断（K-243）、敏感信息脱敏（K-244）、codemode 模式（K-245）、桌面端一键打开 Web 端与快速登录链接（K-246）、Tailscale 跨网与公网访问集成（K-247）、SSH 远程安装 `kithd` 与自动配对（K-248）、CLI TUI 升级（K-249）、技能/MCP/插件市场（K-250）与 Kith 官网（K-251）。
-- 从暂缓解出 K-110、K-111（Agent 死循环护栏）和 K-147（扩充为会话与消息导出），并扩充 K-078（PWA 移动端体验范围）。`TASKS.md` 的「后续 / 排期未定」已按体验感与紧迫感重排。统计：共 259 个，done 191，doing 0，todo 49，blocked 8，canceled 11。
-- Johnny 决定去掉单用户化重构遗留的 `owner_` / `single_owner` 命名，新增 K-252（放在「后续 / 排期未定」末尾），并把 `permission_rules.owner_id` 改为 `scope_id` 纳入范围；Johnny 决定把 `owner_config` 改为 `config`，一并纳入 K-252。统计：共 260 个，done 191，doing 0，todo 50，blocked 8，canceled 11。
-- Johnny 决定：口令登录和设备令牌登录之后，对这台 `kithd` 的日常操控和设置里的权限控制保持一致，都不能管理设备令牌和 owner 口令。本机浏览器应当像桌面端一样默认连接本机 `kithd`；由本机桌面端或 `kith` 带一次性登录码打开时，会话记为 `Local`，可以管理「远程访问」。在浏览器里手动输入口令或设备令牌，即使浏览器在这台机器上，也不能管理。已写入 K-236、K-246 和 [ROADMAP §2.20](ROADMAP.md#220-设置侧栏与远程访问管理边界2026-12-20johnny-决定)，并取消原先只给口令登录会话管理 owner 口令的例外。
-- Johnny 决定 owner 口令的设置也要能在客户端管理。ROADMAP §2.20 已写本机「远程访问」页包含 owner 口令，但 K-237 原先没写设置和清除控件；现已补进 K-237。
-- 新增独立鉴权文档 [`docs/auth.md`](../auth.md)，汇总本机 daemon token、设备令牌、owner 口令、浏览器会话和各客户端所用凭据，区分现状与已决定、尚未实现的管理权限边界；architecture、web、data-model、reference、README 和 AGENTS.md 加了指向它的链接。
-- Johnny 决定：远程访问开关和重启后自动打开远程访问的开关，也只允许本机这边操作。`GET` / `PUT /v1/remote` 纳入 K-236，与设备令牌、口令的管理用同一套凭据规则。同一接口上的 HTTP/HTTPS 一并收口。已写入 K-236、ROADMAP §2.20 和 `docs/auth.md`。
-- Johnny 决定：口令登录和设备令牌登录时，「远程访问」整页都不允许操作，不只限制远程访问开关、重启后恢复、口令或设备令牌中的某几项。已写入 K-236、K-237、ROADMAP §2.20 和 `docs/auth.md`。
-- Johnny 决定：非本机时，「远程访问」页除了提示当前所在的服务，可以提供切回本机的快捷操作。桌面端连远程服务时原本就有这个按钮。口令登录和设备令牌登录时，有本机服务可切才提供；没有则只显示提示。已写入 K-237、ROADMAP §2.20 和 `docs/auth.md`。
-- Johnny 决定把设置弹窗改为完整页面，避免以后内容变多时出现二级弹窗。新增 K-253，依赖 K-237，放在「后续 / 排期未定」中 K-252 之前。统计：共 261 个，done 191，doing 0，todo 51，blocked 8，canceled 11。
-- Johnny 同意 K-253，并补充：完整设置页不受左右侧栏和命令面板影响。已写入 K-253：打开后占满整个窗口，这三者都不显示，也不挤占或盖住设置页；离开后左右侧栏恢复进入前的开合状态。
-- Johnny 确认之前说的「MCP 和技能的管理」就是 skills 和 MCP，并要求写入顺序、清理重复表述。近期执行队列改为 K-158g → K-254 → K-236 → K-237 → K-253 → K-238 → K-239 → K-212 → K-223 → K-090 → K-181 → K-180。新增 K-254「MCP 配置」，排在 K-158g 之后。K-253 从「后续 / 排期未定」移入队列，紧接 K-237。K-236 备注和上方「下一步」里没有编号的「MCP 和技能的管理」改为这两个任务。K-237、ROADMAP §2.20 和 `docs/auth.md` 里重复的「远程访问」整页限制和切回本机说明已合并。统计：共 262 个，done 191，doing 0，todo 52，blocked 8，canceled 11。

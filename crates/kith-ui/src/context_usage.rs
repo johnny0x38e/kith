@@ -8,6 +8,7 @@ use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_i18n::FluentValue;
 use kith_protocol::context::{ContextTokens, SessionContext};
@@ -120,14 +121,21 @@ fn context_usage_panel(context: Option<&SessionContext>, cx: &App) -> AnyElement
     };
     let percent = occupancy_percent(context.used_tokens, context.context_window);
     let rows = scale_breakdown(breakdown_rows(&context.approx_tokens), context.used_tokens);
-    let bar_total = rows.iter().map(|row| row.tokens).sum::<u64>().max(1);
+    let visible: Vec<(usize, u64)> =
+        rows.iter().enumerate().filter_map(|(index, row)| (row.tokens > 0).then_some((index, row.tokens))).collect();
+    let visible_tokens: Vec<u64> = visible.iter().map(|&(_, tokens)| tokens).collect();
+    let widths = bar_segment_widths(&visible_tokens, 296.);
+    let last_pos = visible.len().saturating_sub(1);
     let mut bar = h_flex().w_full().h(px(8.)).rounded(px(tokens::RADIUS_PILL)).overflow_hidden().bg(kit.layer_02);
-    for (index, row) in rows.iter().enumerate() {
-        if row.tokens == 0 {
-            continue;
-        }
-        let width = (296. * row.tokens as f32 / bar_total as f32).max(2.);
-        bar = bar.child(div().h_full().w(px(width)).bg(tokens::context_segment_color(index, theme.is_dark())));
+    for (pos, (&(index, _), width)) in visible.iter().zip(widths).enumerate() {
+        bar = bar.child(
+            div()
+                .h_full()
+                .w(px(width))
+                .bg(tokens::context_segment_color(index, theme.is_dark()))
+                .when(pos == 0, |seg| seg.rounded_l(px(tokens::RADIUS_PILL)))
+                .when(pos == last_pos, |seg| seg.rounded_r(px(tokens::RADIUS_PILL))),
+        );
     }
     let mut list = v_flex().w_full().gap(px(tokens::SPACE_1_5));
     for (index, row) in rows.iter().enumerate() {
@@ -152,7 +160,9 @@ fn context_usage_panel(context: Option<&SessionContext>, cx: &App) -> AnyElement
     v_flex()
         .w_full()
         .gap(px(tokens::SPACE_3))
-        .child(div().text_ui().font_weight(FontWeight::MEDIUM).child(t("context-usage")))
+        .child(
+            div().text_caption().font_weight(FontWeight::MEDIUM).text_color(kit.text_muted).child(t("context-usage")),
+        )
         .child(
             h_flex()
                 .w_full()
@@ -174,10 +184,33 @@ fn context_usage_panel(context: Option<&SessionContext>, cx: &App) -> AnyElement
         .child(bar)
         .child(list)
         .child(div().h(px(1.)).w_full().bg(kit.border_muted))
-        .child(div().text_ui_small().font_weight(FontWeight::MEDIUM).child(t("context-usage-cache")))
+        .child(
+            div()
+                .text_caption()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(kit.text_muted)
+                .child(t("context-usage-cache")),
+        )
         .child(cache_row(t("context-usage-last-turn"), &context.last_turn_usage, &kit))
         .child(cache_row(t("context-usage-session"), &context.session_usage.usage, &kit))
         .into_any_element()
+}
+
+/// Distributes `total_width` across non-zero segments while reserving enough width on the first
+/// and last segments for the 8px bar's pill end caps to stay round.
+fn bar_segment_widths(tokens: &[u64], total_width: f32) -> Vec<f32> {
+    let count = tokens.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![total_width];
+    }
+    let mins: Vec<f32> = (0..count).map(|i| if i == 0 || i + 1 == count { 5. } else { 2. }).collect();
+    let min_sum: f32 = mins.iter().sum();
+    let remaining = (total_width - min_sum).max(0.);
+    let token_sum = tokens.iter().sum::<u64>().max(1) as f32;
+    tokens.iter().zip(mins).map(|(&value, min_w)| min_w + remaining * value as f32 / token_sum).collect()
 }
 
 struct BreakdownRow {

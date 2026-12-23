@@ -2,7 +2,7 @@ use super::app::AppView;
 use super::i18n::{t, t_args};
 use super::model_picker::ModelPickerPopover;
 use super::tooltip::CaptionTooltipExt as _;
-use super::transcript::{stop_notice_key, tool_outcome_key};
+use super::transcript::{PromptCard, stop_notice_key, tool_outcome_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::TestSupportExt as _;
@@ -20,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::command::{QueueAction, QueuedKind};
 use kith_protocol::config::PreviewLayout;
-use kith_protocol::event::TodoStatus;
+use kith_protocol::event::{PromptRecord, TodoStatus};
 use kith_protocol::message::{ContentBlock, Role};
 use kith_protocol::permission::PermissionMode;
 use kith_protocol::reasoning::{Reasoning, ThinkingMode};
@@ -218,9 +218,9 @@ impl AppView {
     }
 
     /// Render a non-file tool call and its expandable details.
-    fn render_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_tool_row(&mut self, tool_ix: usize, hover_only: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.transcript.tools.get(tool_ix)?.clone();
-        Some(self.render_generic_tool(tool_ix, &line, cx))
+        Some(self.render_generic_tool(tool_ix, &line, hover_only, cx))
     }
 
     fn toggle_tool_row(&mut self, tool_ix: usize, cx: &mut Context<Self>) {
@@ -234,6 +234,7 @@ impl AppView {
         &mut self,
         tool_ix: usize,
         line: &super::transcript::ToolLine,
+        hover_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -241,9 +242,13 @@ impl AppView {
         let open = line.expanded;
         let running = line.output.is_none();
         let group: SharedString = format!("tool-{}", line.id).into();
-        let chevron =
-            div().opacity(if open { 1. } else { 0. }).group_hover(group.clone(), |this| this.opacity(1.)).child(
-                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
+        let chevron = div()
+            .opacity(if open || !hover_only { 1. } else { 0. })
+            .group_hover(group.clone(), |this| this.opacity(1.))
+            .child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(kit.text_muted),
             );
         let verb = if super::transcript::tool_verb_key(&line.name) == "tool-verb-call" {
             line.name.clone()
@@ -272,7 +277,7 @@ impl AppView {
             .id(("tool-row", tool_ix))
             .test_support()
             .group(group)
-            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .h(px(row_height(hover_only)))
             .w_full()
             .min_w_0()
             .items_center()
@@ -338,7 +343,15 @@ impl AppView {
         if line.name == "shell"
             && let Some(command) = line.input.get("command").and_then(serde_json::Value::as_str)
         {
-            body = body.child(div().text_code(&theme).text_color(kit.text_muted).child(command.to_owned()));
+            body = body.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_code(&theme)
+                    .text_color(kit.text_muted)
+                    .whitespace_normal()
+                    .child(command.to_owned()),
+            );
         }
         if line.name == "read"
             && let Some(path) =
@@ -356,15 +369,22 @@ impl AppView {
             let shown =
                 if line.name == "shell" { super::transcript::shell_output_body(output) } else { output.clone() };
             if !shown.trim().is_empty() {
-                body = body.child(
+                let output_scroll = self.card_scrolls.entry(format!("tool-output:{tool_ix}")).or_default().clone();
+                body = body.child(gpui_kit::base::ScrollBounce::new(
+                    ("tool-output-bounce", tool_ix),
+                    &output_scroll,
                     div()
                         .id(("tool-output", tool_ix))
+                        .track_scroll(&output_scroll)
+                        .w_full()
+                        .min_w_0()
                         .max_h(px(tokens::TOOL_DETAIL_MAX_HEIGHT))
                         .overflow_y_scroll()
                         .text_code(&theme)
                         .text_color(tool_outcome_color(line, &theme, theme.kit().text_muted))
+                        .whitespace_normal()
                         .child(shown),
-                );
+                ));
             }
         }
         body = body.child(
@@ -383,23 +403,17 @@ impl AppView {
                 })),
         );
         if raw_open {
-            body = body.child(div().text_code(&theme).text_color(kit.text_muted).child(format!("{:#}", line.input)));
+            body = body.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_code(&theme)
+                    .text_color(kit.text_muted)
+                    .whitespace_normal()
+                    .child(format!("{:#}", line.input)),
+            );
         }
         body.into_any_element()
-    }
-
-    fn file_edit_is_snippet(line: &super::transcript::ToolLine) -> bool {
-        if line.name != "edit" {
-            return false;
-        }
-        let Some(before) = line.before.as_deref() else { return true };
-        let Some(old) = line.input.get("old_string").and_then(serde_json::Value::as_str) else { return true };
-        if old.is_empty() {
-            return true;
-        }
-        let count = before.matches(old).count();
-        let replace_all = line.input.get("replace_all").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        count != 1 && !(replace_all && count > 1)
     }
 
     fn render_file_card(
@@ -407,65 +421,89 @@ impl AppView {
         tool_ix: usize,
         line: &super::transcript::ToolLine,
         diff: Option<&super::app::CachedToolDiff>,
-        snippet: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let mut card = v_flex().w_full().min_w_0();
         if let Some(diff) = diff {
-            let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT)
-                .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
-            card = card.child(
-                div().px(px(tokens::SPACE_1_5)).pb(px(tokens::SPACE_1_5)).child(
-                    div()
-                        .id(("inline-diff-view", tool_ix))
-                        .test_support()
-                        .w_full()
-                        .h(px(height))
-                        .overflow_hidden()
-                        .child(
-                            super::main_tabs::styled_diff(&diff.state, self.ui_prefs.display.diff_changes)
-                                .header_visible(false)
-                                .line_number(!snippet)
-                                .border_0()
-                                .soft_wrap(false)
-                                .size_full(),
-                        ),
-                ),
-            );
+            card = card.child(render_inline_diff_box(
+                ("inline-diff-view", tool_ix).into(),
+                diff,
+                self.ui_prefs.display.diff_changes,
+            ));
         } else if let Some(key) = tool_outcome_key(line.status) {
             let color = if line.error() { theme.danger } else { theme.kit().text_muted };
-            card = card.child(div().px_3().text_ui_small().text_color(color).child(t(key)));
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(color)
+                    .whitespace_normal()
+                    .child(t(key)),
+            );
             if let Some(output) = &line.output {
-                card = card.child(div().px_3().pb_2().text_code(&theme).text_color(color).child(output.clone()));
+                card = card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(tokens::SPACE_3))
+                        .pb(px(tokens::SPACE_2))
+                        .text_code(&theme)
+                        .text_color(color)
+                        .whitespace_normal()
+                        .child(output.clone()),
+                );
             }
         } else if line.output.is_none() {
-            card =
-                card.child(div().px_3().text_ui_small().text_color(theme.kit().text_muted).child(t("stream-running")));
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.kit().text_muted)
+                    .whitespace_normal()
+                    .child(t("stream-running")),
+            );
         } else {
             card = card.child(
-                div().px_3().text_ui_small().text_color(theme.kit().text_muted).child(t("chat-diff-unavailable")),
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(tokens::SPACE_3))
+                    .py(px(tokens::SPACE_2))
+                    .text_ui_small()
+                    .text_color(theme.kit().text_muted)
+                    .whitespace_normal()
+                    .child(t("chat-diff-unavailable")),
             );
         }
         card.into_any_element()
     }
 
-    fn flush_stream_group(&mut self, rows: &mut Vec<AnyElement>, tools: &mut Vec<usize>, cx: &mut Context<Self>) {
+    fn flush_stream_group(
+        &mut self,
+        rows: &mut Vec<AnyElement>,
+        tools: &mut Vec<usize>,
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         let indices = std::mem::take(tools);
         let Some(&first) = indices.first() else { return };
         let artifact_call_ids: Vec<kith_protocol::ids::ToolCallId> =
             indices.iter().filter_map(|&ix| self.transcript.tools.get(ix).map(|line| line.id.clone())).collect();
-        let file_group = super::transcript::is_file_tool(&self.transcript.tools[first].name);
         let consult_group = indices.len() >= 2
             && indices.iter().all(|&ix| super::transcript::is_consult_tool(&self.transcript.tools[ix].name));
         let running = indices.iter().filter(|&&ix| self.transcript.tools[ix].output.is_none()).count();
-        if file_group {
-            rows.push(self.render_file_batch(&indices, cx));
-        } else if consult_group {
-            rows.push(self.render_consult_group(first, &indices, cx));
+        if consult_group {
+            rows.push(self.render_consult_group(first, &indices, hover_only, cx));
         } else {
             for ix in indices {
-                if let Some(card) = self.render_tool_row(ix, cx) {
+                if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
                     rows.push(card);
                 }
             }
@@ -486,7 +524,13 @@ impl AppView {
         }
     }
 
-    fn render_consult_group(&mut self, first: usize, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+    fn render_consult_group(
+        &mut self,
+        first: usize,
+        indices: &[usize],
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let key = format!("consult:{}", self.transcript.tools[first].id);
@@ -497,9 +541,10 @@ impl AppView {
         let names = super::transcript::consult_names(&lines);
         let sep = t("tool-name-join");
         let joined = names.join(if sep.as_ref() == "," { ", " } else { sep.as_ref() });
+        let all_reads = indices.iter().all(|&ix| self.transcript.tools[ix].name == "read");
         let object = if indices.len() > 2 {
-            t_args("tool-consult-more", &[("names", joined.into()), ("count", (indices.len() as u32).into())])
-                .to_string()
+            let more_key = if all_reads { "tool-consult-more" } else { "tool-consult-more-items" };
+            t_args(more_key, &[("names", joined.into()), ("count", (indices.len() as u32).into())]).to_string()
         } else {
             joined
         };
@@ -511,8 +556,7 @@ impl AppView {
         let stopped = indices.iter().filter(|&&ix| self.transcript.tools[ix].stopped()).count();
         let group: SharedString = format!("consult-{}", self.transcript.tools[first].id).into();
         let title: AnyElement = if let Some(line) = running {
-            let label = format!("{} · {}", t("tool-verb-consult"), live_tool_label(line));
-            tool_shimmer(("consult-shimmer", first), label, kit.text_muted, theme.foreground)
+            tool_shimmer(("consult-shimmer", first), live_tool_label(line), kit.text_muted, theme.foreground)
         } else {
             div().text_ui().text_color(kit.text_muted).child(t("tool-verb-consult")).into_any_element()
         };
@@ -520,7 +564,7 @@ impl AppView {
             .id(("consult-group", first))
             .test_support()
             .group(group.clone())
-            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .h(px(row_height(hover_only)))
             .w_full()
             .min_w_0()
             .items_center()
@@ -551,7 +595,7 @@ impl AppView {
                     .flex_none()
                     .text_ui_small()
                     .text_color(theme.danger)
-                    .child(format!("{failed} {}", t("tool-outcome-error"))),
+                    .child(t_args("tool-failed-count", &[("count", (failed as u32).into())])),
             );
         }
         if running.is_none() && stopped > 0 {
@@ -560,13 +604,16 @@ impl AppView {
                     .flex_none()
                     .text_ui_small()
                     .text_color(kit.text_faint)
-                    .child(format!("{stopped} {}", t("tool-outcome-stopped"))),
+                    .child(t_args("tool-stopped-count", &[("count", (stopped as u32).into())])),
             );
         }
-        header =
-            header.child(div().opacity(if open { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
-                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(tokens::SPACE_4)),
-            ));
+        header = header.child(
+            div().opacity(if open || !hover_only { 1. } else { 0. }).group_hover(group, |this| this.opacity(1.)).child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(kit.text_muted),
+            ),
+        );
         let mut group_el = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
             let mut body = v_flex()
@@ -577,7 +624,7 @@ impl AppView {
                 .border_l_1()
                 .border_color(theme.border);
             for &ix in indices {
-                if let Some(card) = self.render_tool_row(ix, cx) {
+                if let Some(card) = self.render_tool_row(ix, hover_only, cx) {
                     body = body.child(card);
                 }
             }
@@ -586,7 +633,20 @@ impl AppView {
         group_el.into_any_element()
     }
 
-    fn render_file_batch(&mut self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_batch(&mut self, indices: &[usize], hover_only: bool, cx: &mut Context<Self>) -> AnyElement {
+        struct BatchFileEntry {
+            calls: Vec<usize>,
+            filename: String,
+            directory: Option<String>,
+            changes: Vec<(usize, super::transcript::ToolLine, Option<super::app::CachedToolDiff>)>,
+            additions: usize,
+            deletions: usize,
+            incomplete: bool,
+            running: usize,
+            failed: usize,
+            stopped: usize,
+        }
+
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let mut files: Vec<(String, Vec<usize>)> = Vec::new();
@@ -601,11 +661,10 @@ impl AppView {
                 files.push((path, vec![ix]));
             }
         }
-        let mut batch = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1));
+
+        let mut entries = Vec::with_capacity(files.len());
+        let mut review_tools = Vec::new();
         for (path, calls) in files {
-            let file_key = format!("file:{}", self.transcript.tools[calls[0]].id);
-            let file_open = self.stream_groups_open.contains(&file_key);
-            let toggle = file_key.clone();
             let label = if path.is_empty() { self.transcript.tools[calls[0]].detail.clone() } else { path };
             let (directory, filename) = match label.rfind(['/', '\\']) {
                 Some(index) => (Some(label[..index].to_owned()), label[index + 1..].to_owned()),
@@ -620,7 +679,7 @@ impl AppView {
             let mut stopped = 0;
             for &ix in &calls {
                 let line = self.transcript.tools[ix].clone();
-                let snippet = Self::file_edit_is_snippet(&line);
+                let snippet = line.edit_is_snippet();
                 let stopped_line = line.stopped();
                 let diff = if !line.error()
                     && !stopped_line
@@ -649,23 +708,84 @@ impl AppView {
                 } else {
                     incomplete = true;
                 }
-                changes.push((ix, line, diff, snippet));
+                changes.push((ix, line, diff));
             }
-            let tab_id = changes[0].1.id.clone();
-            let has_diff = changes.len() == 1 && changes[0].2.is_some() && !changes[0].3;
-            let header = h_flex()
-                .id(("stream-file", calls[0]))
+            if changes.len() == 1 && changes[0].2.is_some() {
+                review_tools.push(changes[0].1.id.clone());
+            }
+            entries.push(BatchFileEntry {
+                calls,
+                filename,
+                directory,
+                changes,
+                additions,
+                deletions,
+                incomplete,
+                running,
+                failed,
+                stopped,
+            });
+        }
+
+        let file_count = entries.len();
+        let mut card = v_flex()
+            .id(("stream-file-card", indices[0]))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .rounded(px(tokens::CARD_RADIUS))
+            .border_1()
+            .border_color(kit.border_muted)
+            .bg(kit.layer_01)
+            .overflow_hidden();
+        let mut header = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_3))
+            .h(px(tokens::TOOL_ROW_HEIGHT + tokens::SPACE_2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ui()
+                    .text_color(kit.text_muted)
+                    .child(t_args("turn-files-changed", &[("count", (file_count as u32).into())])),
+            );
+        if !review_tools.is_empty() {
+            header = header.child(
+                review_icon_button(("stream-file-diff", indices[0]), hover_only)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_batch_review(&review_tools, cx))),
+            );
+        }
+        card = card.child(header);
+
+        for (file_idx, entry) in entries.into_iter().enumerate() {
+            let is_last = file_idx + 1 == file_count;
+            let file_key = format!("file:{}", self.transcript.tools[entry.calls[0]].id);
+            let file_open = self.stream_groups_open.contains(&file_key);
+            let toggle = file_key.clone();
+            let row = h_flex()
+                .id(("stream-file", entry.calls[0]))
                 .test_support()
                 .w_full()
                 .min_w_0()
                 .items_center()
-                .px(px(tokens::SPACE_2))
-                .h(px(tokens::TOOL_ROW_HEIGHT))
                 .gap(px(tokens::SPACE_2))
+                .px(px(tokens::SPACE_3))
+                .h(px(row_height(hover_only)))
                 .cursor_pointer()
-                .text_ui()
-                .text_color(theme.foreground)
-                .child(Icon::new(if file_open { IconName::ChevronDown } else { IconName::ChevronRight }))
+                .when(is_last && !file_open, |row| {
+                    row.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS))
+                })
+                .when(file_open, |row| row.bg(kit.overlay_hover))
+                .hover(|row| row.bg(kit.overlay_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.stream_groups_open.remove(&toggle) {
+                        this.stream_groups_open.insert(toggle.clone());
+                    }
+                    cx.notify();
+                }))
                 .child(
                     Icon::new(gpui_kit::assets::IconName::FileText)
                         .size(px(tokens::ICON_SIZE_SMALL))
@@ -675,90 +795,90 @@ impl AppView {
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap_2()
-                        .child(if running > 0 {
-                            tool_shimmer(("file-shimmer", calls[0]), filename.clone(), kit.text_muted, theme.foreground)
+                        .items_center()
+                        .gap(px(tokens::SPACE_2))
+                        .child(if entry.running > 0 {
+                            tool_shimmer(
+                                ("file-shimmer", entry.calls[0]),
+                                entry.filename.clone(),
+                                kit.text_muted,
+                                theme.foreground,
+                            )
                         } else {
-                            div().min_w_0().truncate().child(filename).into_any_element()
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .child(entry.filename)
+                                .into_any_element()
                         })
-                        .when_some(directory.filter(|directory| !directory.is_empty()), |row, directory| {
+                        .when_some(entry.directory.filter(|directory| !directory.is_empty()), |row, directory| {
                             row.child(
                                 div().min_w_0().truncate().text_ui_small().text_color(kit.text_muted).child(directory),
                             )
                         }),
                 )
-                .child(div().flex_shrink_0().text_color(theme.success_foreground).child(format!("+{additions}")))
-                .child(div().flex_shrink_0().text_color(theme.danger).child(format!("-{deletions}")))
-                .when(incomplete, |row| {
+                .when(entry.incomplete, |row| {
                     row.child(
                         div()
-                            .flex_shrink_0()
+                            .flex_none()
                             .text_ui_small()
                             .text_color(kit.text_muted)
                             .child(t("chat-change-stats-incomplete")),
                     )
                 })
-                .when(running > 0, |row| {
+                .when(entry.running > 0, |row| {
                     row.child(tool_shimmer(
-                        ("file-running", calls[0]),
+                        ("file-running", entry.calls[0]),
                         t("stream-running"),
                         kit.text_muted,
                         theme.foreground,
                     ))
                 })
-                .when(failed > 0, |row| {
+                .when(entry.failed > 0, |row| {
                     row.child(
                         div()
-                            .flex_shrink_0()
+                            .flex_none()
                             .text_ui_small()
                             .text_color(theme.danger)
-                            .child(format!("{failed} {}", t("tool-outcome-error"))),
+                            .child(t_args("tool-failed-count", &[("count", (entry.failed as u32).into())])),
                     )
                 })
-                .when(stopped > 0, |row| {
+                .when(entry.stopped > 0, |row| {
                     row.child(
                         div()
-                            .flex_shrink_0()
+                            .flex_none()
                             .text_ui_small()
                             .text_color(kit.text_muted)
-                            .child(format!("{stopped} {}", t("tool-outcome-stopped"))),
+                            .child(t_args("tool-stopped-count", &[("count", (entry.stopped as u32).into())])),
                     )
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.stream_groups_open.remove(&toggle) {
-                        this.stream_groups_open.insert(toggle.clone());
-                    }
-                    cx.notify();
-                }))
-                .children(has_diff.then(|| {
-                    Button::new(("stream-file-diff", calls[0]))
-                        .ghost()
-                        .icon(IconName::ExternalLink)
-                        .caption_tooltip(t("stream-open-single-diff"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_diff_tab(&tab_id, cx);
-                        }))
-                }));
-            let mut card = v_flex()
-                .w_full()
-                .min_w_0()
-                .rounded(px(tokens::CARD_RADIUS))
-                .border_1()
-                .border_color(kit.border_muted)
-                .bg(kit.layer_01)
-                .overflow_hidden()
-                .child(header);
+                .child(
+                    div()
+                        .flex_none()
+                        .text_ui_small()
+                        .text_color(theme.success_foreground)
+                        .child(format!("+{}", entry.additions)),
+                )
+                .child(
+                    div().flex_none().text_ui_small().text_color(theme.danger).child(format!("-{}", entry.deletions)),
+                );
+            card = card.child(row);
             if file_open {
-                let mut body = v_flex().w_full().min_w_0();
-                for (ix, line, diff, snippet) in changes {
-                    body = body.child(self.render_file_card(ix, &line, diff.as_ref(), snippet, cx));
+                let mut body = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .border_t_1()
+                    .border_color(kit.border_muted)
+                    .when(!is_last, |b| b.border_b_1());
+                for (ix, line, diff) in entry.changes {
+                    body = body.child(self.render_file_card(ix, &line, diff.as_ref(), cx));
                 }
                 card = card.child(body);
             }
-            batch = batch.child(card);
         }
-        batch.into_any_element()
+        card.into_any_element()
     }
 
     fn push_stream_tool(
@@ -766,20 +886,12 @@ impl AppView {
         ix: usize,
         rows: &mut Vec<AnyElement>,
         tools: &mut Vec<usize>,
+        hover_only: bool,
         cx: &mut Context<Self>,
     ) {
-        let kind = |this: &Self, ix: usize| {
-            let name = this.transcript.tools[ix].name.as_str();
-            if super::transcript::is_file_tool(name) {
-                0
-            } else if super::transcript::is_consult_tool(name) {
-                1
-            } else {
-                2
-            }
-        };
-        if tools.first().is_some_and(|&first| kind(self, first) != kind(self, ix)) {
-            self.flush_stream_group(rows, tools, cx);
+        let is_consult = |this: &Self, ix: usize| super::transcript::is_consult_tool(&this.transcript.tools[ix].name);
+        if tools.first().is_some_and(|&first| is_consult(self, first) != is_consult(self, ix)) {
+            self.flush_stream_group(rows, tools, hover_only, cx);
         }
         tools.push(ix);
     }
@@ -787,21 +899,21 @@ impl AppView {
     fn pack_work_rows<P: ParentElement>(
         &mut self,
         column: P,
-        rows: &mut Vec<AnyElement>,
-        calls: &mut Vec<usize>,
-        key: &mut Option<String>,
+        work: WorkBlock<'_>,
         live: bool,
+        hover_only: bool,
         cx: &mut Context<Self>,
     ) -> P {
-        if rows.is_empty() {
-            calls.clear();
-            *key = None;
+        if work.rows.is_empty() {
+            work.calls.clear();
+            *work.key = None;
             return column;
         }
-        let group_key = key.take().unwrap_or_else(|| "work:pending".to_owned());
-        let indices = std::mem::take(calls);
-        if self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed {
-            return pack_tool_rows(column, rows);
+        let group_key = work.key.take().unwrap_or_else(|| "work:pending".to_owned());
+        let indices = std::mem::take(work.calls);
+        if indices.is_empty() {
+            // Thinking-only stretches render directly so they do not gain a duplicate wrapper row.
+            return pack_tool_rows(column, work.rows);
         }
         let failed = indices.iter().filter(|&&ix| self.transcript.tools[ix].error()).count();
         let active = self.transcript.active_prompt.is_some()
@@ -821,40 +933,150 @@ impl AppView {
         } else {
             work_summary(&self.transcript.tools, &indices, failed)
         };
-        let open = self.stream_groups_open.contains(&group_key);
+        let default_open =
+            live_title && self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
+        let open = self.work_groups_open.get(&group_key).copied().unwrap_or(default_open);
         let toggle = group_key.clone();
         let theme = cx.theme().clone();
+        let kit = theme.kit();
+        let group_id: SharedString = format!("work-group-{group_key}").into();
         let header = h_flex()
             .id(SharedString::from(group_key.clone()))
             .test_support()
+            .group(group_id.clone())
+            .h(px(row_height(hover_only)))
             .w_full()
+            .min_w_0()
             .items_center()
-            .gap_2()
+            .gap(px(tokens::SPACE_2))
+            .px(px(tokens::SPACE_2))
+            .rounded(px(tokens::CONTROL_RADIUS))
             .cursor_pointer()
             .text_ui()
-            .text_color(theme.kit().text_muted)
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }))
+            .text_color(kit.text_muted)
+            .hover(|this| this.bg(kit.overlay_hover))
             .child(if live_title {
                 tool_shimmer(
                     SharedString::from(format!("work-shimmer-{group_key}")),
                     title,
-                    theme.kit().text_muted,
+                    kit.text_muted,
                     theme.foreground,
                 )
             } else {
-                div().child(title).into_any_element()
+                div().flex_1().min_w_0().truncate().child(title).into_any_element()
             })
+            .when(live_title, |row| row.child(div().flex_1()))
+            .child(
+                div()
+                    .opacity(if open || !hover_only { 1. } else { 0. })
+                    .group_hover(group_id, |this| this.opacity(1.))
+                    .child(
+                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(px(tokens::ICON_SIZE_SMALL))
+                            .text_color(kit.text_muted),
+                    ),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.stream_groups_open.remove(&toggle) {
-                    this.stream_groups_open.insert(toggle.clone());
-                }
+                this.work_groups_open.insert(toggle.clone(), !open);
                 cx.notify();
             }));
-        let mut group = v_flex().w_full().min_w_0().child(header);
+        let mut group = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
         if open {
-            group = group.child(v_flex().w_full().min_w_0().pl_4().gap_1().children(std::mem::take(rows)));
+            let max_height = work_block_max_height(f32::from(self.chat_scroll.bounds().size.height), hover_only);
+            let scroll = self.work_scrolls.entry(group_key.clone()).or_default().clone();
+            if live_title && !self.work_scroll_detached.contains(&group_key) {
+                scroll.scroll_to_bottom();
+            }
+            let fades = concise_work_fades(f32::from(scroll.offset().y), f32::from(scroll.max_offset().y));
+            let (show_top_fade, show_bottom_fade) = fades;
+            let scroll_check = scroll.clone();
+            let scroll_view = cx.entity().downgrade();
+            let scroll_key = group_key.clone();
+            let scroll_handle = scroll.clone();
+            let fade_color = theme.background;
+            let fade_h = px(tokens::CONCISE_WORK_FADE_HEIGHT);
+            let mut body = div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .pl(px(tokens::TOOL_DETAIL_INDENT))
+                .border_l_1()
+                .border_color(theme.border)
+                .child(
+                    gpui_kit::base::ScrollBounce::new(
+                        SharedString::from(format!("work-bounce-{group_key}")),
+                        &scroll,
+                        // Wrap the inner `v_flex()` in a block `div()` so Taffy scrolls overflowing
+                        // rows instead of shrinking flex children or painting past `max_h`.
+                        div()
+                            .id(SharedString::from(format!("work-body-{group_key}")))
+                            .test_support()
+                            .track_scroll(&scroll)
+                            .w_full()
+                            .min_w_0()
+                            .max_h(px(max_height))
+                            .overflow_y_scroll()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .py(px(tokens::SPACE_1))
+                                    .gap(px(tokens::SPACE_1))
+                                    .children(std::mem::take(work.rows)),
+                            ),
+                    )
+                    .on_scroll(move |_, cx| {
+                        let offset_y = f32::from(scroll_handle.offset().y);
+                        let max_y = f32::from(scroll_handle.max_offset().y);
+                        let _ = scroll_view.update(cx, |this, cx| {
+                            if super::transcript::near_bottom(offset_y, max_y) {
+                                this.work_scroll_detached.remove(&scroll_key);
+                            } else {
+                                this.work_scroll_detached.insert(scroll_key.clone());
+                            }
+                            cx.notify();
+                        });
+                    }),
+                )
+                .on_children_prepainted(move |_, window, cx| {
+                    let next =
+                        concise_work_fades(f32::from(scroll_check.offset().y), f32::from(scroll_check.max_offset().y));
+                    if next != fades {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                });
+            if show_top_fade {
+                body =
+                    body.child(div().absolute().top_0().left(px(tokens::TOOL_DETAIL_INDENT)).right_0().h(fade_h).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(fade_color, 0.),
+                            linear_color_stop(fade_color.opacity(0.), 1.),
+                        ),
+                    ));
+            }
+            if show_bottom_fade {
+                body = body.child(
+                    div().absolute().bottom_0().left(px(tokens::TOOL_DETAIL_INDENT)).right_0().h(fade_h).bg(
+                        linear_gradient(
+                            180.,
+                            linear_color_stop(fade_color.opacity(0.), 0.),
+                            linear_color_stop(fade_color, 1.),
+                        ),
+                    ),
+                );
+            }
+            group = group.child(body);
         } else {
-            rows.clear();
+            work.rows.clear();
+            if live
+                && self.run_status.phase == Some(super::run_status::Phase::Thinking)
+                && !self.transcript.thinking.trim().is_empty()
+            {
+                let thought = self.transcript.thinking.clone();
+                group = group.child(self.render_thinking_ticker(super::prompt_cards::LIVE_THINKING, thought, cx));
+            }
         }
         column.child(group)
     }
@@ -899,15 +1121,21 @@ impl AppView {
     fn render_turn_result(
         &mut self,
         result: &kith_protocol::files::TurnFileResult,
+        hover_only: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if result.complete && result.files.is_empty() {
             return None;
         }
-        Some(self.turn_files_card(result, cx))
+        Some(self.turn_files_card(result, hover_only, cx))
     }
 
-    fn turn_files_card(&mut self, result: &kith_protocol::files::TurnFileResult, cx: &mut Context<Self>) -> AnyElement {
+    fn turn_files_card(
+        &mut self,
+        result: &kith_protocol::files::TurnFileResult,
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let turn = result.turn;
@@ -938,12 +1166,7 @@ impl AppView {
         if !result.files.is_empty() {
             let paths: Vec<String> = result.files.iter().map(|file| file.path.clone()).collect();
             header = header.child(
-                Button::new(("turn-files-review", turn as usize))
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::FileDiff)
-                    .accessibility_label(t("turn-files-review"))
-                    .caption_tooltip(t("turn-files-review"))
+                review_icon_button(("turn-files-review", turn as usize), hover_only)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_turn_review(turn, &paths, cx))),
             );
         }
@@ -964,6 +1187,10 @@ impl AppView {
         let show_more = result.files.len() > PREVIEW_LIMIT;
         for (index, file) in result.files.iter().take(visible).enumerate() {
             let path = file.path.clone();
+            let toggle_path = path.clone();
+            let row_key = format!("turn-file:{turn}:{path}");
+            let file_open = self.stream_groups_open.contains(&row_key);
+            let toggle_key = row_key.clone();
             let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
             let additions = file.additions;
             let deletions = file.deletions;
@@ -977,11 +1204,20 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_2))
                     .px(px(tokens::SPACE_3))
-                    .h(px(tokens::TOOL_ROW_HEIGHT))
+                    .h(px(row_height(hover_only)))
                     .cursor_pointer()
-                    .when(last, |row| row.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS)))
+                    .when(last && !file_open, |row| {
+                        row.rounded_bl(px(tokens::CARD_RADIUS)).rounded_br(px(tokens::CARD_RADIUS))
+                    })
+                    .when(file_open, |row| row.bg(kit.overlay_hover))
                     .hover(|row| row.bg(kit.overlay_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_turn_diff_tab(turn, &path, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.stream_groups_open.remove(&toggle_key) {
+                            this.stream_groups_open.insert(toggle_key.clone());
+                            this.request_turn_diff(turn, &toggle_path);
+                        }
+                        cx.notify();
+                    }))
                     .child(
                         Icon::new(gpui_kit::assets::IconName::FileText)
                             .size(px(tokens::ICON_SIZE_SMALL))
@@ -1003,6 +1239,40 @@ impl AppView {
                         )
                     }),
             );
+            if file_open {
+                let status_row = |key: &'static str| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(tokens::SPACE_3))
+                        .py(px(tokens::SPACE_2))
+                        .text_ui_small()
+                        .text_color(kit.text_muted)
+                        .whitespace_normal()
+                        .child(t(key))
+                        .into_any_element()
+                };
+                let body_content = match self.turn_inline_diffs.get(&(turn, path)) {
+                    Some(super::app::CachedGitDiff::Ready(diff)) => render_inline_diff_box(
+                        ("turn-inline-diff-view", turn as usize * 1000 + index).into(),
+                        diff,
+                        self.ui_prefs.display.diff_changes,
+                    ),
+                    Some(super::app::CachedGitDiff::Loading) | None => status_row("diff-loading"),
+                    Some(super::app::CachedGitDiff::Binary) => status_row("diff-binary"),
+                    Some(super::app::CachedGitDiff::Empty) => status_row("diff-empty"),
+                    Some(super::app::CachedGitDiff::Unavailable) => status_row("chat-diff-unavailable"),
+                };
+                card = card.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .border_t_1()
+                        .border_color(kit.border_muted)
+                        .when(!last, |b| b.border_b_1())
+                        .child(body_content),
+                );
+            }
         }
         if show_more {
             let remaining = result.files.len() - PREVIEW_LIMIT;
@@ -1020,7 +1290,7 @@ impl AppView {
                     .items_center()
                     .gap(px(tokens::SPACE_2))
                     .px(px(tokens::SPACE_3))
-                    .h(px(tokens::TOOL_ROW_HEIGHT))
+                    .h(px(row_height(hover_only)))
                     .cursor_pointer()
                     .rounded_bl(px(tokens::CARD_RADIUS))
                     .rounded_br(px(tokens::CARD_RADIUS))
@@ -1109,6 +1379,7 @@ impl AppView {
         let mut history = Vec::new();
         let mut tool_rows: Vec<AnyElement> = Vec::new();
         let mut pending_tools = Vec::new();
+        let mut pending_file_tools = Vec::new();
         let mut work_calls = Vec::new();
         let mut work_key = None;
         let mut extra_thinking = 0;
@@ -1123,10 +1394,23 @@ impl AppView {
                         .filter_map(|(index, block)| matches!(block, ContentBlock::Image { .. }).then_some(index))
                         .collect::<Vec<_>>();
                     if !text.is_empty() || !images.is_empty() {
-                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
+                        column = self.pack_work_rows(
+                            column,
+                            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
+                            false,
+                            hover_only,
+                            cx,
+                        );
+                        if !pending_file_tools.is_empty() {
+                            column = column.child(self.render_file_batch(
+                                &std::mem::take(&mut pending_file_tools),
+                                hover_only,
+                                cx,
+                            ));
+                        }
                         if let Some(result) = active_result.take() {
-                            column = column.children(self.render_turn_result(&result, cx));
+                            column = column.children(self.render_turn_result(&result, hover_only, cx));
                         }
                         if turn_by_prompt.contains_key(&index) || live_prompt_index == Some(index) {
                             active_result = turn_by_prompt.get(&index).cloned();
@@ -1150,7 +1434,14 @@ impl AppView {
                     for (block_index, block) in message.content.iter().enumerate() {
                         match block {
                             ContentBlock::Thinking { text, .. } if !text.trim().is_empty() => {
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                if !pending_file_tools.is_empty() {
+                                    column = column.child(self.render_file_batch(
+                                        &std::mem::take(&mut pending_file_tools),
+                                        hover_only,
+                                        cx,
+                                    ));
+                                }
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
                                 let key = if first_thinking {
                                     first_thinking = false;
                                     index
@@ -1159,20 +1450,26 @@ impl AppView {
                                     usize::MAX - extra_thinking
                                 };
                                 let secs = self.thinking_secs.get(&index).copied();
-                                let thought = self.render_thinking(key, text.clone(), false, secs, cx);
+                                let thought = self.render_thinking(key, text.clone(), false, secs, hover_only, cx);
                                 work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
                                 tool_rows.push(thought);
                             }
                             ContentBlock::Text { text } if !text.is_empty() => {
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
                                 column = self.pack_work_rows(
                                     column,
-                                    &mut tool_rows,
-                                    &mut work_calls,
-                                    &mut work_key,
+                                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
                                     false,
+                                    hover_only,
                                     cx,
                                 );
+                                if !pending_file_tools.is_empty() {
+                                    column = column.child(self.render_file_batch(
+                                        &std::mem::take(&mut pending_file_tools),
+                                        hover_only,
+                                        cx,
+                                    ));
+                                }
                                 let reply = div().w_full().min_w_0().child(reply_text(
                                     format!("msg-{index}-{block_index}"),
                                     text.clone(),
@@ -1242,26 +1539,61 @@ impl AppView {
                                 if let Some(tool_ix) = self.transcript.tools.iter().rposition(|line| &line.id == id)
                                     && shown.insert(tool_ix)
                                 {
-                                    work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
-                                    work_calls.push(tool_ix);
-                                    self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
+                                    if super::transcript::is_file_tool(&self.transcript.tools[tool_ix].name) {
+                                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
+                                        column = self.pack_work_rows(
+                                            column,
+                                            WorkBlock {
+                                                rows: &mut tool_rows,
+                                                calls: &mut work_calls,
+                                                key: &mut work_key,
+                                            },
+                                            false,
+                                            hover_only,
+                                            cx,
+                                        );
+                                        pending_file_tools.push(tool_ix);
+                                    } else {
+                                        if !pending_file_tools.is_empty() {
+                                            column = column.child(self.render_file_batch(
+                                                &std::mem::take(&mut pending_file_tools),
+                                                hover_only,
+                                                cx,
+                                            ));
+                                        }
+                                        work_key.get_or_insert_with(|| format!("work:{index}:{block_index}"));
+                                        work_calls.push(tool_ix);
+                                        self.push_stream_tool(
+                                            tool_ix,
+                                            &mut tool_rows,
+                                            &mut pending_tools,
+                                            hover_only,
+                                            cx,
+                                        );
+                                    }
                                 }
                             }
                             _ => {}
                         }
                         for (card_ix, anchor) in anchors.iter().enumerate() {
                             if *anchor == Some((index, block_index))
-                                && let Some(card) = self.render_prompt_card(card_ix, cx)
+                                && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
                             {
-                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+                                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
                                 column = self.pack_work_rows(
                                     column,
-                                    &mut tool_rows,
-                                    &mut work_calls,
-                                    &mut work_key,
+                                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
                                     false,
+                                    hover_only,
                                     cx,
                                 );
+                                if !pending_file_tools.is_empty() {
+                                    column = column.child(self.render_file_batch(
+                                        &std::mem::take(&mut pending_file_tools),
+                                        hover_only,
+                                        cx,
+                                    ));
+                                }
                                 column = column.child(div().w_full().child(card));
                             }
                         }
@@ -1271,10 +1603,23 @@ impl AppView {
             if message.role == Role::User {
                 for (card_ix, anchor) in anchors.iter().enumerate() {
                     if anchor.is_some_and(|(message_index, _)| message_index == index)
-                        && let Some(card) = self.render_prompt_card(card_ix, cx)
+                        && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
                     {
-                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
+                        column = self.pack_work_rows(
+                            column,
+                            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
+                            false,
+                            hover_only,
+                            cx,
+                        );
+                        if !pending_file_tools.is_empty() {
+                            column = column.child(self.render_file_batch(
+                                &std::mem::take(&mut pending_file_tools),
+                                hover_only,
+                                cx,
+                            ));
+                        }
                         column = column.child(div().w_full().child(card));
                     }
                 }
@@ -1283,31 +1628,73 @@ impl AppView {
         // Calls that started live before their assistant message landed.
         for tool_ix in 0..self.transcript.tools.len() {
             if !shown.contains(&tool_ix) {
-                work_key.get_or_insert_with(|| format!("work:tool:{}", self.transcript.tools[tool_ix].id));
-                work_calls.push(tool_ix);
-                self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, cx);
+                if super::transcript::is_file_tool(&self.transcript.tools[tool_ix].name) {
+                    self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
+                    column = self.pack_work_rows(
+                        column,
+                        WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
+                        false,
+                        hover_only,
+                        cx,
+                    );
+                    pending_file_tools.push(tool_ix);
+                } else {
+                    if !pending_file_tools.is_empty() {
+                        column = column.child(self.render_file_batch(
+                            &std::mem::take(&mut pending_file_tools),
+                            hover_only,
+                            cx,
+                        ));
+                    }
+                    work_key.get_or_insert_with(|| format!("work:tool:{}", self.transcript.tools[tool_ix].id));
+                    work_calls.push(tool_ix);
+                    self.push_stream_tool(tool_ix, &mut tool_rows, &mut pending_tools, hover_only, cx);
+                }
             }
         }
         for (card_ix, anchor) in anchors.iter().enumerate() {
+            let prompt = &self.transcript.prompts[card_ix];
             if anchor.is_none()
-                && self.transcript.prompts[card_ix].is_pending()
-                && let Some(card) = self.render_prompt_card(card_ix, cx)
+                && (prompt.is_pending() || matches!(prompt, PromptCard::Resolved(PromptRecord::Memory { .. })))
+                && let Some(card) = self.render_prompt_card(card_ix, hover_only, cx)
             {
-                self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
-                column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, false, cx);
+                self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
+                column = self.pack_work_rows(
+                    column,
+                    WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
+                    false,
+                    hover_only,
+                    cx,
+                );
+                if !pending_file_tools.is_empty() {
+                    column =
+                        column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
+                }
                 column = column.child(div().w_full().child(card));
             }
         }
-        self.flush_stream_group(&mut tool_rows, &mut pending_tools, cx);
+        self.flush_stream_group(&mut tool_rows, &mut pending_tools, hover_only, cx);
         if !self.transcript.thinking.trim().is_empty() {
+            if !pending_file_tools.is_empty() {
+                column = column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
+            }
             let live = self.run_status.phase == Some(super::run_status::Phase::Thinking);
             let secs = self.run_status.last_thinking_ms.map(|ms| ms / 1000);
             let thought = self.transcript.thinking.clone();
-            let thought = self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, cx);
+            let thought = self.render_thinking(super::prompt_cards::LIVE_THINKING, thought, live, secs, hover_only, cx);
             work_key.get_or_insert_with(|| "work:live".to_owned());
             tool_rows.push(thought);
         }
-        column = self.pack_work_rows(column, &mut tool_rows, &mut work_calls, &mut work_key, true, cx);
+        column = self.pack_work_rows(
+            column,
+            WorkBlock { rows: &mut tool_rows, calls: &mut work_calls, key: &mut work_key },
+            true,
+            hover_only,
+            cx,
+        );
+        if !pending_file_tools.is_empty() {
+            column = column.child(self.render_file_batch(&std::mem::take(&mut pending_file_tools), hover_only, cx));
+        }
         if show_draft {
             column = column.child(
                 div().w_full().min_w_0().child(reply_with_code_actions(
@@ -1320,14 +1707,23 @@ impl AppView {
             );
         }
         if let Some(result) = active_result {
-            column = column.children(self.render_turn_result(&result, cx));
+            column = column.children(self.render_turn_result(&result, hover_only, cx));
         }
         if let Some((notice, error)) = notice {
             // A stopped turn is an expected outcome, not an error (K-261).
             let danger = error && self.transcript.stop_reason != Some(kith_protocol::event::StopReason::Interrupted);
             let color = if danger { theme.danger } else { theme.kit().text_muted };
-            column =
-                column.child(div().id("conversation-notice").test_support().text_ui().text_color(color).child(notice));
+            column = column.child(
+                div()
+                    .id("conversation-notice")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .text_ui()
+                    .text_color(color)
+                    .whitespace_normal()
+                    .child(notice),
+            );
         }
 
         if self.transcript.messages.is_empty()
@@ -1393,29 +1789,86 @@ impl AppView {
         } else if super::transcript::near_bottom(offset_y, max_y) {
             self.stick_bottom = true;
         }
+        let chat_fades =
+            concise_work_fades(f32::from(self.chat_scroll.offset().y), f32::from(self.chat_scroll.max_offset().y));
+        let (show_top_fade, show_bottom_fade) = chat_fades;
+        let chat_scroll_check = self.chat_scroll.clone();
+        let chat_view = cx.entity().downgrade();
         let mut root = div().relative().flex_1().min_h_0().w_full().child(
-            div()
-                .id("chat-scroll")
-                .track_scroll(&self.chat_scroll)
-                .size_full()
-                .overflow_y_scroll()
-                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+            gpui_kit::base::ScrollBounce::new(
+                "chat-bounce",
+                &self.chat_scroll,
+                div()
+                    .id("chat-scroll")
+                    .track_scroll(&self.chat_scroll)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                        this.stick_bottom = false;
+                        cx.notify();
+                    }))
+                    .child(column),
+            )
+            .on_scroll(move |_, cx| {
+                let _ = chat_view.update(cx, |this, cx| {
                     this.stick_bottom = false;
                     cx.notify();
-                }))
-                .child(column),
+                });
+            }),
         );
         let rail = self.render_history(&history, cx);
-        if history.len() >= 2 {
-            let visible = rail.is_some();
-            // The scroll handle reports the preceding layout until prepaint.
-            root = root.on_children_prepainted(move |bounds, window, cx| {
-                if let Some(pane) = bounds.first()
-                    && (pane.size.width >= px(tokens::HISTORY_MIN_WIDTH)) != visible
-                {
-                    window.defer(cx, |window, _| window.refresh());
-                }
-            });
+        let has_history = history.len() >= 2;
+        let visible = rail.is_some();
+        // The scroll handle reports the preceding layout until prepaint.
+        root = root.on_children_prepainted(move |bounds, window, cx| {
+            let rail_changed = has_history
+                && bounds.first().is_some_and(|pane| (pane.size.width >= px(tokens::HISTORY_MIN_WIDTH)) != visible);
+            let next_fades = concise_work_fades(
+                f32::from(chat_scroll_check.offset().y),
+                f32::from(chat_scroll_check.max_offset().y),
+            );
+            if rail_changed || next_fades != chat_fades {
+                window.defer(cx, |window, _| window.refresh());
+            }
+        });
+        let fade_color = theme.background;
+        if show_top_fade {
+            root = root.child(
+                div()
+                    .id("chat-top-fade")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(tokens::CONVERSATION_TOP_FADE_HEIGHT))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(fade_color, 0.),
+                        linear_color_stop(fade_color.opacity(0.), 1.),
+                    )),
+            );
+        }
+        if show_bottom_fade {
+            root = root.child(
+                v_flex()
+                    .id("chat-bottom-fade")
+                    .test_support()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .child(div().w_full().h(px(tokens::CONVERSATION_BOTTOM_FADE_UPPER)).bg(linear_gradient(
+                        180.,
+                        linear_color_stop(fade_color.opacity(0.), 0.),
+                        linear_color_stop(fade_color.opacity(0.62), 1.),
+                    )))
+                    .child(div().w_full().h(px(tokens::CONVERSATION_BOTTOM_FADE_LOWER)).bg(linear_gradient(
+                        180.,
+                        linear_color_stop(fade_color.opacity(0.62), 0.),
+                        linear_color_stop(fade_color, 1.),
+                    ))),
+            );
         }
         root = root.children(rail);
         if let Some(indicator) = self.render_chat_indicator(scrolled_up, cx) {
@@ -2518,6 +2971,77 @@ impl AppView {
     }
 }
 
+/// Buffered process rows for one collapsible work block.
+struct WorkBlock<'a> {
+    rows: &'a mut Vec<AnyElement>,
+    calls: &'a mut Vec<usize>,
+    key: &'a mut Option<String>,
+}
+
+fn row_height(hover_only: bool) -> f32 {
+    if hover_only { tokens::TOOL_ROW_HEIGHT } else { tokens::MOBILE_SMALL_BUTTON }
+}
+
+fn review_icon_button(id: impl Into<ElementId>, hover_only: bool) -> Button {
+    let button = Button::new(id)
+        .ghost()
+        .icon(gpui_kit::assets::IconName::FileDiff)
+        .accessibility_label(t("turn-files-review"))
+        .caption_tooltip(t("turn-files-review"));
+    if hover_only {
+        button.small()
+    } else {
+        button.h(px(tokens::MOBILE_SMALL_BUTTON)).w(px(tokens::MOBILE_SMALL_BUTTON)).p_0()
+    }
+}
+
+/// Dynamic height cap for an expanded work block: leaves top clearance so the collapsible header
+/// stays easy to click, and bottom clearance so the block stops above the floating status island.
+fn work_block_max_height(viewport_height: f32, hover_only: bool) -> f32 {
+    let fallback = if hover_only { tokens::CONCISE_WORK_MAX_HEIGHT } else { tokens::MOBILE_CONCISE_WORK_MAX_HEIGHT };
+    if viewport_height <= 0. {
+        return fallback;
+    }
+    let top_clearance =
+        if hover_only { tokens::WORK_BLOCK_TOP_CLEARANCE } else { tokens::MOBILE_WORK_BLOCK_TOP_CLEARANCE };
+    let header_and_gap = row_height(hover_only) + tokens::SPACE_1;
+    let min_h = if hover_only { tokens::WORK_BLOCK_MIN_HEIGHT } else { tokens::MOBILE_WORK_BLOCK_MIN_HEIGHT };
+    (viewport_height - top_clearance - header_and_gap - tokens::CONVERSATION_BOTTOM_PAD).max(min_h)
+}
+
+/// Returns `(top_fade, bottom_fade)` for a scrollable concise-mode work group.
+fn concise_work_fades(offset_y: f32, max_y: f32) -> (bool, bool) {
+    if max_y <= 1. {
+        return (false, false);
+    }
+    let scrolled = -offset_y;
+    (scrolled > 1., scrolled < max_y - 1.)
+}
+
+/// Shared inline diff box used by both edit/write file cards and turn summary cards.
+fn render_inline_diff_box(
+    id: ElementId,
+    diff: &super::app::CachedToolDiff,
+    diff_changes: kith_protocol::config::DiffChangeStyle,
+) -> AnyElement {
+    let height = (diff.line_count as f32 * tokens::INLINE_DIFF_LINE_HEIGHT)
+        .clamp(tokens::INLINE_DIFF_MIN_HEIGHT, tokens::INLINE_DIFF_MAX_HEIGHT);
+    div()
+        .px(px(tokens::SPACE_1_5))
+        .pb(px(tokens::SPACE_1_5))
+        .child(
+            div().id(id).test_support().w_full().h(px(height)).overflow_hidden().child(
+                super::main_tabs::styled_diff(&diff.state, diff_changes)
+                    .header_visible(false)
+                    .line_number(diff.line_numbers)
+                    .border_0()
+                    .soft_wrap(false)
+                    .size_full(),
+            ),
+        )
+        .into_any_element()
+}
+
 /// Packs buffered tool rows into one tight stack so the stream gap only separates it from other blocks.
 fn pack_tool_rows<P: ParentElement>(column: P, rows: &mut Vec<AnyElement>) -> P {
     if rows.is_empty() {
@@ -2847,6 +3371,11 @@ fn tool_row_status(line: &super::transcript::ToolLine) -> Option<String> {
             )
             .to_string(),
         ),
+        "todo" => line
+            .input
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| t_args("tool-item-count", &[("count", (items.len() as u32).into())]).to_string()),
         "task" => Some(t("stream-done").to_string()),
         _ => None,
     }
@@ -2865,12 +3394,14 @@ fn live_tool_label(line: &super::transcript::ToolLine) -> String {
 fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed: usize) -> String {
     let mut consult_files = std::collections::BTreeSet::new();
     let mut consult_calls = 0usize;
+    let mut consult_only_reads = true;
     let mut runs = 0usize;
-    let mut changed = Vec::new();
+    let mut other_calls = 0usize;
     for &ix in indices {
         let Some(line) = tools.get(ix) else { continue };
         if super::transcript::is_consult_tool(&line.name) {
             consult_calls += 1;
+            consult_only_reads &= line.name == "read";
             if let Some(path) =
                 line.input.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.is_empty())
             {
@@ -2880,50 +3411,30 @@ fn work_summary(tools: &[super::transcript::ToolLine], indices: &[usize], failed
             }
         } else if line.name == "shell" {
             runs += 1;
-        } else if super::transcript::is_file_tool(&line.name)
-            && let Some(path) = line.input.get("path").and_then(serde_json::Value::as_str)
-        {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            if !changed.iter().any(|seen| seen == name) {
-                changed.push(name.to_owned());
-            }
+        } else {
+            other_calls += 1;
         }
     }
     let mut parts = Vec::new();
     if consult_calls > 0 {
         let count = if consult_files.is_empty() { consult_calls } else { consult_files.len() };
-        parts.push(t_args("tool-consult-count", &[("count", (count as u32).into())]).to_string());
+        let key = if consult_only_reads { "tool-consult-count" } else { "tool-consult-items" };
+        parts.push(t_args(key, &[("count", (count as u32).into())]).to_string());
     }
     if runs > 0 {
         parts.push(t_args("tool-run-count", &[("count", (runs as u32).into())]).to_string());
     }
-    if let Some(first) = changed.first() {
-        let label = if changed.len() == 1 {
-            first.clone()
-        } else {
-            t_args("tool-changed-more", &[("name", first.clone().into()), ("count", (changed.len() as u32).into())])
-                .to_string()
-        };
-        parts.push(t_args("tool-changed", &[("name", label.into())]).to_string());
+    if other_calls > 0 {
+        parts.push(t_args("tool-call-count", &[("count", (other_calls as u32).into())]).to_string());
     }
     if failed > 0 {
-        parts.push(format!("{failed} {}", t("tool-outcome-error")));
+        parts.push(t_args("tool-failed-count", &[("count", (failed as u32).into())]).to_string());
     }
     let stopped = indices.iter().filter(|&&ix| tools.get(ix).is_some_and(|line| line.stopped())).count();
     if stopped > 0 {
-        parts.push(format!("{stopped} {}", t("tool-outcome-stopped")));
+        parts.push(t_args("tool-stopped-count", &[("count", (stopped as u32).into())]).to_string());
     }
-    if parts.is_empty() {
-        if let Some(line) = indices.first().and_then(|&ix| tools.get(ix)) {
-            let verb = t(super::transcript::tool_verb_key(&line.name));
-            let object = super::transcript::tool_object(&line.name, &line.input, &line.detail);
-            if object.is_empty() { verb.to_string() } else { format!("{verb} {object}") }
-        } else {
-            t("thinking-done-short").to_string()
-        }
-    } else {
-        parts.join(" · ")
-    }
+    if parts.is_empty() { t("thinking-done-short").to_string() } else { parts.join(" · ") }
 }
 
 fn classifier_badge(tool_ix: usize, theme: &Theme) -> AnyElement {
@@ -3099,6 +3610,8 @@ mod tests {
 
     #[gpui::test]
     fn every_tool_call_renders_as_a_row_in_the_conversation(cx: &mut TestAppContext) {
+        use crate::ui_prefs::ConversationDetail;
+
         cx.update(gpui_kit::init);
         let (cmd_tx, _cmd_rx) = unbounded();
         let (update_tx, update_rx) = unbounded();
@@ -3159,17 +3672,22 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
-            assert!(window.try_find(("tool-row", 0usize)).is_some());
             assert!(app.read(cx).transcript.tools.iter().any(|line| line.output.is_some()));
-            app.update(cx, |view, cx| {
-                view.ui_prefs.conversation_detail = super::super::ui_prefs::ConversationDetail::Concise;
-                cx.notify();
-            });
-            window.render_frame(cx);
-            assert!(window.try_find(("tool-row", 0usize)).is_none());
-            window.click("work:0:0", cx);
-            window.render_frame(cx);
-            assert!(window.try_find(("tool-row", 0usize)).is_some());
+            for detail in [ConversationDetail::Detailed, ConversationDetail::Concise] {
+                app.update(cx, |view, cx| {
+                    view.ui_prefs.conversation_detail = detail;
+                    view.work_groups_open.clear();
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert!(window.try_find(("tool-row", 0usize)).is_none());
+                window.click("work:0:0", cx);
+                window.render_frame(cx);
+                assert!(window.try_find(("tool-row", 0usize)).is_some());
+                window.click("work:0:0", cx);
+                window.render_frame(cx);
+                assert!(window.try_find(("tool-row", 0usize)).is_none());
+            }
         });
     }
 
@@ -3249,6 +3767,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("consult-group", 0usize)).is_none());
+            window.click("work:0:0", cx);
             window.render_frame(cx);
             assert!(window.try_find(("consult-group", 0usize)).is_some());
             assert!(window.try_find(("tool-row", 0usize)).is_none());
@@ -3872,6 +4393,10 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
+            window.click("work:0:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("tool-row", 0usize)).is_some());
+            assert!(window.try_find(("tool-row", 1usize)).is_some());
             assert!(window.try_find(("tool-classifier", 0usize)).is_none());
             assert!(window.try_find(("tool-classifier", 1usize)).is_none());
         });
@@ -4273,5 +4798,794 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn file_edit_group_uses_unified_card_and_skips_duplicate_artifact_chips(cx: &mut TestAppContext) {
+        use kith_protocol::artifact::{Artifact, ArtifactKind, ArtifactSource};
+        use kith_protocol::ids::ArtifactId;
+        use kith_protocol::message::ToolResultStatus;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("design.md"), "before design\n").unwrap();
+        std::fs::write(docs.join("web.md"), "before web\n").unwrap();
+
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-file-batch");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            archived_at: None,
+            cwd: Some(dir.path().to_string_lossy().into_owned()),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let edit_1 = ToolCallId::new("edit-1");
+        let edit_2 = ToolCallId::new("edit-2");
+        let shell_1 = ToolCallId::new("shell-1");
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            cwd: summary.cwd.clone(),
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![
+                Message::user_text("update docs"),
+                Message::assistant(vec![
+                    ContentBlock::ToolUse {
+                        id: edit_1.clone(),
+                        name: "edit".into(),
+                        input: serde_json::json!({
+                            "path": "docs/design.md",
+                            "old_string": "before design",
+                            "new_string": "after design",
+                        }),
+                    },
+                    ContentBlock::ToolUse {
+                        id: edit_2.clone(),
+                        name: "edit".into(),
+                        input: serde_json::json!({
+                            "path": "docs/web.md",
+                            "old_string": "before web",
+                            "new_string": "after web",
+                        }),
+                    },
+                    ContentBlock::ToolUse {
+                        id: shell_1.clone(),
+                        name: "shell".into(),
+                        input: serde_json::json!({ "command": "echo out > report.txt" }),
+                    },
+                ]),
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::tool_result(edit_1.clone(), "ok", ToolResultStatus::Ok),
+                        ContentBlock::tool_result(edit_2.clone(), "ok", ToolResultStatus::Ok),
+                        ContentBlock::tool_result(shell_1.clone(), "exit 0", ToolResultStatus::Ok),
+                    ],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        let make_artifact = |id: &str, call: &ToolCallId, source: ArtifactSource, target: &str, title: &str| Artifact {
+            id: ArtifactId::new(id),
+            session_id: sid.clone(),
+            project_id: None,
+            kind: ArtifactKind::Document,
+            source,
+            target: target.into(),
+            title: title.into(),
+            absolute_path: None,
+            tool_call_id: Some(call.clone()),
+            entry_id: None,
+            size_bytes: Some(12),
+            created_at: 1,
+            updated_at: 1,
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::SessionArtifacts(
+                    sid.clone(),
+                    vec![
+                        make_artifact("edit-1", &edit_1, ArtifactSource::Write, "docs/design.md", "design.md"),
+                        make_artifact("edit-2", &edit_2, ArtifactSource::Write, "docs/web.md", "web.md"),
+                        make_artifact("shell-1", &shell_1, ArtifactSource::Shell, "report.txt", "report.txt"),
+                    ],
+                ),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("stream-file-card", 0usize)).is_some());
+            assert!(window.try_find(("stream-file", 0usize)).is_some());
+            assert!(window.try_find(("stream-file", 1usize)).is_some());
+            assert!(window.try_find("chat-artifact-shell-1").is_none());
+            window.click("work:1:2", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("chat-artifact-edit-1").is_none());
+            assert!(window.try_find("chat-artifact-edit-2").is_none());
+            assert!(window.try_find("chat-artifact-shell-1").is_some());
+            window.click("work:1:2", cx);
+            window.render_frame(cx);
+
+            // File cards stay visible when the work block is collapsed in concise mode.
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = crate::ui_prefs::ConversationDetail::Concise;
+                view.work_groups_open.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(("stream-file-card", 0usize)).is_some());
+            assert!(window.try_find(("stream-file", 0usize)).is_some());
+            assert!(window.try_find(("tool-row", 2usize)).is_none());
+            assert!(window.try_find("chat-artifact-shell-1").is_none());
+
+            // Clicking a file row expands its inline diff and does not open a preview tab.
+            window.click(("stream-file", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
+            assert!(app.read(cx).inline_diffs.get(&edit_1).is_some_and(|diff| !diff.line_numbers));
+            assert!(app.read(cx).current_tabs().is_none_or(|tabs| !tabs.visible));
+
+            // Only the top-right review button opens diff tabs.
+            window.click(("stream-file-diff", 0usize), cx);
+            window.render_frame(cx);
+            let tabs = app.read(cx).current_tabs().unwrap();
+            assert!(tabs.visible);
+            assert_eq!(
+                tabs.tabs,
+                vec![
+                    crate::tabs::TabKind::Diff { tool: edit_1.clone(), path: "docs/design.md".into() },
+                    crate::tabs::TabKind::Diff { tool: edit_2.clone(), path: "docs/web.md".into() },
+                ],
+            );
+            assert!(app.read(cx).tool_diffs.get(&edit_1).is_some_and(|diff| !diff.line_numbers));
+        });
+    }
+
+    #[gpui::test]
+    fn turn_files_card_row_expands_inline_and_review_button_opens_tabs(cx: &mut TestAppContext) {
+        use crate::live::UiCmd;
+        use kith_client::EntrySummary;
+        use kith_protocol::files::{TurnFileContent, TurnFileResult, TurnFileSummary};
+        use kith_protocol::ids::EntryId;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-turn-card");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let prompt_id = EntryId::new("p1");
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![
+                Message::user_text("edit files"),
+                Message::assistant(vec![ContentBlock::Text { text: "done".into() }]),
+            ],
+            entries: vec![EntrySummary {
+                id: prompt_id.clone(),
+                kind: "user".into(),
+                preview: "edit files".into(),
+                text: "edit files".into(),
+            }],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        let turn_result = TurnFileResult {
+            turn: 1,
+            complete: true,
+            duration_ms: 1000,
+            model_ms: 500,
+            output_tokens: Some(10),
+            prompt_entry: Some(prompt_id),
+            files: vec![
+                TurnFileSummary {
+                    path: "a.rs".into(),
+                    before_exists: true,
+                    after_exists: true,
+                    additions: Some(1),
+                    deletions: Some(1),
+                },
+                TurnFileSummary {
+                    path: "b.rs".into(),
+                    before_exists: true,
+                    after_exists: true,
+                    additions: Some(2),
+                    deletions: Some(0),
+                },
+            ],
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::TurnFiles(sid.clone(), Ok(vec![turn_result])))).unwrap();
+        cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("turn-files-card", 1usize)).is_some());
+            window.click(("turn-result-file", 1000usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).current_tabs().is_none_or(|tabs| !tabs.visible));
+        });
+        cx.run_until_parked();
+
+        let mut requested = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCmd::TurnFileContent { turn: 1, path, .. } if path == "a.rs") {
+                requested = true;
+            }
+        }
+        assert!(requested, "expected clicking turn-result-file to request TurnFileContent");
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::TurnFileContent {
+                    session: sid,
+                    turn: 1,
+                    path: "a.rs".into(),
+                    content: Some(TurnFileContent {
+                        before: Some("old\n".into()),
+                        after: Some("new\n".into()),
+                        binary: false,
+                    }),
+                },
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("turn-inline-diff-view", 1000usize)).is_some());
+            assert!(app.read(cx).current_tabs().is_none_or(|tabs| !tabs.visible));
+
+            window.click(("turn-files-review", 1usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).current_tabs().is_some_and(|tabs| tabs.visible && tabs.tabs.len() == 2));
+        });
+    }
+
+    #[test]
+    fn concise_work_fades_track_overflow_and_scroll_position() {
+        use super::concise_work_fades;
+
+        assert_eq!(concise_work_fades(0., 0.), (false, false));
+        assert_eq!(concise_work_fades(0., 1.), (false, false));
+        assert_eq!(concise_work_fades(0., 200.), (false, true));
+        assert_eq!(concise_work_fades(-80., 200.), (true, true));
+        assert_eq!(concise_work_fades(-200., 200.), (true, false));
+    }
+
+    #[test]
+    fn work_block_max_height_adapts_to_viewport_height() {
+        use super::work_block_max_height;
+
+        assert_eq!(work_block_max_height(0., true), 320.);
+        assert_eq!(work_block_max_height(250., true), 160.);
+        assert_eq!(work_block_max_height(660., true), 528.);
+        assert_eq!(work_block_max_height(1000., true), 868.);
+
+        assert_eq!(work_block_max_height(0., false), 240.);
+        assert_eq!(work_block_max_height(200., false), 140.);
+        assert_eq!(work_block_max_height(520., false), 400.);
+        assert_eq!(work_block_max_height(900., false), 780.);
+    }
+
+    #[test]
+    fn work_summary_counts_mcp_and_other_tools_without_raw_json() {
+        use super::work_summary;
+        use crate::transcript::ToolLine;
+        use kith_protocol::message::ToolResultStatus;
+
+        let make = |id: &str, name: &str| ToolLine {
+            id: ToolCallId::new(id),
+            name: name.into(),
+            detail: String::new(),
+            input: serde_json::json!({ "file_path": "internal/gpu/metal/metal.go" }),
+            before: None,
+            new_file: false,
+            output: Some("ok".into()),
+            expanded: false,
+            status: Some(ToolResultStatus::Ok),
+            classifier: None,
+        };
+        let tools =
+            vec![make("1", "context7.read-code"), make("2", "context7.grep-code"), make("3", "context7.grep-code")];
+        let summary = work_summary(&tools, &[0, 1, 2], 0);
+        assert!(summary.contains('3'), "expected tool count in summary, got {summary:?}");
+        assert!(!summary.contains("file_path"), "unexpected raw JSON in summary: {summary:?}");
+    }
+
+    #[gpui::test]
+    fn work_group_shares_bounded_scroll_across_detailed_concise_and_mobile(cx: &mut TestAppContext) {
+        use crate::ui_prefs::ConversationDetail;
+        use gpui_kit::{ScrollDelta, ScrollEvent, point, px, size};
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta, ItemDone, StopReason};
+        use kith_protocol::ids::ItemId;
+        use kith_protocol::message::ToolResultStatus;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-concise-cap");
+        let summary = SessionSummary {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            archived_at: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "running".into(),
+            last_event_seq: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut calls = Vec::new();
+        let mut results = Vec::new();
+        for i in 0..32 {
+            let id = ToolCallId::new(format!("call-{i}"));
+            calls.push(ContentBlock::ToolUse {
+                id: id.clone(),
+                name: "shell".into(),
+                input: serde_json::json!({ "command": format!("echo step {i}") }),
+            });
+            results.push(ContentBlock::tool_result(id, format!("step {i}"), ToolResultStatus::Ok));
+        }
+        let pending_id = ToolCallId::new("call-pending");
+        calls.push(ContentBlock::ToolUse {
+            id: pending_id,
+            name: "shell".into(),
+            input: serde_json::json!({ "command": "echo running" }),
+        });
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "running".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![
+                Message::user_text("run steps"),
+                Message::assistant(calls),
+                Message { role: Role::User, content: results },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Sessions(vec![summary]))).unwrap();
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        // Detailed mode defaults expanded while the work stretch is active, leaves top/bottom
+        // clearance, actually overflows and scrolls, and isolates upward scrolling from `chat-scroll`.
+        let mut chat_before_up = px(0.);
+        let mut work_before_up = px(0.);
+        let mut work_center = point(px(0.), px(0.));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let body = window.find("work-body-work:1:0").bounds();
+            let expected_cap = (viewport_h - 132.).max(160.);
+            assert!(
+                f32::from(body.size.height) <= expected_cap + 1.,
+                "expected detailed work body height <= {expected_cap}, got {}",
+                f32::from(body.size.height),
+            );
+            let work_scroll = app.read(cx).work_scrolls.get("work:1:0").expect("work scroll").clone();
+            assert!(
+                work_scroll.max_offset().y > px(0.),
+                "expected detailed work body to overflow and scroll rather than shrink rows",
+            );
+            let chat_scroll = app.read(cx).chat_scroll.clone();
+            let chat_max = chat_scroll.max_offset().y;
+            if chat_max > px(0.) {
+                chat_scroll.set_offset(point(px(0.), -chat_max));
+            }
+            let work_max = work_scroll.max_offset().y;
+            work_scroll.set_offset(point(px(0.), -work_max));
+            window.render_frame(cx);
+            chat_before_up = chat_scroll.offset().y;
+            work_before_up = work_scroll.offset().y;
+            work_center = body.center();
+        });
+
+        cx.simulate_event(ScrollEvent {
+            position: work_center,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let work_after = app.read(cx).work_scrolls.get("work:1:0").expect("work scroll").offset().y;
+            let chat_after = app.read(cx).chat_scroll.offset().y;
+            assert!(
+                work_after > work_before_up,
+                "expected upward scroll to move work body up: before={work_before_up:?}, after={work_after:?}",
+            );
+            assert_eq!(chat_after, chat_before_up, "expected upward scroll inside work body not to move chat-scroll",);
+        });
+
+        // Finishing the stretch auto-collapses Detailed mode; manual click can re-open and close it.
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 2,
+                    ts: 0,
+                    event: AgentEvent::ItemCompleted {
+                        item_id: ItemId::new("call-pending"),
+                        item: ItemDone::ToolCall {
+                            tool_call_id: ToolCallId::new("call-pending"),
+                            is_error: false,
+                            status: ToolResultStatus::Ok,
+                            summary: "done".into(),
+                        },
+                    },
+                }),
+            ))
+            .unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 3,
+                    ts: 0,
+                    event: AgentEvent::ItemDelta {
+                        item_id: ItemId::new("reply-1"),
+                        delta: ItemDelta::Text { text: "Done.".into() },
+                    },
+                }),
+            ))
+            .unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid,
+                    seq: 4,
+                    ts: 0,
+                    event: AgentEvent::TurnFinished { reason: StopReason::EndTurn },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("work-body-work:1:0").is_none(),
+                "expected detailed work block to auto-collapse once finished",
+            );
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_some());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_none());
+        });
+
+        // Concise mode defaults collapsed, expands on click, and uses the same height cap.
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = ConversationDetail::Concise;
+                view.work_groups_open.clear();
+                view.work_scrolls.clear();
+                view.work_scroll_detached.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("work-body-work:1:0").is_none());
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let expected_cap = (viewport_h - 132.).max(160.);
+            let body = window.find("work-body-work:1:0").bounds();
+            assert!(
+                f32::from(body.size.height) <= expected_cap + 1.,
+                "expected concise work body height <= {expected_cap}, got {}",
+                f32::from(body.size.height),
+            );
+            assert!(
+                app.read(cx).work_scrolls.get("work:1:0").is_some_and(|s| s.max_offset().y > px(0.)),
+                "expected concise work body to overflow and scroll rather than shrink rows",
+            );
+        });
+
+        // Mobile/PWA viewport uses the mobile clearance (viewport_h - 120, floor 140).
+        cx.simulate_resize(size(px(390.), px(520.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = ConversationDetail::Detailed;
+                view.work_groups_open.clear();
+                view.work_scrolls.clear();
+                view.work_scroll_detached.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("work:1:0", cx);
+            window.render_frame(cx);
+            let viewport_h = f32::from(app.read(cx).chat_scroll.bounds().size.height);
+            let expected_cap = (viewport_h - 120.).max(140.);
+            let body = window.find("work-body-work:1:0").bounds();
+            assert!(
+                f32::from(body.size.height) <= expected_cap + 1.,
+                "expected mobile work body height <= {expected_cap}, got {}",
+                f32::from(body.size.height),
+            );
+            assert!(
+                app.read(cx).work_scrolls.get("work:1:0").is_some_and(|s| s.max_offset().y > px(0.)),
+                "expected mobile work body to overflow and scroll rather than shrink rows",
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn concise_mode_keeps_live_thinking_ticker_and_folds_when_done(cx: &mut TestAppContext) {
+        use crate::ui_prefs::ConversationDetail;
+        use kith_protocol::event::{AgentEvent, EventEnvelope, ItemDelta};
+        use kith_protocol::ids::ItemId;
+        use kith_protocol::message::ToolResultStatus;
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let sid = SessionId::new("s-concise-ticker");
+        let call = ToolCallId::new("call-before-think");
+        let snapshot = SessionSnapshot {
+            id: sid.clone(),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: vec![
+                Message::user_text("check"),
+                Message::assistant(vec![ContentBlock::ToolUse {
+                    id: call.clone(),
+                    name: "shell".into(),
+                    input: serde_json::json!({ "command": "echo check" }),
+                }]),
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::tool_result(call, "ok", ToolResultStatus::Ok)],
+                },
+            ],
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.ui_prefs.conversation_detail = ConversationDetail::Concise;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+
+        let item_id = ItemId::new("i-concise-1");
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 2,
+                    ts: 0,
+                    event: AgentEvent::TurnStarted { turn: 1 },
+                }),
+            ))
+            .unwrap();
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid.clone(),
+                    seq: 0,
+                    ts: 0,
+                    event: AgentEvent::ItemDelta {
+                        item_id: item_id.clone(),
+                        delta: ItemDelta::Thinking { text: "Checking details".into() },
+                    },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).stream_groups_open.is_empty());
+            assert!(window.try_find("work-body-work:1:0").is_none());
+            assert!(window.try_find("thought-ticker").is_some());
+        });
+
+        update_tx
+            .unbounded_send((
+                0,
+                UiUpdate::Event(EventEnvelope {
+                    session_id: sid,
+                    seq: 0,
+                    ts: 0,
+                    event: AgentEvent::ItemDelta { item_id, delta: ItemDelta::Text { text: "Answer".into() } },
+                }),
+            ))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("thought-ticker").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn conversation_edge_fades_track_scroll_position(cx: &mut TestAppContext) {
+        use gpui_kit::{point, px};
+
+        cx.update(gpui_kit::init);
+        let (cmd_tx, _cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let snapshot = SessionSnapshot {
+            id: SessionId::new("s-chat-fades"),
+            project_id: None,
+            title: None,
+            cwd: None,
+            model: None,
+            permission_mode: Default::default(),
+            status: "idle".into(),
+            leaf_entry_id: None,
+            last_event_seq: 1,
+            messages: (0..40).map(|i| Message::user_text(format!("message line {i}"))).collect(),
+            entries: vec![],
+            usage: Default::default(),
+            project_usage: Default::default(),
+            pending_permissions: vec![],
+            pending_questions: vec![],
+            pending_memory_proposals: vec![],
+            resolved_prompts: vec![],
+            classifier_decisions: Default::default(),
+        };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot))).unwrap();
+        cx.run_until_parked();
+
+        // Bottom: only top fade is shown.
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let max_y = app.read(cx).chat_scroll.max_offset().y;
+            assert!(max_y > px(0.), "expected conversation to overflow vertically");
+            assert!(window.try_find("chat-top-fade").is_some());
+            assert!(window.try_find("chat-bottom-fade").is_none());
+
+            // Top: only bottom fade is shown.
+            app.update(cx, |view, cx| {
+                view.stick_bottom = false;
+                view.chat_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("chat-top-fade").is_none());
+            assert!(window.try_find("chat-bottom-fade").is_some());
+
+            // Middle: both fades are shown.
+            app.update(cx, |view, cx| {
+                view.chat_scroll.set_offset(point(px(0.), -max_y * 0.5));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("chat-top-fade").is_some());
+            assert!(window.try_find("chat-bottom-fade").is_some());
+        });
     }
 }

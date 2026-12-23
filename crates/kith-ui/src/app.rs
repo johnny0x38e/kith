@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState, Transition, transition};
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode, WindowExt as _, v_flex};
@@ -45,6 +45,7 @@ pub(super) struct CachedToolDiff {
     pub additions: usize,
     pub deletions: usize,
     pub line_count: usize,
+    pub line_numbers: bool,
 }
 
 #[derive(Clone)]
@@ -150,7 +151,7 @@ pub struct AppView {
     /// Set when `KITH_PROTO_THEME` pins the theme until the user changes color mode.
     theme_env: Option<ThemeMode>,
     pub(super) extensions: kith_protocol::extensions::SessionExtensions,
-    pub(super) memory_edit: Entity<InputState>,
+    pub(super) memory_edit: Entity<TextareaState>,
     pub(super) editing_memory: Option<String>,
     pub(super) memory_error: Option<String>,
     pub(super) current: Option<SessionId>,
@@ -193,6 +194,8 @@ pub struct AppView {
     /// Turns whose result card is showing every changed file, not just the first five.
     pub(super) turn_files_expanded: HashSet<u32>,
     pub(super) turn_diffs: HashMap<(u32, String), CachedGitDiff>,
+    /// Separate unified-mode diff states for inline expansion in turn summary cards.
+    pub(super) turn_inline_diffs: HashMap<(u32, String), CachedGitDiff>,
     pub(super) turn_baseline: bool,
     pub(super) git_diffs: HashMap<(String, bool), CachedGitDiff>,
     pub(super) session_artifacts: Vec<kith_protocol::artifact::Artifact>,
@@ -209,6 +212,14 @@ pub struct AppView {
     pub(super) thinking_open: HashSet<usize>,
     pub(super) thinking_ticker: Option<Rc<std::cell::RefCell<super::prompt_cards::ThinkingTickerState>>>,
     pub(super) stream_groups_open: HashSet<String>,
+    /// Explicit user expand/collapse overrides for work blocks (keyed by work group key).
+    pub(super) work_groups_open: HashMap<String, bool>,
+    /// Scroll handles for expanded work groups, keyed like `stream_groups_open`.
+    pub(super) work_scrolls: HashMap<String, ScrollHandle>,
+    /// Work blocks where the user scrolled away from the bottom while live.
+    pub(super) work_scroll_detached: HashSet<String>,
+    /// Persistent scroll handles for nested scrollable cards (`tool-output`, `memory-changes`, etc.).
+    pub(super) card_scrolls: HashMap<String, ScrollHandle>,
     /// Resolved permission cards the owner expanded by hand; all start folded.
     pub(super) resolved_prompts_open: HashSet<String>,
     /// How long each reply thought, by message index, when measured live.
@@ -285,7 +296,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
-        let memory_edit = cx.new(|cx| InputState::new(window, cx).placeholder(t("memory-edit-placeholder")));
+        let memory_edit =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8).placeholder(t("memory-edit-placeholder")));
         let settings_focus = cx.focus_handle();
         let enter = cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => cx.notify(),
@@ -484,6 +496,7 @@ impl AppView {
             turn_files: None,
             turn_files_expanded: HashSet::new(),
             turn_diffs: HashMap::new(),
+            turn_inline_diffs: HashMap::new(),
             turn_baseline: false,
             git_diffs: HashMap::new(),
             session_artifacts: Vec::new(),
@@ -499,6 +512,10 @@ impl AppView {
             thinking_open: HashSet::new(),
             thinking_ticker: None,
             stream_groups_open: HashSet::new(),
+            work_groups_open: HashMap::new(),
+            work_scrolls: HashMap::new(),
+            work_scroll_detached: HashSet::new(),
+            card_scrolls: HashMap::new(),
             resolved_prompts_open: HashSet::new(),
             thinking_secs: HashMap::new(),
             settings: None,
@@ -1062,6 +1079,7 @@ impl AppView {
         self.turn_files = None;
         self.turn_files_expanded.clear();
         self.turn_diffs.clear();
+        self.turn_inline_diffs.clear();
         self.turn_baseline = false;
         self.git_diffs.clear();
         self.git_pending = false;
@@ -1078,6 +1096,10 @@ impl AppView {
         self.compact_notice = None;
         self.resolved_prompts_open.clear();
         self.stream_groups_open.clear();
+        self.work_groups_open.clear();
+        self.work_scrolls.clear();
+        self.work_scroll_detached.clear();
+        self.card_scrolls.clear();
         self.stick_bottom = true;
         self.scroll_to_bottom = true;
     }
@@ -1128,7 +1150,13 @@ impl AppView {
             state.set_mode(mode, cx);
             state
         });
-        Some(CachedToolDiff { state, additions: tool_diff.additions, deletions: tool_diff.deletions, line_count })
+        Some(CachedToolDiff {
+            state,
+            additions: tool_diff.additions,
+            deletions: tool_diff.deletions,
+            line_count,
+            line_numbers: !line.edit_is_snippet(),
+        })
     }
 
     pub(super) fn build_approval_diff(
@@ -1238,7 +1266,8 @@ impl AppView {
         if self.turn_diffs.contains_key(&key) {
             return;
         }
-        self.turn_diffs.insert(key, CachedGitDiff::Loading);
+        self.turn_diffs.insert(key.clone(), CachedGitDiff::Loading);
+        self.turn_inline_diffs.insert(key, CachedGitDiff::Loading);
         if let Some(id) = self.current.clone() {
             let _ = self.cmd_tx.unbounded_send(UiCmd::TurnFileContent { id, turn, path: path.to_owned() });
         }
@@ -1604,8 +1633,8 @@ impl AppView {
                 if self.current.as_ref() != Some(&session) {
                     return;
                 }
-                let entry = match content {
-                    Some(content) if content.binary => CachedGitDiff::Binary,
+                let (entry, inline_entry) = match content {
+                    Some(content) if content.binary => (CachedGitDiff::Binary, CachedGitDiff::Binary),
                     Some(content) => {
                         let patch = diff::build_unified_diff(
                             &path,
@@ -1621,19 +1650,40 @@ impl AppView {
                                     state.set_mode(mode, cx);
                                     state
                                 });
-                                CachedGitDiff::Ready(CachedToolDiff {
+                                let tab_entry = CachedGitDiff::Ready(CachedToolDiff {
                                     state,
                                     additions: patch.additions,
                                     deletions: patch.deletions,
                                     line_count,
-                                })
+                                    line_numbers: true,
+                                });
+                                let inline_entry = match DiffFile::parse(&patch.patch) {
+                                    Ok(inline_files) if !inline_files.is_empty() => {
+                                        let inline_state = cx.new(|cx| {
+                                            let mut state = DiffState::new(inline_files, cx);
+                                            state.set_mode(DiffMode::Unified, cx);
+                                            state
+                                        });
+                                        CachedGitDiff::Ready(CachedToolDiff {
+                                            state: inline_state,
+                                            additions: patch.additions,
+                                            deletions: patch.deletions,
+                                            line_count,
+                                            line_numbers: true,
+                                        })
+                                    }
+                                    _ => CachedGitDiff::Unavailable,
+                                };
+                                (tab_entry, inline_entry)
                             }
-                            _ => CachedGitDiff::Unavailable,
+                            _ => (CachedGitDiff::Unavailable, CachedGitDiff::Unavailable),
                         }
                     }
-                    None => CachedGitDiff::Unavailable,
+                    None => (CachedGitDiff::Unavailable, CachedGitDiff::Unavailable),
                 };
-                self.turn_diffs.insert((turn, path), entry);
+                let key = (turn, path);
+                self.turn_diffs.insert(key.clone(), entry);
+                self.turn_inline_diffs.insert(key, inline_entry);
                 cx.notify();
                 return;
             }
@@ -1731,6 +1781,7 @@ impl AppView {
                                 additions: diff.additions,
                                 deletions: diff.deletions,
                                 line_count,
+                                line_numbers: true,
                             })
                         }
                         _ => CachedGitDiff::Unavailable,
@@ -2228,6 +2279,10 @@ impl AppView {
                     self.run_status = super::run_status::RunStatus::from_status(&snap.status);
                 }
                 self.thinking_open.clear();
+                self.work_groups_open.clear();
+                self.work_scrolls.clear();
+                self.work_scroll_detached.clear();
+                self.card_scrolls.clear();
                 self.thinking_ticker = None;
                 self.resolved_prompts_open.clear();
                 self.thinking_secs.clear();

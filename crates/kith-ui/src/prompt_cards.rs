@@ -122,12 +122,98 @@ impl Element for ThinkingTickerText {
     }
 }
 
+fn format_memory_change(change: &kith_protocol::memory::MemoryChange) -> String {
+    match change.op {
+        kith_protocol::memory::MemoryChangeOp::Add => {
+            format!("{} {}", t("memory-proposal-add"), change.content)
+        }
+        kith_protocol::memory::MemoryChangeOp::Update => format!(
+            "{} {} → {}",
+            t("memory-proposal-update"),
+            change.previous.clone().unwrap_or_default(),
+            change.content
+        ),
+        kith_protocol::memory::MemoryChangeOp::Delete => format!(
+            "{} {}",
+            t("memory-proposal-delete"),
+            change.previous.clone().unwrap_or_else(|| change.content.clone())
+        ),
+    }
+}
+
+fn render_memory_change_row(
+    id: Option<ElementId>,
+    change: &kith_protocol::memory::MemoryChange,
+    theme: &gpui_kit::component::Theme,
+    kit: &crate::theme::KithTokens,
+) -> AnyElement {
+    let (label, color, text) = match change.op {
+        kith_protocol::memory::MemoryChangeOp::Add => {
+            (t("memory-proposal-add"), theme.success_foreground, change.content.clone())
+        }
+        kith_protocol::memory::MemoryChangeOp::Update => (
+            t("memory-proposal-update"),
+            kit.text_muted,
+            format!("{} → {}", change.previous.clone().unwrap_or_default(), change.content),
+        ),
+        kith_protocol::memory::MemoryChangeOp::Delete => (
+            t("memory-proposal-delete"),
+            theme.danger,
+            change.previous.clone().unwrap_or_else(|| change.content.clone()),
+        ),
+    };
+    let badge = div()
+        .flex_none()
+        .h(rems(tokens::UI_LINE_HEIGHT / tokens::BASE_REM))
+        .px(px(tokens::SPACE_1_5))
+        .flex()
+        .items_center()
+        .rounded(px(tokens::BADGE_RADIUS))
+        .border_1()
+        .border_color(kit.border_muted)
+        .bg(kit.layer_01)
+        .text_caption()
+        .text_color(color)
+        .child(label);
+    let row = h_flex()
+        .w_full()
+        .min_w_0()
+        .min_h(px(tokens::QUESTION_OPTION_HEIGHT))
+        .px(px(tokens::SPACE_3))
+        .py(px(tokens::SPACE_2))
+        .items_start()
+        .gap(px(tokens::SPACE_2))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(kit.border_muted)
+        .bg(kit.layer_02)
+        .overflow_hidden()
+        .child(badge)
+        .child(div().flex_1().min_w_0().text_ui().text_color(theme.foreground).whitespace_normal().child(text));
+    match id {
+        Some(id) => row.id(id).test_support().into_any_element(),
+        None => row.into_any_element(),
+    }
+}
+
 impl AppView {
-    pub(super) fn render_prompt_card(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_prompt_card(
+        &mut self,
+        ix: usize,
+        hover_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let header_height = if hover_only {
+            tokens::TOOL_ROW_HEIGHT + tokens::SPACE_2
+        } else {
+            tokens::MOBILE_SMALL_BUTTON + tokens::SPACE_1
+        };
         let card = self.transcript.prompts.get(ix)?.clone();
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let muted = |text: String| div().text_ui().text_color(theme.kit().text_muted).child(text);
+        let muted = |text: String| {
+            div().w_full().min_w_0().text_ui().text_color(theme.kit().text_muted).whitespace_normal().child(text)
+        };
         if let PromptCard::Resolved(PromptRecord::Permission { request, allowed, by, reply }) = &card {
             let record =
                 PromptRecord::Permission { request: request.clone(), allowed: *allowed, by: *by, reply: reply.clone() };
@@ -141,12 +227,19 @@ impl AppView {
             let card_key = card.key();
             let expanded = self.resolved_prompts_open.contains(&card_key);
             let toggle_key = card_key.clone();
-            let header = div()
+            let header = h_flex()
                 .id(("resolved-permission-toggle", ix))
                 .test_support()
                 .w_full()
                 .min_w_0()
+                .h(px(header_height))
+                .px(px(tokens::SPACE_3))
+                .items_center()
+                .gap(px(tokens::SPACE_2))
                 .cursor_pointer()
+                .when(!expanded, |row| row.rounded(px(tokens::CARD_RADIUS)))
+                .when(expanded, |row| row.rounded_tl(px(tokens::CARD_RADIUS)).rounded_tr(px(tokens::CARD_RADIUS)))
+                .hover(|row| row.bg(kit.overlay_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.resolved_prompts_open.remove(&toggle_key) {
                         this.resolved_prompts_open.insert(toggle_key.clone());
@@ -154,89 +247,185 @@ impl AppView {
                     cx.notify();
                 }))
                 .child(
-                    h_flex()
-                        .w_full()
+                    Icon::new(if *allowed { IconName::Check } else { IconName::Close })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(color),
+                )
+                .child(div().flex_none().text_ui_medium().text_color(color).child(outcome))
+                .child(
+                    div()
+                        .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .gap(px(tokens::SPACE_2))
-                        .child(
-                            Icon::new(if *allowed { IconName::Check } else { IconName::Close })
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(color),
-                        )
-                        .child(div().flex_none().text_ui_medium().text_color(color).child(outcome))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_ui_small()
-                                .text_color(kit.text_faint)
-                                .child(summary.clone()),
-                        )
-                        .child(
-                            Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .size(px(tokens::ICON_SIZE_SMALL))
-                                .text_color(kit.text_faint),
-                        ),
+                        .truncate()
+                        .text_ui_small()
+                        .text_color(kit.text_muted)
+                        .child(summary.clone()),
+                )
+                .child(
+                    Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(kit.text_muted),
                 );
             let mut card_el = v_flex()
                 .id(("inline-card", ix))
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .p(px(tokens::SPACE_3))
                 .rounded(px(tokens::CARD_RADIUS))
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)
+                .overflow_hidden()
                 .child(header);
             if expanded {
-                let mut details = v_flex().gap_1().pt(px(tokens::SPACE_2)).child(muted(summary));
+                let mut details =
+                    v_flex().w_full().min_w_0().gap_2().px(px(tokens::SPACE_3)).pb(px(tokens::SPACE_3)).child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_ui()
+                            .text_color(theme.foreground)
+                            .whitespace_normal()
+                            .child(summary),
+                    );
                 if !request.resource.is_empty() {
-                    details =
-                        details.child(div().text_ui_small().text_color(kit.text_faint).child(request.resource.clone()));
+                    details = details.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(tokens::SPACE_3))
+                            .py(px(tokens::SPACE_2))
+                            .rounded(px(tokens::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(kit.border_muted)
+                            .bg(kit.layer_02)
+                            .text_code(&theme)
+                            .text_color(theme.foreground)
+                            .whitespace_normal()
+                            .child(request.resource.clone()),
+                    );
                 }
                 card_el = card_el.child(details);
             }
             return Some(card_el.into_any_element());
         }
-        let (title, body) = match &card {
+        if let PromptCard::Resolved(PromptRecord::Memory { proposal, accepted }) = &card {
+            let record = PromptRecord::Memory { proposal: proposal.clone(), accepted: *accepted };
+            let (key, quoted) = outcome_key(&record);
+            let outcome = match quoted {
+                Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
+                None => t(key),
+            };
+            let color = if *accepted { theme.success_foreground } else { theme.kit().text_muted };
+            let formatted: Vec<String> = proposal.changes.iter().map(format_memory_change).collect();
+            let summary = match formatted.first() {
+                Some(first) if formatted.len() > 1 => format!("{first} (+{})", formatted.len() - 1),
+                Some(first) => first.clone(),
+                None => String::new(),
+            };
+            let card_key = card.key();
+            let expanded = self.resolved_prompts_open.contains(&card_key);
+            let toggle_key = card_key.clone();
+            let header = h_flex()
+                .id(("resolved-memory-toggle", ix))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .h(px(header_height))
+                .px(px(tokens::SPACE_3))
+                .items_center()
+                .gap(px(tokens::SPACE_2))
+                .cursor_pointer()
+                .when(!expanded, |row| row.rounded(px(tokens::CARD_RADIUS)))
+                .when(expanded, |row| row.rounded_tl(px(tokens::CARD_RADIUS)).rounded_tr(px(tokens::CARD_RADIUS)))
+                .hover(|row| row.bg(kit.overlay_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.resolved_prompts_open.remove(&toggle_key) {
+                        this.resolved_prompts_open.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if *accepted { IconName::Check } else { IconName::Close })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(color),
+                )
+                .child(div().flex_none().text_ui_medium().text_color(color).child(outcome))
+                .child(div().flex_1().min_w_0().truncate().text_ui_small().text_color(kit.text_muted).child(summary))
+                .child(
+                    Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(tokens::ICON_SIZE_SMALL))
+                        .text_color(kit.text_muted),
+                );
+            let mut card_el = v_flex()
+                .id(("inline-card", ix))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .rounded(px(tokens::CARD_RADIUS))
+                .border_1()
+                .border_color(kit.border_muted)
+                .bg(kit.layer_01)
+                .overflow_hidden()
+                .child(header);
+            if expanded {
+                let mut details = v_flex().w_full().min_w_0().gap_2().px(px(tokens::SPACE_3)).pb(px(tokens::SPACE_3));
+                for change in &proposal.changes {
+                    details = details.child(render_memory_change_row(None, change, &theme, &kit));
+                }
+                card_el = card_el.child(details);
+            }
+            return Some(card_el.into_any_element());
+        }
+        let (icon, title, body) = match &card {
             PromptCard::Permission(request) => {
                 let form = self.approval.clone().filter(|form| form.read(cx).request.id == request.id);
                 let body = match form {
                     Some(form) => form.into_any_element(),
                     None => v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
-                        .child(div().text_ui().child(request.summary.clone()))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(request.summary.clone()),
+                        )
                         .child(muted(t("prompt-queued").to_string()))
                         .into_any_element(),
                 };
-                (t("permission-title"), body)
+                (gpui_kit::assets::IconName::ShieldQuestionMark, t("permission-title"), body)
             }
             PromptCard::Memory(proposal) => {
                 let proposal_id = proposal.id.clone();
                 let session = self.current.clone();
-                let mut body = v_flex().gap_1();
-                for change in &proposal.changes {
-                    let text = match change.op {
-                        kith_protocol::memory::MemoryChangeOp::Add => {
-                            format!("{} {}", t("memory-proposal-add"), change.content)
-                        }
-                        kith_protocol::memory::MemoryChangeOp::Update => format!(
-                            "{} {} → {}",
-                            t("memory-proposal-update"),
-                            change.previous.clone().unwrap_or_default(),
-                            change.content
-                        ),
-                        kith_protocol::memory::MemoryChangeOp::Delete => format!(
-                            "{} {}",
-                            t("memory-proposal-delete"),
-                            change.previous.clone().unwrap_or_else(|| change.content.clone())
-                        ),
-                    };
-                    body = body.child(div().text_ui().child(text));
+                let mut change_rows = v_flex().w_full().min_w_0().gap_2();
+                for (change_ix, change) in proposal.changes.iter().enumerate() {
+                    change_rows = change_rows.child(render_memory_change_row(
+                        Some(("memory-change", ix * 100 + change_ix).into()),
+                        change,
+                        &theme,
+                        &kit,
+                    ));
                 }
+                let changes_scroll = self.card_scrolls.entry(format!("memory-changes:{ix}")).or_default().clone();
+                let changes = gpui_kit::base::ScrollBounce::new(
+                    ("memory-changes-bounce", ix),
+                    &changes_scroll,
+                    div()
+                        .id(("memory-changes", ix))
+                        .track_scroll(&changes_scroll)
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(tokens::QUESTION_PROMPT_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .child(change_rows),
+                );
+                let mut body = v_flex().w_full().min_w_0().gap_3().child(changes);
                 if let Some(session) = session {
                     let accept_id = proposal_id.clone();
                     let decline_id = proposal_id.clone();
@@ -244,9 +433,10 @@ impl AppView {
                     body = body.child(
                         h_flex()
                             .gap_2()
+                            .flex_wrap()
                             .child(
-                                Button::new(("memory-proposal-accept", ix))
-                                    .small()
+                                super::settings::action_button(Button::new(("memory-proposal-accept", ix)))
+                                    .primary()
                                     .label(t("memory-proposal-accept"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.cmd_tx.unbounded_send(UiCmd::ResolveMemoryProposal {
@@ -258,9 +448,7 @@ impl AppView {
                                     })),
                             )
                             .child(
-                                Button::new(("memory-proposal-decline", ix))
-                                    .ghost()
-                                    .small()
+                                super::settings::action_button(Button::new(("memory-proposal-decline", ix)))
                                     .label(t("memory-proposal-decline"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.cmd_tx.unbounded_send(UiCmd::ResolveMemoryProposal {
@@ -273,53 +461,124 @@ impl AppView {
                             ),
                     );
                 }
-                (t("memory-proposal-title"), body.into_any_element())
+                (gpui_kit::assets::IconName::Brain, t("memory-proposal-title"), body.into_any_element())
             }
             PromptCard::Question(question) => {
                 let form = self.question.clone().filter(|form| form.read(cx).question.id == question.id);
                 let body = match form {
                     Some(form) => form.into_any_element(),
                     None => v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
-                        .child(div().text_ui().child(question.question.clone()))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(question.question.clone()),
+                        )
                         .child(muted(t("prompt-queued").to_string()))
                         .into_any_element(),
                 };
-                (t("question-title"), body)
+                (gpui_kit::assets::IconName::MessageSquare, t("question-title"), body)
             }
-            PromptCard::Resolved(record) => {
+            PromptCard::Resolved(record @ PromptRecord::Question { question, .. }) => {
                 let (key, quoted) = outcome_key(record);
-                let (title, asked, positive) = match record {
-                    PromptRecord::Permission { request, allowed, .. } => {
-                        (t("permission-title"), format!("{} · {}", request.tool, request.summary), *allowed)
-                    }
-                    PromptRecord::Question { question, answer } => {
-                        (t("question-title"), question.question.clone(), answer.is_some())
-                    }
-                    PromptRecord::Memory { proposal, accepted } => {
-                        (t("memory-proposal-title"), format!("{}", proposal.changes.len()), *accepted)
-                    }
-                };
                 let outcome = match quoted {
-                    Some(text) => t_args(key, &[("text", FluentValue::from(text.as_str()))]),
-                    None => t(key),
+                    Some(answer_text) => h_flex()
+                        .id(("resolved-question-outcome", ix))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .min_h(px(tokens::QUESTION_OPTION_HEIGHT))
+                        .px(px(tokens::SPACE_3))
+                        .py(px(tokens::SPACE_2))
+                        .items_start()
+                        .gap(px(tokens::SPACE_2))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(kit.border_muted)
+                        .bg(kit.layer_02)
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .h(rems(tokens::UI_LINE_HEIGHT / tokens::BASE_REM))
+                                .px(px(tokens::SPACE_1_5))
+                                .items_center()
+                                .gap(px(tokens::SPACE_1))
+                                .rounded(px(tokens::BADGE_RADIUS))
+                                .border_1()
+                                .border_color(kit.border_muted)
+                                .bg(kit.layer_01)
+                                .child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(tokens::UI_CAPTION_SIZE))
+                                        .text_color(theme.success_foreground),
+                                )
+                                .child(div().text_caption().text_color(theme.success_foreground).child(t(key))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(answer_text),
+                        )
+                        .into_any_element(),
+                    None => h_flex()
+                        .id(("resolved-question-outcome", ix))
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(rems(tokens::UI_LINE_HEIGHT / tokens::BASE_REM))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Icon::new(IconName::Close)
+                                        .size(px(tokens::ICON_SIZE_SMALL))
+                                        .text_color(kit.text_muted),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ui_small()
+                                .text_color(kit.text_muted)
+                                .whitespace_normal()
+                                .child(t(key)),
+                        )
+                        .into_any_element(),
                 };
-                let color = if positive { theme.success_foreground } else { theme.kit().text_muted };
                 let body = v_flex()
-                    .gap_1()
-                    .child(muted(asked))
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(tokens::SPACE_2))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
+                        div()
+                            .w_full()
+                            .min_w_0()
                             .text_ui()
-                            .text_color(color)
-                            .child(if positive { IconName::Check } else { IconName::Close })
-                            .child(outcome),
+                            .text_color(theme.foreground)
+                            .whitespace_normal()
+                            .child(question.question.clone()),
                     )
+                    .child(outcome)
                     .into_any_element();
-                (title, body)
+                (gpui_kit::assets::IconName::MessageSquare, t("question-title"), body)
             }
+            PromptCard::Resolved(_) => return None,
         };
         Some(
             v_flex()
@@ -333,7 +592,22 @@ impl AppView {
                 .border_1()
                 .border_color(kit.border_muted)
                 .bg(kit.layer_01)
-                .child(div().text_ui_medium().text_color(theme.kit().text_muted).child(title))
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(tokens::SPACE_1_5))
+                        .child(Icon::new(icon).size(px(tokens::ICON_SIZE_SMALL)).text_color(kit.text_muted))
+                        .child(
+                            div()
+                                .text_ui_small()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(kit.text_muted)
+                                .child(title),
+                        ),
+                )
                 .child(body)
                 .into_any_element(),
         )
@@ -346,13 +620,12 @@ impl AppView {
         text: String,
         live: bool,
         secs: Option<u64>,
+        hover_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
-        let detailed = self.ui_prefs.conversation_detail == super::ui_prefs::ConversationDetail::Detailed;
-        let display =
-            if detailed { kith_protocol::config::ThinkingDisplay::Ticker } else { self.ui_prefs.thinking_display };
+        let display = kith_protocol::config::ThinkingDisplay::Ticker;
         let opened = self.thinking_open.contains(&key);
         let view = thinking_view(display, live, opened);
         let label = if live {
@@ -371,17 +644,23 @@ impl AppView {
             div().text_ui().text_color(theme.kit().text_muted).child(label).into_any_element()
         };
         let row = h_flex()
-            .h(px(tokens::TOOL_ROW_HEIGHT))
+            .h(px(if hover_only { tokens::TOOL_ROW_HEIGHT } else { tokens::MOBILE_SMALL_BUTTON }))
             .w_full()
+            .min_w_0()
             .items_center()
             .gap(px(tokens::SPACE_2))
-            .px(px(tokens::SPACE_1))
+            .px(px(tokens::SPACE_2))
             .rounded(px(tokens::CONTROL_RADIUS))
+            .child(
+                Icon::new(gpui_kit::assets::IconName::Brain)
+                    .size(px(tokens::ICON_SIZE_SMALL))
+                    .text_color(kit.text_muted),
+            )
             .child(title)
             .child(div().flex_1())
             .children(foldable.then(|| {
                 div()
-                    .opacity(if view == ThinkingView::Collapsed { 0. } else { 1. })
+                    .opacity(if view == ThinkingView::Collapsed && hover_only { 0. } else { 1. })
                     .group_hover(group.clone(), |this| this.opacity(1.))
                     .child(
                         Icon::new(if view == ThinkingView::Collapsed {
@@ -389,7 +668,7 @@ impl AppView {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(tokens::SPACE_4))
+                        .size(px(tokens::ICON_SIZE_SMALL))
                         .text_color(theme.kit().text_muted),
                     )
             }));
@@ -409,6 +688,33 @@ impl AppView {
         } else {
             row.into_any_element()
         };
+        let mut block = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
+        match view {
+            ThinkingView::Collapsed => {}
+            ThinkingView::Full => {
+                let body = div()
+                    .id(("thinking-body", key))
+                    .test_support()
+                    .w_full()
+                    .pl(px(tokens::TOOL_DETAIL_INDENT))
+                    .border_l_1()
+                    .border_color(theme.border)
+                    .text_body()
+                    .text_color(theme.kit().text_muted)
+                    .whitespace_normal()
+                    .child(text);
+                block = block.child(body);
+            }
+            ThinkingView::Ticker => {
+                block = block.child(self.render_thinking_ticker(key, text, cx));
+            }
+        }
+        block.into_any_element()
+    }
+
+    /// Fixed-height scrolling window with top and bottom edge fades for live thinking text.
+    pub(super) fn render_thinking_ticker(&mut self, key: usize, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let body = div()
             .id(("thinking-body", key))
             .test_support()
@@ -420,52 +726,43 @@ impl AppView {
             .text_color(theme.kit().text_muted)
             .whitespace_normal()
             .child(text.clone());
-        let mut block = v_flex().w_full().min_w_0().gap(px(tokens::SPACE_1)).child(header);
-        match view {
-            ThinkingView::Collapsed => {}
-            ThinkingView::Full => block = block.child(body),
-            ThinkingView::Ticker => {
-                let state = self.thinking_ticker.get_or_insert_with(Default::default).clone();
-                {
-                    let mut state = state.borrow_mut();
-                    if !text.starts_with(&state.text) {
-                        *state = ThinkingTickerState::default();
-                    }
-                    state.text = text;
-                }
-                let ticker_body = ThinkingTickerText { child: body.flex_none().into_any_element(), state };
-                let fade_height = rems(tokens::THINKING_TICKER_HEIGHT / 3. / tokens::BASE_REM);
-                let fade_color = theme.background;
-                block = block.child(
-                    div()
-                        .id("thought-ticker")
-                        .test_support()
-                        .relative()
-                        .h(rems(tokens::THINKING_TICKER_HEIGHT / tokens::BASE_REM))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .justify_end()
-                                .py(rems(tokens::THINKING_TICKER_FADE_HEIGHT / 2. / tokens::BASE_REM))
-                                .child(ticker_body),
-                        )
-                        .child(div().absolute().top_0().left_0().right_0().h(fade_height).bg(linear_gradient(
-                            180.,
-                            linear_color_stop(fade_color, 0.),
-                            linear_color_stop(fade_color.opacity(0.), 1.),
-                        )))
-                        .child(div().absolute().bottom_0().left_0().right_0().h(fade_height).bg(linear_gradient(
-                            180.,
-                            linear_color_stop(fade_color.opacity(0.), 0.),
-                            linear_color_stop(fade_color, 1.),
-                        ))),
-                );
+        let state = self.thinking_ticker.get_or_insert_with(Default::default).clone();
+        {
+            let mut state = state.borrow_mut();
+            if !text.starts_with(&state.text) {
+                *state = ThinkingTickerState::default();
             }
+            state.text = text;
         }
-        block.into_any_element()
+        let ticker_body = ThinkingTickerText { child: body.flex_none().into_any_element(), state };
+        let fade_height = rems(tokens::THINKING_TICKER_HEIGHT / 3. / tokens::BASE_REM);
+        let fade_color = theme.background;
+        div()
+            .id("thought-ticker")
+            .test_support()
+            .relative()
+            .h(rems(tokens::THINKING_TICKER_HEIGHT / tokens::BASE_REM))
+            .overflow_hidden()
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .py(rems(tokens::THINKING_TICKER_FADE_HEIGHT / 2. / tokens::BASE_REM))
+                    .child(ticker_body),
+            )
+            .child(div().absolute().top_0().left_0().right_0().h(fade_height).bg(linear_gradient(
+                180.,
+                linear_color_stop(fade_color, 0.),
+                linear_color_stop(fade_color.opacity(0.), 1.),
+            )))
+            .child(div().absolute().bottom_0().left_0().right_0().h(fade_height).bg(linear_gradient(
+                180.,
+                linear_color_stop(fade_color.opacity(0.), 0.),
+                linear_color_stop(fade_color, 1.),
+            )))
+            .into_any_element()
     }
 
     /// Spinner, phase and seconds above the composer while a turn runs.
@@ -513,9 +810,9 @@ impl AppView {
                     .px(px(tokens::SPACE_3))
                     .items_center()
                     .rounded(px(tokens::RADIUS_PILL))
-                    .bg(kit.layer_01)
+                    .bg(kit.composer_fill)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(kit.border_muted)
                     .shadow_sm()
                     .block_mouse_except_scroll()
                     .child(line)
@@ -564,8 +861,8 @@ impl AppView {
                 .px(px(tokens::SPACE_3))
                 .rounded(px(tokens::RADIUS_PILL))
                 .border_1()
-                .border_color(theme.border)
-                .bg(kit.layer_01)
+                .border_color(kit.border_muted)
+                .bg(kit.composer_fill)
                 .shadow_sm()
                 .block_mouse_except_scroll()
                 .accessibility_label(t("chat-jump-latest"))
@@ -1129,5 +1426,183 @@ mod tests {
             assert!(!app.read(cx).run_status.is_running());
             assert!(window.try_find("status-line").is_none());
         });
+    }
+
+    #[gpui::test]
+    fn long_resolved_question_answer_wraps_inside_card(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        use kith_protocol::message::{Role, ToolResultStatus};
+        let (app, cx, update_tx, _cmd_rx) = open(cx);
+        let long_answer =
+            format!("先做 1/2/3（压缩、预压缩、缓存头、SW），其余拆成新任务（{}）", "K-263-details/".repeat(20));
+        let resolved = PromptRecord::Question {
+            question: UserQuestion {
+                id: QuestionId::new("q-long"),
+                session_id: SessionId::new("s1"),
+                question: "你想怎么拆分这个任务？".into(),
+                options: vec![],
+                allow_free_text: true,
+            },
+            answer: Some(long_answer.clone()),
+        };
+        let mut session = snapshot("idle", vec![], vec![resolved]);
+        let call = ToolCallId::new("ask-long");
+        session.messages = vec![
+            Message::assistant(vec![ContentBlock::ToolUse {
+                id: call.clone(),
+                name: "ask_user".into(),
+                input: serde_json::json!({"question": "你想怎么拆分这个任务？"}),
+            }]),
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::tool_result(call, long_answer, ToolResultStatus::Ok)],
+            },
+        ];
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(session))).unwrap();
+        cx.run_until_parked();
+
+        for width in [1400., 390.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.activate_window();
+                app.update(cx, |view, cx| {
+                    view.sidebar_open = false;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let column = window.find("conversation-column").bounds();
+                let card = window.find(("inline-card", 0usize)).bounds();
+                let outcome = window.find(("resolved-question-outcome", 0usize)).bounds();
+                assert!(
+                    card.right() <= column.right() + px(0.5),
+                    "card right {} > column right {} at width {width}",
+                    f32::from(card.right()),
+                    f32::from(column.right()),
+                );
+                assert!(
+                    outcome.right() <= card.right() + px(0.5),
+                    "outcome right {} > card right {} at width {width}",
+                    f32::from(outcome.right()),
+                    f32::from(card.right()),
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn resolved_memory_card_renders_change_summary_and_expands(cx: &mut TestAppContext) {
+        use kith_protocol::memory::{MemoryChange, MemoryChangeOp, MemoryProposal, MemoryProposalReason, MemoryScope};
+        let (app, cx, update_tx, _cmd_rx) = open(cx);
+        let proposal = MemoryProposal {
+            id: "mem-1".into(),
+            session_id: SessionId::new("s1"),
+            reason: MemoryProposalReason::Turn,
+            changes: vec![
+                MemoryChange {
+                    op: MemoryChangeOp::Add,
+                    id: None,
+                    scope: MemoryScope::Project,
+                    content: "Prefer unified inline diffs".into(),
+                    previous: None,
+                    tags: vec![],
+                },
+                MemoryChange {
+                    op: MemoryChangeOp::Update,
+                    id: Some("m0".into()),
+                    scope: MemoryScope::Global,
+                    content: "Keep docs concise".into(),
+                    previous: Some("Old note".into()),
+                    tags: vec![],
+                },
+            ],
+        };
+        let resolved = PromptRecord::Memory { proposal, accepted: true };
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot("idle", vec![], vec![resolved])))).unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            assert!(window.try_find(("resolved-memory-toggle", 0usize)).is_some());
+            assert!(app.read(cx).resolved_prompts_open.is_empty());
+            window.click(("resolved-memory-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).resolved_prompts_open.contains("m:mem-1"));
+            window.click(("resolved-memory-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).resolved_prompts_open.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn pending_memory_card_matches_question_card_layout_and_submits(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        use kith_protocol::memory::{MemoryChange, MemoryChangeOp, MemoryProposal, MemoryProposalReason, MemoryScope};
+
+        let (app, cx, update_tx, mut cmd_rx) = open(cx);
+        let proposal = MemoryProposal {
+            id: "mem-pending".into(),
+            session_id: SessionId::new("s1"),
+            reason: MemoryProposalReason::Turn,
+            changes: vec![
+                MemoryChange {
+                    op: MemoryChangeOp::Add,
+                    id: None,
+                    scope: MemoryScope::Project,
+                    content: format!("Keep prompt card styles aligned across views: {}", "detail/".repeat(16)),
+                    previous: None,
+                    tags: vec![],
+                },
+                MemoryChange {
+                    op: MemoryChangeOp::Update,
+                    id: Some("m1".into()),
+                    scope: MemoryScope::Global,
+                    content: "Use concise verbs".into(),
+                    previous: Some("Old wording".into()),
+                    tags: vec![],
+                },
+                MemoryChange {
+                    op: MemoryChangeOp::Delete,
+                    id: Some("m2".into()),
+                    scope: MemoryScope::Global,
+                    content: String::new(),
+                    previous: Some("Remove obsolete note".into()),
+                    tags: vec![],
+                },
+            ],
+        };
+        let mut snap = snapshot("idle", vec![], vec![]);
+        snap.pending_memory_proposals = vec![proposal];
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snap))).unwrap();
+        cx.simulate_resize(size(px(390.), px(800.)));
+        cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sidebar_open = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let column = window.find("conversation-column").bounds();
+            let card = window.find(("inline-card", 0usize)).bounds();
+            let change = window.find(("memory-change", 0usize)).bounds();
+            assert!(card.right() <= column.right() + px(0.5));
+            assert!(change.right() <= card.right() + px(0.5));
+            window.click(("memory-proposal-accept", 0usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::ResolveMemoryProposal { session, id, accepted } => {
+                assert_eq!(session, SessionId::new("s1"));
+                assert_eq!(id, "mem-pending");
+                assert!(accepted);
+            }
+            other => panic!("expected ResolveMemoryProposal, got {other:?}"),
+        }
     }
 }

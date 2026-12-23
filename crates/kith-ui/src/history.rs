@@ -141,7 +141,7 @@ impl AppView {
             .flex()
             .flex_col()
             .justify_center()
-            .child(rail);
+            .child(gpui_kit::base::ScrollBounce::new("history-rail-bounce", &history.scroll, rail));
         if let Some((ordinal, y)) = history.hovered
             && let Some(&index) = indices.get(ordinal)
         {

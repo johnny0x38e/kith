@@ -109,7 +109,7 @@ async fn e2e_kith_run_fixes_readme_typo_with_read_edit_and_approval() {
     );
     assert!(stdout.contains("已修正 README.md 中的拼写错误：Welcom -> Welcome，persnal -> personal。"));
     assert!(stderr.contains("[工具] read"));
-    assert!(stderr.contains("需要你的许可"));
+    assert!(stderr.contains("请求批准"));
     assert!(stderr.contains("[工具] edit"));
 
     // Verify README.md was updated cleanly on disk.

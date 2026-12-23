@@ -29,6 +29,7 @@ pub(super) struct ApprovalForm {
     pub(super) diff: Option<ApprovalDiff>,
     tx: UnboundedSender<UiCmd>,
     reason: Entity<TextareaState>,
+    details_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     submitting: bool,
     pub(super) diff_changes: DiffChangeStyle,
@@ -58,6 +59,7 @@ impl ApprovalForm {
             diff,
             tx,
             reason,
+            details_scroll: ScrollHandle::new(),
             focus_handle,
             submitting: false,
             diff_changes: display.diff_changes,
@@ -131,30 +133,106 @@ impl ApprovalForm {
 impl Render for ApprovalForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let kit = theme.kit();
         let compact = crate::mobile::state::is_compact_viewport(f32::from(window.viewport_size().width));
 
         let req = &self.request;
-        let risk = match req.risk {
-            Risk::ReadOnly => "approval-risk-r0",
-            Risk::LocalWrite => "approval-risk-r1",
-            Risk::Exec => "approval-risk-r2",
-            Risk::Critical => "approval-risk-r3",
+        let (risk, risk_color) = match req.risk {
+            Risk::ReadOnly => ("approval-risk-r0", kit.text_muted),
+            Risk::LocalWrite => ("approval-risk-r1", theme.foreground),
+            Risk::Exec => ("approval-risk-r2", theme.warning_foreground),
+            Risk::Critical => ("approval-risk-r3", theme.danger),
         };
-        let details = v_flex()
-            .id("approval-details")
-            .text_ui()
-            .max_h(px(tokens::APPROVAL_DETAILS_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .gap_2()
-            .child(format!("{} · {}", req.tool, t(risk)))
-            .child(req.summary.clone())
-            .when_some(req.subagent.as_ref(), |el, name| el.child(format!("{} · {name}", t("approval-subagent"))))
-            .when(!req.resource.is_empty(), |el| el.child(req.resource.clone()));
+        let meta = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::SPACE_1_5))
+            .child(
+                div()
+                    .px(px(tokens::SPACE_1_5))
+                    .py(px(tokens::SPACE_0_5))
+                    .rounded(px(tokens::BADGE_RADIUS))
+                    .border_1()
+                    .border_color(kit.border_muted)
+                    .bg(kit.layer_02)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_caption()
+                    .text_color(theme.foreground)
+                    .child(req.tool.clone()),
+            )
+            .child(
+                div()
+                    .px(px(tokens::SPACE_1_5))
+                    .py(px(tokens::SPACE_0_5))
+                    .rounded(px(tokens::BADGE_RADIUS))
+                    .border_1()
+                    .border_color(kit.border_muted)
+                    .bg(kit.layer_02)
+                    .text_caption()
+                    .text_color(risk_color)
+                    .child(t(risk)),
+            )
+            .when_some(req.subagent.as_ref(), |el, name| {
+                el.child(
+                    div()
+                        .text_caption()
+                        .text_color(kit.text_muted)
+                        .child(format!("{} · {name}", t("approval-subagent"))),
+                )
+            });
+        let details = gpui_kit::base::ScrollBounce::new(
+            "approval-details-bounce",
+            &self.details_scroll,
+            div()
+                .id("approval-details")
+                .track_scroll(&self.details_scroll)
+                .w_full()
+                .min_w_0()
+                .max_h(px(tokens::APPROVAL_DETAILS_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .child(meta)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(req.summary.clone()),
+                        )
+                        .when(!req.resource.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(tokens::SPACE_3))
+                                    .py(px(tokens::SPACE_2))
+                                    .rounded(px(tokens::CONTROL_RADIUS))
+                                    .border_1()
+                                    .border_color(kit.border_muted)
+                                    .bg(kit.layer_02)
+                                    .text_code(&theme)
+                                    .text_color(theme.foreground)
+                                    .whitespace_normal()
+                                    .child(req.resource.clone()),
+                            )
+                        }),
+                ),
+        );
         let mut body = v_flex()
             .id("approval-card")
+            .w_full()
+            .min_w_0()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
-            .gap_2()
+            .gap_3()
             .child(details);
         if let Some(diff) = &self.diff {
             let mode = diff.state.read(cx).mode();
@@ -257,7 +335,7 @@ impl Render for ApprovalForm {
                 ),
         );
         body.when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_ui().text_color(theme.danger).child(err.clone()))
+            el.child(div().w_full().min_w_0().text_ui().text_color(theme.danger).whitespace_normal().child(err.clone()))
         })
     }
 }

@@ -2,7 +2,8 @@ use super::app::AppView;
 use super::i18n::{localize_client_error, t};
 use super::live::{self, UiCmd, kith_home};
 use super::settings::{
-    action_button, settings_card, settings_detail_row, settings_empty_row, settings_note_row, settings_row,
+    action_button, settings_card, settings_empty_row, settings_icon_button, settings_note_row, settings_row,
+    settings_service_row,
 };
 use super::settings_config::SettingsTab;
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
@@ -575,23 +576,35 @@ impl AppView {
     pub(super) fn connection_panel(&self, form: &ConnectionForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kit = theme.kit();
+        let menu_rows = self.service_menu_rows();
+        let avatar_meta = |target_id: Option<&str>| -> (&str, Hsla) {
+            menu_rows.iter().find(|row| row.id.as_deref() == target_id).map_or(("", kit.status_unknown), |row| {
+                (row.os_id.as_str(), super::sidebar::service_card_dot(row, &kit))
+            })
+        };
+        let (local_os_id, local_dot) = avatar_meta(None);
         let local_card = settings_card(
             &theme,
             &kit,
             t("server-this-device"),
-            vec![settings_detail_row(
+            vec![settings_service_row(
                 &theme,
-                self.service_label(""),
+                local_os_id,
+                local_dot,
+                self.service_label("").into(),
                 match self.service_status.get("") {
                     Some(ServiceStatus::Failed(error)) => Some(error.clone().into()),
                     _ => None,
                 },
                 h_flex()
-                    .gap(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_1))
                     .child(
-                        action_button(Button::new("service-test-local"))
-                            .label(t("settings-provider-test"))
-                            .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
+                        settings_icon_button(
+                            "service-test-local",
+                            gpui_kit::assets::IconName::PlugZap,
+                            t("settings-provider-test"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.test_service(None, window, cx))),
                     )
                     .into_any_element(),
             )],
@@ -603,37 +616,53 @@ impl AppView {
         }
         for service in &self.services {
             let id = service.id.clone();
+            let (os_id, dot) = avatar_meta(Some(id.as_str()));
             let description = match self.service_status.get(&id) {
                 Some(ServiceStatus::Failed(error)) => format!("{} · {error}", service.url),
                 _ => service.url.clone(),
             };
             let (test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
-            remote_rows.push(settings_detail_row(
+            remote_rows.push(settings_service_row(
                 &theme,
+                os_id,
+                dot,
                 SharedString::from(service.label()),
                 Some(description.into()),
                 h_flex()
-                    .gap(px(tokens::SPACE_2))
+                    .gap(px(tokens::SPACE_1))
                     .child(
-                        action_button(Button::new(SharedString::from(format!("service-test-{id}"))))
-                            .label(t("settings-provider-test"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        settings_icon_button(
+                            SharedString::from(format!("service-test-{id}")),
+                            gpui_kit::assets::IconName::PlugZap,
+                            t("settings-provider-test"),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.test_service(Some(test_id.clone()), window, cx)
-                            })),
+                            }),
+                        ),
                     )
                     .child(
-                        action_button(Button::new(SharedString::from(format!("service-edit-{id}"))))
-                            .label(t("server-edit"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        settings_icon_button(
+                            SharedString::from(format!("service-edit-{id}")),
+                            gpui_kit::assets::IconName::Pencil,
+                            t("server-edit"),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 this.edit_service(Some(edit_id.clone()), window, cx)
-                            })),
+                            }),
+                        ),
                     )
                     .child(
-                        action_button(Button::new(SharedString::from(format!("service-remove-{id}"))))
-                            .label(t("server-remove"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_service(remove_id.clone(), window, cx)
-                            })),
+                        settings_icon_button(
+                            SharedString::from(format!("service-remove-{id}")),
+                            gpui_kit::assets::IconName::Trash,
+                            t("server-remove"),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.remove_service(remove_id.clone(), window, cx)),
+                        ),
                     )
                     .into_any_element(),
             ));

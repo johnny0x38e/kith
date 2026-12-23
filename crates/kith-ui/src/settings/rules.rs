@@ -1,6 +1,5 @@
 use super::*;
 use crate::theme::KithTheme as _;
-use crate::tooltip::CaptionTooltipExt as _;
 use kith_protocol::ids::RuleId;
 use kith_protocol::permission::{Effect, PermissionRule, RuleInput};
 
@@ -166,13 +165,7 @@ impl AppView {
                 .child(div().flex_1().min_w_0().child(Input::new(&row.resource)));
             if multiple {
                 line = line.child(
-                    Button::new(("rule-remove-row", index))
-                        .ghost()
-                        .h(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .w(px(tokens::COMPOSER_TRIGGER_HEIGHT))
-                        .rounded(px(tokens::RADIUS_PILL))
-                        .icon(IconName::Close)
-                        .caption_tooltip(t("settings-rule-remove-row"))
+                    settings_icon_button(("rule-remove-row", index), IconName::Close, t("settings-rule-remove-row"))
                         .disabled(editor.saving)
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_rule_row(index, cx))),
                 );
@@ -252,6 +245,7 @@ impl AppView {
         let editing = self.settings.as_ref().and_then(|page| page.rule_editor.as_ref());
         let add = editing.is_none().then(|| {
             action_button(Button::new("rule-add"))
+                .icon(IconName::Plus)
                 .label(t("settings-rule-add"))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, window, cx)))
                 .into_any_element()
@@ -273,27 +267,31 @@ impl AppView {
             let controls = h_flex()
                 .gap(px(tokens::SPACE_1))
                 .child(
-                    action_button(Button::new(("edit-rule", index)))
-                        .ghost()
-                        .disabled(editing.is_some())
-                        .label(t("settings-rule-edit"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(rule) = this.rules.iter().find(|r| r.id == edit_id).cloned() {
-                                this.edit_rule(Some(&rule), window, cx);
-                            }
-                        })),
+                    settings_icon_button(
+                        ("edit-rule", index),
+                        gpui_kit::assets::IconName::Pencil,
+                        t("settings-rule-edit"),
+                    )
+                    .disabled(editing.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(rule) = this.rules.iter().find(|r| r.id == edit_id).cloned() {
+                            this.edit_rule(Some(&rule), window, cx);
+                        }
+                    })),
                 )
                 .child(
-                    action_button(Button::new(("delete-rule", index)))
-                        .ghost()
-                        .disabled(editing.is_some())
-                        .label(t("settings-rule-delete"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
-                                this.link = t("settings-link-closed").to_string();
-                                cx.notify();
-                            }
-                        })),
+                    settings_icon_button(
+                        ("delete-rule", index),
+                        gpui_kit::assets::IconName::Trash,
+                        t("settings-rule-delete"),
+                    )
+                    .disabled(editing.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.cmd_tx.unbounded_send(UiCmd::DeleteRule(id.clone())).is_err() {
+                            this.link = t("settings-link-closed").to_string();
+                            cx.notify();
+                        }
+                    })),
                 );
             rows.push(settings_detail_row(theme, title, Some(detail.into()), controls.into_any_element()));
         }

@@ -479,6 +479,7 @@ impl AppView {
                     if state.confirm_delete.as_deref() == Some(name) {
                         controls = controls.child(
                             action_button(Button::new(("mcp-confirm-delete", index)))
+                                .danger()
                                 .label(t("settings-mcp-confirm-delete"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.mcp_save_entry(Some(name_delete.clone()), cx)
@@ -486,14 +487,17 @@ impl AppView {
                         );
                     } else {
                         controls = controls.child(
-                            action_button(Button::new(("mcp-delete", index))).label(t("settings-mcp-delete")).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(page) = &mut this.settings {
-                                        page.mcp.confirm_delete = Some(name_delete.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
+                            settings_icon_button(
+                                ("mcp-delete", index),
+                                gpui_kit::assets::IconName::Trash,
+                                t("settings-mcp-delete"),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(page) = &mut this.settings {
+                                    page.mcp.confirm_delete = Some(name_delete.clone());
+                                }
+                                cx.notify();
+                            })),
                         );
                     }
                     let detail =

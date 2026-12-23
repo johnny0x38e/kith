@@ -333,6 +333,12 @@ Desktop 直接一对多连接多台 `kithd`，数据留在各自服务。Web 维
 - **决定**：设置页的技能与插件不再用「开 / 关 / 默认」三态，改为二态开关。开关显示生效值（项目覆盖 ?? 全局覆盖 ?? 默认）；拨到与继承值不同的值写覆盖，拨回继承值即清除覆盖（回到跟随上一层）。技能默认开、插件默认关不变，存储仍是 `Option` 覆盖层，`kith skill enable/disable/reset` 与 HTTP 接口语义不变。→ K-256。
 - **全局技能目录**：全局技能除 `<KITH_HOME>/skills` 外，加扫 `<user_home>/.claude/skills` 与 `<user_home>/.agents/skills`（只读兼容）。同名优先级（低到高）：`~/.claude/skills` < `~/.agents/skills` < `<KITH_HOME>/skills` < `<project>/.claude/skills` < `<project>/.agents/skills` < `<project>/.kith/skills` < 插件 `skills/`。agents 与 commands 不加用户级目录。
 
+### 2.23 对话过程与差异审核（2026-12-23）
+
+- 详细和简洁模式共用可折叠的过程汇总块。详细模式运行中默认展开并跟随输出，结束后收起。简洁模式默认收起，用户在两种模式下均可手动切换。
+- 文件改动卡片独立于过程汇总块，点击文件行展开内嵌 diff，审核打开差异标签。历史工具调用只有片段时，仍可审核片段。
+- 三类提示卡片与设置页操作的样式见 [界面设计](../design.md)。本批由 K-269 记录。
+
 ## 3. 里程碑
 
 ### M0–M3.5
@@ -358,7 +364,7 @@ M0、M1、M2、M3.5 已完成，M3 只剩 K-061（内置终端）和 K-070（本
     - 其他：subagent 返回检查与 `resume`、后台预先摘要、Gemini provider；
     - 编码能力（2026-12-09 评审后新增）：手动压缩与分叉、文件改动检查点与撤销、skills / 自定义 subagent / 斜杠命令、`web_fetch` SSRF 防护、密钥脱敏、日志与 `kith doctor`、Anthropic prompt caching；
     - OS 沙箱（2026-12-12 已实现，Q7）：macOS Seatbelt、Linux Landlock + seccomp、Windows restricted token，约束 `shell` 工具；新安装默认开；插件进程（K-180）和 Windows 网络强制（K-181）仍待做；
-    - 中转 provider（2026-12-11）：Command Code（含 Claude 和动态模型列表）、OpenRouter、OpenCode Zen / Go（K-160、K-161、K-163、K-164）；
+    - 中转 provider（2026-12-11）：Command Code（含 Claude、动态模型列表与会话请求头）、OpenRouter、OpenCode Zen / Go（K-160、K-161、K-163、K-164、K-268）；
     - 交互优化批次（2026-12-11，已完成）：侧栏、标签页、内嵌 diff 与审批、运行状态、设置分标签、记忆开关（K-170–K-176）；思考模式设置（K-177，含内置模型目录）；服务商 OAuth（K-182）。剩 Web 端文件读取（K-183）。
     - 界面重做与后续（2026-12-14 至 2026-12-16，已完成）：按 [design.md](../design.md) 重做客户端界面（K-185–K-195），应用图标与原生安装包（K-196、K-198），模型设置与主题配色（K-199、K-200），启动与设置（K-201–K-205）。剩系统图标切换（K-197）；
     - 编码场景的界面与工具（2026-12-17）：K-206–K-213，决定见 §2.12。K-214 为对话消息导航；

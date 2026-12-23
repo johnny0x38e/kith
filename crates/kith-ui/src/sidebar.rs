@@ -1431,6 +1431,39 @@ fn service_endpoint_url(endpoint: &str) -> String {
     endpoint.trim_end_matches('/').to_owned()
 }
 
+pub(super) fn service_avatar(
+    os_id: &str,
+    dot: Hsla,
+    theme: &Theme,
+    border: Hsla,
+    avatar_background: Hsla,
+) -> impl IntoElement {
+    let kit = theme.kit();
+    div()
+        .relative()
+        .flex_none()
+        .size(px(tokens::SIDEBAR_SERVICE_AVATAR))
+        .rounded_full()
+        .bg(avatar_background)
+        .border_1()
+        .border_color(kit.border_muted)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(super::os_icon::os_icon(os_id, tokens::SIDEBAR_SERVICE_ICON, theme.foreground))
+        .child(
+            div()
+                .absolute()
+                .right(px(-1.))
+                .bottom(px(-1.))
+                .size(px(tokens::SIDEBAR_SERVICE_STATUS))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(dot),
+        )
+}
+
 fn service_card(
     id: impl Into<ElementId>,
     row: &ServiceMenuRow,
@@ -1474,31 +1507,7 @@ fn service_card(
                 )
             })
         })
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .size(px(tokens::SIDEBAR_SERVICE_AVATAR))
-                .rounded_full()
-                .bg(avatar_background)
-                .border_1()
-                .border_color(kit.border_muted)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(super::os_icon::os_icon(&row.os_id, tokens::SIDEBAR_SERVICE_ICON, theme.foreground))
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(-1.))
-                        .bottom(px(-1.))
-                        .size(px(tokens::SIDEBAR_SERVICE_STATUS))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(border)
-                        .bg(dot),
-                ),
-        )
+        .child(service_avatar(&row.os_id, dot, theme, border, avatar_background))
         .child(
             v_flex()
                 .flex_1()

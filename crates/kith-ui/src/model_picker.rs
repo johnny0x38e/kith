@@ -10,7 +10,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Side, h_flex};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Side, Sizable as _, h_flex};
 use gpui_kit::{
     Anchor, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, px, transparent_black,
@@ -286,6 +286,7 @@ impl RenderOnce for ModelPickerPopover {
                 let mut command = Command::new(&command_state)
                     .bordered(false)
                     .bg(transparent_black())
+                    .large()
                     .text_ui_small()
                     .searchable(searchable)
                     .max_h(px(tokens::MODEL_PICKER_MAX_HEIGHT))

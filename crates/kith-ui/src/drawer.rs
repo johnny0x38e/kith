@@ -1218,7 +1218,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("git-unavailable").is_some());
             assert!(window.try_find(("panel-file", 0usize)).is_none());
-            app.update(cx, |view, cx| view.open_diff_tab(&ToolCallId::new("call-1"), cx));
+            app.update(cx, |view, cx| view.open_batch_review(&[ToolCallId::new("call-1")], cx));
             assert!(matches!(app.read(cx).current_tabs().unwrap().active_tab(),Some(TabKind::Diff{..})));
             use kith_protocol::files::{GitChange, GitStatus};
             let git = GitStatus {
@@ -1762,6 +1762,7 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
             assert!(window.try_find(("stream-file", 0usize)).is_some());
+            assert!(window.try_find(("stream-file-diff", 0usize)).is_some());
             assert!(window.try_find(("inline-diff-view", 0usize)).is_none());
             window.click(("stream-file", 0usize), cx);
             window.render_frame(cx);
@@ -1777,7 +1778,7 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find(("stream-file", 0usize)).is_some());
-            assert!(window.try_find(("stream-file-diff", 0usize)).is_none());
+            assert!(window.try_find(("stream-file-diff", 0usize)).is_some());
             window.click(("stream-file", 0usize), cx);
             window.render_frame(cx);
             assert!(window.try_find(("inline-diff-view", 0usize)).is_some());
@@ -1786,7 +1787,18 @@ mod tests {
             let view = app.read(cx);
             let cached = view.inline_diffs.get(&call).unwrap();
             assert_eq!((cached.additions, cached.deletions), (1, 1));
+            assert!(!cached.line_numbers);
             assert!(view.tool_diffs.is_empty());
+        });
+        cx.update(|window, cx| {
+            window.click(("stream-file-diff", 0usize), cx);
+            window.render_frame(cx);
+            let view = app.read(cx);
+            assert_eq!(
+                view.current_tabs().and_then(|tabs| tabs.active_tab()),
+                Some(&TabKind::Diff { tool: call.clone(), path: "lib.rs".into() }),
+            );
+            assert!(view.tool_diffs.get(&call).is_some_and(|diff| !diff.line_numbers));
         });
     }
 

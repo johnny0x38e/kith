@@ -5,10 +5,9 @@ use super::model_picker::ModelPickerPopover;
 use super::provider_icon::provider_icon;
 use super::settings::{
     action_button, choice, dropdown_trigger, provider_name, segment_bar, segment_button, settings_card,
-    settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_row,
-    settings_status_dot, settings_switch,
+    settings_card_with_header, settings_choice_button, settings_detail_row, settings_empty_row, settings_icon_button,
+    settings_row, settings_status_dot, settings_switch,
 };
-use super::tooltip::CaptionTooltipExt as _;
 use crate::theme::{KithTextStyle as _, KithTheme as _, KithTokens, tokens};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -1102,10 +1101,7 @@ impl AppView {
         if option.supports_discovery {
             let pid = provider.clone();
             header_actions = header_actions.child(
-                action_button(Button::new("refresh-provider-models"))
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .label(t("settings-model-refresh"))
+                settings_icon_button("refresh-provider-models", IconName::RefreshCw, t("settings-model-refresh"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.cmd_tx.unbounded_send(UiCmd::RefreshProviderModels(pid.clone()));
                         cx.notify();
@@ -1114,10 +1110,8 @@ impl AppView {
         }
         if option.plan_account.is_none() {
             header_actions = header_actions.child(
-                action_button(Button::new("toggle-add-model"))
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .label(t("settings-model-add"))
+                settings_icon_button("toggle-add-model", IconName::Plus, t("settings-model-add"))
+                    .toggled(state.adding_model)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(page) = &mut this.settings {
                             page.models.adding_model = !page.models.adding_model;
@@ -1326,14 +1320,8 @@ impl AppView {
                             .gap(px(tokens::SPACE_2))
                             .child(meta)
                             .child(
-                                Button::new(("edit-model", index))
-                                    .ghost()
-                                    .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                                    .w(px(tokens::SETTINGS_CONTROL_HEIGHT))
-                                    .rounded(px(tokens::RADIUS_PILL))
+                                settings_icon_button(("edit-model", index), IconName::Settings, t("model-configure"))
                                     .toggled(is_editing)
-                                    .icon(IconName::Settings)
-                                    .caption_tooltip(t("model-configure"))
                                     .on_click(cx.listener({
                                         let provider = provider.clone();
                                         let item = item_clone.clone();

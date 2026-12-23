@@ -4,9 +4,9 @@ use super::settings::action_button;
 use super::shortcuts::{action_label, keycap, shortcut_key};
 use crate::theme::{KithTextStyle as _, KithTheme as _, tokens};
 use futures::channel::mpsc::UnboundedSender;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kith_protocol::event::UserQuestion;
@@ -23,6 +23,7 @@ pub(super) struct QuestionForm {
     pub session: SessionId,
     tx: UnboundedSender<UiCmd>,
     answer: Entity<TextareaState>,
+    prompt_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     submitting: bool,
     error: Option<String>,
@@ -51,6 +52,7 @@ impl QuestionForm {
             session,
             tx,
             answer,
+            prompt_scroll: ScrollHandle::new(),
             focus_handle,
             submitting: false,
             error: None,
@@ -135,61 +137,82 @@ impl Render for QuestionForm {
         let theme = cx.theme().clone();
         let kit = theme.kit();
         let free_text = allows_free_text(&self.question);
-        let prompt = div()
-            .id("question-details")
-            .text_ui()
-            .max_h(px(tokens::QUESTION_PROMPT_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .text_ui()
-            .child(self.question.question.clone());
+        let prompt = gpui_kit::base::ScrollBounce::new(
+            "question-details-bounce",
+            &self.prompt_scroll,
+            div()
+                .id("question-details")
+                .track_scroll(&self.prompt_scroll)
+                .w_full()
+                .min_w_0()
+                .max_h(px(tokens::QUESTION_PROMPT_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .text_ui()
+                .whitespace_normal()
+                .child(self.question.question.clone()),
+        );
 
         let mut body = v_flex()
             .id("question-card")
+            .test_support()
+            .w_full()
+            .min_w_0()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.handle_key(event, window, cx)))
             .gap_3()
             .child(prompt);
 
         if !self.question.options.is_empty() {
-            let mut options = v_flex().gap_2();
+            let mut options = v_flex().w_full().min_w_0().gap_2();
             for (index, option) in self.question.options.iter().enumerate() {
                 let value = option.clone();
                 options = options.child(
-                    Button::new(("question-option", index))
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(kit.border_muted)
-                                .foreground(theme.foreground)
-                                .hover(kit.layer_03)
-                                .active(kit.layer_04),
-                        )
-                        .small()
+                    h_flex()
+                        .id(("question-option", index))
+                        .test_support()
                         .w_full()
-                        .h(px(tokens::QUESTION_OPTION_HEIGHT))
+                        .min_w_0()
+                        .min_h(px(tokens::QUESTION_OPTION_HEIGHT))
                         .px(px(tokens::SPACE_3))
+                        .py(px(tokens::SPACE_2))
+                        .items_start()
+                        .gap(px(tokens::SPACE_2))
                         .rounded(px(tokens::CONTROL_RADIUS))
                         .border_1()
                         .border_color(kit.border_muted)
                         .bg(kit.layer_02)
-                        .disabled(self.submitting)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .justify_start()
-                                .gap(px(tokens::SPACE_2))
-                                .when(index < 9, |row| {
-                                    row.child(keycap(
+                        .overflow_hidden()
+                        .when(!self.submitting, |row| {
+                            row.cursor_pointer()
+                                .hover(|s| s.bg(kit.layer_03))
+                                .active(|s| s.bg(kit.layer_04))
+                                .on_click(cx.listener(move |this, _, _, cx| this.submit_answer(value.clone(), cx)))
+                        })
+                        .when(self.submitting, |row| row.opacity(0.5))
+                        .when(index < 9, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .h(rems(tokens::UI_LINE_HEIGHT / tokens::BASE_REM))
+                                    .flex()
+                                    .items_center()
+                                    .child(keycap(
                                         (index + 1).to_string(),
                                         theme.kit().text_muted,
                                         kit.layer_01,
                                         kit.border_muted,
-                                    ))
-                                })
-                                .child(div().min_w_0().truncate().child(option.clone())),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.submit_answer(value.clone(), cx))),
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ui()
+                                .text_color(theme.foreground)
+                                .whitespace_normal()
+                                .child(option.clone()),
+                        ),
                 );
             }
             body = body.child(options);
@@ -217,7 +240,7 @@ impl Render for QuestionForm {
         );
 
         body.child(actions).when_some(self.error.as_ref(), |el, err| {
-            el.child(div().text_ui().text_color(theme.danger).child(err.clone()))
+            el.child(div().w_full().min_w_0().text_ui().text_color(theme.danger).whitespace_normal().child(err.clone()))
         })
     }
 }
@@ -617,5 +640,63 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|_, cx| assert!(app.read(cx).question.is_none()));
+    }
+
+    #[gpui::test]
+    fn long_question_options_wrap_inside_card(cx: &mut TestAppContext) {
+        use gpui_kit::{px, size};
+        cx.update(gpui_kit::init);
+
+        let (cmd_tx, mut cmd_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        let mut app = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| AppView::new((cmd_tx, update_rx), window, cx));
+            app = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+
+        let long_option =
+            format!("先做 1/2/3 并保持现有接口不变，随后再拆出独立任务处理剩余部分：{}", "detail/".repeat(16));
+        let question = make_question("q-wrap", &[&long_option, "暂缓"], false);
+        update_tx.unbounded_send((0, UiUpdate::Snapshot(snapshot_with_questions("s1", vec![question])))).unwrap();
+        cx.simulate_resize(size(px(390.), px(800.)));
+        cx.run_until_parked();
+        while cmd_rx.try_recv().is_ok() {}
+
+        cx.update(|window, cx| {
+            window.activate_window();
+            app.update(cx, |view, cx| {
+                view.sidebar_open = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let card = window.find("question-card").bounds();
+            let option = window.find(("question-option", 0usize)).bounds();
+            assert!(
+                option.right() <= card.right() + px(0.5),
+                "option right {} > card right {}",
+                f32::from(option.right()),
+                f32::from(card.right()),
+            );
+            assert!(
+                option.size.height > px(crate::theme::tokens::QUESTION_OPTION_HEIGHT),
+                "expected wrapped option height > {}, got {}",
+                crate::theme::tokens::QUESTION_OPTION_HEIGHT,
+                f32::from(option.size.height),
+            );
+            window.click(("question-option", 0usize), cx);
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+
+        match cmd_rx.try_recv().unwrap() {
+            UiCmd::AnswerQuestion { id, answer, .. } => {
+                assert_eq!(id, QuestionId::new("q-wrap"));
+                assert_eq!(answer, long_option);
+            }
+            other => panic!("expected AnswerQuestion, got {other:?}"),
+        }
     }
 }

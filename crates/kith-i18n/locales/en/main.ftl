@@ -323,49 +323,59 @@ chat-image-unsupported-format = Use PNG, JPEG, GIF, or WebP images.
 chat-image-read-failed = Could not read the image.
 chat-image-remove = Remove image
 chat-image-broken = Image unavailable
-stream-open-single-diff = Open the latest change diff in a tab
 stream-running = running
 stream-done = done
 tool-outcome-error = failed
 tool-outcome-denied = denied
 tool-outcome-interrupted = stopped
 tool-outcome-cancelled = cancelled
-tool-outcome-stopped = stopped
+tool-failed-count = { $count } failed
+tool-stopped-count = { $count } stopped
 tool-verb-read = Read
-tool-verb-explore = Explore
+tool-verb-search = Search
 tool-verb-list = List
 tool-verb-run = Run
 tool-verb-open = Open
-tool-verb-hand-off = Hand off
-tool-verb-note = Note
+tool-verb-hand-off = Delegate
+tool-verb-note = Update todos
 tool-verb-load = Load
 tool-verb-ask = Ask
 tool-verb-call = Call
 tool-verb-consult = Consult
 tool-running-read = Reading { $object }
-tool-running-explore = Exploring { $object }
+tool-running-search = Searching { $object }
 tool-running-list = Listing { $object }
 tool-running-run = Running { $object }
 tool-running-open = Opening { $object }
-tool-running-hand-off = Handing off { $object }
-tool-running-note = Updating { $object }
+tool-running-hand-off = Delegating { $object }
+tool-running-note = Updating todos
 tool-running-load = Loading { $object }
 tool-running-ask = Asking { $object }
 tool-running-call = Calling { $object }
 tool-name-join = ,
-tool-consult-more = { $names }, { $count } files
+tool-consult-more = { $names } ({ $count } files)
+tool-consult-more-items = { $names } ({ $count } items)
 tool-consult-count = Consulted { $count ->
     [one] { $count } file
    *[other] { $count } files
+}
+tool-consult-items = Consulted { $count ->
+    [one] { $count } item
+   *[other] { $count } items
 }
 tool-run-count = Ran { $count ->
     [one] { $count } command
    *[other] { $count } commands
 }
-tool-changed = Changed { $name }
-tool-changed-more = { $name } and { $count } files
+tool-call-count = Called { $count ->
+    [one] { $count } tool
+   *[other] { $count } tools
+}
 tool-exit = exit { $code }
-tool-match-count = { $count }
+tool-match-count = { $count ->
+    [one] { $count } match
+   *[other] { $count } matches
+}
 tool-item-count = { $count ->
     [one] { $count } item
    *[other] { $count } items
@@ -456,7 +466,7 @@ tab-open-diff = Open in tab
 files-preview-unavailable = Preview unavailable
 files-reference = Reference in input
 files-open-external = Open in external editor
-prompt-queued = Waits for the request above.
+prompt-queued = Waiting for the request above
 prompt-allowed = Allowed
 prompt-allowed-once = Allowed once
 prompt-allowed-always-session = Always allowed in this session
@@ -470,7 +480,7 @@ prompt-denied-reason = Denied: { $text }
 prompt-denied-rule = Denied by a rule
 prompt-denied-mode = Denied by the permission mode
 prompt-denied-classifier = Denied by the safety check
-prompt-answered = Answered: { $text }
+prompt-answered = Answered
 prompt-cancelled = Cancelled
 prompt-interrupted = Stopped
 prompt-pending = { $count ->
@@ -736,6 +746,8 @@ settings-accent-quartz = Quartz
 settings-accent-amber = Amber
 settings-accent-iris = Iris
 settings-accent-snow = Snow
+settings-accent-fjord = Fjord
+settings-accent-garnet = Garnet
 settings-editor-theme = Editor theme
 settings-app-icon = App icon
 settings-icon-flying = Flying swallow
