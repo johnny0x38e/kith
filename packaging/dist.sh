@@ -133,6 +133,7 @@ mkdir -p crates/kith-web/www/assets
 cp assets/icons/flying.svg assets/icons/perched.svg crates/kith-web/www/assets/
 cargo build --release --locked -p kith-web --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
+cargo run --release --locked -p kith-core --example precompress -- crates/kith-web/www/pkg
 
 target_dir=target/release
 target_triple=

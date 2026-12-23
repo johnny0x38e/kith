@@ -718,6 +718,8 @@
                     const wasmUrl = new URL("./pkg/kith_web_bg.wasm", location.href);
                     scriptUrl.searchParams.set("v", version);
                     wasmUrl.searchParams.set("v", version);
+                    // Tell the Service Worker which build is current so only its `/pkg/*` entries stay cached.
+                    navigator.serviceWorker?.controller?.postMessage({ type: "kith-shell-version", version });
                     status.textContent = chinese ? "正在下载 Kith 界面…" : "Downloading Kith…";
                     const { default: init, run } = await withDeadline(
                         import(scriptUrl.href),

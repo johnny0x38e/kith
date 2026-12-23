@@ -12,13 +12,25 @@
 
 **下一步**
 
-1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；近期执行队列仍按 K-223 → K-090 → K-181 → K-180 推进。
+1. K-240、K-242 与本批其余界面改动均已由 Johnny 验收通过；K-260 已完成并等待验收。近期执行队列按 K-260（验收）→ K-223 → K-090 → K-181 → K-180 推进。远程打开会话慢的后续在 K-263（快照精简、客户端缓存与历史分页）和 K-265（长会话渲染优化）。
 
 **阻塞**：没有。
 
 ---
 
 ## 2026-12-23
+
+### 完成并归档 K-260（PWA 远程访问性能与首屏优化，第一部分）
+
+- `kithd` 启用 `tower-http` 的 `compression-br` 与 `compression-gzip`，在 `api_router_with_auth` 最外层加 `CompressionLayer`；默认谓词跳过 SSE、图片和小于 32 字节的响应。静态托管（`/`、`manifest.webmanifest`、`sw.js`、`/pkg`、`/assets`）改用 `.precompressed_br().precompressed_gzip()`，有预压缩文件就直接发送。
+- 新增 `crates/kith-core/examples/precompress.rs`（`brotli` + `flate2`）：为 pkg 下 `.js`、`.wasm`、`.css` 生成 `.br` 和 `.gz` 文件；压缩后没变小就删掉旧文件。接入 `just web-build`、新命令 `just web-precompress`、`packaging/dist.sh` 和 prerelease workflow。实测 release WASM 37757719 字节 → `.br` 6799192 字节、`.gz` 10744808 字节；`kith_web.js` 178976 → `.br` 21819。
+- 缓存头：`("/" | "/index.html" | "/sw.js" | "/manifest.webmanifest")` 改为 `no-cache`（原来 `/` 是 `no-store`）；带非空 `v=` 查询参数的 `/pkg/*` 为 `public, max-age=31536000, immutable`，其余 `/pkg/*` 仍为 `no-cache`。
+- 客户端：`kith-client` 增加 `ClientError::Timeout`、`is_retryable()`、`SESSION_LOAD_TIMEOUT`（15 秒）、`RetryPolicy`（1 秒 / 2 秒 / 4 秒，共 3 次重试）和 `retry_async`。`HttpSseTransport::get_session` 给整次请求（含读响应体）加超时；`FetchSse::get_session` 用 `AbortController` 和定时器实现同样的 15 秒超时。
+- `live.rs` / `live_web.rs`：`UiUpdate` 增加 `SessionLoading`、`SessionLoadFailed`；`open_and_publish` 先显示加载态，再用 `retry_async` 重试，成功后发 Snapshot 并清掉加载态。`AppView` 增加 `session_loading`，对话区在加载当前会话时显示转圈和「正在加载对话… / Loading conversation…」。
+- `sw.js`：`CACHE_NAME` 升到 `kith-shell-v2`；`/pkg/*` 改为缓存优先，其他壳路径仍网络优先并缓存兜底；新增 `message` 监听，页面启动时把资源版本发给 Service Worker，清理旧的 `?v=` 条目（`index.html` 已同步发送 `kith-shell-version`）。
+- 测试：`crates/kithd/tests/web_static.rs` 更新缓存头断言，新增预压缩 `.br`/`.gz` 的服务测试；新增 `crates/kithd/tests/compression.rs` 覆盖 JSON 压缩和 SSE 不压缩；`just ci` 通过（Fedora）。
+- 文档同步：`CHANGELOG.md` 中英文 `Unreleased`、`docs/web.md`、`docs/architecture.md` §20、`TASKS.md`（K-260 移入归档，统计更新）与本文。
+- 范围调整：K-260 拆分出 K-263（会话快照精简、客户端缓存与历史分页；实测 `entries[].text` 只占快照 0.3%，不做重复文本去重；图片不内联等有图片后再做）和 K-264（wasm-opt）；新增 K-265（长会话渲染优化）。K-148 备注注明压缩与缓存已并入 K-260。本机实测 668 条消息的会话快照 5.3 MB（thinking 3.34 MB、tool_result 1.83 MB、图片 0），本机响应 30–80 ms，gzip 后 1.5 MB。
 
 ### 完成并归档 K-259（配置并发更新）
 

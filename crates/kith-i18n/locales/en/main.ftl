@@ -491,6 +491,7 @@ settings-diff-both = Color and +/-
 settings-diff-color = Color only
 settings-diff-signs = +/- only
 workspace-welcome = What can I help you with today?
+conversation-loading = Loading conversation…
 
 ## CLI strings (`kith run` / `kith service`).
 cli-permission-prompt = [a]llow once / [A]lways (this project) / [s]ession / [g]lobal / [d]eny / [d <reason>]:

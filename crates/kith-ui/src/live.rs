@@ -305,6 +305,10 @@ pub(super) enum UiUpdate {
     Extensions(SessionExtensions),
     MemoryAction(Result<(), String>),
     Queue(SessionId, Vec<QueuedMessage>),
+    /// A session snapshot request is in flight (K-260).
+    SessionLoading(SessionId),
+    /// The snapshot request gave up after its retries.
+    SessionLoadFailed(SessionId),
     Snapshot(SessionSnapshot),
     Event(EventEnvelope),
     CompactStarted(SessionId),
@@ -406,8 +410,19 @@ async fn connect(client: &HttpSseTransport, out: &LinkOut) -> Result<Option<Sess
 }
 
 /// Returns the snapshot's last seq. On failure the caller keeps the cursor it already has.
+///
+/// A slow or flaky connection retries with an exponential backoff while the UI shows a loading
+/// state, so a 5G link that drops the first request still opens the session (K-260).
 async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkOut) -> Option<u64> {
-    match client.get_session(id).await {
+    out.send(UiUpdate::SessionLoading(id.clone()));
+    let policy = kith_client::RetryPolicy::default();
+    let loaded = kith_client::retry_async(
+        policy,
+        || async { client.get_session(id).await },
+        |ms| tokio::time::sleep(Duration::from_millis(ms)),
+    )
+    .await;
+    match loaded {
         Ok(snap) => {
             let seq = snap.last_event_seq;
             out.send(UiUpdate::Snapshot(snap));
@@ -416,6 +431,7 @@ async fn open_and_publish(client: &HttpSseTransport, id: &SessionId, out: &LinkO
             Some(seq)
         }
         Err(err) => {
+            out.send(UiUpdate::SessionLoadFailed(id.clone()));
             out.send(UiUpdate::Link(super::i18n::localize_client_error(&err)));
             None
         }

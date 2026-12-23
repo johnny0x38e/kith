@@ -771,14 +771,20 @@ impl HttpSseTransport {
         Ok(body.sessions)
     }
 
+    /// Fetch the session snapshot. The whole request, including reading the body, is bounded by
+    /// [`crate::SESSION_LOAD_TIMEOUT`] so a stalled remote connection fails instead of hanging (K-260).
     pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
-        let resp = self
+        let req = self
             .with_auth(self.client.get(self.url(&format!("/v1/sessions/{session}"))))
+            .timeout(crate::SESSION_LOAD_TIMEOUT);
+        let resp = req
             .send()
             .await
-            .map_err(|e| ClientError::Transport(e.to_string()))?;
+            .map_err(|e| if e.is_timeout() { ClientError::Timeout } else { ClientError::Transport(e.to_string()) })?;
         let resp = Self::check_response(resp).await?;
-        resp.json().await.map_err(|e| ClientError::Transport(e.to_string()))
+        resp.json()
+            .await
+            .map_err(|e| if e.is_timeout() { ClientError::Timeout } else { ClientError::Transport(e.to_string()) })
     }
 
     pub async fn send_with_mode(

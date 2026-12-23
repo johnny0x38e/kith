@@ -470,6 +470,7 @@ settings-diff-both = 颜色和+/-
 settings-diff-color = 仅颜色
 settings-diff-signs = 仅 +/-
 workspace-welcome = 今天有什么可以帮你的？
+conversation-loading = 正在加载对话…
 
 ## CLI 文案（`kith run` / `kith service`）。
 cli-permission-prompt = [a] 仅此一次 / [A] 本项目总是允许 / [s] 仅本会话 / [g] 全局 / [d] 拒绝 / [d 原因]:

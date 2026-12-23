@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
@@ -13,8 +14,7 @@ use kithd::session::{SessionManager, SessionManagerConfig};
 use rusqlite::Connection;
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
+fn test_app() -> (Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let web = dir.path().join("web");
     std::fs::create_dir_all(web.join("pkg")).unwrap();
@@ -35,6 +35,12 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
     let store = StoreHandle::spawn(Store { conn }).unwrap();
     let sessions = SessionManager::new(store, SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
     let app = api_router_with_web(AppState::new(sessions), AuthConfig::local("token"), web);
+    (app, dir)
+}
+
+#[tokio::test]
+async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
+    let (app, _dir) = test_app();
 
     for (path, expected, expected_type) in [
         ("/", StatusCode::OK, Some("text/html")),
@@ -54,9 +60,15 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), expected, "{path}");
         if matches!(path, "/" | "/?quick-login=1") {
-            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
         }
-        if path.starts_with("/pkg/app.wasm") || matches!(path, "/sw.js" | "/manifest.webmanifest") {
+        if matches!(path, "/sw.js" | "/manifest.webmanifest") {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+        }
+        if path == "/pkg/app.wasm?v=new" {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        }
+        if path == "/pkg/app.wasm" {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
         }
         if let Some(mime) = expected_type {
@@ -85,4 +97,55 @@ async fn web_assets_are_public_but_api_and_host_checks_remain_protected() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn precompressed_assets_are_served_when_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(web.join("pkg")).unwrap();
+    std::fs::write(web.join("index.html"), "<title>Kith</title>").unwrap();
+    std::fs::write(web.join("manifest.webmanifest"), r#"{"name":"Kith"}"#).unwrap();
+    std::fs::write(web.join("sw.js"), "self.addEventListener('fetch', () => {});").unwrap();
+    std::fs::write(web.join("pkg/app.wasm"), b"plain-wasm").unwrap();
+    std::fs::write(web.join("pkg/app.wasm.br"), b"brotli-bytes").unwrap();
+    std::fs::write(web.join("pkg/app.wasm.gz"), b"gzip-bytes").unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    conn.execute_batch(include_str!("../../kith-store/migrations/0001_init.sql")).unwrap();
+    let store = StoreHandle::spawn(Store { conn }).unwrap();
+    let sessions = SessionManager::new(store, SessionManagerConfig::new(Arc::new(FakeProvider::new(vec![]))));
+    let app = api_router_with_web(AppState::new(sessions), AuthConfig::local("token"), web);
+
+    let fetch = |encoding: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder()
+                .uri("/pkg/app.wasm?v=1")
+                .header(header::HOST, "localhost:19495")
+                .header(header::ACCEPT_ENCODING, encoding)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(req).await.unwrap();
+            let status = response.status();
+            let encoding = response.headers().get(header::CONTENT_ENCODING).cloned();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, encoding, body)
+        }
+    };
+
+    let (status, encoding, body) = fetch("br, gzip").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(encoding.unwrap(), "br");
+    assert_eq!(&body[..], b"brotli-bytes");
+
+    let (status, encoding, body) = fetch("gzip").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(encoding.unwrap(), "gzip");
+    assert_eq!(&body[..], b"gzip-bytes");
+
+    let (status, encoding, body) = fetch("identity").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(encoding.is_none());
+    assert_eq!(&body[..], b"plain-wasm");
 }

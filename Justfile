@@ -35,12 +35,18 @@ desktop:
 web-build: web-icons
     cargo build --release -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/release/kith_web.wasm
+    cargo run --release -p kith-core --example precompress -- crates/kith-web/www/pkg
 
 # Build browser assets for kithd (debug) / 构建 kithd 使用的浏览器资源（debug）
 [group('web')]
 web-spike-build: web-icons
     cargo build -p kith-web --target wasm32-unknown-unknown
     wasm-bindgen --target web --out-dir crates/kith-web/www/pkg target/wasm32-unknown-unknown/debug/kith_web.wasm
+
+# Precompress existing Web assets (br + gz) / 预压缩已有的 Web 资源
+[group('web')]
+web-precompress:
+    cargo run --release -p kith-core --example precompress -- crates/kith-web/www/pkg
 
 # Build debug web assets and run kithd in the foreground / 构建 debug Web 资源并前台启动 kithd
 [group('web')]

@@ -661,9 +661,13 @@ pub async fn web_security_middleware(State(cfg): State<AuthConfig>, req: Request
         return resp;
     }
     let path = req.uri().path();
+    // `/pkg/*` URLs with a `v` version parameter are content-addressed by the build, so the browser
+    // may keep them forever; everything else must revalidate (K-260).
+    let versioned_pkg = path.starts_with("/pkg/")
+        && req.uri().query().is_some_and(|query| query.split('&').any(|pair| pair.starts_with("v=") && pair.len() > 2));
     let cache_policy = match path {
-        "/" => Some("no-store"),
-        "/sw.js" | "/manifest.webmanifest" => Some("no-cache"),
+        "/" | "/index.html" | "/sw.js" | "/manifest.webmanifest" => Some("no-cache"),
+        p if versioned_pkg && p.starts_with("/pkg/") => Some("public, max-age=31536000, immutable"),
         p if p.starts_with("/pkg/") => Some("no-cache"),
         _ => None,
     };

@@ -29,6 +29,8 @@ regex.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+brotli = "9"
+flate2 = "1"
 
 [lints]
 workspace = true

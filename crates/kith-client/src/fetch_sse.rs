@@ -454,8 +454,41 @@ impl FetchSse {
         Ok(body.sessions)
     }
 
+    /// Fetch the session snapshot with a `SESSION_LOAD_TIMEOUT` deadline on the whole request (K-260).
     pub async fn get_session(&self, session: &SessionId) -> Result<SessionSnapshot, ClientError> {
-        self.json("GET", &format!("/v1/sessions/{session}"), None).await
+        let controller = AbortController::new().map_err(js_error)?;
+        let signal = controller.signal();
+        let timed_out = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = timed_out.clone();
+        let abort = {
+            let controller = controller.clone();
+            let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
+                flag.set(true);
+                controller.abort();
+            });
+            web_sys::window().and_then(|window| {
+                window
+                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                        callback.unchecked_ref(),
+                        crate::SESSION_LOAD_TIMEOUT.as_millis() as i32,
+                    )
+                    .ok()
+            })
+        };
+        let result = self.request("GET", &format!("/v1/sessions/{session}"), None, None, Some(&signal)).await;
+        if let (Some(window), Some(handle)) = (web_sys::window(), abort) {
+            window.clear_timeout_with_handle(handle);
+        }
+        let response = match result {
+            Ok(response) => response,
+            Err(_) if timed_out.get() => return Err(ClientError::Timeout),
+            Err(err) => return Err(err),
+        };
+        let text = JsFuture::from(response.text().map_err(js_error)?)
+            .await
+            .map_err(|error| if timed_out.get() { ClientError::Timeout } else { js_error(error) })?;
+        let text = text.as_string().ok_or_else(|| ClientError::Transport("invalid response text".into()))?;
+        serde_json::from_str(&text).map_err(|error| ClientError::Transport(error.to_string()))
     }
 
     pub async fn send_with_mode(

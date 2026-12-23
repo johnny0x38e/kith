@@ -1304,6 +1304,27 @@ impl AppView {
             && self.compact_notice.is_none()
             && !self.run_status.is_running()
         {
+            if self.current.is_some() && self.session_loading == self.current {
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .px(px(side))
+                    .gap(px(tokens::SPACE_2))
+                    .child(Spinner::new().small().color(theme.kit().text_muted))
+                    .child(
+                        div()
+                            .id("conversation-loading")
+                            .test_support()
+                            .text_ui_small()
+                            .text_color(theme.kit().text_muted)
+                            .child(t("conversation-loading")),
+                    );
+            }
             return div()
                 .flex_1()
                 .min_h_0()

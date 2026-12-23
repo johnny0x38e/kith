@@ -37,6 +37,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::broadcast;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -487,16 +488,20 @@ pub fn api_router_with_auth(state: AppState, auth: AuthConfig) -> Router {
         .layer(middleware::from_fn_with_state(auth.clone(), security_and_auth_middleware))
         .layer(cors)
         .layer(middleware::from_fn_with_state(auth, web_security_middleware))
+        // Compress JSON and web assets with brotli or gzip when the client accepts it. The default
+        // predicate skips SSE streams, images, and tiny bodies (K-260).
+        .layer(CompressionLayer::new())
 }
 
 /// Add public web assets while keeping API routes protected by bearer authentication.
 pub fn api_router_with_web(state: AppState, auth: AuthConfig, web_dir: PathBuf) -> Router {
+    let web_files = |name: &str| ServeFile::new(web_dir.join(name)).precompressed_br().precompressed_gzip();
     let web = Router::new()
-        .route_service("/", ServeFile::new(web_dir.join("index.html")))
-        .route_service("/manifest.webmanifest", ServeFile::new(web_dir.join("manifest.webmanifest")))
-        .route_service("/sw.js", ServeFile::new(web_dir.join("sw.js")))
-        .nest_service("/pkg", ServeDir::new(web_dir.join("pkg")))
-        .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
+        .route_service("/", web_files("index.html"))
+        .route_service("/manifest.webmanifest", web_files("manifest.webmanifest"))
+        .route_service("/sw.js", web_files("sw.js"))
+        .nest_service("/pkg", ServeDir::new(web_dir.join("pkg")).precompressed_br().precompressed_gzip())
+        .nest_service("/assets", ServeDir::new(web_dir.join("assets")).precompressed_br().precompressed_gzip())
         .layer(middleware::from_fn_with_state(auth.clone(), web_security_middleware));
     api_router_with_auth(state, auth).merge(web)
 }

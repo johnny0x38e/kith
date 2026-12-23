@@ -154,6 +154,8 @@ pub struct AppView {
     pub(super) editing_memory: Option<String>,
     pub(super) memory_error: Option<String>,
     pub(super) current: Option<SessionId>,
+    /// Session whose snapshot is being fetched (K-260); drives the conversation loading state.
+    pub(super) session_loading: Option<SessionId>,
     pub(super) draft_project: Option<Project>,
     pub(super) draft_git_branch: Option<String>,
     pub(super) draft_permission_mode: kith_protocol::permission::PermissionMode,
@@ -454,6 +456,7 @@ impl AppView {
             editing_memory: None,
             memory_error: None,
             current: None,
+            session_loading: None,
             draft_project: None,
             draft_git_branch: None,
             draft_permission_mode: kith_protocol::permission::PermissionMode::default(),
@@ -1053,6 +1056,7 @@ impl AppView {
     }
 
     pub(super) fn reset_transcript(&mut self, cx: &mut Context<Self>) {
+        self.session_loading = None;
         self.has_project = false;
         self.git_status = None;
         self.turn_files = None;
@@ -1750,6 +1754,20 @@ impl AppView {
                 self.record_service_link_status(live::service_key(&self.server), &message);
                 self.link = message;
             }
+            UiUpdate::SessionLoading(id) => {
+                if self.current.as_ref() == Some(&id) {
+                    self.session_loading = Some(id);
+                    cx.notify();
+                }
+                return;
+            }
+            UiUpdate::SessionLoadFailed(id) => {
+                if self.current.as_ref() == Some(&id) && self.session_loading.as_ref() == Some(&id) {
+                    self.session_loading = None;
+                    cx.notify();
+                }
+                return;
+            }
             UiUpdate::Created(id) => self.current = Some(id),
             UiUpdate::ComposerPrefill(text) => self.prefill_composer(text, window, cx),
             UiUpdate::StartFailed { text, images, error } => {
@@ -2197,6 +2215,7 @@ impl AppView {
                 self.queued.clear();
                 self.queue_editor = None;
                 self.clear_tool_diffs();
+                self.session_loading = None;
                 self.transcript.apply_snapshot(&snap);
                 if self.file_tree.remote {
                     self.approval = None;

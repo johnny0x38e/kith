@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 pub enum ClientError {
     #[error("transport: {0}")]
     Transport(String),
+    #[error("request timed out")]
+    Timeout,
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden: {0}")]
@@ -60,7 +62,70 @@ impl ClientError {
             Self::Forbidden(msg) => Some(ErrorPayload::new(ErrorCode::Forbidden, msg)),
             Self::NotFound(msg) => Some(ErrorPayload::new(ErrorCode::NotFound, msg)),
             Self::Api { error, .. } => Some(error.clone()),
-            Self::Transport(_) | Self::ResyncRequired { .. } | Self::Server(_) => None,
+            Self::Transport(_) | Self::Timeout | Self::ResyncRequired { .. } | Self::Server(_) => None,
+        }
+    }
+
+    /// Whether repeating the same request may succeed: network failures, timeouts, and 5xx.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::Timeout => true,
+            Self::Api { status, .. } => *status >= 500,
+            Self::Server(_) => true,
+            Self::Unauthorized | Self::Forbidden(_) | Self::NotFound(_) | Self::ResyncRequired { .. } => false,
+        }
+    }
+}
+
+/// Timeout for one `GET /v1/sessions/{id}` attempt (K-260).
+pub const SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Retry schedule for a slow or flaky session snapshot request (K-260).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Attempts after the first failure.
+    pub max_retries: u32,
+    /// Delay before the first retry; doubles on every following retry.
+    pub base_delay_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self { max_retries: 3, base_delay_ms: 1_000 }
+    }
+}
+
+impl RetryPolicy {
+    /// Delay before retry number `retry` (0-based): base, 2×base, 4×base, …
+    pub fn delay_ms(&self, retry: u32) -> u64 {
+        self.base_delay_ms.saturating_mul(1u64 << retry.min(16))
+    }
+
+    pub fn can_retry(&self, retry: u32) -> bool {
+        retry < self.max_retries
+    }
+}
+
+/// Run `attempt` until it succeeds, fails with a non-retryable error, or exhausts the retries.
+///
+/// `sleep` waits the given delay in milliseconds; callers pass their platform's timer so this
+/// works on both native and wasm builds.
+pub async fn retry_async<T, F, Fut, S, Sl>(policy: RetryPolicy, mut attempt: F, sleep: S) -> Result<T, ClientError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ClientError>>,
+    S: Fn(u64) -> Sl,
+    Sl: std::future::Future<Output = ()>,
+{
+    let mut retry = 0u32;
+    loop {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(err) if policy.can_retry(retry) && err.is_retryable() => {
+                sleep(policy.delay_ms(retry)).await;
+                retry += 1;
+            }
+            Err(err) => return Err(err),
         }
     }
 }
